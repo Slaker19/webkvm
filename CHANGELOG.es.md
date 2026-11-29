@@ -6,6 +6,52 @@ y [Semantic Versioning](https://semver.org/lang/es/).
 
 Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
+## [0.1.15] — 2026-11-29
+
+Release de automatización del ciclo de vida de clúster y seguridad HA: rechazo fail-closed en hosts Proxmox VE, confirmación honesta al desactivar el módulo, jobs asíncronos de autenticación/unión/retirada ordenada de nodos y máquina de estados del clúster derivada del servidor.
+
+### Añadido
+
+- **Rechazo en hosts gestionados por Proxmox**: `ha.PVEManaged` comprueba montajes en `/etc/pve`, `/etc/pve/corosync.conf`, la unidad `pve-cluster` y `pveversion` + `corosync.conf`, fallando cerrado ante errores de sonda. Los endpoints de mutación de clúster, módulo HA, cargas, mantenimiento y VMs liberadas rechazan la ejecución con HTTP `409` (`PROXMOX_MANAGED`); `ClusterEnv.Plan`, `SetupManager`, `HostAuth`, `JoinClusterNode` y `RemoveClusterNode` aplican la misma guarda, y la UI bloquea mutaciones HA apuntando al modelo en VMs Ubuntu + `fence_pve`.
+- **Confirmación honesta al desactivar `modules.cluster_ha`**: `PUT /api/modules/ha/disable` (junto con `POST`) y `PUT /api/settings` rechazan desactivar `modules.cluster_ha` con HTTP `409` (`PACEMAKER_RUNNING`) salvo que se envíe `acknowledgePacemakerRunning: true` cuando `corosync`/`pacemaker` estén activos o su estado no pueda leerse (fail-closed); un job HA en curso bloquea la desactivación con `409 cluster_operation_busy` aunque se haya marcado el ack. Desactivar nunca detiene los servicios del clúster; `ClusterModuleCard` exige marcar la casilla de confirmación en el diálogo y vuelve a sondear el estado vivo al reactivar.
+- **Autenticación de hosts y unión asíncrona de nodo por web**: `POST /api/modules/ha/cluster/auth` ejecuta `pcs host auth -u <user> <hosts...>` manteniendo credenciales solo en memoria y entregándolas mediante un PTY aislado con eco desactivado y limpieza de secretos (`sysutil.OSCommandRunner.RunPTY`), nunca en argv, disco ni logs. `POST /api/modules/ha/cluster/nodes` lanza un job asíncrono (`GET /api/jobs/{id}`) con deduplicación por `idempotency_key`, 8 preflights bloqueantes (no pertenecer ya al clúster, coherencia DNS directa/inversa, sincronización horaria, compatibilidad de versiones `pcs`/`corosync`/`pacemaker`, nodo sin clúster previo, salud del clúster, alcanzabilidad de puertos 2224/5405 y backup de CIB + `corosync.conf`), `pcs cluster node add --start --enable`, verificación en línea, limpieza del nodo entrante si falla a mitad y UI `ClusterNodeJoin`.
+- **Máquina de estados del clúster derivada del servidor**: `ha.DeriveClusterState` / `ProbeClusterState` calcula `absent`, `forming`, `formed`, `degraded`, `removing` o `unknown` (fail-closed) en cada `GET /api/modules/ha/cluster/status` a partir de sondas vivas de `crm_mon`, CIB, `corosync.conf`, systemd y DRBD más marcadores de transición activa/interrumpida (`ha-transition.json`), devolviendo `reasons[]` y `allowed_actions[]`. Los handlers de mutación aplican `allowed_actions` en servidor (`409 action_not_allowed`), y `ClusterStateBadge`, `ClusterWizard`, `ClusterModuleCard`, `HaNodeOps` y `Nodes` restringen acciones y muestran los motivos.
+- **Retirada ordenada de nodo por web**: `DELETE /api/modules/ha/cluster/nodes/{name}` lanza un job asíncrono (`GET /api/jobs/{id}`) que exige confirmación exacta tecleando el nombre del nodo (`400 confirmation_required`), admite deduplicación por `idempotency_key`, ejecuta 5 preflights bloqueantes (objetivo en línea, limpio y no local; sin cargas activas ni fijadas en exclusiva; redundancia DRBD rechazando la última réplica `UpToDate` con `last_drbd_replica` o `<2` réplicas `UpToDate` supervivientes con `storage_redundancy_risk`; quórum superviviente y `auto_tie_breaker`; y backup de CIB + `corosync.conf`), evacúa si procede, ejecuta `pcs cluster node remove` reanudable, verifica que el objetivo no pueda reincorporarse solo, ofrece guía CLI de reincorporación y añade UI `ClusterNodeRemove`.
+- **i18n**: añadidas traducciones `en`, `es` y `ca` para las nuevas cadenas de ciclo de vida de clúster, rechazo Proxmox y desactivación del módulo.
+
+### Corregido
+
+- **Interbloqueo entre join y remove**: las comprobaciones de operación única de join y remove tomaban `joinMu` y `removeMu` en orden inverso, así que un `POST /cluster/nodes` y un `DELETE /cluster/nodes/{name}` simultáneos podían colgar la API HA y todas las sondas de estado. Ambos flags son ahora atómicos, y `TestJoinAndRemoveRunningChecksDoNotDeadlock` fija el arreglo.
+- **El pinning TLS de pcsd falla cerrado**: la sonda del joiner rechaza la conexión cuando `known-hosts` no trae `ssl_cert`, en vez de enviar el token de pcsd a un par cuyo certificado no puede verificar.
+- **Idempotencia de join con scope por host**: reutilizar un `idempotency_key` con otro `host` ya no devuelve el job del primer host.
+- **Sin éxito falso en la UI de join/remove**: una respuesta 2xx sin `job_id` muestra un error en lugar de "eliminado/añadido correctamente".
+- **Los reintentos repiten el job, no lo duplican**: `ClusterNodeJoin` y `ClusterNodeRemove` conservan el mismo `idempotency_key` entre reintentos, así que una respuesta perdida reengancha el job original en lugar de encolar un segundo join o borrado.
+- **Paridad de `ApplyLiveSettings` con el esquema**: `POST /api/settings/apply-live` contempla ahora todos los campos `HotReload: true` de `configstore.DefaultSchema()`, verificado mediante `TestApplyLiveSettings_CoversAllHotReloadSchemaFields`.
+- **Sondas XML de Pacemaker y salud DRBD**: `parsePacemakerStatusXML` extrae ahora `last_update`, `current_dc@present`, atributos `unclean`/`pending`/`health` de nodos, `failed`/`blocked`/`orphaned`/`managed` de recursos y el conteo de `<failures>`, y `DRBDIssue` registra `Open`, permitiendo a `DeriveClusterState` detectar sondas obsoletas, ausencia de DC, nodos `unclean`, recursos fallidos/bloqueados y desconexiones DRBD en recursos en uso.
+- **Correlación de `job_id` en setup**: `SetupManager.Start` asigna ahora un `job_id` a `SetupStatus` para correlacionar el estado `forming` y los marcadores de transición con la ejecución activa.
+
+### Documentación
+
+- **Validación en lab HA (`docs/runbooks/HA-CLUSTER.md`, `HA-CLUSTER.es.md`)**: añadidas las secciones §10.1–10.4 con resultados de lab para Fase 0 (formación con asistente ×2, fencing SBD por watchdog, ausencia de split-brain, migración de VIP, hard-kill, partición de red y reincorporación), Fase 1 (`pcs host auth` + join sin reinicio de recursos ni filtración de credenciales), Fase 2 (estado `degraded` en vivo, `action_not_allowed` y recuperación) y Fase 3a (rechazo DRBD `storage_redundancy_risk`, retirada ordenada, reintento idempotente y reincorporación de ida y vuelta).
+- **Precedencia de configuración (`docs/DOCKER.md`, `docs/runbooks/HA-CLUSTER.md`, `HA-CLUSTER.es.md`)**: documentado que, tras el primer arranque, `server.bind_addr` y `server.port` en `DATA_DIR/config.json` prevalecen sobre las variables de entorno `BIND_ADDR` y `PORT` (siendo `server.incus_enabled` la excepción, inicializada desde `WEBKVM_INCUS_ENABLED` al crear `config.json`).
+
+## [0.1.14] — 2026-11-22
+
+Release de estabilidad: las funcionalidades de la v0.1.13 endurecidas para producción — evacuaciones asíncronas con estado persistido, historial durable de tareas con logs por tarea, correcciones de colisión de programaciones entre nodos y un instalador validado para las familias apt, dnf y pacman.
+
+### Añadido
+
+- **Evacuación asíncrona de nodos**: la evacuación se ejecuta como job en segundo plano (202 + ID de job) con progreso en vivo por VM en el Centro de Tareas, notificación Web Push al completar, cancelación (no se inician nuevas migraciones; la que está en curso nunca se mata) y reanudación (volver a ejecutar evacua las VMs restantes). El registro de evacuación se persiste en `<dataDir>/evacuations.json`, sobrevive a un reinicio del servidor y cierra como `interrupted` en lugar de bloquear la guarda single-flight.
+- **Historial y logs de tareas**: los jobs terminales se persisten en `<dataDir>/jobs-history.json` (acotado, deduplicado por ID de job, TTL de 7 días) y sobreviven a un reinicio del servidor. Cada job acumula un log de progreso acotado servido como texto por `GET /api/jobs/{id}/log`; `GET /api/jobs/history` y `GET /api/jobs/stats` (en curso / terminados 24h / fallidos 24h / evacuaciones, filtrados por propietario según RBAC) alimentan la sección "Recientes" con descarga de log por tarea en el Task Drawer (en/es/ca).
+- **Puerta de validación HA**: `docs/RELEASING.md` §8 exige ahora un tramo de validación en vivo en verde (GUIDED-VALIDATION contra el lab de 3 nodos, resultados registrados citando el entorno) para cualquier release que toque rutas de código HA; las etiquetas de evidencia del runbook se reconciliaron con los resultados del lab v0.1.12 en ambos idiomas.
+
+### Corregido
+
+- **Colisión de programaciones entre nodos**: las programaciones de energía y snapshots de VMs tienen alcance por nodo (claves compuestas `nodeID/vm` con migración de claves heredadas) y el planificador cron despacha cada acción al nodo propietario — antes dos nodos con una VM del mismo nombre compartían programación, y el cron de un nodo podía encender o apagar la máquina del otro nodo. Las subidas de portada mediante despacho remoto tienen alcance por nodo por el mismo motivo.
+- **Instalador `--https=no`**: una reinstalación sobre una configuración preservada mantenía los valores previos de `server.tls_cert`/`tls_key`, por lo que el backend servía HTTPS mientras el health check sondeaba HTTP y hacía rollback de un despliegue correcto. Una instalación explícita en HTTP plano ahora limpia las claves TLS persistidas, el health check deriva su protocolo de la configuración persistida y se advierte cuando `--port` es ignorado por una configuración preservada en lugar de fallar en silencio.
+- **Fallback de versión obsoleto**: una compilación sin flags ya no reporta `0.1.12`; el valor por defecto en código fuente es `dev` y las compilaciones de release estampan la versión real.
+- **Logs de job vacíos**: los caminos de éxito de `submitJob`/`submitJobWithPool` ahora escriben una línea terminal `completed` para que el endpoint de log no quede vacío al finalizar con éxito.
+
 ## [0.1.13] — 2026-11-16
 
 Release de funcionalidades: drenaje seguro de nodos, notificaciones push y SSO OIDC opcional.

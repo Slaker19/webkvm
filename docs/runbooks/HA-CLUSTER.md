@@ -699,22 +699,126 @@ Validated live in that lab (v0.1.12): standby failover, two real fence events
 (10/10), managed SSH key rotation/test/rollback, remote VM editing and the
 noVNC console through a real browser.
 
-Not tested live:
+### 10.1 Phase 0 lab results (v0.1.14-fix02, 2026-11-26)
+
+Three Ubuntu 24.04 VMs on Proxmox VE 9.3.1 (`qm`), VMIDs 101/303/117,
+WebKVM `v0.1.14-fix02`. Fencing: watchdog-only SBD (`SBD_DEVICE=""`),
+`i6300esb,action=reset` on each VM — no `fence_pve`, no shared block device.
+Full evidence: `/tmp/opencode/phase0-evidence.md`.
+
+| Test | Result | Evidence |
+|---|---|---|
+| 0.1 Wizard formation (×2) | **PASS** | API wizard formed 3-node cluster `webkvm-ha` twice; logs in `/tmp/opencode/stage2-pass{1,2}-*.log`; old 17-resource cluster destroyed intentionally by test |
+| 0.2 Real fence (net partition) | **PASS** | nft rule dropped UDP 5405 on node 117; `i6300esb` watchdog fired; `pcs` fencing history: `reboot of webkvm-ubuntu-ha3 successful, completed='2026-11-26 22:47:19Z'`; node uptime `up 3 min` after fence |
+| 0.3 No split-brain | **PASS** | Single `phase0-vip` owner throughout; fencing events serial; DRBD not running (safe) |
+| 0.4 Migration A→B→A | **PASS** | `phase0-vip` moved dev→ubuntu→dev; confirmed by cluster state at hand-off |
+| 0.5 Hard-kill | **PASS** | `qm stop 303` from PVE host; `qm status 303: stopped`; Pacemaker fenced absent node; VIP held on `webkvm-dev`; quorum 2/3 throughout |
+| 0.6 Network partition | **PASS** | Same as 0.2; nft 5405/drop auto-removed after 120 s (confirmed clean on re-check) |
+| 0.7 Rejoin & convergence | **PASS** | `qm start 303`; 3/3 Online in <70 s; no failed actions; `phase0-vip Started webkvm-dev` |
+
+**Limitations of this lab run**:
+- Watchdog-only SBD: `pcs stonith fence NODE` on a healthy node does not reboot
+  it. The network partition (0.6) is the only reliable trigger. With `fence_pve`
+  or a BMC agent you get a true power-off and can use the UI "Test fencing" button.
+- `qm snapshot` not available on `.raw` disks in `dir` storage. Recovery gate
+  used `vzdump` instead (7.8 G / 7.5 G / 6.1 G backups in `/var/lib/vz/dump/`).
+- DRBD resources (`webkvm_data`, `kvm_data`, `ha_test_01`) are **down** after the
+  wizard formation test destroyed the old cluster config. Data on disk and in
+  vzdump. Rebuilding is a user decision; do not attempt to restart them.
+- Formation test was done with the WebKVM API, not the UI wizard (browser).
+  The wizard code path is the same; the UI itself was not click-tested.
+- No `qm snapshot` on raw disks — only vzdump backups exist as recovery gate.
+- Lab only: not real hardware watchdogs, not production network.
+
+### 10.2 Phase 1 lab results (API `pcs host auth` + node join, 2026-11-27)
+
+Same 3-VM Ubuntu 24.04 lab (`webkvm-dev`, `webkvm-ubuntu`, `webkvm-ubuntu-ha3`,
+`pcs 0.12.1`, `corosync 3.1.9`, `pacemaker 3.0.1`), with `auto_tie_breaker=1`
+enabled in `corosync.conf` (required by SBD when shrinking from 3 to 2 nodes)
+and ring0 `/etc/hosts` entries (`10.10.10.10`–`.12`) for DNS coherence. Full
+evidence: `/tmp/opencode/phase1-evidence.md`.
+
+| Test | Result | Evidence |
+|---|---|---|
+| API `POST /api/modules/ha/cluster/auth` | **PASS** | `pcs host auth -u hacluster` via `OSCommandRunner.RunPTY` (waits for `Password:`, disables PTY `ECHO`) authenticated all 3 hosts (`HTTP 200`); `0` credential leaks in `journalctl`, `audit.log`, and `pcsd.log` across all 3 nodes |
+| API `POST /api/modules/ha/cluster/nodes` (join 3rd node) | **PASS** | After removing `webkvm-ubuntu-ha3` cleanly (`2/2` Online), API job `job_1795813824044844956` passed all 8 blocking preflights (incl. `/remote/check_host` probe & CIB/corosync backup), ran `pcs cluster node add webkvm-ubuntu-ha3 addr=10.10.10.12 --start --enable`, and converged `3/3` Online with quorum |
+| Zero resource restart during join | **PASS** | `phase0-vip` remained `Started webkvm-dev` with `last-rc-change="Fri Nov 27 20:52:55 2026"` (`call="6"`) unchanged across Step 7 remove, Step 8 join, and Step 9 retry; zero failed actions |
+| Idempotent retry (`POST .../nodes`) | **PASS** | Same `idempotency_key` returned existing `job_1795813824044844956`; repeat call without key launched `job_1795813846503607441` (`idempotent: true`, all steps skipped, no duplicate `corosync.conf` entry, no resource restart) |
+
+**Limitations of this Phase 1 run**:
+- `POST /api/modules/ha/cluster/auth` and `POST /api/modules/ha/cluster/nodes`
+  were driven through the WebKVM HTTP API; the `ClusterNodeJoin` UI form was
+  verified with Vitest/DOM tests (`clusterJoin.dom.test.js`) but not
+  click-tested in a browser.
+- Only single-node add on Ubuntu 24.04 (`pcs 0.12.1`) was live-tested; graceful
+  node remove via UI/API belongs to Phase 3a.
+
+### 10.3 Phase 2 lab results (server-derived cluster state machine, 2026-11-28)
+
+Same 3-VM Ubuntu 24.04 lab (`webkvm-dev` `.40`, `webkvm-ubuntu` `.136`,
+`webkvm-ubuntu-ha3` `.103`) with Phase 2 binary deployed on `.40`
+(`webkvm 0.1.14-fix02-1-gafa6fd7`, built `2026-11-28T03:17:18Z`, backup at
+`/usr/local/bin/webkvm.pre-phase2.bak`). Full evidence:
+`/tmp/opencode/phase2-evidence.md`.
+
+| Test | Result | Evidence |
+|---|---|---|
+| Live `formed` state (`GET /api/modules/ha/cluster/status`) | **PASS** | `cluster_state.state="formed"`, `nodes_online=3/3`, `quorum=true`, `allowed_actions=["auth_hosts","join_node","remove_node","standby_node","fence_test","view_diagnostics"]` |
+| Live `degraded` state + recovery (`systemctl stop/start pacemaker` on `.103`) | **PASS** | `cluster_state.state="degraded"`, `reasons=[{"code":"node_offline","text":"offline cluster node(s): webkvm-ubuntu-ha3"}]`, `allowed_actions=["view_diagnostics"]`; `POST /api/modules/ha/cluster/nodes` refused with `409 action_not_allowed`; recovered cleanly to `formed` (`3/3` Online, `phase0-vip Started webkvm-dev`) after restart |
+| `unknown` state fail-closed (`pcs` unreachable via injectable `CommandRunner` seam) | **PASS** | `cluster_state.state="unknown"`, `reasons=[{"code":"pcs_unreachable"}]`, `allowed_actions=["view_diagnostics"]`; mutations (`setup`, `auth`, `nodes`, `fencing/test`, `standby`) refused with `409 action_not_allowed` (note: stopping `pcsd` alone on `.40` leaves local `pcs status xml` / `crm_mon` functional, so `cluster_state` remains `formed`) |
+| Backend unit/API suites & vet | **PASS** | `go test -short ./internal/ha/... ./internal/api/... ./internal/sysutil/...` and `go vet` green (incl. `TestFencingRefusedWithoutQuorumOrThreeNodes` and `TestClusterStateStatusAndEnforcement`) |
+| Frontend UI wiring, i18n & DOM tests | **PASS** | `ClusterStateBadge.svelte` wired into `ClusterModuleCard`, `ClusterWizard`, `ClusterNodeJoin`, `HaNodeOps`; `check-i18n.sh` (`en=es=ca=5436`), `check-undefined-components.sh`, `npm test` (40/40, 394 tests), `npm run test:dom` (44/44, 382 tests incl. `clusterStateLifecycle.dom.test.js` 6/6) |
+
+**Limitations of this Phase 2 run**:
+- UI click-through in a real browser was not performed; `ClusterModuleCard`,
+  `ClusterWizard`, `ClusterNodeJoin`, and `HaNodeOps` state-gating were verified
+  via Vitest happy-dom tests (`clusterStateLifecycle.dom.test.js`).
+- `remove_node` button in `ClusterWizard` is gated by `allowed_actions` and
+  currently surfaces Phase 3a CLI removal guidance (`pcs cluster node remove`);
+  automated web removal belongs to Phase 3a.
+- Phase 2 binary was deployed only on `.40` (`.136` and `.103` untouched).
+
+### 10.4 Phase 3a lab results (graceful node removal API/UI, 2026-11-28)
+
+Same 3-VM Ubuntu 24.04 lab (`webkvm-dev` `.40`, `webkvm-ubuntu` `.136`,
+`webkvm-ubuntu-ha3` `.103`) with the Phase 3a binary deployed on `.40` and
+`.136` (`webkvm 0.1.14-fix02-1-gafa6fd7`, built `2026-11-28T06:50:19Z`,
+backups at `/usr/local/bin/webkvm.pre-phase3a.bak`; `.103` untouched). Full
+evidence: `/tmp/opencode/phase3a-evidence.md`.
+
+| Test | Result | Evidence |
+|---|---|---|
+| Backend hermetic unit/API suites & vet | **PASS** | `go test -short ./internal/ha/... ./internal/api/...` and `go vet` green (incl. `TestRemoveClusterNode_*`, `TestRemoveHAClusterNodeEndpoint_*`, and `TestRouter_HAMutationRoutes_RefuseProxmoxManaged`) |
+| Frontend UI, i18n & DOM tests | **PASS** | `ClusterNodeRemove.svelte` + `clusterRemove.js` wired into `ClusterWizard.svelte`; `check-i18n.sh` (`en=es=ca=5490`), `check-undefined-components.sh`, `npm test` (41/41, 397 tests), `npm run test:dom` (45/45, 387 tests incl. `clusterRemove.dom.test.js` 5/5) |
+| Live `DELETE /api/modules/ha/cluster/nodes/webkvm-ubuntu-ha3` confirmation & fail-closed DRBD preflight on `.40` | **PASS** | Pre-delete `GET /api/modules/ha/cluster/status` confirmed `formed` (`3/3` Online, `remove_node` allowed); mismatched `confirm` rejected `400 confirmation_required`; exact `confirm` launched `job_1795848674912621234`, passed `preflight_node_online` & `preflight_no_workloads`, and refused at `preflight_drbd_redundancy` (`storage_redundancy_risk`: removing `webkvm-ubuntu-ha3` would leave only 1 surviving `UpToDate` replica for `linstor_db`, require `>=2`) with zero cluster mutations; `3/3` Online and `phase0-vip` untouched (`last-rc-change="Fri Nov 27 20:52:55 2026"`, `call="6"`) |
+| Live `DELETE /api/modules/ha/cluster/nodes/webkvm-dev` via `.136` HTTPS API | **PASS** | After `pcs resource move phase0-vip webkvm-ubuntu` (`last-rc-change="Sat Nov 28 06:54:52 2026"`, `call="6"`), `.40` and `.136` reported `formed` (`3/3` Online) and `.40` hosted no active workloads or surviving DRBD replica risk (`linstor_db` 2 `UpToDate` on `.136`+`.103`); `DELETE .../nodes/webkvm-dev` launched `job_1795848947478114203`, passed all 8 steps (incl. backup `/opt/webkvm/ha-backups/pre-remove-webkvm-dev-20261128T065548.759Z`, `pcs cluster node remove webkvm-dev`, clean-joiner probe), left `2/2` Online (`webkvm-ubuntu`, `webkvm-ubuntu-ha3`) with quorum, `.40` clean (`/etc/corosync/corosync.conf` absent, empty CIB, `pacemaker`/`corosync`/`sbd` inactive), and `phase0-vip` untouched (`last-rc-change="Sat Nov 28 06:54:52 2026"`) |
+| Idempotent retry (`DELETE .../nodes/webkvm-dev`) | **PASS** | Repeating `DELETE` with `"idempotency_key":"phase3a-e2e-webkvm-dev"` returned `HTTP 202` with the existing `job_1795848947478114203` (`status: "done"`), zero new jobs, and zero side effects (`2/2` Online, VIP unchanged) |
+| Round-trip rejoin (`POST .../auth` + `POST .../nodes` for `webkvm-dev` via `.136`) | **PASS** | `POST /api/modules/ha/cluster/auth` (`HTTP 200`) + `POST /api/modules/ha/cluster/nodes` (`job_1795849059661319418`) passed all 11 steps (backup `/opt/webkvm/ha-backups/pre-join-webkvm-dev-20261128T065742.625Z`, `pcs cluster node add webkvm-dev addr=10.10.10.10 --start --enable`), converged to `3/3` Online (`formed`), `phase0-vip` untouched (`last-rc-change="Sat Nov 28 06:54:52 2026"`), `0` credential leaks across all 3 nodes |
+
+**Notes & remaining limitations**:
+- Earlier removal attempt targeting `webkvm-ubuntu-ha3` from `.40` was **refused at `preflight_drbd_redundancy`** (`storage_redundancy_risk`) because on `.40`, `linstor_db` (`drbdsetup status --verbose`) showed `webkvm-dev` `UpToDate` with `.136` and `.103` `Connecting`/`DUnknown` (`1` surviving `UpToDate` replica < `2`), while LINSTOR (`10.10.10.30:3370`) also reported `webkvm-dev` `OFFLINE`/`EVICTED`, `linstor_db` and `incus-volume-26439be54d4d4485b77c2eaa9dbb0417` with only 2 replicas (`.136` + `.103`), and `ha_test_01` with its last `UpToDate` replica on `.103`. Per operating constraints, DRBD/LINSTOR replication was never altered or bypassed; switching target to `webkvm-dev` (`.40`, zero DRBD/LINSTOR replicas) via `.136` allowed safe E2E completion without altering DRBD.
+- UI click-through in a real browser was not performed (`ClusterNodeRemove`
+  verified via Vitest happy-dom tests).
+
+Not tested live (still):
 
 - Debian 13, Rocky 8, RHEL with a subscription, an official-repo pacman install
   on Arch (no package of the stack is official there), real hardware watchdogs.
-- The cluster wizard end to end and `pcs stonith sbd enable`.
 - The remote serial console and SPICE (noVNC and remote editing are validated).
 - Enabling HA on a real KVM VM **through the UI** (the live pass used the API
   with Incus workloads), `cib-push --config`, bulk operations.
-- The UI "Test fencing" flows; snapshots with disks; migrating between nodes.
-- Full LINSTOR database restore (see section 12).
+- The UI "Test fencing" flows (watchdog-only SBD makes this unreliable; needs
+  `fence_pve` or BMC). Snapshots with disks. Full LINSTOR database restore.
+- Browser click-through of the cluster formation, node-join, and node-remove UI.
 
 Limits:
 
 - A single-host test setup does not protect from losing that host or its root disk.
 - No live migration of Incus instances: a move is stop + start.
 - Creating a new 3-replica LINSTOR volume needs all three members online.
+- Removing a node that is already down is CLI-only: the web flow preflights the
+  target over SSH and refuses an unreachable host. Use
+  `sudo pcs cluster node remove <name>` plus manual DRBD/LINSTOR cleanup.
 - Class L routes only work from the node's own WebKVM. Per-node local state:
   VM power/snapshot schedules and cover files are node-scoped (composite
   keys) since the collision fix; alert/metric history is still keyed by VM
@@ -722,6 +826,13 @@ Limits:
   (read-side only, no action is executed on the wrong node).
 - Alert delivery is not configured: `webkvm-ha-health-check` only writes to the
   journal (add `OnFailure=` to its unit).
+- Runtime settings precedence: on first start, `configstore` materializes
+  schema defaults into `config.json` and `main.go` applies `config.json` over
+  `config.Load()`, so `server.bind_addr` and `server.port` in `config.json`
+  win over the `BIND_ADDR` and `PORT` environment variables after the first
+  boot. `server.incus_enabled` is the exception, seeded from `cfg`
+  (`WEBKVM_INCUS_ENABLED`) before initializing the store (see also
+  [DOCKER.md](../DOCKER.md)).
 
 ## 11. Troubleshooting
 

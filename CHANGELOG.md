@@ -6,7 +6,36 @@ and [Semantic Versioning](https://semver.org/).
 
 Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
-## [Unreleased] — v0.1.14 candidate
+## [0.1.15] — 2026-11-29
+
+Cluster lifecycle automation and HA safety release: fail-closed Proxmox VE host refusal, honest module-disable acknowledgement, async host-auth / node-join / graceful node-remove jobs, and a server-derived cluster state machine.
+
+### Added
+
+- **Proxmox-managed host refusal**: `ha.PVEManaged` checks `/etc/pve` mounts, `/etc/pve/corosync.conf`, the `pve-cluster` unit, and `pveversion` + `corosync.conf`, failing closed on probe errors. HA cluster, module, workload, maintenance, and released-VM mutation endpoints refuse execution with HTTP `409` (`PROXMOX_MANAGED`); `ClusterEnv.Plan`, `SetupManager`, `HostAuth`, `JoinClusterNode`, and `RemoveClusterNode` enforce the same guard, and the UI locks HA mutations while pointing to the Ubuntu VM + `fence_pve` deployment model.
+- **Honest `modules.cluster_ha` disable confirmation**: `PUT /api/modules/ha/disable` (alongside `POST`) and `PUT /api/settings` refuse to disable `modules.cluster_ha` with HTTP `409` (`PACEMAKER_RUNNING`) unless `acknowledgePacemakerRunning: true` is sent whenever `corosync`/`pacemaker` are active or their service state cannot be read (fail-closed); a running HA job blocks the disable with `409 cluster_operation_busy` regardless of the acknowledgement. Disabling never stops cluster services; `ClusterModuleCard` requires an acknowledgement checkbox in the confirmation dialog and re-probes live cluster state when re-enabled.
+- **Web cluster host auth and async node join**: `POST /api/modules/ha/cluster/auth` executes `pcs host auth -u <user> <hosts...>` with credentials held only in memory and passed via an isolated PTY with echo disabled and secret scrubbing (`sysutil.OSCommandRunner.RunPTY`), never on argv, disk, or logs. `POST /api/modules/ha/cluster/nodes` runs an async join job (`GET /api/jobs/{id}`) with `idempotency_key` deduplication, 8 blocking preflights (not already in cluster, forward/reverse DNS coherence, time sync, `pcs`/`corosync`/`pacemaker` version compatibility, unclustered joiner check, cluster health, port 2224/5405 reachability, and CIB + `corosync.conf` backup), `pcs cluster node add --start --enable`, online verification, mid-way joiner cleanup on failure, and `ClusterNodeJoin` UI.
+- **Server-derived cluster state machine**: `ha.DeriveClusterState` / `ProbeClusterState` computes `absent`, `forming`, `formed`, `degraded`, `removing`, or fail-closed `unknown` fresh on every `GET /api/modules/ha/cluster/status` from live `crm_mon`, CIB, `corosync.conf`, systemd, and DRBD probes plus active/interrupted transition markers (`ha-transition.json`), returning `reasons[]` and `allowed_actions[]`. Mutation handlers enforce `allowed_actions` server-side (`409 action_not_allowed`), and `ClusterStateBadge`, `ClusterWizard`, `ClusterModuleCard`, `HaNodeOps`, and `Nodes` gate actions accordingly.
+- **Web graceful node removal**: `DELETE /api/modules/ha/cluster/nodes/{name}` launches an async removal job (`GET /api/jobs/{id}`) requiring exact typed node-name confirmation (`400 confirmation_required`), supporting `idempotency_key` deduplication, 5 blocking preflights (online/clean non-local target, no active or exclusively pinned workloads, DRBD redundancy check refusing last `UpToDate` replica with `last_drbd_replica` or `<2` surviving `UpToDate` replicas with `storage_redundancy_risk`, surviving quorum and `auto_tie_breaker` check, and CIB + `corosync.conf` backup), evacuation if needed, resumable `pcs cluster node remove`, verification that the target cannot auto-rejoin, rejoin CLI guidance, and `ClusterNodeRemove` UI.
+- **i18n**: added `en`, `es`, and `ca` translations for all new cluster lifecycle, Proxmox refusal, and module-disable strings.
+
+### Fixed
+
+- **HA join/remove deadlock**: the join and remove single-flight checks acquired `joinMu` and `removeMu` in opposite orders, so a concurrent `POST /cluster/nodes` and `DELETE /cluster/nodes/{name}` could deadlock the HA API and every status probe behind it. Both flags are now atomic, and `TestJoinAndRemoveRunningChecksDoNotDeadlock` pins the fix.
+- **pcsd TLS pinning fails closed**: the joiner probe now refuses the connection when `known-hosts` carries no `ssl_cert`, instead of sending the pcsd token to a peer whose certificate it cannot verify.
+- **Join idempotency is scoped per host**: replaying an `idempotency_key` with a different `host` no longer returns the first host's job.
+- **No false success in the join/remove UI**: a 2xx response without `job_id` now surfaces an error instead of "removed/joined successfully".
+- **Retries replay instead of duplicating**: `ClusterNodeJoin` and `ClusterNodeRemove` keep the same `idempotency_key` across retries, so a lost response replays the original job instead of queueing a second join/removal.
+- **`ApplyLiveSettings` schema parity**: `POST /api/settings/apply-live` now handles every `HotReload: true` field in `configstore.DefaultSchema()`, verified by `TestApplyLiveSettings_CoversAllHotReloadSchemaFields`.
+- **Pacemaker XML & DRBD health probes**: `parsePacemakerStatusXML` now extracts `last_update`, `current_dc@present`, node `unclean`/`pending`/`health`, resource `failed`/`blocked`/`orphaned`/`managed`, and `<failures>` count, and `DRBDIssue` tracks `Open`, allowing `DeriveClusterState` to detect stale probes, missing DC, unclean nodes, failed/blocked resources, and active-resource DRBD disconnects.
+- **Setup job correlation**: `SetupManager.Start` now assigns a `job_id` to `SetupStatus` so `forming` state and transition markers correlate to the active setup run.
+
+### Docs
+
+- **HA lab validation (`docs/runbooks/HA-CLUSTER.md`, `HA-CLUSTER.es.md`)**: added §10.1–10.4 recording lab results for Phase 0 (wizard formation ×2, watchdog SBD fencing, split-brain check, VIP move, hard-kill, network partition, rejoin), Phase 1 (`pcs host auth` + node join with zero resource restarts or credential leaks), Phase 2 (live `degraded` state, `action_not_allowed`, recovery), and Phase 3a (DRBD `storage_redundancy_risk` refusal, graceful removal, idempotent retry, round-trip rejoin).
+- **Config precedence (`docs/DOCKER.md`, `docs/runbooks/HA-CLUSTER.md`, `HA-CLUSTER.es.md`)**: documented that after first boot, `server.bind_addr` and `server.port` in `DATA_DIR/config.json` take precedence over `BIND_ADDR` and `PORT` environment variables (while `server.incus_enabled` is seeded from `WEBKVM_INCUS_ENABLED` on initial `config.json` creation).
+
+## [0.1.14] — 2026-11-22
 
 Stability release: the v0.1.13 features hardened for production — async
 evacuations with persisted state, a durable task history with per-task logs,

@@ -167,6 +167,15 @@ without understanding that.
 | `BIND_ADDR` | `0.0.0.0` | Listen address inside the container (with `network_mode: host` this is the host's own interface). Without TLS the backend falls back to `127.0.0.1` unless `WEBKVM_ALLOW_INSECURE_HTTP=1`. |
 | `PORT` | `8080` | Listen port. |
 
+> **Precedence (env vars vs `config.json`):** On first start, the backend
+> materializes schema defaults into `DATA_DIR/config.json` and applies
+> `config.json` over the values loaded from environment variables / `.env`. As a
+> result, `server.bind_addr` and `server.port` in `config.json` win over
+> `BIND_ADDR` and `PORT` after the first boot — change them in **Settings** or
+> `config.json` rather than only in the container environment. The one
+> exception is `server.incus_enabled`, whose initial default is seeded from
+> `WEBKVM_INCUS_ENABLED` when `config.json` is first created.
+
 ## The one deliberate exception: self-update
 
 The native install's update button replaces the binary on the host and

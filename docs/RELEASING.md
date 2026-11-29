@@ -30,7 +30,7 @@ bash scripts/check-i18n.sh
 bash scripts/check-undefined-components.sh
 ```
 
-Expected: lint 0 issues, Go race tests pass, frontend 391 unit + 368 DOM tests,
+Expected: lint 0 issues, Go race tests pass, frontend 397 unit + 390 DOM tests,
 i18n symmetric in `en/es/ca`, build succeeds.
 
 ## 2. Public-content review
