@@ -5,6 +5,7 @@ const fx = vi.hoisted(() => ({
   registered: [],
   plan: null,
   planCalls: [],
+  planError: null,
   setupCalls: [],
   setupError: null,
   statusQueue: [],
@@ -27,7 +28,7 @@ vi.mock('$lib/stores/auth.svelte.js', () => {
           : Promise.reject(new Error('404')),
     haClusterPlan: (b) => {
       fx.planCalls.push(b);
-      return Promise.resolve(fx.plan);
+      return fx.planError ? Promise.reject(fx.planError) : Promise.resolve(fx.plan);
     },
     haClusterSetup: (b) => {
       fx.setupCalls.push(b);
@@ -51,6 +52,7 @@ vi.mock('$lib/stores/auth.svelte.js', () => {
 });
 
 import ClusterWizard from './components/ClusterWizard.svelte';
+import { clusterModule } from './stores/clusterModule.svelte.js';
 
 const settle = async (n = 8) => {
   for (let i = 0; i < n; i++) {
@@ -118,6 +120,7 @@ beforeEach(() => {
   fx.registered = [];
   fx.plan = goodPlan();
   fx.planCalls = [];
+  fx.planError = null;
   fx.setupCalls = [];
   fx.setupError = null;
   fx.statusQueue = [];
@@ -127,6 +130,7 @@ beforeEach(() => {
   fx.statusFail = false;
   fx.readiness = null;
   fx.readinessGate = null;
+  clusterModule.proxmoxManaged = false;
 });
 afterEach(() => {
   if (mounted) {
@@ -242,6 +246,22 @@ describe('plan review', () => {
     expect(alert).toBeTruthy();
     expect(alert.className).toContain('text-destructive');
     expect(btn(t, 'Continue').disabled).toBe(true);
+  });
+
+  it('shows PROXMOX_MANAGED inline and prevents another plan attempt', async () => {
+    fx.planError = Object.assign(new Error('raw'), { code: 'PROXMOX_MANAGED', status: 409 });
+    const t = await open();
+    await fill(t, 3);
+    btn(t, 'Review plan').click();
+    await settle();
+    expect(t.textContent).toContain('This machine is a Proxmox VE node');
+    expect(t.textContent).toContain('docs/runbooks/HA-CLUSTER.md');
+    expect(btn(t, 'Review plan').disabled).toBe(true);
+    const calls = fx.planCalls.length;
+    fx.planError = null;
+    btn(t, 'Review plan').click();
+    await settle(2);
+    expect(fx.planCalls.length).toBe(calls);
   });
 
   it('lists exact commands and per-node manual steps, never asking for the password', async () => {

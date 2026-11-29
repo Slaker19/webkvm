@@ -9,6 +9,7 @@
     enableClusterModule,
     disableClusterModule,
     uninstallClusterModule,
+    markProxmoxManagedError,
   } from '$lib/stores/clusterModule.svelte.js';
   import { t } from '$lib/i18n.svelte.js';
   import { toast } from '$lib/components/ui/toast';
@@ -18,6 +19,7 @@
   import Alert from '$lib/components/Alert.svelte';
   import Spinner from '$lib/components/Spinner.svelte';
   import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
+  import ClusterStateBadge from '$lib/components/ClusterStateBadge.svelte';
   import ClusterWizard from '$lib/components/ClusterWizard.svelte';
   import HaPlanGuide from '$lib/components/HaPlanGuide.svelte';
 
@@ -44,13 +46,28 @@
   let verifying = $state(false);
   let toggling = $state(false);
   let disableOpen = $state(false);
+  let disableAcknowledged = $state(false);
+  let disableError = $state('');
   let pollFailed = $state(false);
+  let clusterStatus = $state(null);
+  let activeJob = $state(null);
   let pollTimer = null;
   let pollActive = false;
   let pollErrors = 0;
   // 'install' | 'uninstall' | '' — what the running operation is, so the
   // final state can be reported correctly.
   let activeOp = '';
+
+  const clusterState = $derived(clusterStatus?.cluster_state || null);
+  const allowedActions = $derived(
+    Array.isArray(clusterState?.allowed_actions) ? clusterState.allowed_actions : null
+  );
+  const canViewDiagnostics = $derived(
+    !allowedActions || allowedActions.includes('view_diagnostics')
+  );
+  const clusterJobProgress = $derived(
+    Math.min(100, Math.max(0, Math.round(Number(activeJob?.progress || 0))))
+  );
 
   const loadFailed = $derived(!!clusterModule.error && !clusterModule.loaded);
   const status = $derived(clusterModule.status);
@@ -249,7 +266,14 @@
     copyText(text);
   }
 
+  function handleMutationError(error) {
+    if (markProxmoxManagedError(error)) return true;
+    toast.error(error?.message || String(error));
+    return false;
+  }
+
   async function openPlan() {
+    if (clusterModule.proxmoxManaged) return;
     preflightLoading = true;
     plan = null;
     acceptExperimental = false;
@@ -259,7 +283,7 @@
       planLinstor = linstor;
       plan = result;
     } catch (e) {
-      toast.error(e.message);
+      handleMutationError(e);
     } finally {
       preflightLoading = false;
     }
@@ -354,7 +378,7 @@
   }
 
   async function confirmInstall() {
-    if (!plan) return;
+    if (!plan || clusterModule.proxmoxManaged) return;
     if (!canInstall || (needsExperimentalAck && !acceptExperimental)) return;
     installing = true;
     activeOp = 'install';
@@ -369,48 +393,99 @@
     } catch (e) {
       installing = false;
       activeOp = '';
-      toast.error(e.message);
+      handleMutationError(e);
     }
   }
 
   async function runVerify() {
+    if (clusterModule.proxmoxManaged) return;
     verifying = true;
     try {
       const result = await verifyClusterModule();
       if (result.state === 'installed') toast.success(t('nodes.clusterModule.installedOk'));
     } catch (e) {
-      toast.error(e.message);
+      handleMutationError(e);
     } finally {
       verifying = false;
     }
   }
 
   async function enable() {
+    if (clusterModule.proxmoxManaged) return;
     toggling = true;
     try {
       await enableClusterModule();
       toast.success(t('nodes.clusterModule.enabledOk'));
+      if (clusterModule.status?.state === 'installed') {
+        await refreshClusterLifecycleState();
+      }
     } catch (e) {
-      toast.error(e.message);
+      handleMutationError(e);
     } finally {
       toggling = false;
     }
   }
 
-  async function disable() {
-    toggling = true;
+  async function refreshClusterLifecycleState() {
+    if (typeof api.haClusterStatus !== 'function') return;
     try {
-      await disableClusterModule();
+      const cs = await api.haClusterStatus();
+      clusterStatus = cs || null;
+      if (
+        cs?.state === 'running' ||
+        cs?.cluster_state?.state === 'forming' ||
+        cs?.cluster_state?.state === 'removing'
+      ) {
+        showWizard = true;
+      }
+      const jid = cs?.cluster_state?.job_id;
+      if (jid && typeof api.getJob === 'function' && cs?.state !== 'running') {
+        activeJob = await api.getJob(jid).catch(() => null);
+      } else {
+        activeJob = null;
+      }
+    } catch (e) {
+      clusterStatus = {
+        state: 'idle',
+        cluster_state: {
+          state: 'unknown',
+          reasons: [{ code: 'probe_unavailable', text: e?.message || '' }],
+          allowed_actions: ['view_diagnostics'],
+          node_names: [],
+        },
+      };
+      activeJob = null;
+    }
+  }
+
+  function openDisable() {
+    disableAcknowledged = false;
+    disableError = '';
+    disableOpen = true;
+  }
+
+  async function disable() {
+    if (!disableAcknowledged || toggling || clusterModule.proxmoxManaged) return;
+    toggling = true;
+    disableError = '';
+    try {
+      await disableClusterModule(true);
       disableOpen = false;
+      disableAcknowledged = false;
       toast.success(t('nodes.clusterModule.disabledOk'));
     } catch (e) {
-      toast.error(e.message);
+      if (e?.code === 'PACEMAKER_RUNNING') {
+        disableError = t('nodes.clusterModule.disablePacemakerRunning');
+      } else if (handleMutationError(e)) {
+        disableOpen = false;
+      }
     } finally {
       toggling = false;
     }
   }
 
   async function doUninstall() {
+    if (clusterModule.proxmoxManaged) return;
     uninstalling = true;
     uninstallBlockers = [];
     try {
@@ -427,8 +502,8 @@
       if (blockers.length) {
         uninstallBlockers = blockers;
         toast.error(t('nodes.clusterModule.uninstallBlockedTitle'));
-      } else {
-        toast.error(e.message);
+      } else if (handleMutationError(e)) {
+        uninstallOpen = false;
       }
     } finally {
       uninstalling = false;
@@ -441,14 +516,9 @@
     refreshClusterModule(true).then(() => {
       const s = clusterModule.status?.state;
       if (s === 'installing' || s === 'uninstalling' || clusterModule.busy) startPolling();
-      // A cluster setup survives page reloads: reopen the wizard on it.
+      // A cluster setup or lifecycle state survives page reloads.
       if (clusterModule.enabled && s === 'installed') {
-        Promise.resolve()
-          .then(() => api.haClusterStatus())
-          .then((cs) => {
-            if (cs?.state === 'running') showWizard = true;
-          })
-          .catch(() => {});
+        refreshClusterLifecycleState();
       }
     });
   });
@@ -494,14 +564,19 @@
             size="sm"
             variant="outline"
             class="min-h-11"
-            onclick={() => (disableOpen = true)}
-            disabled={toggling || running}
+            onclick={openDisable}
+            disabled={toggling || running || clusterModule.proxmoxManaged}
           >
             {#if toggling}<Spinner size="sm" />{/if}
             {t('nodes.clusterModule.disable')}
           </Button>
         {:else if installed}
-          <Button size="sm" class="min-h-11" onclick={enable} disabled={toggling || running}>
+          <Button
+            size="sm"
+            class="min-h-11"
+            onclick={enable}
+            disabled={toggling || running || clusterModule.proxmoxManaged}
+          >
             {#if toggling}<Spinner size="sm" />{/if}
             {t('nodes.clusterModule.enable')}
           </Button>
@@ -510,7 +585,7 @@
             size="sm"
             class="min-h-11"
             onclick={openPlan}
-            disabled={preflightLoading || running}
+            disabled={preflightLoading || running || clusterModule.proxmoxManaged}
             aria-busy={preflightLoading}
           >
             {#if preflightLoading}<Spinner size="sm" />{/if}
@@ -528,7 +603,7 @@
           variant="outline"
           class="min-h-11"
           onclick={runVerify}
-          disabled={verifying || running}
+          disabled={verifying || running || clusterModule.proxmoxManaged}
         >
           {#if verifying}<Spinner size="sm" />{/if}
           {partialGuided ? t('nodes.clusterModule.verifyDone') : t('nodes.clusterModule.verify')}
@@ -539,7 +614,7 @@
             variant="outline"
             class="min-h-11"
             onclick={openPlan}
-            disabled={preflightLoading || running}
+            disabled={preflightLoading || running || clusterModule.proxmoxManaged}
           >
             {#if preflightLoading}<Spinner size="sm" />{/if}
             {t('nodes.clusterModule.retry')}
@@ -554,7 +629,7 @@
               purgeOnUninstall = false;
               uninstallOpen = true;
             }}
-            disabled={running}
+            disabled={running || clusterModule.proxmoxManaged}
           >
             {t('nodes.clusterModule.uninstall')}
           </Button>
@@ -562,6 +637,13 @@
       </div>
     {/if}
   </div>
+
+  {#if clusterModule.proxmoxManaged}
+    <Alert variant="error" title={t('nodes.clusterModule.proxmoxManagedTitle')}>
+      <p>{t('nodes.clusterModule.proxmoxManagedBody')}</p>
+      <p class="mt-1 text-xs">{t('nodes.clusterModule.proxmoxManagedDocs')}</p>
+    </Alert>
+  {/if}
 
   {#if loadFailed}
     <Alert variant="error">
@@ -884,6 +966,7 @@
             onclick={confirmInstall}
             disabled={!plan.preflight.ok ||
               installing ||
+              clusterModule.proxmoxManaged ||
               (needsExperimentalAck && !acceptExperimental)}
           >
             {#if installing}<Spinner size="sm" />{/if}
@@ -918,7 +1001,7 @@
           size="sm"
           class="min-h-11"
           onclick={openPlan}
-          disabled={preflightLoading || running}
+          disabled={preflightLoading || running || clusterModule.proxmoxManaged}
         >
           {#if preflightLoading}<Spinner size="sm" />{/if}
           {t('nodes.clusterModule.retry')}
@@ -1011,25 +1094,94 @@
   {/if}
 
   {#if installed && clusterModule.enabled}
-    <div class="rounded border border-border bg-background/70 p-3">
+    <div
+      class="space-y-3 rounded border border-border bg-background/70 p-3"
+      data-testid="cluster-module-lifecycle"
+    >
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div>
+        <div class="space-y-1">
           <p class="text-sm font-medium">{t('nodes.clusterModule.clusterWizard')}</p>
           <p class="text-[11px] text-muted-foreground">
             {t('nodes.clusterModule.clusterWizardHint')}
           </p>
+          {#if clusterState}
+            <ClusterStateBadge {clusterState} class="pt-1" />
+          {/if}
         </div>
         <!-- The wizard has its own Close button; a second one here was
              confusing (8.29 defect 5). -->
-        {#if !showWizard}
-          <Button size="sm" variant="outline" class="min-h-11" onclick={() => (showWizard = true)}>
-            {t('nodes.cw.open')}
-          </Button>
-        {/if}
+        <div class="flex flex-wrap items-center gap-2">
+          {#if clusterState && onCheckReadiness && canViewDiagnostics}
+            <Button
+              size="sm"
+              variant="outline"
+              class="min-h-11"
+              data-testid="cluster-view-diagnostics"
+              onclick={() => onCheckReadiness()}
+            >
+              {t('nodes.clusterLifecycle.viewDiagnostics')}
+            </Button>
+          {/if}
+          {#if !showWizard}
+            <Button
+              size="sm"
+              variant="outline"
+              class="min-h-11"
+              disabled={clusterModule.proxmoxManaged}
+              onclick={() => (showWizard = true)}
+            >
+              {t('nodes.cw.open')}
+            </Button>
+          {/if}
+        </div>
       </div>
+
+      {#if clusterState?.state === 'unknown'}
+        <div data-testid="cluster-fail-closed">
+          <Alert variant="error">{t('nodes.clusterLifecycle.failClosedNotice')}</Alert>
+        </div>
+      {:else if clusterState?.state === 'degraded'}
+        <div data-testid="cluster-degraded-notice">
+          <Alert variant="warning">{t('nodes.clusterLifecycle.degradedNotice')}</Alert>
+        </div>
+      {/if}
+
+      {#if clusterState?.job_id}
+        <div
+          class="space-y-1.5 rounded border border-border bg-card/50 p-2 text-xs"
+          data-testid="cluster-lifecycle-job"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-medium">{t('nodes.clusterLifecycle.jobProgress')}</span>
+            <code class="rounded bg-muted px-1.5 py-0.5 text-[11px]">{clusterState.job_id}</code>
+          </div>
+          {#if activeJob}
+            <p class="text-muted-foreground">
+              {t('nodes.clusterLifecycle.jobRunning', {
+                id: clusterState.job_id,
+                progress: clusterJobProgress,
+              })}{activeJob.message ? ` — ${activeJob.message}` : ''}
+            </p>
+            <div class="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+              <div
+                class="h-full bg-primary transition-transform duration-200"
+                style="width: {clusterJobProgress}%"
+              ></div>
+            </div>
+          {/if}
+        </div>
+      {/if}
     </div>
     {#if showWizard}
-      <ClusterWizard onclose={() => (showWizard = false)} {onCheckReadiness} />
+      <ClusterWizard
+        initialClusterState={clusterState}
+        onStatusChange={(s) => (clusterStatus = s)}
+        onclose={() => {
+          showWizard = false;
+          refreshClusterLifecycleState();
+        }}
+        {onCheckReadiness}
+      />
     {/if}
   {/if}
 
@@ -1045,16 +1197,31 @@
   title={t('nodes.clusterModule.disableConfirmTitle')}
   description={t('nodes.clusterModule.disableConfirmBody')}
   confirmLabel={t('nodes.clusterModule.disable')}
+  confirmDisabled={!disableAcknowledged || clusterModule.proxmoxManaged}
   variant="destructive"
   loading={toggling}
   onConfirm={disable}
-/>
+>
+  <label class="flex items-start gap-2 text-sm">
+    <input
+      type="checkbox"
+      bind:checked={disableAcknowledged}
+      disabled={toggling}
+      class="mt-0.5 h-4 w-4 rounded border-border"
+    />
+    <span>{t('nodes.clusterModule.disableAcknowledge')}</span>
+  </label>
+  {#if disableError}
+    <Alert variant="error">{disableError}</Alert>
+  {/if}
+</ConfirmDialog>
 
 <ConfirmDialog
   bind:open={uninstallOpen}
   title={t('nodes.clusterModule.uninstallConfirmTitle')}
   description={t('nodes.clusterModule.uninstallConfirmBody')}
   confirmLabel={t('nodes.clusterModule.uninstall')}
+  confirmDisabled={clusterModule.proxmoxManaged}
   variant="destructive"
   loading={uninstalling}
   onConfirm={doUninstall}

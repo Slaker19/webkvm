@@ -4139,6 +4139,7 @@ export const messages = {
           cluster_exists: 'A cluster already exists on this node; nothing was changed.',
           module_not_installed: 'The Cluster/HA module is not installed or enabled.',
           setup_busy: 'Another setup is already running; following its progress.',
+          action_not_allowed: 'Cluster creation is not allowed in the current cluster state.',
         },
         stepIds: {
           preflight: 'Preflight checks',
@@ -4186,6 +4187,158 @@ export const messages = {
           softdog_no_hardware_protection: 'softdog gives no protection if the kernel hangs.',
         },
         unknownWarning: 'Warning: {code}',
+        join: {
+          hint: 'Authenticate an unclustered Ubuntu node with hacluster credentials and add it to the cluster without restarting running resources.',
+          host: 'Node hostname',
+          hostPlaceholder: 'webkvm-node-c',
+          hostHint: 'Hostname resolvable by DNS on all cluster nodes.',
+          address: 'Cluster IP address (optional)',
+          addressPlaceholder: '10.0.0.13',
+          addressHint: 'Leave empty to use the address returned by DNS.',
+          username: 'pcsd user',
+          usernameHint: 'Defaults to hacluster.',
+          password: 'hacluster password',
+          passwordPlaceholder: 'One-time password',
+          passwordHint: 'Sent directly to pcs host auth in memory; never stored or logged.',
+          currentMembers: 'Current members: {nodes}',
+          submit: 'Authenticate & add node',
+          authenticating: 'Authenticating node…',
+          joining: 'Joining {host} to the cluster…',
+          authenticatedBadge: 'Authenticated',
+          progressLabel: 'Node join progress',
+          stepsTitle: 'Preflights and join progress',
+          pollStopped: 'Lost contact with the server while following the join job.',
+          retryPoll: 'Retry status',
+          failedTitle: 'Node join failed',
+          failedStep: 'Failed step: {step}',
+          remainingTitle: 'Commands still to run',
+          copyRemaining: 'Copy remaining commands',
+          doneBody: 'Node {host} joined the cluster and is online.',
+          doneIdempotent: 'Node {host} is already a healthy cluster member (no changes made).',
+          backupPath: 'Pre-join cluster backup saved at {path}',
+          log: 'Join job log',
+          addAnother: 'Add another node',
+          retry: 'Try again',
+          fieldErrors: {
+            host_invalid: 'Enter a valid hostname (letters, digits, dots, underscores or hyphens).',
+            address_invalid: 'Enter a valid IPv4 or IPv6 address, or leave empty.',
+            username_invalid: 'Enter a valid Linux account name.',
+            password_required: 'The hacluster password is required.',
+            password_invalid: 'Password must not contain newline or control characters.',
+          },
+          stepIds: {
+            preflight_host_not_in_cluster: 'Host not already in cluster',
+            preflight_dns: 'Forward & reverse DNS coherence',
+            preflight_time_sync: 'NTP time synchronization',
+            preflight_versions: 'Package versions compatibility',
+            preflight_joiner_clean: 'Joiner has no prior cluster config',
+            preflight_cluster_healthy: 'Cluster quorum & health',
+            preflight_reachability: 'pcsd & Corosync network reachability',
+            preflight_backup: 'Pre-join CIB & Corosync backup',
+            auth_check: 'pcsd host authentication check',
+            node_add: 'Add and start cluster node',
+            verify_online: 'Verify node online in Pacemaker',
+            done: 'Completed',
+          },
+          errors: {
+            pcs_host_auth_failed:
+              'pcs host authentication failed. Check the password and pcsd service on the target node.',
+            cluster_operation_busy: 'Another cluster setup or node operation is already running.',
+            module_not_installed: 'Cluster/HA packages are not installed on this node.',
+            invalid_node_name: 'The node hostname is invalid.',
+            invalid_node_address: 'The node IP address must be a valid unicast address.',
+            invalid_username: 'The pcsd username is invalid.',
+            password_required: 'A password is required for pcs host auth.',
+            invalid_password: 'Password contains invalid control characters.',
+            runner_unavailable: 'Command runner is unavailable for PTY authentication.',
+            host_already_in_cluster: 'This host or IP is already configured in the cluster.',
+            dns_incoherent: 'Forward and reverse DNS do not match for this host.',
+            time_sync_inactive: 'NTP time synchronization is not active on the cluster or joiner.',
+            version_incompatible: 'pcs, Corosync, or Pacemaker versions do not match the cluster.',
+            joiner_already_clustered:
+              'The target node already belongs to a cluster or has residual cluster config.',
+            cluster_unhealthy:
+              'The cluster does not have healthy quorum or another job is running.',
+            network_unreachable:
+              'Target pcsd (2224/TCP) or Corosync (5405/UDP) port is unreachable.',
+            config_backup_failed: 'Failed to back up CIB and corosync.conf before joining.',
+            host_auth_missing: 'pcs host auth has not been completed for this node.',
+            host_auth_unknown: 'Could not read pcsd known-hosts authentication state.',
+            node_add_failed:
+              'pcs cluster node add failed; the candidate node was stopped and deauthenticated.',
+            node_verify_failed:
+              'Node did not come online in Pacemaker; the candidate node was stopped and deauthenticated.',
+            action_not_allowed:
+              'Adding or authenticating nodes is not allowed in the current cluster state.',
+            unknown: 'Node join failed with an unexpected error.',
+          },
+        },
+        removeNode: {
+          title: 'Remove a cluster node gracefully',
+          hint: 'Safely removes an online, workload-free node after verifying DRBD storage redundancy and surviving quorum. No automatic rollback is performed on mid-way failure.',
+          nodeLabel: 'Target node',
+          chooseNode: 'Select a node…',
+          confirmLabel: 'Type {node} to confirm removal',
+          confirmPlaceholder: 'Exact node name',
+          confirmHint: 'Confirmation is case-sensitive and must match the target node name.',
+          confirmMismatch: 'Type the exact target node name to enable removal.',
+          submit: 'Remove node gracefully',
+          progressLabel: 'Node removal progress',
+          removing: 'Removing {host} from the cluster…',
+          stepsTitle: 'Preflights and removal progress',
+          pollStopped: 'Lost contact with the server while following the removal job.',
+          retryPoll: 'Retry status',
+          failedTitle: 'Node removal failed',
+          failedStep: 'Failed step: {step}',
+          backupPath: 'Pre-remove cluster backup saved at {path}',
+          noRollbackHint:
+            'No automatic rollback was performed. Inspect the logs and remaining commands before retrying.',
+          remainingTitle: 'Commands still to run',
+          copyRemaining: 'Copy remaining commands',
+          doneBody: 'Node {host} was gracefully removed from the cluster.',
+          doneIdempotent: 'Node {host} is already removed from the cluster (no changes made).',
+          finalQuorum: 'Surviving cluster: {online}/{configured} nodes online with quorum.',
+          rejoinTitle: 'How to rejoin later',
+          rejoinBody:
+            'Corosync and Pacemaker state on the removed node has been cleared. Rejoin via "Add a node" above or run on a healthy cluster node:',
+          log: 'Removal job log',
+          doneReset: 'Remove another node',
+          retry: 'Try again',
+          stepIds: {
+            preflight_node_online: 'Target node exists and is online',
+            preflight_no_workloads: 'Target hosts no workloads',
+            preflight_drbd_redundancy: 'DRBD replica redundancy (>=2 surviving UpToDate)',
+            preflight_quorum_retained: 'Surviving cluster retains quorum',
+            preflight_backup: 'Pre-remove CIB & Corosync backup',
+            evacuate_node: 'Evacuate remaining workloads',
+            node_remove: 'Remove node from Corosync & Pacemaker',
+            verify_removed: 'Verify target cannot rejoin & quorum OK',
+          },
+          errors: {
+            confirmation_required: 'Type the exact target node name to confirm removal.',
+            invalid_node_name: 'The target node name is invalid.',
+            node_unknown: 'Target node is not a member of the cluster.',
+            node_offline: 'Target node must be online and clean before removal.',
+            target_is_local_node: 'Cannot remove the local node serving this WebKVM panel.',
+            node_has_workloads: 'Target node still hosts active or pinned HA workloads.',
+            last_drbd_replica: 'Target node holds the last UpToDate DRBD replica for a resource.',
+            storage_redundancy_risk:
+              'Removing this node would leave fewer than 2 surviving UpToDate DRBD replicas.',
+            would_lose_quorum:
+              'Removing this node would break surviving cluster quorum or SBD tie-breaker requirements.',
+            cluster_unhealthy: 'Cluster is unhealthy, lacks quorum, or another HA job is running.',
+            config_backup_failed: 'Failed to back up CIB and corosync.conf before removal.',
+            node_evacuate_failed: 'Failed to evacuate workloads from the target node.',
+            node_remove_failed:
+              'pcs cluster node remove failed; metadata preserved with no automatic rollback.',
+            node_verify_failed:
+              'Could not verify clean removal and surviving quorum; check target services.',
+            cluster_operation_busy: 'Another cluster setup or node operation is already running.',
+            action_not_allowed: 'Removing nodes is not allowed in the current cluster state.',
+            module_not_installed: 'Cluster/HA packages are not installed on this node.',
+            unknown: 'Node removal failed with an unexpected error.',
+          },
+        },
       },
       haops: {
         offline: 'offline',
@@ -4211,6 +4364,7 @@ export const messages = {
           would_lose_quorum: 'Refused: this would make the cluster lose quorum.',
           last_online_node: 'Refused: this is the last online node.',
           node_unknown: 'The cluster does not know this node.',
+          action_not_allowed: 'Node maintenance is not allowed in the current cluster state.',
         },
         fenceTitle: 'Test fencing',
         fenceExplain:
@@ -4241,6 +4395,7 @@ export const messages = {
           fence_in_progress: 'A fencing operation is already in progress.',
           watchdog_only_unreliable:
             'With watchdog-only fencing, asking Pacemaker to fence a healthy node does not reboot it, so it proves nothing. Simulate a failure instead.',
+          action_not_allowed: 'Fencing tests are not allowed in the current cluster state.',
         },
         fenceErrorUnknown: 'Refused: {code}',
         fenceOk: 'Fencing test passed: {node} was fenced {when}.',
@@ -4548,6 +4703,63 @@ export const messages = {
       uptime: 'Uptime',
       lastSeen: 'Last Checked',
       openConsole: 'Open WebKVM',
+      clusterLifecycle: {
+        states: {
+          absent: 'No cluster',
+          forming: 'Forming / joining',
+          formed: 'Formed',
+          degraded: 'Degraded',
+          removing: 'Removing node',
+          unknown: 'Unknown (fail-closed)',
+        },
+        unknownState: 'Unknown ({code})',
+        nodeCount: '{online}/{configured} nodes online',
+        jobInProgress: 'Job in progress:',
+        reasonsLabel: 'Cluster state reasons',
+        reasons: {
+          remove_job_running: 'A node removal job is in progress.',
+          setup_job_running: 'A cluster formation job is in progress.',
+          join_job_running: 'A node join job is in progress.',
+          artifact_check_failed: 'Cannot read corosync.conf or Pacemaker CIB on disk.',
+          service_state_unknown: 'Cannot read corosync or pacemaker systemd service state.',
+          probe_unavailable: 'Pacemaker status probe could not be executed.',
+          pcs_unreachable: 'pcs/Pacemaker status is unreachable or unreadable.',
+          cib_unreachable: 'Pacemaker CIB configuration could not be read.',
+          quorum_unknown: 'Pacemaker quorum status could not be determined.',
+          probe_stale: 'Pacemaker status observation is stale.',
+          partial_cluster_config:
+            'Cluster configuration or services are present, but Pacemaker is not connected.',
+          service_failed: 'Corosync or Pacemaker systemd service is in failed state.',
+          inconsistent_probe:
+            'Pacemaker reported status despite missing corosync.conf/CIB and stopped services.',
+          quorum_lost: 'Cluster has lost quorum.',
+          no_dc_elected: 'Pacemaker has no designated coordinator (DC).',
+          node_offline: 'One or more cluster nodes are offline.',
+          node_unclean: 'One or more cluster nodes are in unclean state.',
+          resource_failed: 'One or more cluster resources are failed or blocked.',
+          failed_actions_present: 'Pacemaker reports failed resource actions.',
+          drbd_inconsistent: 'DRBD replication is degraded or inconsistent.',
+          fencing_unconfigured: 'Pacemaker STONITH fencing is disabled or unconfigured.',
+          single_node_cluster: 'Cluster has fewer than two configured nodes.',
+          transition_interrupted:
+            'A previous cluster transition was interrupted; inspect diagnostics before mutating.',
+        },
+        failClosedNotice:
+          'Cluster state could not be verified safely (fail-closed). All cluster mutations are disabled until live status recovers.',
+        degradedNotice:
+          'The cluster is degraded. Destructive cluster operations are disabled; inspect diagnostics and resolve the issues before mutating.',
+        transitionNotice:
+          'A cluster lifecycle transition is currently in progress. Wait for it to finish before starting another action.',
+        viewDiagnostics: 'View diagnostics',
+        refreshStatus: 'Refresh state',
+        removeNode: 'Remove node',
+        removeNodeNotice:
+          'Graceful web node removal is scheduled for Phase 3a. From a healthy cluster node CLI, evacuate workloads and run: sudo pcs cluster node remove <node>',
+        fenceTest: 'Test fencing',
+        actionNotAllowed: 'This action is not allowed in the current cluster state.',
+        jobProgress: 'Active job progress',
+        jobRunning: 'Transition job {id} is running ({progress}%)',
+      },
       clusterModule: {
         causeGuidedDistro:
           'This distribution only supports guided installation: WebKVM does not install packages here.',
@@ -4578,7 +4790,15 @@ export const messages = {
           'The uninstall did not complete. Some packages may still be installed.',
         disableConfirmTitle: 'Disable the Cluster/HA module?',
         disableConfirmBody:
-          'The HA sections of this page and the cluster firewall will disappear, and the /api/ha routes will answer "module not installed". Installed packages and any cluster configuration are not touched.',
+          'This only hides cluster management in the interface. Pacemaker, DRBD and fencing KEEP running and can still migrate or stop workloads. No service is stopped.',
+        disableAcknowledge: 'I understand that this does not stop HA',
+        disablePacemakerRunning:
+          'Pacemaker is running or its state could not be verified. The module is still enabled; no service was stopped.',
+        proxmoxManagedTitle: 'Proxmox VE host not supported',
+        proxmoxManagedBody:
+          'This machine is a Proxmox VE node with its own cluster stack (pmxcfs/corosync). WebKVM HA must run inside Ubuntu VMs on Proxmox with fence_pve, not directly on the PVE host.',
+        proxmoxManagedDocs:
+          'See docs/runbooks/HA-CLUSTER.md for the Ubuntu guest VM and fence_pve model.',
         advancedOptions: 'Advanced options',
         hideAdvancedOptions: 'Hide advanced options',
         easySummary:
@@ -10369,6 +10589,8 @@ export const messages = {
           cluster_exists: 'Ya existe un clúster en este nodo; no se cambió nada.',
           module_not_installed: 'El módulo Cluster/HA no está instalado o activado.',
           setup_busy: 'Ya hay otra configuración en curso; se sigue su progreso.',
+          action_not_allowed:
+            'La creación del clúster no está permitida en el estado actual del clúster.',
         },
         stepIds: {
           preflight: 'Comprobaciones previas',
@@ -10416,6 +10638,163 @@ export const messages = {
           softdog_no_hardware_protection: 'softdog no protege si el kernel se bloquea.',
         },
         unknownWarning: 'Aviso: {code}',
+        join: {
+          hint: 'Autentica un nodo Ubuntu sin clúster previo con credenciales de hacluster y únelo al clúster sin reiniciar los recursos en ejecución.',
+          host: 'Nombre del nodo',
+          hostPlaceholder: 'webkvm-node-c',
+          hostHint: 'Nombre de host resoluble por DNS desde todos los nodos del clúster.',
+          address: 'IP del clúster (opcional)',
+          addressPlaceholder: '10.0.0.13',
+          addressHint: 'Déjalo vacío para usar la dirección devuelta por DNS.',
+          username: 'Usuario pcsd',
+          usernameHint: 'Por defecto hacluster.',
+          password: 'Contraseña de hacluster',
+          passwordPlaceholder: 'Contraseña de un solo uso',
+          passwordHint: 'Se envía en memoria a pcs host auth; nunca se guarda ni se registra.',
+          currentMembers: 'Miembros actuales: {nodes}',
+          submit: 'Autenticar y añadir nodo',
+          authenticating: 'Autenticando nodo…',
+          joining: 'Uniendo {host} al clúster…',
+          authenticatedBadge: 'Autenticado',
+          progressLabel: 'Progreso de unión del nodo',
+          stepsTitle: 'Comprobaciones previas y progreso',
+          pollStopped: 'Se perdió el contacto con el servidor al seguir la tarea de unión.',
+          retryPoll: 'Reintentar estado',
+          failedTitle: 'Falló la unión del nodo',
+          failedStep: 'Paso fallido: {step}',
+          remainingTitle: 'Comandos pendientes',
+          copyRemaining: 'Copiar comandos pendientes',
+          doneBody: 'El nodo {host} se unió al clúster y está en línea.',
+          doneIdempotent: 'El nodo {host} ya es miembro sano del clúster (sin cambios).',
+          backupPath: 'Copia de seguridad previa guardada en {path}',
+          log: 'Registro del trabajo de unión',
+          addAnother: 'Añadir otro nodo',
+          retry: 'Reintentar',
+          fieldErrors: {
+            host_invalid:
+              'Introduce un nombre de host válido (letras, dígitos, puntos, guiones bajos o guiones).',
+            address_invalid: 'Introduce una dirección IPv4 o IPv6 válida, o déjalo vacío.',
+            username_invalid: 'Introduce un nombre de cuenta Linux válido.',
+            password_required: 'La contraseña de hacluster es obligatoria.',
+            password_invalid:
+              'La contraseña no debe contener saltos de línea ni caracteres de control.',
+          },
+          stepIds: {
+            preflight_host_not_in_cluster: 'El host no está ya en el clúster',
+            preflight_dns: 'Coherencia DNS directa e inversa',
+            preflight_time_sync: 'Sincronización horaria NTP',
+            preflight_versions: 'Compatibilidad de versiones',
+            preflight_joiner_clean: 'Nodo destino sin clúster previo',
+            preflight_cluster_healthy: 'Quórum y salud del clúster',
+            preflight_reachability: 'Conectividad pcsd y Corosync',
+            preflight_backup: 'Copia previa de CIB y Corosync',
+            auth_check: 'Verificación de autenticación pcsd',
+            node_add: 'Añadir e iniciar nodo del clúster',
+            verify_online: 'Verificar nodo en línea en Pacemaker',
+            done: 'Completado',
+          },
+          errors: {
+            pcs_host_auth_failed:
+              'Falló la autenticación pcs del host. Comprueba la contraseña y el servicio pcsd en el nodo destino.',
+            cluster_operation_busy: 'Ya hay otra operación de configuración o nodo en curso.',
+            module_not_installed: 'Los paquetes de Cluster/HA no están instalados en este nodo.',
+            invalid_node_name: 'El nombre del nodo no es válido.',
+            invalid_node_address: 'La IP del nodo debe ser una dirección unicast válida.',
+            invalid_username: 'El usuario de pcsd no es válido.',
+            password_required: 'Se requiere contraseña para pcs host auth.',
+            invalid_password: 'La contraseña contiene caracteres de control no válidos.',
+            runner_unavailable: 'El ejecutor PTY para autenticación no está disponible.',
+            host_already_in_cluster: 'Este host o IP ya está configurado en el clúster.',
+            dns_incoherent: 'El DNS directo e inverso no coinciden para este host.',
+            time_sync_inactive: 'La sincronización NTP no está activa en el clúster o en el nodo.',
+            version_incompatible:
+              'Las versiones de pcs, Corosync o Pacemaker no coinciden con las del clúster.',
+            joiner_already_clustered:
+              'El nodo destino ya pertenece a un clúster o tiene configuración residual.',
+            cluster_unhealthy: 'El clúster no tiene quórum sano o hay otra tarea en curso.',
+            network_unreachable:
+              'No se alcanza el puerto pcsd (2224/TCP) o Corosync (5405/UDP) del nodo.',
+            config_backup_failed:
+              'No se pudo respaldar el CIB y corosync.conf antes de unir el nodo.',
+            host_auth_missing: 'No se ha completado pcs host auth para este nodo.',
+            host_auth_unknown: 'No se pudo leer el estado de autenticación pcsd known-hosts.',
+            node_add_failed:
+              'Falló pcs cluster node add; el nodo candidato se detuvo y desautenticó.',
+            node_verify_failed:
+              'El nodo no pasó a estado online en Pacemaker; se detuvo y desautenticó.',
+            action_not_allowed:
+              'Añadir o autenticar nodos no está permitido en el estado actual del clúster.',
+            unknown: 'La unión del nodo falló con un error inesperado.',
+          },
+        },
+        removeNode: {
+          title: 'Retirar un nodo del clúster de forma controlada',
+          hint: 'Retira de forma segura un nodo en línea y sin cargas tras verificar la redundancia DRBD y el quórum superviviente. No hay rollback automático ante un fallo a mitad.',
+          nodeLabel: 'Nodo destino',
+          chooseNode: 'Selecciona un nodo…',
+          confirmLabel: 'Escribe {node} para confirmar la retirada',
+          confirmPlaceholder: 'Nombre exacto del nodo',
+          confirmHint:
+            'La confirmación distingue mayúsculas y debe coincidir exactamente con el nodo.',
+          confirmMismatch: 'Escribe el nombre exacto del nodo destino para habilitar la retirada.',
+          submit: 'Retirar nodo de forma controlada',
+          progressLabel: 'Progreso de retirada del nodo',
+          removing: 'Retirando {host} del clúster…',
+          stepsTitle: 'Comprobaciones previas y progreso',
+          pollStopped: 'Se perdió el contacto con el servidor al seguir la tarea de retirada.',
+          retryPoll: 'Reintentar estado',
+          failedTitle: 'Falló la retirada del nodo',
+          failedStep: 'Paso fallido: {step}',
+          backupPath: 'Copia de seguridad previa guardada en {path}',
+          noRollbackHint:
+            'No se realizó rollback automático. Revisa los registros y los comandos pendientes antes de reintentar.',
+          remainingTitle: 'Comandos pendientes',
+          copyRemaining: 'Copiar comandos pendientes',
+          doneBody: 'El nodo {host} se retiró de forma controlada del clúster.',
+          doneIdempotent: 'El nodo {host} ya estaba retirado del clúster (sin cambios).',
+          finalQuorum: 'Clúster superviviente: {online}/{configured} nodos en línea con quórum.',
+          rejoinTitle: 'Cómo reincorporarlo más adelante',
+          rejoinBody:
+            'La configuración de Corosync y Pacemaker del nodo retirado se ha limpiado. Puedes reincorporarlo con "Añadir nodo" arriba o desde un nodo sano:',
+          log: 'Registro del trabajo de retirada',
+          doneReset: 'Retirar otro nodo',
+          retry: 'Reintentar',
+          stepIds: {
+            preflight_node_online: 'El nodo destino existe y está en línea',
+            preflight_no_workloads: 'El nodo destino no aloja cargas',
+            preflight_drbd_redundancy: 'Redundancia DRBD (>=2 réplicas UpToDate supervivientes)',
+            preflight_quorum_retained: 'El clúster superviviente conserva el quórum',
+            preflight_backup: 'Copia previa de CIB y Corosync',
+            evacuate_node: 'Evacuar cargas restantes',
+            node_remove: 'Retirar nodo de Corosync y Pacemaker',
+            verify_removed: 'Verificar imposibilidad de reincorporación y quórum OK',
+          },
+          errors: {
+            confirmation_required: 'Escribe el nombre exacto del nodo destino para confirmar.',
+            invalid_node_name: 'El nombre del nodo destino no es válido.',
+            node_unknown: 'El nodo destino no pertenece al clúster.',
+            node_offline: 'El nodo destino debe estar en línea y limpio antes de retirarlo.',
+            target_is_local_node: 'No se puede retirar el nodo local que sirve este panel WebKVM.',
+            node_has_workloads: 'El nodo destino aún aloja cargas HA activas o fijadas a él.',
+            last_drbd_replica:
+              'El nodo destino contiene la última réplica DRBD UpToDate de un recurso.',
+            storage_redundancy_risk:
+              'Retirar este nodo dejaría menos de 2 réplicas DRBD UpToDate supervivientes.',
+            would_lose_quorum:
+              'Retirar este nodo rompería el quórum superviviente o el requisito de desempate SBD.',
+            cluster_unhealthy: 'El clúster no está sano, sin quórum o hay otra tarea HA activa.',
+            config_backup_failed: 'No se pudo respaldar el CIB y corosync.conf antes de retirar.',
+            node_evacuate_failed: 'Falló la evacuación de cargas del nodo destino.',
+            node_remove_failed:
+              'Falló pcs cluster node remove; metadatos conservados sin rollback automático.',
+            node_verify_failed:
+              'No se pudo verificar la retirada limpia y el quórum superviviente; revisa los servicios del nodo.',
+            cluster_operation_busy: 'Ya hay otra operación de configuración o nodo en curso.',
+            action_not_allowed: 'Retirar nodos no está permitido en el estado actual del clúster.',
+            module_not_installed: 'Los paquetes de Cluster/HA no están instalados en este nodo.',
+            unknown: 'La retirada del nodo falló con un error inesperado.',
+          },
+        },
       },
       haops: {
         offline: 'sin conexión',
@@ -10440,6 +10819,8 @@ export const messages = {
           would_lose_quorum: 'Rechazado: esto haría que el clúster perdiera el quórum.',
           last_online_node: 'Rechazado: es el último nodo en línea.',
           node_unknown: 'El clúster no conoce este nodo.',
+          action_not_allowed:
+            'El mantenimiento de nodos no está permitido en el estado actual del clúster.',
         },
         fenceTitle: 'Probar el fencing',
         fenceExplain:
@@ -10472,6 +10853,8 @@ export const messages = {
           fence_in_progress: 'Ya hay una operación de fencing en curso.',
           watchdog_only_unreliable:
             'Con fencing solo por watchdog, pedir a Pacemaker que aísle un nodo sano no lo reinicia, así que no demuestra nada. Simula un fallo en su lugar.',
+          action_not_allowed:
+            'Las pruebas de fencing no están permitidas en el estado actual del clúster.',
         },
         fenceErrorUnknown: 'Rechazado: {code}',
         fenceOk: 'Prueba de fencing superada: {node} fue aislado {when}.',
@@ -10785,6 +11168,64 @@ export const messages = {
       uptime: 'Tiempo Activo',
       lastSeen: 'Última Comprobación',
       openConsole: 'Abrir WebKVM',
+      clusterLifecycle: {
+        states: {
+          absent: 'Sin clúster',
+          forming: 'Formando / uniendo',
+          formed: 'Formado',
+          degraded: 'Degradado',
+          removing: 'Retirando nodo',
+          unknown: 'Desconocido (fail-closed)',
+        },
+        unknownState: 'Desconocido ({code})',
+        nodeCount: '{online}/{configured} nodos en línea',
+        jobInProgress: 'Trabajo en curso:',
+        reasonsLabel: 'Motivos del estado del clúster',
+        reasons: {
+          remove_job_running: 'Hay una tarea de retirada de nodo en curso.',
+          setup_job_running: 'Hay una tarea de creación del clúster en curso.',
+          join_job_running: 'Hay una tarea de unión de nodo en curso.',
+          artifact_check_failed: 'No se puede leer corosync.conf o la CIB de Pacemaker en disco.',
+          service_state_unknown: 'No se puede leer el estado systemd de corosync o pacemaker.',
+          probe_unavailable: 'No se pudo ejecutar la sonda de estado de Pacemaker.',
+          pcs_unreachable: 'El estado de pcs/Pacemaker es inaccesible o ilegible.',
+          cib_unreachable: 'No se pudo leer la configuración CIB de Pacemaker.',
+          quorum_unknown: 'No se pudo determinar el estado del quórum de Pacemaker.',
+          probe_stale: 'La observación de estado de Pacemaker está obsoleta.',
+          partial_cluster_config:
+            'Existen ficheros o servicios del clúster, pero Pacemaker no está conectado.',
+          service_failed: 'El servicio systemd de corosync o pacemaker está en estado failed.',
+          inconsistent_probe:
+            'Pacemaker informó estado pese a faltar corosync.conf/CIB y estar los servicios detenidos.',
+          quorum_lost: 'El clúster ha perdido el quórum.',
+          no_dc_elected: 'Pacemaker no tiene coordinador designado (DC).',
+          node_offline: 'Uno o más nodos del clúster están sin conexión.',
+          node_unclean: 'Uno o más nodos del clúster están en estado unclean.',
+          resource_failed: 'Uno o más recursos del clúster han fallado o están bloqueados.',
+          failed_actions_present: 'Pacemaker informa acciones fallidas en recursos.',
+          drbd_inconsistent: 'La replicación DRBD está degradada o inconsistente.',
+          fencing_unconfigured:
+            'El fencing STONITH de Pacemaker está desactivado o sin configurar.',
+          single_node_cluster: 'El clúster tiene menos de dos nodos configurados.',
+          transition_interrupted:
+            'Una transición previa del clúster se interrumpió; inspecciona el diagnóstico antes de mutar.',
+        },
+        failClosedNotice:
+          'No se pudo verificar el estado del clúster de forma segura (fail-closed). Todas las mutaciones del clúster están deshabilitadas hasta recuperar el estado en vivo.',
+        degradedNotice:
+          'El clúster está degradado. Las operaciones destructivas están deshabilitadas; inspecciona el diagnóstico y resuelve los problemas antes de mutar.',
+        transitionNotice:
+          'Hay una transición del ciclo de vida del clúster en curso. Espera a que termine antes de iniciar otra acción.',
+        viewDiagnostics: 'Ver diagnóstico',
+        refreshStatus: 'Actualizar estado',
+        removeNode: 'Retirar nodo',
+        removeNodeNotice:
+          'La retirada web segura de nodos pertenece a la Fase 3a. Desde la CLI de un nodo sano, evacúa cargas y ejecuta: sudo pcs cluster node remove <nodo>',
+        fenceTest: 'Probar fencing',
+        actionNotAllowed: 'Esta acción no está permitida en el estado actual del clúster.',
+        jobProgress: 'Progreso del trabajo activo',
+        jobRunning: 'El trabajo de transición {id} está en curso ({progress}%)',
+      },
       clusterModule: {
         causeGuidedDistro:
           'Esta distribución solo admite instalación guiada: WebKVM no instala paquetes aquí.',
@@ -10813,9 +11254,17 @@ export const messages = {
         installFailedToast: 'La instalación no se completó. Los detalles aparecen abajo.',
         uninstallFailedToast:
           'La desinstalación no se completó. Puede que queden paquetes instalados.',
-        disableConfirmTitle: '¿Desactivar el módulo Clúster/HA?',
+        disableConfirmTitle: '¿Desactivar el módulo de clúster/HA?',
         disableConfirmBody:
-          'Las secciones de HA de esta página y el firewall de clúster desaparecerán, y las rutas /api/ha responderán "módulo no instalado". Los paquetes instalados y la configuración de clúster no se tocan.',
+          'Esto solo oculta la gestión del clúster en la interfaz. Pacemaker, DRBD y el fencing SIGUEN funcionando y pueden seguir migrando o apagando workloads. No se detiene ningún servicio.',
+        disableAcknowledge: 'Entiendo que esto no apaga el HA',
+        disablePacemakerRunning:
+          'Pacemaker está activo o no se pudo comprobar su estado. El módulo sigue activado; no se ha detenido ningún servicio.',
+        proxmoxManagedTitle: 'Host Proxmox VE no compatible',
+        proxmoxManagedBody:
+          'Este equipo es un nodo Proxmox VE con su propio stack de clúster (pmxcfs/corosync). WebKVM HA debe ejecutarse dentro de VMs Ubuntu sobre Proxmox con fence_pve, no directamente en el host PVE.',
+        proxmoxManagedDocs:
+          'Consulta docs/runbooks/HA-CLUSTER.md para el modelo de VM Ubuntu invitada con fence_pve.',
         advancedOptions: 'Opciones avanzadas',
         hideAdvancedOptions: 'Ocultar opciones avanzadas',
         easySummary:
@@ -16638,6 +17087,8 @@ export const messages = {
           cluster_exists: 'Ja existeix un clúster en aquest node; no s’ha canviat res.',
           module_not_installed: 'El mòdul Cluster/HA no està instal·lat o activat.',
           setup_busy: 'Ja hi ha una altra configuració en curs; se’n segueix el progrés.',
+          action_not_allowed:
+            'La creació del clúster no està permesa en l’estat actual del clúster.',
         },
         stepIds: {
           preflight: 'Comprovacions prèvies',
@@ -16685,6 +17136,165 @@ export const messages = {
           softdog_no_hardware_protection: 'softdog no protegeix si el nucli es bloqueja.',
         },
         unknownWarning: 'Avís: {code}',
+        join: {
+          hint: 'Autentica un node Ubuntu sense clúster previ amb credencials de hacluster i uneix-lo al clúster sense reiniciar els recursos en execució.',
+          host: 'Nom del node',
+          hostPlaceholder: 'webkvm-node-c',
+          hostHint: 'Nom de host resoluble per DNS des de tots els nodes del clúster.',
+          address: 'IP del clúster (opcional)',
+          addressPlaceholder: '10.0.0.13',
+          addressHint: 'Deixa-ho buit per fer servir l’adreça retornada per DNS.',
+          username: 'Usuari pcsd',
+          usernameHint: 'Per defecte hacluster.',
+          password: 'Contrasenya de hacluster',
+          passwordPlaceholder: 'Contrasenya d’un sol ús',
+          passwordHint: 'S’envia en memòria a pcs host auth; mai es desa ni es registra.',
+          currentMembers: 'Membres actuals: {nodes}',
+          submit: 'Autentica i afegeix node',
+          authenticating: 'Autenticant node…',
+          joining: 'Unint {host} al clúster…',
+          authenticatedBadge: 'Autenticat',
+          progressLabel: 'Progrés d’unió del node',
+          stepsTitle: 'Comprovacions prèvies i progrés',
+          pollStopped: 'S’ha perdut el contacte amb el servidor en seguir la tasca d’unió.',
+          retryPoll: 'Torna a comprovar l’estat',
+          failedTitle: 'Ha fallat la unió del node',
+          failedStep: 'Pas fallit: {step}',
+          remainingTitle: 'Ordres pendents',
+          copyRemaining: 'Copia les ordres pendents',
+          doneBody: 'El node {host} s’ha unit al clúster i és en línia.',
+          doneIdempotent: 'El node {host} ja és membre sa del clúster (sense canvis).',
+          backupPath: 'Còpia de seguretat prèvia desada a {path}',
+          log: 'Registre de la tasca d’unió',
+          addAnother: 'Afegeix un altre node',
+          retry: 'Torna-ho a provar',
+          fieldErrors: {
+            host_invalid:
+              'Introdueix un nom de host vàlid (lletres, dígits, punts, guions baixos o guions).',
+            address_invalid: 'Introdueix una adreça IPv4 o IPv6 vàlida, o deixa-ho buit.',
+            username_invalid: 'Introdueix un nom de compte Linux vàlid.',
+            password_required: 'La contrasenya de hacluster és obligatòria.',
+            password_invalid:
+              'La contrasenya no ha de contenir salts de línia ni caràcters de control.',
+          },
+          stepIds: {
+            preflight_host_not_in_cluster: 'El host no és ja al clúster',
+            preflight_dns: 'Coherència DNS directa i inversa',
+            preflight_time_sync: 'Sincronització horària NTP',
+            preflight_versions: 'Compatibilitat de versions',
+            preflight_joiner_clean: 'Node destí sense clúster previ',
+            preflight_cluster_healthy: 'Quòrum i salut del clúster',
+            preflight_reachability: 'Connectivitat pcsd i Corosync',
+            preflight_backup: 'Còpia prèvia de CIB i Corosync',
+            auth_check: 'Verificació d’autenticació pcsd',
+            node_add: 'Afegeix i inicia el node del clúster',
+            verify_online: 'Verifica el node en línia a Pacemaker',
+            done: 'Completat',
+          },
+          errors: {
+            pcs_host_auth_failed:
+              'Ha fallat l’autenticació pcs del host. Comprova la contrasenya i el servei pcsd al node destí.',
+            cluster_operation_busy: 'Ja hi ha una altra operació de configuració o node en curs.',
+            module_not_installed: 'Els paquets de Cluster/HA no estan instal·lats en aquest node.',
+            invalid_node_name: 'El nom del node no és vàlid.',
+            invalid_node_address: 'La IP del node ha de ser una adreça unicast vàlida.',
+            invalid_username: 'L’usuari de pcsd no és vàlid.',
+            password_required: 'Cal la contrasenya per a pcs host auth.',
+            invalid_password: 'La contrasenya conté caràcters de control no vàlids.',
+            runner_unavailable: 'L’executor PTY per a autenticació no està disponible.',
+            host_already_in_cluster: 'Aquest host o IP ja està configurat al clúster.',
+            dns_incoherent: 'El DNS directe i invers no coincideixen per a aquest host.',
+            time_sync_inactive: 'La sincronització NTP no és activa al clúster o al node.',
+            version_incompatible:
+              'Les versions de pcs, Corosync o Pacemaker no coincideixen amb les del clúster.',
+            joiner_already_clustered:
+              'El node destí ja pertany a un clúster o té configuració residual.',
+            cluster_unhealthy: 'El clúster no té quòrum sa o hi ha una altra tasca en curs.',
+            network_unreachable:
+              'No s’assoleix el port pcsd (2224/TCP) o Corosync (5405/UDP) del node.',
+            config_backup_failed:
+              'No s’ha pogut fer còpia del CIB i corosync.conf abans d’unir el node.',
+            host_auth_missing: 'No s’ha completat pcs host auth per a aquest node.',
+            host_auth_unknown: 'No s’ha pogut llegir l’estat d’autenticació pcsd known-hosts.',
+            node_add_failed:
+              'Ha fallat pcs cluster node add; el node candidat s’ha aturat i desautenticat.',
+            node_verify_failed:
+              'El node no ha passat a estat en línia a Pacemaker; s’ha aturat i desautenticat.',
+            action_not_allowed:
+              'Afegir o autenticar nodes no està permès en l’estat actual del clúster.',
+            unknown: 'La unió del node ha fallat amb un error inesperat.',
+          },
+        },
+        removeNode: {
+          title: 'Retirar un node del clúster de manera controlada',
+          hint: 'Retira de manera segura un node en línia i sense càrregues després de verificar la redundància DRBD i el quòrum supervivent. No hi ha rollback automàtic en cas de fallada a mitges.',
+          nodeLabel: 'Node destí',
+          chooseNode: 'Selecciona un node…',
+          confirmLabel: 'Escriu {node} per confirmar la retirada',
+          confirmPlaceholder: 'Nom exacte del node',
+          confirmHint:
+            'La confirmació distingeix majúscules i ha de coincidir exactament amb el node.',
+          confirmMismatch: 'Escriu el nom exacte del node destí per habilitar la retirada.',
+          submit: 'Retira el node de manera controlada',
+          progressLabel: 'Progrés de retirada del node',
+          removing: 'Retirant {host} del clúster…',
+          stepsTitle: 'Comprovacions prèvies i progrés',
+          pollStopped: 'S’ha perdut el contacte amb el servidor en seguir la tasca de retirada.',
+          retryPoll: 'Torna a comprovar l’estat',
+          failedTitle: 'Ha fallat la retirada del node',
+          failedStep: 'Pas fallit: {step}',
+          backupPath: 'Còpia de seguretat prèvia desada a {path}',
+          noRollbackHint:
+            'No s’ha fet cap rollback automàtic. Revisa els registres i les ordres pendents abans de reintentar.',
+          remainingTitle: 'Ordres pendents',
+          copyRemaining: 'Copia les ordres pendents',
+          doneBody: 'El node {host} s’ha retirat de manera controlada del clúster.',
+          doneIdempotent: 'El node {host} ja estava retirat del clúster (sense canvis).',
+          finalQuorum: 'Clúster supervivent: {online}/{configured} nodes en línia amb quòrum.',
+          rejoinTitle: 'Com reincorporar-lo més endavant',
+          rejoinBody:
+            'La configuració de Corosync i Pacemaker del node retirat s’ha netejat. Pots reincorporar-lo amb "Afegeix un node" a dalt o des d’un node sa:',
+          log: 'Registre de la tasca de retirada',
+          doneReset: 'Retira un altre node',
+          retry: 'Torna-ho a provar',
+          stepIds: {
+            preflight_node_online: 'El node destí existeix i és en línia',
+            preflight_no_workloads: 'El node destí no allotja càrregues',
+            preflight_drbd_redundancy: 'Redundància DRBD (>=2 rèpliques UpToDate supervivents)',
+            preflight_quorum_retained: 'El clúster supervivent conserva el quòrum',
+            preflight_backup: 'Còpia prèvia de CIB i Corosync',
+            evacuate_node: 'Evacua les càrregues restants',
+            node_remove: 'Retira el node de Corosync i Pacemaker',
+            verify_removed: 'Verifica impossibilitat de reincorporació i quòrum OK',
+          },
+          errors: {
+            confirmation_required: 'Escriu el nom exacte del node destí per confirmar.',
+            invalid_node_name: 'El nom del node destí no és vàlid.',
+            node_unknown: 'El node destí no pertany al clúster.',
+            node_offline: 'El node destí ha d’estar en línia i net abans de retirar-lo.',
+            target_is_local_node:
+              'No es pot retirar el node local que serveix aquest panell WebKVM.',
+            node_has_workloads: 'El node destí encara allotja càrregues HA actives o fixades.',
+            last_drbd_replica: 'El node destí conté l’última rèplica DRBD UpToDate d’un recurs.',
+            storage_redundancy_risk:
+              'Retirar aquest node deixaria menys de 2 rèpliques DRBD UpToDate supervivents.',
+            would_lose_quorum:
+              'Retirar aquest node trencaria el quòrum supervivent o el requisit de desempat SBD.',
+            cluster_unhealthy:
+              'El clúster no està sa, sense quòrum o hi ha una altra tasca HA activa.',
+            config_backup_failed:
+              'No s’ha pogut fer còpia del CIB i corosync.conf abans de retirar.',
+            node_evacuate_failed: 'Ha fallat l’evacuació de càrregues del node destí.',
+            node_remove_failed:
+              'Ha fallat pcs cluster node remove; metadades conservades sense rollback automàtic.',
+            node_verify_failed:
+              'No s’ha pogut verificar la retirada neta i el quòrum supervivent; revisa els serveis del node.',
+            cluster_operation_busy: 'Ja hi ha una altra operació de configuració o node en curs.',
+            action_not_allowed: 'Retirar nodes no està permès en l’estat actual del clúster.',
+            module_not_installed: 'Els paquets de Cluster/HA no estan instal·lats en aquest node.',
+            unknown: 'La retirada del node ha fallat amb un error inesperat.',
+          },
+        },
       },
       haops: {
         offline: 'sense connexió',
@@ -16710,6 +17320,8 @@ export const messages = {
           would_lose_quorum: 'Rebutjat: això faria que el clúster perdés el quòrum.',
           last_online_node: 'Rebutjat: és l’últim node en línia.',
           node_unknown: 'El clúster no coneix aquest node.',
+          action_not_allowed:
+            'El manteniment de nodes no està permès en l’estat actual del clúster.',
         },
         fenceTitle: 'Prova el fencing',
         fenceExplain:
@@ -16742,6 +17354,8 @@ export const messages = {
           fence_in_progress: 'Ja hi ha una operació de fencing en curs.',
           watchdog_only_unreliable:
             'Amb fencing només per watchdog, demanar a Pacemaker que aïlli un node sa no el reinicia, així que no demostra res. Simula una fallada en el seu lloc.',
+          action_not_allowed:
+            'Les proves de fencing no estan permeses en l’estat actual del clúster.',
         },
         fenceErrorUnknown: 'Rebutjat: {code}',
         fenceOk: 'Prova de fencing superada: {node} ha estat aïllat {when}.',
@@ -17052,6 +17666,64 @@ export const messages = {
       uptime: 'Temps Actiu',
       lastSeen: 'Darrera Comprovació',
       openConsole: 'Obrir WebKVM',
+      clusterLifecycle: {
+        states: {
+          absent: 'Sense clúster',
+          forming: 'Formant / unint',
+          formed: 'Format',
+          degraded: 'Degradat',
+          removing: 'Retirant node',
+          unknown: 'Desconegut (fail-closed)',
+        },
+        unknownState: 'Desconegut ({code})',
+        nodeCount: '{online}/{configured} nodes en línia',
+        jobInProgress: 'Tasca en curs:',
+        reasonsLabel: 'Motius de l’estat del clúster',
+        reasons: {
+          remove_job_running: 'Hi ha una tasca de retirada de node en curs.',
+          setup_job_running: 'Hi ha una tasca de creació del clúster en curs.',
+          join_job_running: 'Hi ha una tasca d’unió de node en curs.',
+          artifact_check_failed: 'No es pot llegir corosync.conf o la CIB de Pacemaker al disc.',
+          service_state_unknown: 'No es pot llegir l’estat systemd de corosync o pacemaker.',
+          probe_unavailable: 'No s’ha pogut executar la sonda d’estat de Pacemaker.',
+          pcs_unreachable: 'L’estat de pcs/Pacemaker és inaccessible o il·legible.',
+          cib_unreachable: 'No s’ha pogut llegir la configuració CIB de Pacemaker.',
+          quorum_unknown: 'No s’ha pogut determinar l’estat del quòrum de Pacemaker.',
+          probe_stale: 'L’observació d’estat de Pacemaker està obsoleta.',
+          partial_cluster_config:
+            'Hi ha fitxers o serveis del clúster, però Pacemaker no està connectat.',
+          service_failed: 'El servei systemd de corosync o pacemaker està en estat failed.',
+          inconsistent_probe:
+            'Pacemaker ha informat estat tot i mancar corosync.conf/CIB i estar els serveis aturats.',
+          quorum_lost: 'El clúster ha perdut el quòrum.',
+          no_dc_elected: 'Pacemaker no té coordinador designat (DC).',
+          node_offline: 'Un o més nodes del clúster estan sense connexió.',
+          node_unclean: 'Un o més nodes del clúster estan en estat unclean.',
+          resource_failed: 'Un o més recursos del clúster han fallat o estan bloquejats.',
+          failed_actions_present: 'Pacemaker informa accions fallides en recursos.',
+          drbd_inconsistent: 'La replicació DRBD està degradada o inconsistent.',
+          fencing_unconfigured:
+            'El fencing STONITH de Pacemaker està desactivat o sense configurar.',
+          single_node_cluster: 'El clúster té menys de dos nodes configurats.',
+          transition_interrupted:
+            'Una transició prèvia del clúster s’ha interromput; inspecciona el diagnòstic abans de mutar.',
+        },
+        failClosedNotice:
+          'No s’ha pogut verificar l’estat del clúster de manera segura (fail-closed). Totes les mutacions del clúster estan deshabilitades fins recuperar l’estat en viu.',
+        degradedNotice:
+          'El clúster està degradat. Les operacions destructives estan deshabilitades; inspecciona el diagnòstic i resol els problemes abans de mutar.',
+        transitionNotice:
+          'Hi ha una transició del cicle de vida del clúster en curs. Espera que acabi abans d’iniciar una altra acció.',
+        viewDiagnostics: 'Veure diagnòstic',
+        refreshStatus: 'Actualitzar estat',
+        removeNode: 'Retirar node',
+        removeNodeNotice:
+          'La retirada web segura de nodes pertany a la Fase 3a. Des de la CLI d’un node sa, evacua càrregues i executa: sudo pcs cluster node remove <node>',
+        fenceTest: 'Provar fencing',
+        actionNotAllowed: 'Aquesta acció no està permesa en l’estat actual del clúster.',
+        jobProgress: 'Progrés de la tasca activa',
+        jobRunning: 'La tasca de transició {id} està en curs ({progress}%)',
+      },
       clusterModule: {
         causeGuidedDistro:
           'Aquesta distribució només admet instal·lació guiada: WebKVM no hi instal·la paquets.',
@@ -17080,9 +17752,17 @@ export const messages = {
         installFailedToast: 'La instal·lació no s’ha completat. Els detalls apareixen a sota.',
         uninstallFailedToast:
           'La desinstal·lació no s’ha completat. Pot ser que quedin paquets instal·lats.',
-        disableConfirmTitle: 'Desactivar el mòdul Clúster/HA?',
+        disableConfirmTitle: 'Desactivar el mòdul de clúster/HA?',
         disableConfirmBody:
-          'Les seccions d’HA d’aquesta pàgina i el firewall de clúster desapareixeran, i les rutes /api/ha respondran "mòdul no instal·lat". Els paquets instal·lats i la configuració de clúster no es toquen.',
+          'Això només amaga la gestió del clúster a la interfície. Pacemaker, DRBD i el fencing CONTINUEN funcionant i poden seguir migrant o aturant workloads. No s’atura cap servei.',
+        disableAcknowledge: 'Entenc que això no atura l’HA',
+        disablePacemakerRunning:
+          'Pacemaker està actiu o no s’ha pogut comprovar el seu estat. El mòdul continua activat; no s’ha aturat cap servei.',
+        proxmoxManagedTitle: 'Host Proxmox VE no compatible',
+        proxmoxManagedBody:
+          'Aquest equip és un node Proxmox VE amb el seu propi stack de clúster (pmxcfs/corosync). WebKVM HA s’ha d’executar dins de VMs Ubuntu sobre Proxmox amb fence_pve, no directament a l’host PVE.',
+        proxmoxManagedDocs:
+          'Consulta docs/runbooks/HA-CLUSTER.md per al model de VM Ubuntu convidada amb fence_pve.',
         advancedOptions: 'Opcions avançades',
         hideAdvancedOptions: 'Amaga les opcions avançades',
         easySummary:

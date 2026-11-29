@@ -10,6 +10,7 @@ export const clusterModule = $state({
   status: null,
   busy: false,
   error: '',
+  proxmoxManaged: false,
 });
 
 // Single in-flight refresh. Callers that ask for a (forced) refresh while one
@@ -85,13 +86,21 @@ export async function verifyClusterModule() {
   return status;
 }
 
+// Sticky for this page load: a PVE host must not be retried from another HA view.
+export function markProxmoxManagedError(error) {
+  if (error?.code !== 'PROXMOX_MANAGED') return false;
+  clusterModule.proxmoxManaged = true;
+  return true;
+}
+
 export async function enableClusterModule() {
   await api.enableHAModule();
   clusterModule.enabled = true;
+  await refreshClusterModule(true);
 }
 
-export async function disableClusterModule() {
-  await api.disableHAModule();
+export async function disableClusterModule(acknowledgePacemakerRunning = false) {
+  await api.disableHAModule(acknowledgePacemakerRunning);
   clusterModule.enabled = false;
 }
 

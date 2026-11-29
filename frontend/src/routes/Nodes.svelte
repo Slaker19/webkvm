@@ -95,6 +95,7 @@
   let loadingIncusInventory = $state({});
   let incusInventoryErrors = $state({});
   let haReadiness = $state(null);
+  let haClusterState = $state(null);
   let loadingHAReadiness = $state(false);
   let haReadinessError = $state('');
   let haViewMode = $state('easy');
@@ -767,6 +768,19 @@
     try {
       haReadiness = await api.getHAReadiness();
       incusHealing = await api.getIncusHealing().catch(() => null);
+      if (typeof api.haClusterStatus === 'function') {
+        try {
+          const cs = await api.haClusterStatus();
+          haClusterState = cs?.cluster_state || null;
+        } catch {
+          haClusterState = {
+            state: 'unknown',
+            reasons: [{ code: 'probe_unavailable', text: '' }],
+            allowed_actions: ['view_diagnostics'],
+            node_names: [],
+          };
+        }
+      }
       // Never overwrite a value the user is editing.
       if (!healingDirty && incusHealing?.threshold_seconds > 0) {
         healingSeconds = incusHealing.threshold_seconds;
@@ -1985,6 +1999,7 @@
             </div>
             <HaNodeOps
               readiness={haReadiness}
+              clusterState={haClusterState}
               advanced={haViewMode === 'advanced'}
               onChanged={() => checkHAReadiness({ silent: true })}
             />

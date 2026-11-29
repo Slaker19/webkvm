@@ -732,6 +732,7 @@ export const api = {
   },
 
   getDownloadJob: (jobId) => request(`/storage/jobs/${jobId}`),
+  getJob: (jobId) => request(`/jobs/${encodeURIComponent(jobId)}`),
   listJobs: () => request('/jobs'),
   getJobHistory: (limit = 50) => request(`/jobs/history?limit=${limit}`),
   getJobStats: () => request('/jobs/stats'),
@@ -1364,7 +1365,13 @@ export const api = {
   getHAModuleCompat: () => request('/modules/ha/compat'),
   verifyHAModule: () => request('/modules/ha/verify', { method: 'POST' }),
   enableHAModule: () => request('/modules/ha/enable', { method: 'POST' }),
-  disableHAModule: () => request('/modules/ha/disable', { method: 'POST' }),
+  disableHAModule: (acknowledgePacemakerRunning = false) =>
+    request('/modules/ha/disable', {
+      method: 'PUT',
+      ...(acknowledgePacemakerRunning
+        ? { body: JSON.stringify({ acknowledgePacemakerRunning: true }) }
+        : {}),
+    }),
   uninstallHAModule: (purge) =>
     request('/modules/ha/uninstall', {
       method: 'POST',
@@ -1378,6 +1385,15 @@ export const api = {
   haClusterSetup: (body) =>
     request('/modules/ha/cluster/setup', { method: 'POST', body: JSON.stringify(body) }),
   haClusterStatus: () => request('/modules/ha/cluster/status'),
+  haClusterAuth: (body) =>
+    request('/modules/ha/cluster/auth', { method: 'POST', body: JSON.stringify(body) }),
+  haClusterAddNode: (body) =>
+    request('/modules/ha/cluster/nodes', { method: 'POST', body: JSON.stringify(body) }),
+  haClusterRemoveNode: (name, body) =>
+    request(`/modules/ha/cluster/nodes/${encodeURIComponent(name)}`, {
+      method: 'DELETE',
+      body: JSON.stringify(body),
+    }),
   haFencingTest: (body) =>
     request('/ha/fencing/test', { method: 'POST', body: JSON.stringify(body) }),
   haFencingEvidence: () => request('/ha/fencing/evidence'),

@@ -16,7 +16,13 @@
   import CopyCommands from '$lib/components/CopyCommands.svelte';
   import { codeText } from '$lib/utils/nodes.js';
 
-  let { readiness, advanced = false, onChanged = () => {} } = $props();
+  let { readiness, advanced = false, clusterState = null, onChanged = () => {} } = $props();
+
+  const allowedActions = $derived(
+    Array.isArray(clusterState?.allowed_actions) ? clusterState.allowed_actions : null
+  );
+  const standbyAllowed = $derived(!allowedActions || allowedActions.includes('standby_node'));
+  const fenceAllowed = $derived(!allowedActions || allowedActions.includes('fence_test'));
 
   const nodeStates = $derived(readiness?.pacemaker?.node_states || []);
   const nodeNames = $derived(
@@ -101,11 +107,13 @@
   const expected = $derived(effectiveTarget ? `FENCE ${effectiveTarget}` : '');
   const confirmed = $derived(!!expected && typed === expected);
   const disabledReason = $derived(
-    blockers.length
-      ? t('nodes.haops.fenceBlocked')
-      : nodeNames.length === 0
-        ? t('nodes.haops.noNodes')
-        : ''
+    !fenceAllowed
+      ? t('nodes.clusterLifecycle.actionNotAllowed')
+      : blockers.length
+        ? t('nodes.haops.fenceBlocked')
+        : nodeNames.length === 0
+          ? t('nodes.haops.noNodes')
+          : ''
   );
   const fenceErrText = (c) =>
     codeText(t, 'nodes.haops.fenceErrors', c, 'nodes.haops.fenceErrorUnknown');
@@ -167,6 +175,7 @@
                 size="sm"
                 variant="outline"
                 class="min-h-11"
+                disabled={!standbyAllowed}
                 aria-label={t('nodes.haops.resumeAria', { node: name })}
                 onclick={() => (pending = { node: name, action: 'unstandby' })}
                 >{t('nodes.haops.resume')}</Button
@@ -177,6 +186,7 @@
                 size="sm"
                 variant="outline"
                 class="min-h-11"
+                disabled={!standbyAllowed}
                 aria-label={t('nodes.haops.standbyAria', { node: name })}
                 onclick={() => (pending = { node: name, action: 'standby' })}
                 >{t('nodes.haops.standby')}</Button

@@ -15,7 +15,11 @@ const fx = vi.hoisted(() => ({
   family: '',
   planExtra: null,
   preflightCalls: [],
+  preflightError: null,
   installCalls: [],
+  enableCalls: 0,
+  disableCalls: [],
+  disableError: null,
   uninstallError: null,
   getError: null,
   getFailAfter: Infinity,
@@ -32,6 +36,7 @@ vi.mock('$lib/stores/auth.svelte.js', () => {
     },
     preflightHAModule: (opts) => {
       fx.preflightCalls.push(opts.linstor);
+      if (fx.preflightError) return Promise.reject(fx.preflightError);
       return Promise.resolve({
         ...(fx.planExtra || {}),
         preflight: {
@@ -48,6 +53,17 @@ vi.mock('$lib/stores/auth.svelte.js', () => {
     installHAModule: (opts) => {
       fx.installCalls.push(opts);
       return Promise.resolve({ state: 'installing', steps: [] });
+    },
+    enableHAModule: () => {
+      fx.enableCalls++;
+      fx.module = { ...fx.module, enabled: true };
+      return Promise.resolve({ enabled: true });
+    },
+    disableHAModule: (acknowledgePacemakerRunning) => {
+      fx.disableCalls.push(acknowledgePacemakerRunning);
+      return fx.disableError
+        ? Promise.reject(fx.disableError)
+        : Promise.resolve({ enabled: false });
     },
     uninstallHAModule: () =>
       fx.uninstallError
@@ -94,7 +110,11 @@ beforeEach(() => {
   fx.module = { enabled: false, busy: false, status: { state: 'not_installed' } };
   fx.getCalls = 0;
   fx.preflightCalls = [];
+  fx.preflightError = null;
   fx.installCalls = [];
+  fx.enableCalls = 0;
+  fx.disableCalls = [];
+  fx.disableError = null;
   fx.uninstallError = null;
   fx.getError = null;
   fx.getFailAfter = Infinity;
@@ -107,6 +127,7 @@ beforeEach(() => {
   clusterModule.status = null;
   clusterModule.busy = false;
   clusterModule.enabled = false;
+  clusterModule.proxmoxManaged = false;
 });
 
 afterEach(() => {
@@ -292,13 +313,75 @@ describe('ClusterModuleCard units and load errors', () => {
     expect(target.textContent).toContain('Not installed');
   });
 
-  it('disabling the module asks for confirmation first', async () => {
+  it('disabling requires the HA acknowledgement and sends it to the API', async () => {
     fx.module = { enabled: true, busy: false, status: { state: 'installed', steps: [] } };
     const target = await mountCard();
     buttonByText(target, 'Disable module').click();
     await settle();
     expect(document.body.textContent).toContain('Disable the Cluster/HA module?');
-    expect(document.body.textContent).toContain('/api/ha');
+    expect(document.body.textContent).toContain('Pacemaker, DRBD and fencing KEEP running');
+    const confirm = [...document.body.querySelectorAll('button')]
+      .filter((b) => (b.textContent || '').trim().startsWith('Disable module'))
+      .pop();
+    expect(confirm.disabled).toBe(true);
+    const box = [...document.body.querySelectorAll('input[type=checkbox]')].find((i) =>
+      (i.closest('label')?.textContent || '').includes('I understand that this does not stop HA')
+    );
+    setChecked(box, true);
+    await settle();
+    expect(confirm.disabled).toBe(false);
+    confirm.click();
+    await settle();
+    expect(fx.disableCalls).toEqual([true]);
+  });
+
+  it('keeps PACEMAKER_RUNNING inline in the disable dialog', async () => {
+    fx.module = { enabled: true, busy: false, status: { state: 'installed', steps: [] } };
+    fx.disableError = Object.assign(new Error('raw'), {
+      code: 'PACEMAKER_RUNNING',
+      status: 409,
+    });
+    const target = await mountCard();
+    buttonByText(target, 'Disable module').click();
+    await settle();
+    const box = [...document.body.querySelectorAll('input[type=checkbox]')].find((i) =>
+      (i.closest('label')?.textContent || '').includes('I understand that this does not stop HA')
+    );
+    setChecked(box, true);
+    await settle();
+    const confirm = [...document.body.querySelectorAll('button')]
+      .filter((b) => (b.textContent || '').trim().startsWith('Disable module'))
+      .pop();
+    confirm.click();
+    await settle();
+    expect(document.body.textContent).toContain(
+      'Pacemaker is running or its state could not be verified'
+    );
+    expect(document.body.textContent).toContain('Disable the Cluster/HA module?');
+  });
+
+  it('forces a fresh module status read after enabling', async () => {
+    fx.module = { enabled: false, busy: false, status: { state: 'installed', steps: [] } };
+    const target = await mountCard();
+    const before = fx.getCalls;
+    buttonByText(target, 'Enable module').click();
+    await settle();
+    expect(fx.enableCalls).toBe(1);
+    expect(fx.getCalls).toBeGreaterThan(before);
+  });
+
+  it('shows PROXMOX_MANAGED inline and latches HA actions off', async () => {
+    fx.preflightError = Object.assign(new Error('raw'), {
+      code: 'PROXMOX_MANAGED',
+      status: 409,
+    });
+    const target = await mountCard();
+    buttonByText(target, 'Install cluster/HA dependencies').click();
+    await settle();
+    expect(target.textContent).toContain('This machine is a Proxmox VE node');
+    expect(target.textContent).toContain('docs/runbooks/HA-CLUSTER.md');
+    expect(buttonByText(target, 'Install cluster/HA dependencies').disabled).toBe(true);
+    expect(buttonByText(target, 'Verify').disabled).toBe(true);
   });
 
   it('stops polling after 5 consecutive errors and offers Retry', async () => {

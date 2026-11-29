@@ -18,6 +18,9 @@
   import { Badge } from '$lib/components/ui/badge';
   import Alert from '$lib/components/Alert.svelte';
   import Spinner from '$lib/components/Spinner.svelte';
+  import ClusterStateBadge from '$lib/components/ClusterStateBadge.svelte';
+  import ClusterNodeJoin from '$lib/components/ClusterNodeJoin.svelte';
+  import ClusterNodeRemove from '$lib/components/ClusterNodeRemove.svelte';
   import { Skeleton } from '$lib/components/ui/skeleton/index.js';
   import { codeText } from '$lib/utils/nodes.js';
   import {
@@ -30,12 +33,19 @@
     existingCluster,
     manualStepCommands,
   } from '$lib/utils/clusterWizard.js';
+  import { clusterModule, markProxmoxManagedError } from '$lib/stores/clusterModule.svelte.js';
 
   const MAX_POLL_ERRORS = 5;
   const MODE_KEY = 'webkvm.clusterWizard.mode';
   const EXTRA_FENCING = ['pve', 'redfish', 'ipmi'];
 
-  let { onclose = () => {}, onCheckReadiness = null, pollMs = 2000 } = $props();
+  let {
+    onclose = () => {},
+    onCheckReadiness = null,
+    pollMs = 2000,
+    initialClusterState = null,
+    onStatusChange = null,
+  } = $props();
 
   function loadMode() {
     try {
@@ -76,6 +86,10 @@
   let setupError = $state('');
 
   let status = $state(null);
+  let clusterStatus = $state(null);
+  let activeJob = $state(null);
+  let showRemovePanel = $state(false);
+  let jobPollTimer = null;
   let pollErrors = $state(0);
   let pollStopped = $state(false);
   let pollTimer = null;
@@ -88,6 +102,40 @@
   // True until the first prefill (registry + /ha/readiness) answered: the
   // create form must not flash before we know a cluster is already running.
   let initialLoading = $state(true);
+
+  const clusterState = $derived(clusterStatus?.cluster_state || initialClusterState || null);
+  const hasServerState = $derived(!!clusterState && typeof clusterState.state === 'string');
+  const allowedActions = $derived(
+    hasServerState
+      ? Array.isArray(clusterState.allowed_actions)
+        ? clusterState.allowed_actions
+        : []
+      : null
+  );
+  const canFormCluster = $derived(!hasServerState || allowedActions.includes('form_cluster'));
+  const canJoinNode = $derived(
+    !hasServerState ||
+      (allowedActions.includes('join_node') && allowedActions.includes('auth_hosts'))
+  );
+  const canRemoveNode = $derived(!hasServerState || allowedActions.includes('remove_node'));
+  const canFenceTest = $derived(!hasServerState || allowedActions.includes('fence_test'));
+  const canViewDiagnostics = $derived(
+    !hasServerState || allowedActions.includes('view_diagnostics')
+  );
+  const lifecycleExisting = $derived(
+    hasServerState && ['formed', 'degraded', 'removing', 'unknown'].includes(clusterState.state)
+  );
+  const lifecycleMembers = $derived(
+    existing?.nodes?.length
+      ? existing.nodes
+      : Array.isArray(clusterState?.node_names)
+        ? clusterState.node_names
+        : []
+  );
+  const lifecycleClusterName = $derived(existing?.name || clusterState?.cluster_name || '');
+  const activeJobPct = $derived(
+    Math.min(100, Math.max(0, Math.round(Number(activeJob?.progress || 0))))
+  );
 
   const easy = $derived(mode === 'easy');
   const effAllowTwo = $derived(!easy && allowTwo);
@@ -149,11 +197,16 @@
   // host, which may be the VIP) plus every member of a detected Pacemaker
   // membership. Also records an already-running cluster.
   async function prefill() {
-    const [nodesRes, readiness] = await Promise.all([
+    const [nodesRes, readiness, statusRes] = await Promise.all([
       api.listNodes().catch(() => null),
       api.getHAReadiness ? api.getHAReadiness().catch(() => null) : Promise.resolve(null),
+      api.haClusterStatus ? api.haClusterStatus().catch(() => null) : Promise.resolve(null),
     ]);
     if (destroyed) return;
+    if (statusRes) {
+      clusterStatus = statusRes;
+      onStatusChange?.(statusRes);
+    }
     const found = existingCluster(readiness);
     existing = found;
     const next = prefillRows({ nodes: nodesRes?.nodes, pacemakerNames: found?.nodes || [] });
@@ -166,7 +219,7 @@
 
   async function runPlan(nextStep) {
     showErrors = true;
-    if (!step1Valid) return;
+    if (!step1Valid || clusterModule.proxmoxManaged) return;
     planning = true;
     planError = '';
     const body = currentBody();
@@ -179,7 +232,7 @@
       typedName = '';
       focusHeading();
     } catch (e) {
-      planError = e?.message || String(e);
+      if (!markProxmoxManagedError(e)) planError = e?.message || String(e);
     } finally {
       planning = false;
     }
@@ -206,6 +259,30 @@
   }
 
   // --- status polling: chained setTimeout, never two requests in flight ---
+  function clearJobPoll() {
+    if (jobPollTimer) clearTimeout(jobPollTimer);
+    jobPollTimer = null;
+  }
+  async function pollActiveJob(jid) {
+    if (destroyed || !jid || typeof api.getJob !== 'function') return;
+    try {
+      const j = await api.getJob(jid);
+      if (destroyed) return;
+      activeJob = j;
+      if (j && j.status !== 'done' && j.status !== 'completed' && j.status !== 'error') {
+        clearJobPoll();
+        jobPollTimer = setTimeout(() => pollActiveJob(jid), pollMs);
+      } else {
+        const refreshed = await api.haClusterStatus?.().catch(() => null);
+        if (!destroyed && refreshed) {
+          clusterStatus = refreshed;
+          onStatusChange?.(refreshed);
+        }
+      }
+    } catch {
+      /* optional enrichment */
+    }
+  }
   function clearPoll() {
     if (pollTimer) clearTimeout(pollTimer);
     pollTimer = null;
@@ -223,6 +300,8 @@
       if (destroyed) return;
       pollErrors = 0;
       status = s;
+      clusterStatus = s;
+      onStatusChange?.(s);
       if (s?.state === 'running') schedulePoll();
       else focusHeading();
     } catch {
@@ -241,7 +320,8 @@
   }
 
   async function startSetup() {
-    if (!canRun || !confirmChecked || !nameConfirmed || starting) return;
+    if (!canRun || !confirmChecked || !nameConfirmed || starting || clusterModule.proxmoxManaged)
+      return;
     starting = true;
     setupError = '';
     try {
@@ -256,25 +336,29 @@
       pollStopped = false;
       schedulePoll();
     } catch (e) {
-      const code = e?.code;
-      const known = [
-        'cluster_exists',
-        'module_not_installed',
-        'setup_busy',
-        'confirmation_required',
-        'plan_blocked',
-      ];
-      setupError = known.includes(code)
-        ? t(`nodes.cw.setupErrors.${code}`)
-        : e?.message || String(e);
-      if (code === 'plan_blocked' && Array.isArray(e?.data?.blockers)) {
-        plan = { ...plan, blockers: e.data.blockers };
-        step = 3;
-        focusHeading();
-      }
-      if (code === 'setup_busy') {
-        status = { state: 'running', steps: [] };
-        schedulePoll();
+      if (markProxmoxManagedError(e)) {
+        setupError = '';
+      } else {
+        const code = e?.code;
+        const known = [
+          'cluster_exists',
+          'module_not_installed',
+          'setup_busy',
+          'confirmation_required',
+          'plan_blocked',
+        ];
+        setupError = known.includes(code)
+          ? t(`nodes.cw.setupErrors.${code}`)
+          : e?.message || String(e);
+        if (code === 'plan_blocked' && Array.isArray(e?.data?.blockers)) {
+          plan = { ...plan, blockers: e.data.blockers };
+          step = 3;
+          focusHeading();
+        }
+        if (code === 'setup_busy') {
+          status = { state: 'running', steps: [] };
+          schedulePoll();
+        }
       }
     } finally {
       starting = false;
@@ -299,24 +383,42 @@
 
   onMount(async () => {
     focusHeading();
-    // Resume an in-flight setup after a page reload.
+    // Resume an in-flight setup or observe server-derived lifecycle state on mount.
     try {
       const s = await api.haClusterStatus();
-      if (s?.state === 'running' && !destroyed) {
-        status = s;
-        initialLoading = false;
-        step = 4;
-        schedulePoll();
-        return;
+      if (!destroyed && s) {
+        clusterStatus = s;
+        onStatusChange?.(s);
+        if (s?.state === 'running') {
+          status = s;
+          initialLoading = false;
+          step = 4;
+          schedulePoll();
+          return;
+        }
+        if (s?.cluster_state?.job_id) {
+          pollActiveJob(s.cluster_state.job_id);
+        }
       }
-    } catch {
-      /* no status yet: start from scratch */
+    } catch (e) {
+      if (!destroyed) {
+        clusterStatus = {
+          state: 'idle',
+          cluster_state: {
+            state: 'unknown',
+            reasons: [{ code: 'probe_unavailable', text: e?.message || '' }],
+            allowed_actions: ['view_diagnostics'],
+            node_names: [],
+          },
+        };
+      }
     }
     if (!destroyed) prefill();
   });
   onDestroy(() => {
     destroyed = true;
     clearPoll();
+    clearJobPoll();
   });
 
   const stepStateKey = (s) => codeText(t, 'nodes.cw.stepState', s, 'nodes.cw.stepStateUnknown');
@@ -363,11 +465,11 @@
       <h2 id="cw-title" class="text-sm font-semibold text-foreground">
         {initialLoading && step !== 4
           ? t('nodes.cw.loadingTitle')
-          : existing && step !== 4
+          : (existing || lifecycleExisting) && step !== 4
             ? t('nodes.cw.existing.heading')
             : t('nodes.cw.title')}
       </h2>
-      {#if !initialLoading && !(existing && step !== 4)}
+      {#if !initialLoading && !((existing || lifecycleExisting) && step !== 4)}
         <p class="text-xs text-muted-foreground">{t('nodes.cw.intro')}</p>
       {/if}
     </div>
@@ -398,6 +500,57 @@
     </div>
   </div>
 
+  {#if clusterModule.proxmoxManaged}
+    <Alert variant="error" title={t('nodes.clusterModule.proxmoxManagedTitle')}>
+      <p>{t('nodes.clusterModule.proxmoxManagedBody')}</p>
+      <p class="mt-1 text-xs">{t('nodes.clusterModule.proxmoxManagedDocs')}</p>
+    </Alert>
+  {/if}
+
+  {#if clusterState}
+    <div class="space-y-2" data-testid="cw-lifecycle-banner">
+      <ClusterStateBadge {clusterState} />
+      {#if clusterState.state === 'unknown'}
+        <div data-testid="cluster-fail-closed">
+          <Alert variant="error">{t('nodes.clusterLifecycle.failClosedNotice')}</Alert>
+        </div>
+      {:else if clusterState.state === 'degraded'}
+        <div data-testid="cluster-degraded-notice">
+          <Alert variant="warning">{t('nodes.clusterLifecycle.degradedNotice')}</Alert>
+        </div>
+      {:else if (clusterState.state === 'forming' || clusterState.state === 'removing') && status?.state !== 'running'}
+        <div data-testid="cluster-transition-notice">
+          <Alert variant="info">{t('nodes.clusterLifecycle.transitionNotice')}</Alert>
+        </div>
+      {/if}
+      {#if clusterState.job_id && status?.state !== 'running'}
+        <div
+          class="space-y-1.5 rounded border border-border bg-background/70 p-2 text-xs"
+          data-testid="cluster-job-progress"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-medium">{t('nodes.clusterLifecycle.jobProgress')}</span>
+            <code class="rounded bg-muted px-1.5 py-0.5 text-[11px]">{clusterState.job_id}</code>
+          </div>
+          {#if activeJob}
+            <p class="text-muted-foreground">
+              {t('nodes.clusterLifecycle.jobRunning', {
+                id: clusterState.job_id,
+                progress: activeJobPct,
+              })}{activeJob.message ? ` — ${activeJob.message}` : ''}
+            </p>
+            <div class="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+              <div
+                class="h-full bg-primary transition-transform duration-200"
+                style="width: {activeJobPct}%"
+              ></div>
+            </div>
+          {/if}
+        </div>
+      {/if}
+    </div>
+  {/if}
+
   {#if initialLoading && step !== 4}
     <div
       class="space-y-3"
@@ -412,25 +565,77 @@
       <Skeleton class="h-9 w-full" />
       <Skeleton class="h-9 w-full" />
     </div>
-  {:else if existing && step !== 4}
+  {:else if (existing || lifecycleExisting) && step !== 4}
     <section
-      class="space-y-2 rounded border border-border bg-background/70 p-3"
+      class="space-y-3 rounded border border-border bg-background/70 p-3"
       data-testid="cw-existing-cluster"
       aria-labelledby="cw-existing-title"
     >
       <h3 id="cw-existing-title" class="text-sm font-medium">
-        {existing.name
-          ? t('nodes.cw.existing.titleNamed', { name: existing.name, n: existing.nodes.length })
-          : t('nodes.cw.existing.title', { n: existing.nodes.length })}
+        {lifecycleClusterName
+          ? t('nodes.cw.existing.titleNamed', {
+              name: lifecycleClusterName,
+              n: lifecycleMembers.length,
+            })
+          : t('nodes.cw.existing.title', { n: lifecycleMembers.length })}
       </h3>
-      <ul class="flex flex-wrap gap-1 text-xs">
-        {#each existing.nodes as m (m)}
-          <li><Badge variant="outline">{m}</Badge></li>
-        {/each}
-      </ul>
+      {#if lifecycleMembers.length}
+        <ul class="flex flex-wrap gap-1 text-xs">
+          {#each lifecycleMembers as m (m)}
+            <li><Badge variant="outline">{m}</Badge></li>
+          {/each}
+        </ul>
+      {/if}
       <p class="text-xs text-muted-foreground">{t('nodes.cw.existing.noCreate')}</p>
+      <div class="flex flex-wrap gap-2" data-testid="cluster-lifecycle-actions">
+        <Button
+          size="sm"
+          variant="outline"
+          class="min-h-11"
+          data-testid="cluster-action-remove"
+          disabled={!canRemoveNode || clusterModule.proxmoxManaged}
+          onclick={() => (showRemovePanel = !showRemovePanel)}
+        >
+          {t('nodes.clusterLifecycle.removeNode')}
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          class="min-h-11"
+          data-testid="cluster-action-fence-test"
+          disabled={!canFenceTest || clusterModule.proxmoxManaged}
+          onclick={checkReadiness}
+        >
+          {t('nodes.clusterLifecycle.fenceTest')}
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          class="min-h-11"
+          data-testid="cluster-action-diagnostics"
+          disabled={!canViewDiagnostics}
+          onclick={checkReadiness}
+        >
+          {t('nodes.clusterLifecycle.viewDiagnostics')}
+        </Button>
+      </div>
+      {#if showRemovePanel}
+        <ClusterNodeRemove
+          existingNodes={lifecycleMembers}
+          disabled={!canRemoveNode}
+          {pollMs}
+          onRemoved={() => prefill()}
+          onCheckReadiness={checkReadiness}
+        />
+      {/if}
       <p class="text-xs font-medium">{t('nodes.cw.existing.addTitle')}</p>
-      <p class="text-xs text-muted-foreground">{t('nodes.cw.existing.addHint')}</p>
+      <ClusterNodeJoin
+        existingNodes={lifecycleMembers}
+        disabled={!canJoinNode}
+        {pollMs}
+        onJoined={() => prefill()}
+        onCheckReadiness={checkReadiness}
+      />
       <p class="text-xs font-medium">{t('nodes.cw.existing.manageTitle')}</p>
       <p class="text-xs text-muted-foreground">
         {t('nodes.cw.existing.manageHint')}
@@ -576,12 +781,20 @@
         {#if planError}<Alert variant="error">{planError}</Alert>{/if}
         <div class="flex flex-wrap gap-2">
           {#if easy}
-            <Button class="min-h-11" disabled={planning} onclick={() => runPlan(3)}>
+            <Button
+              class="min-h-11"
+              disabled={planning || clusterModule.proxmoxManaged || !canFormCluster}
+              onclick={() => runPlan(3)}
+            >
               {#if planning}<Spinner size="sm" />{/if}
               {t('nodes.cw.reviewPlan')}
             </Button>
           {:else}
-            <Button class="min-h-11" disabled={planning} onclick={() => runPlan(2)}>
+            <Button
+              class="min-h-11"
+              disabled={planning || clusterModule.proxmoxManaged || !canFormCluster}
+              onclick={() => runPlan(2)}
+            >
               {#if planning}<Spinner size="sm" />{/if}
               {t('nodes.cw.next')}
             </Button>
@@ -690,7 +903,11 @@
         {#if planError}<Alert variant="error">{planError}</Alert>{/if}
         <div class="flex flex-wrap gap-2">
           <Button variant="outline" class="min-h-11" onclick={goBack}>{t('nodes.cw.back')}</Button>
-          <Button class="min-h-11" disabled={planning || !!timeoutError} onclick={() => runPlan(3)}>
+          <Button
+            class="min-h-11"
+            disabled={planning || !!timeoutError || clusterModule.proxmoxManaged || !canFormCluster}
+            onclick={() => runPlan(3)}
+          >
             {#if planning}<Spinner size="sm" />{/if}
             {t('nodes.cw.reviewPlan')}
           </Button>
@@ -816,13 +1033,18 @@
         {#if planError}<Alert variant="error">{planError}</Alert>{/if}
         <div class="flex flex-wrap gap-2">
           <Button variant="outline" class="min-h-11" onclick={goBack}>{t('nodes.cw.back')}</Button>
-          <Button variant="outline" class="min-h-11" disabled={planning} onclick={() => runPlan(3)}>
+          <Button
+            variant="outline"
+            class="min-h-11"
+            disabled={planning || clusterModule.proxmoxManaged}
+            onclick={() => runPlan(3)}
+          >
             {#if planning}<Spinner size="sm" />{/if}
             {t('nodes.cw.recheck')}
           </Button>
           <Button
             class="min-h-11"
-            disabled={!canRun}
+            disabled={!canRun || clusterModule.proxmoxManaged || !canFormCluster}
             onclick={() => {
               step = 4;
               focusHeading();
@@ -881,7 +1103,12 @@
             >
             <Button
               class="min-h-11"
-              disabled={!canRun || !confirmChecked || !nameConfirmed || starting}
+              disabled={!canRun ||
+                !confirmChecked ||
+                !nameConfirmed ||
+                starting ||
+                clusterModule.proxmoxManaged ||
+                !canFormCluster}
               onclick={startSetup}
             >
               {#if starting}<Spinner size="sm" />{/if}
