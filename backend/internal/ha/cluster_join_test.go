@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -810,4 +811,45 @@ func TestDefaultProbeJoiner_CheckHostAndFallback(t *testing.T) {
 			t.Fatalf("unexpected v2 fallback result: %+v", res)
 		}
 	})
+}
+
+// The pcsd token is a cluster credential, so the probe client must never accept
+// an unpinned or mismatched certificate. CodeQL cannot see through the pinning
+// callback (it only sees InsecureSkipVerify), so this test is what keeps the
+// guarantee from silently regressing.
+func TestPinnedPCSDClientFailsClosed(t *testing.T) {
+	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	})
+	srv := httptest.NewTLSServer(ok)
+	defer srv.Close()
+	certPEMOf := func(s *httptest.Server) string {
+		return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.Certificate().Raw}))
+	}
+	probe := func(client *http.Client, url string) (int, error) {
+		req, err := http.NewRequest(http.MethodGet, url, nil)
+		if err != nil {
+			t.Fatalf("request: %v", err)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return 0, err
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return resp.StatusCode, nil
+	}
+
+	if _, err := probe(pinnedPCSDClient(""), srv.URL); err == nil || !strings.Contains(err.Error(), "not pinned") {
+		t.Fatalf("missing pin must fail closed, got %v", err)
+	}
+	// httptest serves the same baked-in certificate for every server, so a
+	// fabricated (well-formed) fingerprint is what proves the mismatch branch.
+	if _, err := probe(pinnedPCSDClient(strings.Repeat("ab", 32)), srv.URL); err == nil || !strings.Contains(err.Error(), "fingerprint mismatch") {
+		t.Fatalf("wrong pin must fail closed, got %v", err)
+	}
+	code, err := probe(pinnedPCSDClient(pemCertSHA256(certPEMOf(srv))), srv.URL)
+	if err != nil || code != http.StatusOK {
+		t.Fatalf("matching pin must be accepted, got %d %v", code, err)
+	}
 }

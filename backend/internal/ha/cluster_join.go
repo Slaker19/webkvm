@@ -774,31 +774,7 @@ func defaultProbeJoiner(ctx context.Context, env ClusterEnv, host, targetIP stri
 		expectedFP = pemCertSHA256(entry.SSLCert)
 	}
 
-	client := &http.Client{
-		Timeout: 5 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{
-				// pcsd uses self-signed per-node TLS certificates pinned in known-hosts.
-				//nolint:gosec
-				InsecureSkipVerify: true,
-				VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-					// The pcsd token below is a cluster credential: without a pinned
-					// certificate any peer could collect it. Fail closed.
-					if expectedFP == "" {
-						return errors.New("pcsd TLS certificate is not pinned in known-hosts; re-run pcs host auth")
-					}
-					if len(rawCerts) == 0 {
-						return errors.New("pcsd presented no TLS certificate")
-					}
-					sum := sha256.Sum256(rawCerts[0])
-					if !strings.EqualFold(hex.EncodeToString(sum[:]), expectedFP) {
-						return errors.New("pcsd TLS certificate fingerprint mismatch against known-hosts")
-					}
-					return nil
-				},
-			},
-		},
-	}
+	client := pinnedPCSDClient(expectedFP)
 
 	baseURL := "https://" + net.JoinHostPort(targetIP, pcsdPort)
 	status, body, err := doPCSDProbeGET(ctx, client, baseURL+"/remote/check_host", entry.Token, host)
@@ -821,6 +797,37 @@ func defaultProbeJoiner(ctx context.Context, env ClusterEnv, host, targetIP stri
 		return JoinerProbeResult{}, fmt.Errorf("pcsd probe to %s returned HTTP %d", host, status)
 	}
 	return parsePCSDStatusV2(body, host)
+}
+
+// pinnedPCSDClient returns the HTTPS client used to talk to a node's pcsd.
+// pcsd presents a self-signed per-node certificate, so the standard chain
+// verification cannot apply: the certificate is pinned by SHA-256 against the
+// ssl_cert recorded in pcsd known-hosts, and the request fails closed when the
+// pin is missing or does not match. The pcsd token is a cluster credential, so
+// falling back to "accept any certificate" is never acceptable.
+func pinnedPCSDClient(expectedFP string) *http.Client {
+	return &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{
+				//nolint:gosec // verification happens in VerifyPeerCertificate below
+				InsecureSkipVerify: true,
+				VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+					if expectedFP == "" {
+						return errors.New("pcsd TLS certificate is not pinned in known-hosts; re-run pcs host auth")
+					}
+					if len(rawCerts) == 0 {
+						return errors.New("pcsd presented no TLS certificate")
+					}
+					sum := sha256.Sum256(rawCerts[0])
+					if !strings.EqualFold(hex.EncodeToString(sum[:]), expectedFP) {
+						return errors.New("pcsd TLS certificate fingerprint mismatch against known-hosts")
+					}
+					return nil
+				},
+			},
+		},
+	}
 }
 
 func doPCSDProbeGET(ctx context.Context, client *http.Client, url, token, host string) (int, []byte, error) {
