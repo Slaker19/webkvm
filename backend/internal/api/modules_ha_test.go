@@ -7,13 +7,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"webkvm/internal/config"
 	"webkvm/internal/configstore"
+	"webkvm/internal/ha"
 	"webkvm/internal/hainstall"
 	"webkvm/internal/sysutil"
 
@@ -530,4 +533,223 @@ func TestPreflightHAModuleAcceptsNewFieldsAndReturnsArrays(t *testing.T) {
 	if _, ok := plan["guided"]; !ok {
 		t.Fatal("plan.guided missing")
 	}
+}
+
+func TestModuleMutationsRefuseProxmoxManagedAndErrorsFailClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		mounts    string
+		missingFS bool
+	}{
+		{"pve mount live", "/dev/fuse /etc/pve fuse rw 0 0\n", false},
+		{"detection error fails closed", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := newRecordingRunner(func(_ context.Context, name string, args ...string) ([]byte, error) {
+				if name == "systemctl" {
+					return []byte("inactive\n"), errors.New("exit 3")
+				}
+				return nil, nil
+			})
+			dir := t.TempDir()
+			mounts := filepath.Join(dir, "proc-mounts")
+			if !tc.missingFS {
+				if err := os.WriteFile(mounts, []byte(tc.mounts), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			prevRunner, prevPVE := sysutil.DefaultRunner, pveEnvTweak
+			sysutil.DefaultRunner = runner
+			pveEnvTweak = func(e ha.PVEEnv) ha.PVEEnv {
+				e.ProcMounts = mounts
+				e.PVECorosync = filepath.Join(dir, "etc", "pve", "corosync.conf")
+				e.CorosyncConf = filepath.Join(dir, "etc", "corosync", "corosync.conf")
+				e.LookPath = func(string) (string, error) { return "", exec.ErrNotFound }
+				return e
+			}
+			t.Cleanup(func() { sysutil.DefaultRunner, pveEnvTweak = prevRunner, prevPVE })
+
+			h := &Handler{
+				settings:  mustSettings(t, dir),
+				haInstall: hainstall.New(dir, runner),
+			}
+			for _, c := range []struct {
+				fn           http.HandlerFunc
+				method, path string
+				body         string
+			}{
+				{h.PreflightHAModule, http.MethodPost, "/api/modules/ha/preflight", `{}`},
+				{h.InstallHAModule, http.MethodPost, "/api/modules/ha/install", `{}`},
+				{h.VerifyHAModule, http.MethodPost, "/api/modules/ha/verify", ""},
+				{h.EnableHAModule, http.MethodPost, "/api/modules/ha/enable", ""},
+				{h.UninstallHAModule, http.MethodPost, "/api/modules/ha/uninstall", `{"confirm":true}`},
+			} {
+				rec := doRequest(t, c.fn, c.method, c.path, c.body)
+				var m map[string]string
+				_ = json.Unmarshal(rec.Body.Bytes(), &m)
+				if rec.Code != http.StatusConflict || m["code"] != ha.CodeProxmoxManaged || m["error"] != ha.ProxmoxManagedMessage {
+					t.Fatalf("%s = %d %s", c.path, rec.Code, rec.Body.String())
+				}
+			}
+			for _, cmd := range runner.Commands() {
+				if !strings.HasPrefix(cmd, "systemctl is-active pve-cluster") {
+					t.Fatalf("unexpected command executed on PVE host: %s", cmd)
+				}
+			}
+		})
+	}
+}
+
+func TestDisableHAModulePacemakerRunningAcknowledgementAndRollback(t *testing.T) {
+	setup := func(t *testing.T, svcHandler func(context.Context, string, ...string) ([]byte, error)) (*Handler, *configstore.Store, string, *recordingRunner) {
+		t.Helper()
+		dir := t.TempDir()
+		runner := newRecordingRunner(svcHandler)
+		prevRunner, prevSvc := sysutil.DefaultRunner, clusterServicesRunnerTweak
+		sysutil.DefaultRunner = runner
+		clusterServicesRunnerTweak = nil
+		t.Cleanup(func() { sysutil.DefaultRunner, clusterServicesRunnerTweak = prevRunner, prevSvc })
+		settings := mustSettings(t, dir)
+		if _, failed, err := settings.SetMany(map[string]any{"modules.cluster_ha": true}); err != nil || len(failed) > 0 {
+			t.Fatalf("enable setting: %v %v", err, failed)
+		}
+		h := &Handler{
+			cfg:       &config.Config{DataDir: dir},
+			settings:  settings,
+			haInstall: hainstall.New(dir, runner),
+		}
+		return h, settings, dir, runner
+	}
+
+	activePacemaker := func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if name == "systemctl" && len(args) == 2 && args[1] == "pacemaker" {
+			return []byte("active\n"), nil
+		}
+		return []byte("inactive\n"), errors.New("exit 3")
+	}
+
+	t.Run("PUT route requires ack when pacemaker active and keeps enabled=true", func(t *testing.T) {
+		h, settings, _, _ := setup(t, activePacemaker)
+		r := chi.NewRouter()
+		r.Put("/api/modules/ha/disable", h.DisableHAModule)
+
+		rec := doRequest(t, r, http.MethodPut, "/api/modules/ha/disable", "")
+		var body map[string]string
+		_ = json.Unmarshal(rec.Body.Bytes(), &body)
+		if rec.Code != http.StatusConflict || body["code"] != CodePacemakerRunning || body["error"] != pacemakerRunningMessage {
+			t.Fatalf("got %d %s", rec.Code, rec.Body.String())
+		}
+		if !settings.GetBool("modules.cluster_ha") {
+			t.Fatal("modules.cluster_ha must stay true after 409")
+		}
+	})
+
+	t.Run("probe failure fails closed (requires ack)", func(t *testing.T) {
+		h, settings, _, _ := setup(t, func(context.Context, string, ...string) ([]byte, error) {
+			return nil, errors.New("dbus unavailable")
+		})
+		rec := doRequest(t, http.HandlerFunc(h.DisableHAModule), http.MethodPut, "/api/modules/ha/disable", `{}`)
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), CodePacemakerRunning) {
+			t.Fatalf("got %d %s", rec.Code, rec.Body.String())
+		}
+		if !settings.GetBool("modules.cluster_ha") {
+			t.Fatal("modules.cluster_ha must stay true on fail-closed 409")
+		}
+	})
+
+	t.Run("in-progress HA operation blocks disable even with ack", func(t *testing.T) {
+		h, settings, _, _ := setup(t, func(context.Context, string, ...string) ([]byte, error) {
+			return []byte("inactive\n"), errors.New("exit 3")
+		})
+		unlock, ok := ha.LockKey("kvm:busy-vm")
+		if !ok {
+			t.Fatal("LockKey failed")
+		}
+		defer unlock()
+		// An in-flight job keeps mutating the cluster; disabling the module would
+		// leave it with no UI, so the ack must not bypass this block.
+		for _, body := range []string{`{}`, `{"acknowledgePacemakerRunning":true}`} {
+			rec := doRequest(t, http.HandlerFunc(h.DisableHAModule), http.MethodPut, "/api/modules/ha/disable", body)
+			if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "cluster_operation_busy") {
+				t.Fatalf("body %s: got %d %s", body, rec.Code, rec.Body.String())
+			}
+			if !settings.GetBool("modules.cluster_ha") {
+				t.Fatal("modules.cluster_ha must stay true while HA operation runs")
+			}
+		}
+	})
+
+	t.Run("with acknowledgePacemakerRunning saves and executes zero cluster commands", func(t *testing.T) {
+		h, settings, _, runner := setup(t, activePacemaker)
+		r := chi.NewRouter()
+		r.Put("/api/modules/ha/disable", h.DisableHAModule)
+
+		rec := doRequest(t, r, http.MethodPut, "/api/modules/ha/disable", `{"acknowledgePacemakerRunning":true}`)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"enabled":false`) {
+			t.Fatalf("got %d %s", rec.Code, rec.Body.String())
+		}
+		if settings.GetBool("modules.cluster_ha") {
+			t.Fatal("modules.cluster_ha must be false after acknowledged disable")
+		}
+		if cmds := runner.Commands(); len(cmds) != 0 {
+			t.Fatalf("acknowledged disable must execute NO commands, ran: %v", cmds)
+		}
+	})
+
+	t.Run("save failure keeps previous value", func(t *testing.T) {
+		h, settings, dir, _ := setup(t, activePacemaker)
+		// Block config.json.tmp write by creating a directory at that path.
+		if err := os.Mkdir(filepath.Join(dir, "config.json.tmp"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		rec := doRequest(t, http.HandlerFunc(h.DisableHAModule), http.MethodPut, "/api/modules/ha/disable", `{"acknowledgePacemakerRunning":true}`)
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("got %d %s, want 500", rec.Code, rec.Body.String())
+		}
+		if !settings.GetBool("modules.cluster_ha") {
+			t.Fatal("previous value must be kept when save fails")
+		}
+	})
+
+	t.Run("PUT /api/settings enforces acknowledgement when disabling cluster_ha true->false", func(t *testing.T) {
+		h, settings, dir, runner := setup(t, activePacemaker)
+
+		// Unrelated settings still work without ack even with Pacemaker running.
+		rec := doRequest(t, http.HandlerFunc(h.SetSettings), http.MethodPut, "/api/settings", `{"values":{"server.port":9090}}`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("unrelated setting failed: %d %s", rec.Code, rec.Body.String())
+		}
+
+		// Disabling cluster_ha without ack returns 409 and mutates nothing.
+		rec = doRequest(t, http.HandlerFunc(h.SetSettings), http.MethodPut, "/api/settings", `{"values":{"modules.cluster_ha":false,"server.port":9191}}`)
+		var body map[string]string
+		_ = json.Unmarshal(rec.Body.Bytes(), &body)
+		if rec.Code != http.StatusConflict || body["code"] != CodePacemakerRunning || body["error"] != pacemakerRunningMessage {
+			t.Fatalf("got %d %s", rec.Code, rec.Body.String())
+		}
+		if !settings.GetBool("modules.cluster_ha") || settings.GetInt("server.port") != 9090 {
+			t.Fatalf("settings mutated on 409: enabled=%v port=%d", settings.GetBool("modules.cluster_ha"), settings.GetInt("server.port"))
+		}
+
+		// Save error keeps old value even with ack.
+		tmpDir := filepath.Join(dir, "config.json.tmp")
+		if err := os.Mkdir(tmpDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		rec = doRequest(t, http.HandlerFunc(h.SetSettings), http.MethodPut, "/api/settings", `{"values":{"modules.cluster_ha":false},"acknowledgePacemakerRunning":true}`)
+		if rec.Code != http.StatusInternalServerError || !settings.GetBool("modules.cluster_ha") {
+			t.Fatalf("save failure = %d, enabled=%v", rec.Code, settings.GetBool("modules.cluster_ha"))
+		}
+		_ = os.Remove(tmpDir)
+
+		// With ack: saves and executes NO cluster commands.
+		before := len(runner.Commands())
+		rec = doRequest(t, http.HandlerFunc(h.SetSettings), http.MethodPut, "/api/settings", `{"values":{"modules.cluster_ha":false},"acknowledgePacemakerRunning":true}`)
+		if rec.Code != http.StatusOK || settings.GetBool("modules.cluster_ha") {
+			t.Fatalf("acked settings PUT = %d %s, enabled=%v", rec.Code, rec.Body.String(), settings.GetBool("modules.cluster_ha"))
+		}
+		if len(runner.Commands()) != before {
+			t.Fatalf("settings PUT executed cluster commands: %v", runner.Commands()[before:])
+		}
+	})
 }

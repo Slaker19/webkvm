@@ -530,6 +530,9 @@ func (h *Handler) enableWorkload(r *http.Request, key ha.WorkloadKey, req enable
 
 // EnableHAWorkload POST /workloads/{kind}/{name}/enable.
 func (h *Handler) EnableHAWorkload(w http.ResponseWriter, r *http.Request) {
+	if h.refuseIfProxmoxManaged(w, r.Context()) {
+		return
+	}
 	key, bad := keyFromRequest(r)
 	if bad != nil {
 		writeAPIErr(w, bad)
@@ -616,6 +619,9 @@ func (h *Handler) disableWorkload(r *http.Request, key ha.WorkloadKey, mode, con
 
 // DisableHAWorkload DELETE /workloads/{kind}/{name}?mode=&confirm=&allow_keep_running=&accept_unrestorable=.
 func (h *Handler) DisableHAWorkload(w http.ResponseWriter, r *http.Request) {
+	if h.refuseIfProxmoxManaged(w, r.Context()) {
+		return
+	}
 	key, bad := keyFromRequest(r)
 	if bad != nil {
 		writeAPIErr(w, bad)
@@ -632,6 +638,9 @@ func (h *Handler) DisableHAWorkload(w http.ResponseWriter, r *http.Request) {
 
 // PlaceHAWorkload PUT /workloads/{kind}/{name}/placement.
 func (h *Handler) PlaceHAWorkload(w http.ResponseWriter, r *http.Request) {
+	if h.refuseIfProxmoxManaged(w, r.Context()) {
+		return
+	}
 	key, bad := keyFromRequest(r)
 	if bad != nil {
 		writeAPIErr(w, bad)
@@ -673,6 +682,9 @@ func (h *Handler) PlaceHAWorkload(w http.ResponseWriter, r *http.Request) {
 
 // MoveHAWorkload POST /workloads/{kind}/{name}/move.
 func (h *Handler) MoveHAWorkload(w http.ResponseWriter, r *http.Request) {
+	if h.refuseIfProxmoxManaged(w, r.Context()) {
+		return
+	}
 	key, bad := keyFromRequest(r)
 	if bad != nil {
 		writeAPIErr(w, bad)
@@ -703,6 +715,9 @@ func (h *Handler) MoveHAWorkload(w http.ResponseWriter, r *http.Request) {
 
 // ClearHAWorkloadFailcount POST /workloads/{kind}/{name}/clear-failcount.
 func (h *Handler) ClearHAWorkloadFailcount(w http.ResponseWriter, r *http.Request) {
+	if h.refuseIfProxmoxManaged(w, r.Context()) {
+		return
+	}
 	key, bad := keyFromRequest(r)
 	if bad != nil {
 		writeAPIErr(w, bad)
@@ -742,6 +757,9 @@ const maxBulkItems = 50
 // BulkHAWorkloads POST /workloads/bulk. Items run sequentially; one failure
 // never stops the rest.
 func (h *Handler) BulkHAWorkloads(w http.ResponseWriter, r *http.Request) {
+	if h.refuseIfProxmoxManaged(w, r.Context()) {
+		return
+	}
 	var req bulkRequest
 	if err := decodeBody(r, &req); err != nil || (req.Action != "enable" && req.Action != "disable") ||
 		len(req.Items) == 0 || len(req.Items) > maxBulkItems {

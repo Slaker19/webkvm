@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -133,8 +134,19 @@ type ClusterEnv struct {
 	PcsKnownHosts string
 	WatchdogGlob  string
 	SBDPaths      []string
+	ProcMounts    string
+	PVEMountPoint string
+	PVECorosync   string
+	DataDir       string
+	BackupDir     string
+	LookPath      func(string) (string, error)
 	Hostname      func() (string, error)
 	LocalIPs      func() []netip.Addr
+	LookupHost    func(ctx context.Context, host string) ([]string, error)
+	LookupAddr    func(ctx context.Context, addr string) ([]string, error)
+	DialCheck     func(ctx context.Context, network, addr string) error
+	ProbeJoiner   func(ctx context.Context, host, addr string) (JoinerProbeResult, error)
+	ActiveJobs    func() bool
 	// ClusterCIDR is ha.cluster_cidr; empty means "not configured".
 	ClusterCIDR string
 	// PackagesOK is the hainstall gate result.
@@ -153,10 +165,44 @@ func DefaultClusterEnv(runner sysutil.CommandRunner) ClusterEnv {
 		PcsKnownHosts: "/var/lib/pcsd/known-hosts",
 		WatchdogGlob:  "/dev/watchdog*",
 		SBDPaths:      []string{"/etc/sysconfig/sbd", "/etc/default/sbd"},
+		ProcMounts:    "/proc/mounts",
+		PVEMountPoint: "/etc/pve",
+		PVECorosync:   "/etc/pve/corosync.conf",
+		LookPath:      exec.LookPath,
 		Hostname:      os.Hostname,
 		LocalIPs:      interfaceAddrs,
+		LookupHost:    net.DefaultResolver.LookupHost,
+		LookupAddr:    net.DefaultResolver.LookupAddr,
+		DialCheck:     defaultDialCheck,
 		PackagesOK:    true,
 	}
+}
+
+func defaultDialCheck(ctx context.Context, network, addr string) error {
+	d := net.Dialer{Timeout: 5 * time.Second}
+	conn, err := d.DialContext(ctx, network, addr)
+	if err != nil {
+		return err
+	}
+	_ = conn.Close()
+	return nil
+}
+
+func (e ClusterEnv) pveEnv() PVEEnv {
+	return PVEEnv{
+		Runner:        e.Runner,
+		ProcMounts:    e.ProcMounts,
+		PVEMountPoint: e.PVEMountPoint,
+		PVECorosync:   e.PVECorosync,
+		CorosyncConf:  e.CorosyncConf,
+		LookPath:      e.LookPath,
+	}
+}
+
+// PVEManaged reports whether this host is a Proxmox VE node with a managed
+// cluster stack. Callers must treat err != nil as blocked (fail-closed).
+func (e ClusterEnv) PVEManaged(ctx context.Context) (bool, error) {
+	return pveManaged(ctx, e.pveEnv())
 }
 
 func interfaceAddrs() []netip.Addr {
@@ -214,6 +260,33 @@ func (e ClusterEnv) ClusterExists(ctx context.Context) []string {
 		_ = err
 	}
 	return reasons
+}
+
+// ClusterServicesRunning checks whether corosync or pacemaker is active via
+// `systemctl is-active`. Detection failures return an error so callers fail
+// closed and require explicit acknowledgement.
+func ClusterServicesRunning(ctx context.Context, runner sysutil.CommandRunner) (bool, error) {
+	if runner == nil {
+		return false, errors.New("command runner unavailable")
+	}
+	for _, unit := range []string{"corosync", "pacemaker"} {
+		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		out, err := runner.Run(cctx, "systemctl", "is-active", unit)
+		cancel()
+		state := strings.TrimSpace(string(out))
+		switch state {
+		case "inactive", "failed", "unknown":
+			// Definitively not running.
+		case "":
+			if err != nil {
+				return false, fmt.Errorf("%s state cannot be read: %w", unit, err)
+			}
+			return false, fmt.Errorf("%s state cannot be read", unit)
+		default:
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func firstWord(s string) string {
@@ -470,6 +543,9 @@ func (e ClusterEnv) Plan(ctx context.Context, req ClusterRequest) ClusterPlan {
 	}
 	b := &planBuilder{plan: &plan, seen: map[string]bool{}}
 
+	if pve, err := e.PVEManaged(ctx); err != nil || pve {
+		b.add(CodeProxmoxManaged, false, "critical", ProxmoxManagedMessage)
+	}
 	if e.PackagesOK {
 		b.add(CodePackagesMissing, true, "critical", "")
 	} else {

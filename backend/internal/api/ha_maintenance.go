@@ -14,6 +14,9 @@ import (
 // WebKVM never ends a window by itself: an expired one only raises the
 // workload_unmanaged_expired readiness warning.
 func (h *Handler) MaintenanceHAWorkload(w http.ResponseWriter, r *http.Request) {
+	if h.refuseIfProxmoxManaged(w, r.Context()) {
+		return
+	}
 	key, bad := keyFromRequest(r)
 	if bad != nil {
 		writeAPIErr(w, bad)

@@ -20,7 +20,8 @@ type SettingsGetResponse struct {
 
 // SettingsSetRequest is the PUT /api/settings request body.
 type SettingsSetRequest struct {
-	Values map[string]interface{} `json:"values"`
+	Values                      map[string]interface{} `json:"values"`
+	AcknowledgePacemakerRunning bool                   `json:"acknowledgePacemakerRunning"`
 }
 
 // SettingsSetResponse is the PUT /api/settings response.
@@ -67,6 +68,18 @@ func (h *Handler) SetSettings(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
 		return
+	}
+	if v, ok := req.Values["modules.cluster_ha"]; ok && h.clusterHAEnabled() {
+		if b, isBool := v.(bool); isBool && !b {
+			if h.clusterOperationRunning() {
+				jsonErrCode(w, http.StatusConflict, "cluster_operation_busy", clusterJobRunningMessage)
+				return
+			}
+			if !req.AcknowledgePacemakerRunning && h.clusterDisableNeedsAck(r.Context()) {
+				jsonErrCode(w, http.StatusConflict, CodePacemakerRunning, pacemakerRunningMessage)
+				return
+			}
+		}
 	}
 	applied, failed, err := h.settings.SetMany(req.Values)
 	if err != nil {

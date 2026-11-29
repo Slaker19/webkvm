@@ -238,6 +238,9 @@ func releasedKey(r *http.Request) (ha.WorkloadKey, *apiErr) {
 
 // RestoreReleasedVM POST /released/{name}/restore.
 func (h *Handler) RestoreReleasedVM(w http.ResponseWriter, r *http.Request) {
+	if h.refuseIfProxmoxManaged(w, r.Context()) {
+		return
+	}
 	key, bad := releasedKey(r)
 	if bad != nil {
 		writeAPIErr(w, bad)
@@ -320,6 +323,9 @@ func (h *Handler) RestoreReleasedVM(w http.ResponseWriter, r *http.Request) {
 // DiscardReleasedVM DELETE /released/{name}?confirm=<name>. Removes only the
 // inventory entry; it never touches libvirt, DRBD or any data.
 func (h *Handler) DiscardReleasedVM(w http.ResponseWriter, r *http.Request) {
+	if h.refuseIfProxmoxManaged(w, r.Context()) {
+		return
+	}
 	key, bad := releasedKey(r)
 	if bad != nil {
 		writeAPIErr(w, bad)

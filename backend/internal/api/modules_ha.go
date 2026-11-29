@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -13,6 +14,29 @@ import (
 	"webkvm/internal/hainstall"
 	"webkvm/internal/sysutil"
 )
+
+const (
+	// CodePacemakerRunning is returned with HTTP 409 when disabling cluster_ha
+	// while Pacemaker/corosync may still be active.
+	CodePacemakerRunning    = "PACEMAKER_RUNNING"
+	pacemakerRunningMessage = "Disabling the cluster_ha module only hides the management UI. Pacemaker, DRBD and fencing keep running and can still migrate or stop workloads. Re-enable the module or stop the cluster explicitly from the CLI."
+	// clusterJobRunningMessage hard-blocks disable while a join/remove/setup job
+	// is in flight: the job would keep mutating the cluster with no UI left.
+	clusterJobRunningMessage = "An HA cluster job is running. Wait for it to finish before disabling the module."
+)
+
+var clusterServicesRunnerTweak func(sysutil.CommandRunner) sysutil.CommandRunner
+
+func (h *Handler) clusterDisableNeedsAck(ctx context.Context) bool {
+	runner := sysutil.DefaultRunner
+	if clusterServicesRunnerTweak != nil {
+		runner = clusterServicesRunnerTweak(runner)
+	}
+	pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	running, err := ha.ClusterServicesRunning(pctx, runner)
+	return err != nil || running
+}
 
 // clusterHAEnabled is read on every request so disabling the module hides the
 // HA surface immediately, without restarting the backend.
@@ -80,6 +104,9 @@ func (h *Handler) PreflightHAModule(w http.ResponseWriter, r *http.Request) {
 	if !h.haModuleReady(w) {
 		return
 	}
+	if h.refuseIfProxmoxManaged(w, r.Context()) {
+		return
+	}
 	var req haInstallRequest
 	_ = decodeBody(r, &req)
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
@@ -89,6 +116,9 @@ func (h *Handler) PreflightHAModule(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) InstallHAModule(w http.ResponseWriter, r *http.Request) {
 	if !h.haModuleReady(w) {
+		return
+	}
+	if h.refuseIfProxmoxManaged(w, r.Context()) {
 		return
 	}
 	var req haInstallRequest
@@ -115,6 +145,9 @@ func (h *Handler) VerifyHAModule(w http.ResponseWriter, r *http.Request) {
 	if !h.haModuleReady(w) {
 		return
 	}
+	if h.refuseIfProxmoxManaged(w, r.Context()) {
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 	defer cancel()
 	status := h.haInstall.Verify(ctx)
@@ -126,6 +159,9 @@ func (h *Handler) VerifyHAModule(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) EnableHAModule(w http.ResponseWriter, r *http.Request) {
 	if !h.haModuleReady(w) {
+		return
+	}
+	if h.refuseIfProxmoxManaged(w, r.Context()) {
 		return
 	}
 	if h.settings == nil {
@@ -151,6 +187,23 @@ func (h *Handler) EnableHAModule(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) DisableHAModule(w http.ResponseWriter, r *http.Request) {
 	if h.settings == nil {
 		jsonErr(w, http.StatusServiceUnavailable, "settings store not initialized")
+		return
+	}
+	var req struct {
+		AcknowledgePacemakerRunning bool `json:"acknowledgePacemakerRunning"`
+	}
+	if r.Body != nil {
+		if err := decodeBody(r, &req); err != nil && !errors.Is(err, io.EOF) {
+			jsonErrCode(w, http.StatusBadRequest, "invalid_body", "invalid JSON body")
+			return
+		}
+	}
+	if h.clusterOperationRunning() {
+		jsonErrCode(w, http.StatusConflict, "cluster_operation_busy", clusterJobRunningMessage)
+		return
+	}
+	if !req.AcknowledgePacemakerRunning && h.clusterDisableNeedsAck(r.Context()) {
+		jsonErrCode(w, http.StatusConflict, CodePacemakerRunning, pacemakerRunningMessage)
 		return
 	}
 	applied, failed, err := h.settings.SetMany(map[string]any{"modules.cluster_ha": false})
@@ -240,6 +293,9 @@ func (h *Handler) uninstallBlockers(ctx context.Context) []string {
 
 func (h *Handler) UninstallHAModule(w http.ResponseWriter, r *http.Request) {
 	if !h.haModuleReady(w) {
+		return
+	}
+	if h.refuseIfProxmoxManaged(w, r.Context()) {
 		return
 	}
 	var req struct {

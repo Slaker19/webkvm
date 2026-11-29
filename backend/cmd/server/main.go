@@ -221,7 +221,8 @@ func main() {
 	// so these values WIN over the BIND_ADDR and PORT environment variables,
 	// even on the very first start; the env vars only matter when the store
 	// returns nothing. Change the address/port in Settings (or config.json),
-	// not in the unit file. The override is logged below.
+	// not in the unit file. The override is logged below; see docs/DOCKER.md
+	// ("Environment variables") and docs/runbooks/HA-CLUSTER.md (Section 10).
 	bindAddr := cfg.BindAddr
 	if v := settingsStore.GetString("server.bind_addr"); v != "" {
 		bindAddr = v

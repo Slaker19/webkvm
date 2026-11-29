@@ -24,11 +24,15 @@ const (
 // PacemakerResource is one primitive reported by the cluster, including the
 // node it runs on. Clone instances appear once per node with their role.
 type PacemakerResource struct {
-	ID     string `json:"id"`
-	Agent  string `json:"agent"`
-	Role   string `json:"role"`
-	Active bool   `json:"active"`
-	Node   string `json:"node,omitempty"`
+	ID       string `json:"id"`
+	Agent    string `json:"agent"`
+	Role     string `json:"role"`
+	Active   bool   `json:"active"`
+	Failed   bool   `json:"failed,omitempty"`
+	Blocked  bool   `json:"blocked,omitempty"`
+	Managed  *bool  `json:"managed,omitempty"`
+	Orphaned bool   `json:"orphaned,omitempty"`
+	Node     string `json:"node,omitempty"`
 	// Group is the enclosing Pacemaker group ("" for a bare primitive or a
 	// clone instance). The control plane is identified by it, never by the
 	// resource id.
@@ -42,6 +46,9 @@ type PacemakerNode struct {
 	Name    string `json:"name"`
 	Online  bool   `json:"online"`
 	Standby bool   `json:"standby"`
+	Unclean bool   `json:"unclean,omitempty"`
+	Pending bool   `json:"pending,omitempty"`
+	Health  string `json:"health,omitempty"`
 }
 
 // PacemakerStatus contains only non-secret status fields. CIB fencing
@@ -50,11 +57,14 @@ type PacemakerStatus struct {
 	State             string              `json:"state"`
 	ClusterName       string              `json:"cluster_name,omitempty"`
 	Quorum            *bool               `json:"quorum,omitempty"`
+	DCPresent         *bool               `json:"dc_present,omitempty"`
+	LastUpdate        string              `json:"last_update,omitempty"`
 	NodesConfigured   int                 `json:"nodes_configured"`
 	NodesOnline       int                 `json:"nodes_online"`
 	NodeNames         []string            `json:"node_names"`
 	NodeStates        []PacemakerNode     `json:"node_states,omitempty"`
 	Resources         []PacemakerResource `json:"resources,omitempty"`
+	FailedActions     int                 `json:"failed_actions,omitempty"`
 	FencingEnabled    *bool               `json:"fencing_enabled,omitempty"`
 	WatchdogFencing   *bool               `json:"watchdog_fencing,omitempty"`
 	FenceAgents       []string            `json:"fence_agents"`
@@ -138,6 +148,14 @@ func parsePacemakerStatusXML(data []byte) (PacemakerStatus, error) {
 	}
 	status.State = StateObserved
 	status.ClusterName = firstText(monitor, "cluster_name")
+	if lu := monitor.find("last_update"); lu != nil {
+		status.LastUpdate = strings.TrimSpace(lu.attr("time"))
+	}
+	if dc := monitor.find("current_dc"); dc != nil && dc.attr("present") != "" {
+		if present, err := strconv.ParseBool(dc.attr("present")); err == nil {
+			status.DCPresent = &present
+		}
+	}
 	if quorum := monitor.find("quorum"); quorum != nil {
 		if value, err := strconv.ParseBool(strings.TrimSpace(quorum.Text)); err == nil {
 			status.Quorum = &value
@@ -167,7 +185,16 @@ func parsePacemakerStatusXML(data []byte) (PacemakerStatus, error) {
 			}
 			if name != "" {
 				standby, _ := strconv.ParseBool(node.attr("standby"))
-				status.NodeStates = append(status.NodeStates, PacemakerNode{Name: name, Online: online, Standby: standby})
+				unclean, _ := strconv.ParseBool(node.attr("unclean"))
+				pending, _ := strconv.ParseBool(node.attr("pending"))
+				status.NodeStates = append(status.NodeStates, PacemakerNode{
+					Name:    name,
+					Online:  online,
+					Standby: standby,
+					Unclean: unclean,
+					Pending: pending,
+					Health:  strings.TrimSpace(node.attr("health")),
+				})
 			}
 		}
 	}
@@ -192,17 +219,30 @@ func parsePacemakerStatusXML(data []byte) (PacemakerStatus, error) {
 					continue
 				}
 				active, _ := strconv.ParseBool(item.attr("active"))
+				failed, _ := strconv.ParseBool(item.attr("failed"))
+				blocked, _ := strconv.ParseBool(item.attr("blocked"))
+				orphaned, _ := strconv.ParseBool(item.attr("orphaned"))
+				var managed *bool
+				if rawManaged := item.attr("managed"); rawManaged != "" {
+					if m, err := strconv.ParseBool(rawManaged); err == nil {
+						managed = &m
+					}
+				}
 				node := ""
 				if child := item.find("node"); child != nil {
 					node = child.attr("name")
 				}
 				status.Resources = append(status.Resources, PacemakerResource{
-					ID:     item.attr("id"),
-					Agent:  item.attr("resource_agent"),
-					Role:   item.attr("role"),
-					Active: active,
-					Node:   node,
-					Group:  group,
+					ID:       item.attr("id"),
+					Agent:    item.attr("resource_agent"),
+					Role:     item.attr("role"),
+					Active:   active,
+					Failed:   failed,
+					Blocked:  blocked,
+					Managed:  managed,
+					Orphaned: orphaned,
+					Node:     node,
+					Group:    group,
 				})
 				if item.attr("resource_agent") == "ocf:heartbeat:IPaddr2" &&
 					item.attr("role") == "Started" && active {
@@ -211,6 +251,11 @@ func parsePacemakerStatusXML(data []byte) (PacemakerStatus, error) {
 			}
 		}
 		walk(*resources, "")
+	}
+	if failures := monitor.find("failures"); failures != nil {
+		var failureElems []xmlElement
+		failures.descendants("failure", &failureElems)
+		status.FailedActions = len(failureElems)
 	}
 	if history := monitor.find("fence_history"); history != nil {
 		var events []xmlElement

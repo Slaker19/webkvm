@@ -221,6 +221,15 @@ func StandbyBlockers(st PacemakerStatus, node string) []string {
 // FenceTester serialises fencing tests inside this process.
 type FenceTester struct{ mu sync.Mutex }
 
+// Busy reports whether a fencing test is currently running.
+func (f *FenceTester) Busy() bool {
+	if !f.mu.TryLock() {
+		return true
+	}
+	f.mu.Unlock()
+	return false
+}
+
 // FenceResult is the 200 body of POST /api/ha/fencing/test.
 type FenceResult struct {
 	OK       bool      `json:"ok"`

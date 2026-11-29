@@ -1,9 +1,13 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"log"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +16,7 @@ import (
 	"testing"
 
 	"webkvm/internal/config"
+	"webkvm/internal/configstore"
 )
 
 // withStubbedJournalctl replaces journalctlRunner for the duration
@@ -254,4 +259,84 @@ func TestSystemListBackups_ListsTarGzFiles(t *testing.T) {
 	// approach is to inject a host resolver. For now, skip if
 	// we can't make the path match.
 	t.Skip("host injection not implemented; relies on /mnt/webkvm-backup which is environment-dependent")
+}
+
+// TestApplyLiveSettings_CoversAllHotReloadSchemaFields asserts that every
+// HotReload:true field in configstore.DefaultSchema() is explicitly accounted
+// for by ApplyLiveSettings (either applied in-process or deliberately no-op),
+// while dead or restart-only keys are ignored.
+func TestApplyLiveSettings_CoversAllHotReloadSchemaFields(t *testing.T) {
+	// Ensure slog.Default() is not Go's built-in *defaultHandler (which
+	// routes via log.Output) before ApplyLiveSettings invokes logging.SetLevel,
+	// and restore both slog and stdlib log output on cleanup to avoid a
+	// log.Logger mutex deadlock in subsequent tests.
+	origLogger := slog.Default()
+	origLogOut := log.Writer()
+	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	t.Cleanup(func() {
+		slog.SetDefault(origLogger)
+		log.SetOutput(origLogOut)
+	})
+
+	schema := configstore.DefaultSchema()
+	store, err := configstore.New(t.TempDir(), schema)
+	if err != nil {
+		t.Fatalf("configstore.New: %v", err)
+	}
+	h := &Handler{settings: store}
+
+	var hotKeys []string
+	var restartKeys []string
+	for _, f := range schema.Fields {
+		if f.HotReload {
+			hotKeys = append(hotKeys, f.Key)
+		} else {
+			restartKeys = append(restartKeys, f.Key)
+		}
+	}
+	if len(hotKeys) == 0 {
+		t.Fatal("expected at least one HotReload field in DefaultSchema")
+	}
+
+	callApply := func(keys []string) []string {
+		t.Helper()
+		payload, err := json.Marshal(map[string][]string{"keys": keys})
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		rr := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/settings/apply-live", bytes.NewReader(payload))
+		h.ApplyLiveSettings(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("ApplyLiveSettings status = %d, want 200; body = %q", rr.Code, rr.Body.String())
+		}
+		var resp struct {
+			Applied []string `json:"applied"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		return resp.Applied
+	}
+
+	// 1. Every HotReload key must be accounted for in Applied.
+	applied := callApply(hotKeys)
+	appliedSet := make(map[string]bool, len(applied))
+	for _, k := range applied {
+		appliedSet[k] = true
+	}
+	for _, k := range hotKeys {
+		if !appliedSet[k] {
+			t.Errorf("HotReload key %q missing from ApplyLiveSettings applied list", k)
+		}
+	}
+	if len(applied) != len(hotKeys) {
+		t.Errorf("applied len = %d, want %d (applied=%v)", len(applied), len(hotKeys), applied)
+	}
+
+	// 2. Removed dead keys and restart-only keys must not be reported as applied.
+	deadAndRestart := append([]string{"backup.retention_count", "backup.retention_days"}, restartKeys...)
+	if got := callApply(deadAndRestart); len(got) != 0 {
+		t.Errorf("expected dead/restart-only keys to be ignored, got applied=%v", got)
+	}
 }

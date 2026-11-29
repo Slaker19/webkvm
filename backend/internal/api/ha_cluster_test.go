@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -24,10 +25,12 @@ import (
 )
 
 type clusterFake struct {
-	mu     sync.Mutex
-	calls  []string
-	nodes  string // <node .../> xml
-	quorum string
+	mu             sync.Mutex
+	calls          []string
+	nodes          string // <node .../> xml
+	quorum         string
+	servicesActive bool
+	pcsErr         error
 	// stonith adds a fence_pve primitive to the CIB (device mode); history is
 	// raw <fence_history> xml for the status.
 	stonith bool
@@ -43,19 +46,44 @@ func (f *clusterFake) handler() func(context.Context, string, ...string) ([]byte
 		case "dpkg-query":
 			return []byte("install ok installed"), nil
 		case "systemctl":
+			args2 := strings.Join(args, " ")
+			if args2 == "is-active corosync" || args2 == "is-active pacemaker" {
+				if f.servicesActive {
+					return []byte("active\n"), nil
+				}
+			}
 			return []byte("inactive\n"), errors.New("exit 3")
 		case "lsmod":
 			return []byte("Module\niTCO_wdt 1 0\n"), nil
 		case "systemd-detect-virt":
 			return []byte("none\n"), errors.New("exit 1")
 		case "pcs":
+			if f.pcsErr != nil {
+				return nil, f.pcsErr
+			}
 			switch strings.Join(args, " ") {
+			case "cluster start --all":
+				f.mu.Lock()
+				if f.nodes == "" {
+					f.nodes = threeNodes
+				}
+				f.servicesActive = true
+				f.mu.Unlock()
+				return nil, nil
 			case "status xml":
+				f.mu.Lock()
+				nodes := f.nodes
+				svc := f.servicesActive
 				q := f.quorum
+				hist := f.history
+				f.mu.Unlock()
+				if nodes == "" && !svc {
+					return []byte(`<pacemaker-result><status code="102" message="Error: cluster is not currently running on this node (not connected)"/></pacemaker-result>`), nil
+				}
 				if q == "" {
 					q = "true"
 				}
-				return []byte(`<pacemaker-result><status code="0"/><crm_mon><summary><cluster_name>c</cluster_name><quorum>` + q + `</quorum></summary><nodes>` + f.nodes + `</nodes><resources><group id="webkvm-cp"><resource id="webkvm-ip" resource_agent="ocf:heartbeat:IPaddr2" role="Started" active="true"><node name="n1"/></resource></group></resources>` + f.history + `</crm_mon></pacemaker-result>`), nil
+				return []byte(`<pacemaker-result><status code="0"/><crm_mon><summary><cluster_name>c</cluster_name><quorum>` + q + `</quorum></summary><nodes>` + nodes + `</nodes><resources><group id="webkvm-cp"><resource id="webkvm-ip" resource_agent="ocf:heartbeat:IPaddr2" role="Started" active="true"><node name="n1"/></resource></group></resources>` + hist + `</crm_mon></pacemaker-result>`), nil
 			case "cluster cib":
 				res := ""
 				if f.stonith {
@@ -89,12 +117,17 @@ func clusterTestHandler(t *testing.T, f *clusterFake) (*Handler, string) {
 	hostDir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(hostDir, "watchdog"), nil, 0o600)
 	_ = os.WriteFile(filepath.Join(hostDir, "known-hosts"), []byte(`{"known_hosts":{"n1":{},"n2":{},"n3":{}}}`), 0o600)
+	_ = os.WriteFile(filepath.Join(hostDir, "proc-mounts"), []byte("sysfs /sys sysfs rw 0 0\n"), 0o600)
 	clusterEnvTweak = func(e ha.ClusterEnv) ha.ClusterEnv {
 		e.CorosyncConf = filepath.Join(hostDir, "corosync.conf")
 		e.CIBPath = filepath.Join(hostDir, "cib.xml")
 		e.PcsKnownHosts = filepath.Join(hostDir, "known-hosts")
 		e.WatchdogGlob = filepath.Join(hostDir, "watchdog*")
 		e.SBDPaths = []string{filepath.Join(hostDir, "sbd")}
+		e.ProcMounts = filepath.Join(hostDir, "proc-mounts")
+		e.PVEMountPoint = "/etc/pve"
+		e.PVECorosync = filepath.Join(hostDir, "pve-corosync.conf")
+		e.LookPath = func(string) (string, error) { return "", exec.ErrNotFound }
 		e.Hostname = func() (string, error) { return "n1", nil }
 		return e
 	}
@@ -108,6 +141,9 @@ func clusterMux(h *Handler) *chi.Mux {
 		r.Post("/plan", h.PlanHACluster)
 		r.Post("/setup", h.SetupHACluster)
 		r.Get("/status", h.GetHAClusterStatus)
+		r.Post("/auth", h.AuthHAClusterHosts)
+		r.Post("/nodes", h.AddHAClusterNode)
+		r.Delete("/nodes/{name}", h.RemoveHAClusterNode)
 	})
 	r.Route("/api/ha", func(r chi.Router) {
 		r.Use(h.requireClusterHA)
@@ -138,7 +174,7 @@ func TestClusterRoutesRequirePackages(t *testing.T) {
 }
 
 func TestPlanEndpointShape(t *testing.T) {
-	f := &clusterFake{nodes: threeNodes}
+	f := &clusterFake{}
 	h, _ := clusterTestHandler(t, f)
 	rec := doRequest(t, clusterMux(h), "POST", "/api/modules/ha/cluster/plan", planBody)
 	if rec.Code != 200 {
@@ -160,7 +196,7 @@ func TestPlanEndpointShape(t *testing.T) {
 }
 
 func TestSetupRefusalsAndRun(t *testing.T) {
-	f := &clusterFake{nodes: threeNodes}
+	f := &clusterFake{}
 	h, hostDir := clusterTestHandler(t, f)
 	mux := clusterMux(h)
 
@@ -169,11 +205,14 @@ func TestSetupRefusalsAndRun(t *testing.T) {
 	}
 	confirmed := strings.Replace(planBody, "{", `{"confirm":true,`, 1)
 
+	// Partial cluster config on disk (corosync.conf present while pcs is not
+	// connected) derives cluster_state=degraded and is refused fail-closed by
+	// enforceAllowedAction before Plan or setup executes.
 	_ = os.WriteFile(filepath.Join(hostDir, "corosync.conf"), []byte("x"), 0o600)
 	rec := doRequest(t, mux, "POST", "/api/modules/ha/cluster/setup", confirmed)
 	var body map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &body)
-	if rec.Code != 409 || body["code"] != "cluster_exists" {
+	if rec.Code != 409 || body["code"] != "action_not_allowed" || body["cluster_state"] != ha.ClusterStateDegraded {
 		t.Fatalf("existing cluster: %d %s", rec.Code, rec.Body.String())
 	}
 	if strings.Contains(f.joined(), "cluster setup") {
@@ -198,11 +237,17 @@ func TestSetupRefusalsAndRun(t *testing.T) {
 }
 
 func fencingFixture(t *testing.T, nodes string) (*clusterFake, *Handler, http.Handler, string) {
-	return fencingFixtureWith(t, &clusterFake{nodes: nodes, stonith: true})
+	return fencingFixtureWith(t, &clusterFake{nodes: nodes, stonith: true, servicesActive: nodes != ""})
 }
 
 func fencingFixtureWith(t *testing.T, f *clusterFake) (*clusterFake, *Handler, http.Handler, string) {
-	h, _ := clusterTestHandler(t, f)
+	if f.nodes != "" {
+		f.servicesActive = true
+	}
+	h, hostDir := clusterTestHandler(t, f)
+	// Create corosync.conf and CIB so the state probe sees a formed cluster.
+	_ = os.WriteFile(filepath.Join(hostDir, "corosync.conf"), []byte("cluster { }"), 0o600)
+	_ = os.WriteFile(filepath.Join(hostDir, "cib.xml"), []byte("<cib/>"), 0o600)
 	_, _, _ = h.settings.SetMany(map[string]any{"modules.cluster_ha": true})
 	mux := clusterMux(h)
 	return f, h, withAdmin(mux), h.cfg.DataDir
@@ -268,11 +313,15 @@ func TestFencingRefusedWithoutQuorumOrThreeNodes(t *testing.T) {
 	if rec.Code != 409 || !strings.Contains(rec.Body.String(), "not_enough_nodes") {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
 	}
-	f := &clusterFake{nodes: threeNodes, quorum: "false"}
-	h, _ := clusterTestHandler(t, f)
-	_, _, _ = h.settings.SetMany(map[string]any{"modules.cluster_ha": true})
-	rec = doRequest(t, withAdmin(clusterMux(h)), "POST", "/api/ha/fencing/test", `{"node":"n2","confirm":"FENCE n2"}`)
-	if rec.Code != 409 || !strings.Contains(rec.Body.String(), "quorum_missing") || strings.Contains(f.joined(), "stonith fence") {
+	// Quorum loss derives cluster_state=degraded (reason=quorum_lost); fail-closed
+	// enforceAllowedAction refuses fence_test before FenceWith runs.
+	f := &clusterFake{nodes: threeNodes, quorum: "false", stonith: true}
+	_, _, muxNoQuorum, _ := fencingFixtureWith(t, f)
+	rec = doRequest(t, muxNoQuorum, "POST", "/api/ha/fencing/test", `{"node":"n2","confirm":"FENCE n2"}`)
+	var m map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &m)
+	if rec.Code != 409 || m["code"] != "action_not_allowed" || m["cluster_state"] != ha.ClusterStateDegraded ||
+		!strings.Contains(rec.Body.String(), "quorum_lost") || strings.Contains(f.joined(), "stonith fence") {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
 	}
 }
@@ -343,7 +392,8 @@ func TestRouterSourceWiresClusterRoutes(t *testing.T) {
 	text := string(src)
 	for _, want := range []string{
 		`r.Route("/cluster"`, `r.Use(h.requireHAPackages)`, `r.Post("/plan", h.PlanHACluster)`, `r.Post("/setup", h.SetupHACluster)`,
-		`r.Get("/status", h.GetHAClusterStatus)`, `r.Post("/fencing/test", h.TestHAFencing)`,
+		`r.Get("/status", h.GetHAClusterStatus)`, `r.Post("/auth", h.AuthHAClusterHosts)`, `r.Post("/nodes", h.AddHAClusterNode)`,
+		`r.Post("/fencing/test", h.TestHAFencing)`,
 		`r.Post("/nodes/{name}/standby", h.StandbyHANode)`, `r.Post("/nodes/{name}/unstandby", h.UnstandbyHANode)`,
 	} {
 		if !strings.Contains(text, want) {
@@ -530,4 +580,139 @@ func TestFencingLedgerNotFedByDirectFenceAPI(t *testing.T) {
 	if m := doRequest(t, mux, "GET", "/api/ha/fencing/evidence", ""); !strings.Contains(m.Body.String(), `"tested":false`) {
 		t.Fatal(m.Body.String())
 	}
+}
+
+func TestClusterRoutesRefuseProxmoxManagedBeforeAnyPCSExec(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		pve  func(string)
+	}{
+		{"pve mounted", func(hostDir string) {
+			_ = os.WriteFile(filepath.Join(hostDir, "proc-mounts"), []byte("/dev/fuse /etc/pve fuse rw 0 0\n"), 0o600)
+		}},
+		{"detection error fails closed", func(hostDir string) {
+			_ = os.Remove(filepath.Join(hostDir, "proc-mounts"))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &clusterFake{nodes: threeNodes, stonith: true}
+			h, hostDir := clusterTestHandler(t, f)
+			_, _, _ = h.settings.SetMany(map[string]any{"modules.cluster_ha": true})
+			prevPVE := pveEnvTweak
+			pveEnvTweak = nil
+			t.Cleanup(func() { pveEnvTweak = prevPVE })
+			tc.pve(hostDir)
+
+			mux := withAdmin(clusterMux(h))
+			confirmed := strings.Replace(planBody, "{", `{"confirm":true,`, 1)
+			for _, req := range []struct{ method, path, body string }{
+				{"POST", "/api/modules/ha/cluster/plan", planBody},
+				{"POST", "/api/modules/ha/cluster/setup", confirmed},
+				{"POST", "/api/modules/ha/cluster/auth", `{"host":"n3","password":"x"}`},
+				{"POST", "/api/modules/ha/cluster/nodes", `{"host":"n3","address":"10.0.0.3"}`},
+				{"DELETE", "/api/modules/ha/cluster/nodes/n3", `{"confirm":"n3"}`},
+				{"POST", "/api/ha/fencing/test", `{"node":"n2","confirm":"FENCE n2"}`},
+				{"POST", "/api/ha/nodes/n2/standby", ""},
+				{"POST", "/api/ha/nodes/n2/unstandby", ""},
+			} {
+				rec := doRequest(t, mux, req.method, req.path, req.body)
+				var m map[string]any
+				_ = json.Unmarshal(rec.Body.Bytes(), &m)
+				if rec.Code != http.StatusConflict || m["code"] != ha.CodeProxmoxManaged || m["error"] != ha.ProxmoxManagedMessage {
+					t.Fatalf("%s %s = %d %s", req.method, req.path, rec.Code, rec.Body.String())
+				}
+			}
+			if strings.Contains(f.joined(), "pcs ") {
+				t.Fatalf("pcs must never run on PVE host:\n%s", f.joined())
+			}
+		})
+	}
+}
+
+func TestClusterStateStatusAndEnforcement(t *testing.T) {
+	t.Run("status derives absent, formed, degraded, unknown", func(t *testing.T) {
+		f := &clusterFake{}
+		h, hostDir := clusterTestHandler(t, f)
+		_, _, _ = h.settings.SetMany(map[string]any{"modules.cluster_ha": true})
+		mux := withAdmin(clusterMux(h))
+
+		getState := func() map[string]any {
+			rec := doRequest(t, mux, http.MethodGet, "/api/modules/ha/cluster/status", "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET status = %d %s", rec.Code, rec.Body.String())
+			}
+			var body map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			cs, _ := body["cluster_state"].(map[string]any)
+			if cs == nil {
+				t.Fatalf("missing cluster_state in %s", rec.Body.String())
+			}
+			return cs
+		}
+
+		// 1. absent
+		cs := getState()
+		if cs["state"] != ha.ClusterStateAbsent {
+			t.Fatalf("want absent, got %v", cs)
+		}
+
+		// 2. formed
+		_ = os.WriteFile(filepath.Join(hostDir, "corosync.conf"), []byte("cluster { }"), 0o600)
+		_ = os.WriteFile(filepath.Join(hostDir, "cib.xml"), []byte("<cib/>"), 0o600)
+		f.nodes = threeNodes
+		f.servicesActive = true
+		f.stonith = true
+		cs = getState()
+		if cs["state"] != ha.ClusterStateFormed {
+			t.Fatalf("want formed, got %v", cs)
+		}
+
+		// 3. degraded (node offline)
+		f.nodes = `<node name="n1" online="true" type="member"/><node name="n2" online="false" type="member"/><node name="n3" online="true" type="member"/>`
+		cs = getState()
+		if cs["state"] != ha.ClusterStateDegraded {
+			t.Fatalf("want degraded, got %v", cs)
+		}
+		// Destructive mutations refused in degraded.
+		for _, tc := range []struct{ method, path, body string }{
+			{http.MethodPost, "/api/modules/ha/cluster/nodes", `{"host":"n4","address":"10.0.0.4"}`},
+			{http.MethodPost, "/api/ha/fencing/test", `{"node":"n3","confirm":"FENCE n3"}`},
+			{http.MethodPost, "/api/ha/nodes/n3/standby", ""},
+		} {
+			rec := doRequest(t, mux, tc.method, tc.path, tc.body)
+			if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"code":"action_not_allowed"`) {
+				t.Fatalf("degraded %s %s = %d %s", tc.method, tc.path, rec.Code, rec.Body.String())
+			}
+		}
+
+		// 4. unknown (pcs unreachable -> fail-closed)
+		f.pcsErr = errors.New("pcsd/crm_mon unreachable")
+		recUnknown := doRequest(t, mux, http.MethodGet, "/api/modules/ha/cluster/status", "")
+		if recUnknown.Code != http.StatusOK {
+			t.Fatalf("GET unknown status = %d %s", recUnknown.Code, recUnknown.Body.String())
+		}
+		t.Logf("UNKNOWN_STATUS_JSON=%s", strings.TrimSpace(recUnknown.Body.String()))
+		cs = getState()
+		if cs["state"] != ha.ClusterStateUnknown {
+			t.Fatalf("want unknown, got %v", cs)
+		}
+		for _, tc := range []struct{ method, path, body string }{
+			{http.MethodPost, "/api/modules/ha/cluster/setup", strings.Replace(planBody, "{", `{"confirm":true,`, 1)},
+			{http.MethodPost, "/api/modules/ha/cluster/auth", `{"host":"n4","password":"secret"}`},
+			{http.MethodPost, "/api/modules/ha/cluster/nodes", `{"host":"n4","address":"10.0.0.4"}`},
+			{http.MethodPost, "/api/ha/fencing/test", `{"node":"n2","confirm":"FENCE n2"}`},
+			{http.MethodPost, "/api/ha/nodes/n2/standby", ""},
+		} {
+			rec := doRequest(t, mux, tc.method, tc.path, tc.body)
+			if tc.path == "/api/modules/ha/cluster/nodes" {
+				t.Logf("UNKNOWN_ENFORCE_JSON=%d %s", rec.Code, strings.TrimSpace(rec.Body.String()))
+			}
+			if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"code":"action_not_allowed"`) ||
+				!strings.Contains(rec.Body.String(), `"cluster_state":"unknown"`) {
+				t.Fatalf("unknown %s %s = %d %s", tc.method, tc.path, rec.Code, rec.Body.String())
+			}
+		}
+	})
 }

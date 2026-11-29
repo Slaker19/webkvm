@@ -139,6 +139,8 @@ func (f *wlRunner) Run(_ context.Context, name string, args ...string) ([]byte, 
 		return []byte("kvm_data node-id:0 role:Primary\n  volume:0 minor:1001 disk:UpToDate\n  ha2 node-id:1 connection:Connected\n    volume:0 peer-disk:UpToDate\n"), nil
 	case name == "findmnt":
 		return []byte("/mnt/vm /dev/drbd1001 ext4\n"), nil
+	case name == "systemctl":
+		return []byte("inactive\n"), errors.New("exit 3")
 	}
 	return nil, nil
 }

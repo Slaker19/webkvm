@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -99,6 +100,10 @@ func testEnv(t *testing.T, f *fakeHost) ClusterEnv {
 	if err := os.WriteFile(filepath.Join(dir, "known-hosts"), []byte(`{"known_hosts":{"n1":{"token":"SECRET-TOKEN"},"n2":{},"n3":{}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	mountsPath := filepath.Join(dir, "proc-mounts")
+	if err := os.WriteFile(mountsPath, []byte("sysfs /sys sysfs rw 0 0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	return ClusterEnv{
 		Runner:        f.runner(),
 		CorosyncConf:  filepath.Join(dir, "etc", "corosync.conf"),
@@ -106,6 +111,10 @@ func testEnv(t *testing.T, f *fakeHost) ClusterEnv {
 		PcsKnownHosts: filepath.Join(dir, "known-hosts"),
 		WatchdogGlob:  filepath.Join(dir, "watchdog*"),
 		SBDPaths:      []string{filepath.Join(dir, "sysconfig-sbd"), filepath.Join(dir, "sbd")},
+		ProcMounts:    mountsPath,
+		PVEMountPoint: "/etc/pve",
+		PVECorosync:   filepath.Join(dir, "etc", "pve", "corosync.conf"),
+		LookPath:      func(string) (string, error) { return "", exec.ErrNotFound },
 		Hostname:      func() (string, error) { return "n1.lab", nil },
 		LocalIPs:      func() []netip.Addr { return nil },
 		PackagesOK:    true,
@@ -424,4 +433,64 @@ func TestRecordedStatusJSONShapeNeverNull(t *testing.T) {
 	if s.State != SetupIdle || s.Steps == nil || s.Log == nil || s.CommandsRemaining == nil {
 		t.Fatalf("%+v", s)
 	}
+}
+
+func TestPlanAndSetupRefuseProxmoxManagedAndErrorsFailClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*ClusterEnv)
+	}{
+		{"pve mount present", func(e *ClusterEnv) {
+			_ = os.WriteFile(e.ProcMounts, []byte("/dev/fuse /etc/pve fuse rw 0 0\n"), 0o600)
+		}},
+		{"detection error fails closed", func(e *ClusterEnv) {
+			e.ProcMounts = filepath.Join(filepath.Dir(e.ProcMounts), "unreadable")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeHost{lsmod: "iTCO_wdt 1 0\n"}
+			st, _ := runSetup(t, f, func(_ *ClusterRequest, e *ClusterEnv) { tc.mutate(e) })
+			if st.State != SetupFailed || st.FailedStep != "preflight" || len(f.pcsCalls()) != 0 {
+				t.Fatalf("got state=%s step=%s calls=%v", st.State, st.FailedStep, f.pcsCalls())
+			}
+			if !strings.Contains(st.Error, CodeProxmoxManaged) {
+				t.Fatalf("expected %s in error, got %q", CodeProxmoxManaged, st.Error)
+			}
+		})
+	}
+}
+
+func TestClusterServicesRunning(t *testing.T) {
+	t.Run("inactive units", func(t *testing.T) {
+		r := &sysutil.MockCommandRunner{Handler: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			return []byte("inactive\n"), errors.New("exit 3")
+		}}
+		running, err := ClusterServicesRunning(context.Background(), r)
+		if err != nil || running {
+			t.Fatalf("got (%v, %v), want (false, nil)", running, err)
+		}
+	})
+
+	t.Run("active pacemaker", func(t *testing.T) {
+		r := &sysutil.MockCommandRunner{Handler: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			if len(args) == 2 && args[1] == "pacemaker" {
+				return []byte("active\n"), nil
+			}
+			return []byte("inactive\n"), errors.New("exit 3")
+		}}
+		running, err := ClusterServicesRunning(context.Background(), r)
+		if err != nil || !running {
+			t.Fatalf("got (%v, %v), want (true, nil)", running, err)
+		}
+	})
+
+	t.Run("probe failure fails closed", func(t *testing.T) {
+		r := &sysutil.MockCommandRunner{Handler: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			return nil, errors.New("dbus unavailable")
+		}}
+		running, err := ClusterServicesRunning(context.Background(), r)
+		if err == nil || running {
+			t.Fatalf("got (%v, %v), want (false, error)", running, err)
+		}
+	})
 }

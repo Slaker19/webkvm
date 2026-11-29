@@ -47,6 +47,7 @@ type DRBDIssue struct {
 	Replication        string `json:"replication"`
 	Kind               string `json:"kind"`
 	Severity           string `json:"severity"`
+	Open               bool   `json:"open,omitempty"`
 	SafeToDiscardLocal bool   `json:"safe_to_discard_local"`
 	// ManualResolution is true when WebKVM cannot propose a safe automatic
 	// repair (diverged copies, or a name that failed validation).
@@ -165,6 +166,7 @@ func ParseDRBDConnections(statusVerbose, localNode string) []DRBDIssue {
 			issue := DRBDIssue{
 				Resource: res.name, LocalRole: res.role, LocalDisk: res.disk, LocalNode: localNode,
 				Peer: p.name, PeerConnection: p.conn, PeerDisk: p.disk, Replication: p.repl,
+				Open:           res.open,
 				RepairCommands: []string{}, RepairSteps: []DRBDStep{},
 			}
 			if isSyncing(p.repl) {

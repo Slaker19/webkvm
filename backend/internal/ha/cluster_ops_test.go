@@ -16,7 +16,7 @@ func goodStatus() PacemakerStatus {
 	return PacemakerStatus{
 		State: StateObserved, ClusterName: "c", Quorum: bp(true), NodesConfigured: 3, NodesOnline: 3,
 		NodeNames:       []string{"n1", "n2", "n3"},
-		NodeStates:      []PacemakerNode{{"n1", true, false}, {"n2", true, false}, {"n3", true, false}},
+		NodeStates:      []PacemakerNode{{Name: "n1", Online: true}, {Name: "n2", Online: true}, {Name: "n3", Online: true}},
 		FencingEnabled:  bp(true),
 		WatchdogFencing: bp(true),
 		FenceDevices:    1, // device mode; watchdog-only cases clear it

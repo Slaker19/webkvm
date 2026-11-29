@@ -41,6 +41,7 @@ type SetupStep struct {
 
 // SetupStatus is what GET /cluster/status returns.
 type SetupStatus struct {
+	JobID             string      `json:"job_id,omitempty"`
 	State             string      `json:"state"`
 	Steps             []SetupStep `json:"steps"`
 	FailedStep        string      `json:"failed_step"`
@@ -170,7 +171,8 @@ func (m *SetupManager) Start(env ClusterEnv, req ClusterRequest, onDone func(Set
 	for _, id := range setupStepOrder {
 		steps = append(steps, SetupStep{ID: id, State: StepPending})
 	}
-	m.status = SetupStatus{State: SetupRunning, Steps: steps, Log: []string{}, CommandsRemaining: []string{}}
+	jobID := fmt.Sprintf("setup_%d", m.now().UTC().UnixNano())
+	m.status = SetupStatus{JobID: jobID, State: SetupRunning, Steps: steps, Log: []string{}, CommandsRemaining: []string{}}
 	m.saveLocked()
 	m.mu.Unlock()
 
@@ -267,6 +269,10 @@ func (m *SetupManager) run(env ClusterEnv, req ClusterRequest) {
 	}
 
 	// Last look before the only step that creates cluster state.
+	if pve, err := env.PVEManaged(ctx); err != nil || pve {
+		m.fail("cluster_setup", ProxmoxManagedMessage, nil)
+		return
+	}
 	if reasons := env.ClusterExists(ctx); len(reasons) > 0 {
 		m.fail("cluster_setup", "refusing: "+strings.Join(reasons, "; "), remainingFrom(all, "cluster_setup"))
 		return

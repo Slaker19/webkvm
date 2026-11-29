@@ -74,6 +74,26 @@ func LockKey(key string) (unlock func(), ok bool) {
 	return mu.Unlock, true
 }
 
+// AnyOperationRunning reports whether a CIB write or per-workload HA operation
+// is currently executing in this process.
+func AnyOperationRunning() bool {
+	if !pcsGlobal.TryLock() {
+		return true
+	}
+	pcsGlobal.Unlock()
+	busy := false
+	keyLocks.Range(func(_, v any) bool {
+		mu := v.(*sync.Mutex)
+		if !mu.TryLock() {
+			busy = true
+			return false
+		}
+		mu.Unlock()
+		return true
+	})
+	return busy
+}
+
 var (
 	drbdResourceRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,47}$`)
 	drbdDeviceRE   = regexp.MustCompile(`^/dev/drbd(/by-res/[A-Za-z0-9][A-Za-z0-9_.-]{0,47}/[0-9]+|[0-9]+)$`)

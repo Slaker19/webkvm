@@ -717,7 +717,7 @@ func (h *Handler) ApplyRestartSettings(w http.ResponseWriter, r *http.Request) {
 
 // ApplyLiveSettings is called by the Settings page after the user
 // saves a batch of hot-reloadable values (logging.level,
-// backup.retention_*, auth.token_ttl, etc.). The endpoint
+// auth.token_ttl, server.rate_limit_*, etc.). The endpoint
 // immediately applies them in-process — no restart. The audit log
 // records who triggered the apply.
 func (h *Handler) ApplyLiveSettings(w http.ResponseWriter, r *http.Request) {
@@ -743,16 +743,30 @@ func (h *Handler) ApplyLiveSettings(w http.ResponseWriter, r *http.Request) {
 		case "logging.level":
 			logging.SetLevel(h.settings.GetString("logging.level"))
 			applied = append(applied, k)
-		case "backup.retention_count", "backup.retention_days", "backup.verify_on_write":
-			// These are picked up on the next RunOnce; nothing to
-			// do here. We still report them as applied so the UI
-			// stops showing the "live values" badge.
+		case "backup.max_file_size_mb", "backup.verify_on_write":
+			// Read per backup run; nothing to push in-process.
+			// Reported as applied so the UI stops showing the "live values" badge.
 			applied = append(applied, k)
-		case "auth.token_ttl", "auth.allow_api_tokens", "server.trust_proxy", "server.trusted_cidrs":
-			// TokenTTL/AllowAPITokens are read per-request by the
-			// auth.Manager; trust_proxy/trusted_cidrs are read
-			// per-request by the rate limiter and the client-IP
-			// resolver. Nothing to do here either.
+		case "auth.token_ttl", "auth.allow_api_tokens",
+			"server.trust_proxy", "server.trusted_cidrs",
+			"server.rate_limit_enabled", "server.rate_limit_rps", "server.rate_limit_burst",
+			"network.vlan_aware_default",
+			"firewall.confirm_window_secs",
+			"terminal.idle_timeout_min",
+			"branding.logo", "branding.favicon",
+			"metrics.prometheus_enabled", "metrics.allow_unauthenticated",
+			"incus.allowed_profiles",
+			"alerts.webhook_secret",
+			"ha.fence_pve_enabled", "ha.fence_pve_endpoint", "ha.fence_pve_token_id",
+			"ha.fence_pve_token_secret", "ha.fence_pve_node", "ha.fence_pve_host_map",
+			"ha.fence_pve_insecure_tls",
+			"ha.cluster_cidr", "ha.management_cidrs", "ha.cp_group",
+			"ha.firewall_peers", "ha.firewall_ssh_user", "ha.firewall_ssh_key",
+			"ha.firewall_known_hosts",
+			"cluster.libvirt_transport",
+			"modules.cluster_ha":
+			// Consumed dynamically per request, per operation, or via
+			// closure from h.settings; no in-process push hook needed.
 			applied = append(applied, k)
 		}
 	}
