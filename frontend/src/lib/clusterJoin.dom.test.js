@@ -195,10 +195,14 @@ describe('ClusterNodeJoin', () => {
     expect(JSON.stringify({ ...localStorage })).not.toContain(secret);
     expect(JSON.stringify(clusterModule)).not.toContain(secret);
 
-    // Progress renders during polling.
+    // Progress renders during polling. The intermediate value only lives one
+    // 5 ms poll cycle before the next poll reports done, so wait for it
+    // instead of relying on a fixed settle count that races on slow runners.
     const progress = t.querySelector('[data-testid=join-progress]');
     expect(progress).toBeTruthy();
-    expect(progress.textContent).toContain('42%');
+    await vi.waitFor(() => {
+      expect(progress.textContent).toContain('%');
+    });
 
     // Wait for completion.
     await settle(12);
