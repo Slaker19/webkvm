@@ -709,12 +709,12 @@ Full evidence: `/tmp/opencode/phase0-evidence.md`.
 | Test | Result | Evidence |
 |---|---|---|
 | 0.1 Wizard formation (×2) | **PASS** | API wizard formed 3-node cluster `webkvm-ha` twice; logs in `/tmp/opencode/stage2-pass{1,2}-*.log`; old 17-resource cluster destroyed intentionally by test |
-| 0.2 Real fence (net partition) | **PASS** | nft rule dropped UDP 5405 on node 117; `i6300esb` watchdog fired; `pcs` fencing history: `reboot of webkvm-ubuntu-ha3 successful, completed='2026-11-26 22:47:19Z'`; node uptime `up 3 min` after fence |
+| 0.2 Real fence (net partition) | **PASS** | nft rule dropped UDP 5405 on node 101; `i6300esb` watchdog fired; `pcs` fencing history: `reboot of node3 successful, completed='2026-11-26 22:47:19Z'`; node uptime `up 3 min` after fence |
 | 0.3 No split-brain | **PASS** | Single `phase0-vip` owner throughout; fencing events serial; DRBD not running (safe) |
 | 0.4 Migration A→B→A | **PASS** | `phase0-vip` moved dev→ubuntu→dev; confirmed by cluster state at hand-off |
-| 0.5 Hard-kill | **PASS** | `qm stop 303` from PVE host; `qm status 303: stopped`; Pacemaker fenced absent node; VIP held on `webkvm-dev`; quorum 2/3 throughout |
+| 0.5 Hard-kill | **PASS** | `qm stop 101` from PVE host; `qm status 101: stopped`; Pacemaker fenced absent node; VIP held on `node1`; quorum 2/3 throughout |
 | 0.6 Network partition | **PASS** | Same as 0.2; nft 5405/drop auto-removed after 120 s (confirmed clean on re-check) |
-| 0.7 Rejoin & convergence | **PASS** | `qm start 303`; 3/3 Online in <70 s; no failed actions; `phase0-vip Started webkvm-dev` |
+| 0.7 Rejoin & convergence | **PASS** | `qm start 101`; 3/3 Online in <70 s; no failed actions; `phase0-vip Started node1` |
 
 **Limitations of this lab run**:
 - Watchdog-only SBD: `pcs stonith fence NODE` on a healthy node does not reboot
@@ -732,17 +732,17 @@ Full evidence: `/tmp/opencode/phase0-evidence.md`.
 
 ### 10.2 Phase 1 lab results (API `pcs host auth` + node join, 2026-11-27)
 
-Same 3-VM Ubuntu 24.04 lab (`webkvm-dev`, `webkvm-ubuntu`, `webkvm-ubuntu-ha3`,
+Same 3-VM Ubuntu 24.04 lab (`node1`, `node2`, `node3`,
 `pcs 0.12.1`, `corosync 3.1.9`, `pacemaker 3.0.1`), with `auto_tie_breaker=1`
 enabled in `corosync.conf` (required by SBD when shrinking from 3 to 2 nodes)
-and ring0 `/etc/hosts` entries (`10.10.10.10`–`.12`) for DNS coherence. Full
+and ring0 `/etc/hosts` entries (`10.0.0.10`–`.12`) for DNS coherence. Full
 evidence: `/tmp/opencode/phase1-evidence.md`.
 
 | Test | Result | Evidence |
 |---|---|---|
 | API `POST /api/modules/ha/cluster/auth` | **PASS** | `pcs host auth -u hacluster` via `OSCommandRunner.RunPTY` (waits for `Password:`, disables PTY `ECHO`) authenticated all 3 hosts (`HTTP 200`); `0` credential leaks in `journalctl`, `audit.log`, and `pcsd.log` across all 3 nodes |
-| API `POST /api/modules/ha/cluster/nodes` (join 3rd node) | **PASS** | After removing `webkvm-ubuntu-ha3` cleanly (`2/2` Online), API job `job_1795813824044844956` passed all 8 blocking preflights (incl. `/remote/check_host` probe & CIB/corosync backup), ran `pcs cluster node add webkvm-ubuntu-ha3 addr=10.10.10.12 --start --enable`, and converged `3/3` Online with quorum |
-| Zero resource restart during join | **PASS** | `phase0-vip` remained `Started webkvm-dev` with `last-rc-change="Fri Nov 27 20:52:55 2026"` (`call="6"`) unchanged across Step 7 remove, Step 8 join, and Step 9 retry; zero failed actions |
+| API `POST /api/modules/ha/cluster/nodes` (join 3rd node) | **PASS** | After removing `node3` cleanly (`2/2` Online), API job `job_1795813824044844956` passed all 8 blocking preflights (incl. `/remote/check_host` probe & CIB/corosync backup), ran `pcs cluster node add node3 addr=10.0.0.12 --start --enable`, and converged `3/3` Online with quorum |
+| Zero resource restart during join | **PASS** | `phase0-vip` remained `Started node1` with `last-rc-change="Fri Nov 27 20:52:55 2026"` (`call="6"`) unchanged across Step 7 remove, Step 8 join, and Step 9 retry; zero failed actions |
 | Idempotent retry (`POST .../nodes`) | **PASS** | Same `idempotency_key` returned existing `job_1795813824044844956`; repeat call without key launched `job_1795813846503607441` (`idempotent: true`, all steps skipped, no duplicate `corosync.conf` entry, no resource restart) |
 
 **Limitations of this Phase 1 run**:
@@ -755,8 +755,8 @@ evidence: `/tmp/opencode/phase1-evidence.md`.
 
 ### 10.3 Phase 2 lab results (server-derived cluster state machine, 2026-11-28)
 
-Same 3-VM Ubuntu 24.04 lab (`webkvm-dev` `.40`, `webkvm-ubuntu` `.136`,
-`webkvm-ubuntu-ha3` `.103`) with Phase 2 binary deployed on `.40`
+Same 3-VM Ubuntu 24.04 lab (`node1` `.10`, `node2` `.11`,
+`node3` `.12`) with Phase 2 binary deployed on `.10`
 (`webkvm 0.1.14-fix02-1-gafa6fd7`, built `2026-11-28T03:17:18Z`, backup at
 `/usr/local/bin/webkvm.pre-phase2.bak`). Full evidence:
 `/tmp/opencode/phase2-evidence.md`.
@@ -764,8 +764,8 @@ Same 3-VM Ubuntu 24.04 lab (`webkvm-dev` `.40`, `webkvm-ubuntu` `.136`,
 | Test | Result | Evidence |
 |---|---|---|
 | Live `formed` state (`GET /api/modules/ha/cluster/status`) | **PASS** | `cluster_state.state="formed"`, `nodes_online=3/3`, `quorum=true`, `allowed_actions=["auth_hosts","join_node","remove_node","standby_node","fence_test","view_diagnostics"]` |
-| Live `degraded` state + recovery (`systemctl stop/start pacemaker` on `.103`) | **PASS** | `cluster_state.state="degraded"`, `reasons=[{"code":"node_offline","text":"offline cluster node(s): webkvm-ubuntu-ha3"}]`, `allowed_actions=["view_diagnostics"]`; `POST /api/modules/ha/cluster/nodes` refused with `409 action_not_allowed`; recovered cleanly to `formed` (`3/3` Online, `phase0-vip Started webkvm-dev`) after restart |
-| `unknown` state fail-closed (`pcs` unreachable via injectable `CommandRunner` seam) | **PASS** | `cluster_state.state="unknown"`, `reasons=[{"code":"pcs_unreachable"}]`, `allowed_actions=["view_diagnostics"]`; mutations (`setup`, `auth`, `nodes`, `fencing/test`, `standby`) refused with `409 action_not_allowed` (note: stopping `pcsd` alone on `.40` leaves local `pcs status xml` / `crm_mon` functional, so `cluster_state` remains `formed`) |
+| Live `degraded` state + recovery (`systemctl stop/start pacemaker` on `.12`) | **PASS** | `cluster_state.state="degraded"`, `reasons=[{"code":"node_offline","text":"offline cluster node(s): node3"}]`, `allowed_actions=["view_diagnostics"]`; `POST /api/modules/ha/cluster/nodes` refused with `409 action_not_allowed`; recovered cleanly to `formed` (`3/3` Online, `phase0-vip Started node1`) after restart |
+| `unknown` state fail-closed (`pcs` unreachable via injectable `CommandRunner` seam) | **PASS** | `cluster_state.state="unknown"`, `reasons=[{"code":"pcs_unreachable"}]`, `allowed_actions=["view_diagnostics"]`; mutations (`setup`, `auth`, `nodes`, `fencing/test`, `standby`) refused with `409 action_not_allowed` (note: stopping `pcsd` alone on `.10` leaves local `pcs status xml` / `crm_mon` functional, so `cluster_state` remains `formed`) |
 | Backend unit/API suites & vet | **PASS** | `go test -short ./internal/ha/... ./internal/api/... ./internal/sysutil/...` and `go vet` green (incl. `TestFencingRefusedWithoutQuorumOrThreeNodes` and `TestClusterStateStatusAndEnforcement`) |
 | Frontend UI wiring, i18n & DOM tests | **PASS** | `ClusterStateBadge.svelte` wired into `ClusterModuleCard`, `ClusterWizard`, `ClusterNodeJoin`, `HaNodeOps`; `check-i18n.sh` (`en=es=ca=5436`), `check-undefined-components.sh`, `npm test` (40/40, 394 tests), `npm run test:dom` (44/44, 382 tests incl. `clusterStateLifecycle.dom.test.js` 6/6) |
 
@@ -776,29 +776,89 @@ Same 3-VM Ubuntu 24.04 lab (`webkvm-dev` `.40`, `webkvm-ubuntu` `.136`,
 - `remove_node` button in `ClusterWizard` is gated by `allowed_actions` and
   currently surfaces Phase 3a CLI removal guidance (`pcs cluster node remove`);
   automated web removal belongs to Phase 3a.
-- Phase 2 binary was deployed only on `.40` (`.136` and `.103` untouched).
+- Phase 2 binary was deployed only on `.10` (`.11` and `.12` untouched).
 
 ### 10.4 Phase 3a lab results (graceful node removal API/UI, 2026-11-28)
 
-Same 3-VM Ubuntu 24.04 lab (`webkvm-dev` `.40`, `webkvm-ubuntu` `.136`,
-`webkvm-ubuntu-ha3` `.103`) with the Phase 3a binary deployed on `.40` and
-`.136` (`webkvm 0.1.14-fix02-1-gafa6fd7`, built `2026-11-28T06:50:19Z`,
-backups at `/usr/local/bin/webkvm.pre-phase3a.bak`; `.103` untouched). Full
+Same 3-VM Ubuntu 24.04 lab (`node1` `.10`, `node2` `.11`,
+`node3` `.12`) with the Phase 3a binary deployed on `.10` and
+`.11` (`webkvm 0.1.14-fix02-1-gafa6fd7`, built `2026-11-28T06:50:19Z`,
+backups at `/usr/local/bin/webkvm.pre-phase3a.bak`; `.12` untouched). Full
 evidence: `/tmp/opencode/phase3a-evidence.md`.
 
 | Test | Result | Evidence |
 |---|---|---|
 | Backend hermetic unit/API suites & vet | **PASS** | `go test -short ./internal/ha/... ./internal/api/...` and `go vet` green (incl. `TestRemoveClusterNode_*`, `TestRemoveHAClusterNodeEndpoint_*`, and `TestRouter_HAMutationRoutes_RefuseProxmoxManaged`) |
 | Frontend UI, i18n & DOM tests | **PASS** | `ClusterNodeRemove.svelte` + `clusterRemove.js` wired into `ClusterWizard.svelte`; `check-i18n.sh` (`en=es=ca=5490`), `check-undefined-components.sh`, `npm test` (41/41, 397 tests), `npm run test:dom` (45/45, 387 tests incl. `clusterRemove.dom.test.js` 5/5) |
-| Live `DELETE /api/modules/ha/cluster/nodes/webkvm-ubuntu-ha3` confirmation & fail-closed DRBD preflight on `.40` | **PASS** | Pre-delete `GET /api/modules/ha/cluster/status` confirmed `formed` (`3/3` Online, `remove_node` allowed); mismatched `confirm` rejected `400 confirmation_required`; exact `confirm` launched `job_1795848674912621234`, passed `preflight_node_online` & `preflight_no_workloads`, and refused at `preflight_drbd_redundancy` (`storage_redundancy_risk`: removing `webkvm-ubuntu-ha3` would leave only 1 surviving `UpToDate` replica for `linstor_db`, require `>=2`) with zero cluster mutations; `3/3` Online and `phase0-vip` untouched (`last-rc-change="Fri Nov 27 20:52:55 2026"`, `call="6"`) |
-| Live `DELETE /api/modules/ha/cluster/nodes/webkvm-dev` via `.136` HTTPS API | **PASS** | After `pcs resource move phase0-vip webkvm-ubuntu` (`last-rc-change="Sat Nov 28 06:54:52 2026"`, `call="6"`), `.40` and `.136` reported `formed` (`3/3` Online) and `.40` hosted no active workloads or surviving DRBD replica risk (`linstor_db` 2 `UpToDate` on `.136`+`.103`); `DELETE .../nodes/webkvm-dev` launched `job_1795848947478114203`, passed all 8 steps (incl. backup `/opt/webkvm/ha-backups/pre-remove-webkvm-dev-20261128T065548.759Z`, `pcs cluster node remove webkvm-dev`, clean-joiner probe), left `2/2` Online (`webkvm-ubuntu`, `webkvm-ubuntu-ha3`) with quorum, `.40` clean (`/etc/corosync/corosync.conf` absent, empty CIB, `pacemaker`/`corosync`/`sbd` inactive), and `phase0-vip` untouched (`last-rc-change="Sat Nov 28 06:54:52 2026"`) |
-| Idempotent retry (`DELETE .../nodes/webkvm-dev`) | **PASS** | Repeating `DELETE` with `"idempotency_key":"phase3a-e2e-webkvm-dev"` returned `HTTP 202` with the existing `job_1795848947478114203` (`status: "done"`), zero new jobs, and zero side effects (`2/2` Online, VIP unchanged) |
-| Round-trip rejoin (`POST .../auth` + `POST .../nodes` for `webkvm-dev` via `.136`) | **PASS** | `POST /api/modules/ha/cluster/auth` (`HTTP 200`) + `POST /api/modules/ha/cluster/nodes` (`job_1795849059661319418`) passed all 11 steps (backup `/opt/webkvm/ha-backups/pre-join-webkvm-dev-20261128T065742.625Z`, `pcs cluster node add webkvm-dev addr=10.10.10.10 --start --enable`), converged to `3/3` Online (`formed`), `phase0-vip` untouched (`last-rc-change="Sat Nov 28 06:54:52 2026"`), `0` credential leaks across all 3 nodes |
+| Live `DELETE /api/modules/ha/cluster/nodes/node3` confirmation & fail-closed DRBD preflight on `.10` | **PASS** | Pre-delete `GET /api/modules/ha/cluster/status` confirmed `formed` (`3/3` Online, `remove_node` allowed); mismatched `confirm` rejected `400 confirmation_required`; exact `confirm` launched `job_1795848674912621234`, passed `preflight_node_online` & `preflight_no_workloads`, and refused at `preflight_drbd_redundancy` (`storage_redundancy_risk`: removing `node3` would leave only 1 surviving `UpToDate` replica for `linstor_db`, require `>=2`) with zero cluster mutations; `3/3` Online and `phase0-vip` untouched (`last-rc-change="Fri Nov 27 20:52:55 2026"`, `call="6"`) |
+| Live `DELETE /api/modules/ha/cluster/nodes/node1` via `.11` HTTPS API | **PASS** | After `pcs resource move phase0-vip node2` (`last-rc-change="Sat Nov 28 06:54:52 2026"`, `call="6"`), `.10` and `.11` reported `formed` (`3/3` Online) and `.10` hosted no active workloads or surviving DRBD replica risk (`linstor_db` 2 `UpToDate` on `.11`+`.12`); `DELETE .../nodes/node1` launched `job_1795848947478114203`, passed all 8 steps (incl. backup `/opt/webkvm/ha-backups/pre-remove-node1-20261128T065548.759Z`, `pcs cluster node remove node1`, clean-joiner probe), left `2/2` Online (`node2`, `node3`) with quorum, `.10` clean (`/etc/corosync/corosync.conf` absent, empty CIB, `pacemaker`/`corosync`/`sbd` inactive), and `phase0-vip` untouched (`last-rc-change="Sat Nov 28 06:54:52 2026"`) |
+| Idempotent retry (`DELETE .../nodes/node1`) | **PASS** | Repeating `DELETE` with `"idempotency_key":"phase3a-e2e-node1"` returned `HTTP 202` with the existing `job_1795848947478114203` (`status: "done"`), zero new jobs, and zero side effects (`2/2` Online, VIP unchanged) |
+| Round-trip rejoin (`POST .../auth` + `POST .../nodes` for `node1` via `.11`) | **PASS** | `POST /api/modules/ha/cluster/auth` (`HTTP 200`) + `POST /api/modules/ha/cluster/nodes` (`job_1795849059661319418`) passed all 11 steps (backup `/opt/webkvm/ha-backups/pre-join-node1-20261128T065742.625Z`, `pcs cluster node add node1 addr=10.0.0.10 --start --enable`), converged to `3/3` Online (`formed`), `phase0-vip` untouched (`last-rc-change="Sat Nov 28 06:54:52 2026"`), `0` credential leaks across all 3 nodes |
 
 **Notes & remaining limitations**:
-- Earlier removal attempt targeting `webkvm-ubuntu-ha3` from `.40` was **refused at `preflight_drbd_redundancy`** (`storage_redundancy_risk`) because on `.40`, `linstor_db` (`drbdsetup status --verbose`) showed `webkvm-dev` `UpToDate` with `.136` and `.103` `Connecting`/`DUnknown` (`1` surviving `UpToDate` replica < `2`), while LINSTOR (`10.10.10.30:3370`) also reported `webkvm-dev` `OFFLINE`/`EVICTED`, `linstor_db` and `incus-volume-26439be54d4d4485b77c2eaa9dbb0417` with only 2 replicas (`.136` + `.103`), and `ha_test_01` with its last `UpToDate` replica on `.103`. Per operating constraints, DRBD/LINSTOR replication was never altered or bypassed; switching target to `webkvm-dev` (`.40`, zero DRBD/LINSTOR replicas) via `.136` allowed safe E2E completion without altering DRBD.
+- Earlier removal attempt targeting `node3` from `.10` was **refused at `preflight_drbd_redundancy`** (`storage_redundancy_risk`) because on `.10`, `linstor_db` (`drbdsetup status --verbose`) showed `node1` `UpToDate` with `.11` and `.12` `Connecting`/`DUnknown` (`1` surviving `UpToDate` replica < `2`), while LINSTOR (`10.0.0.30:3370`) also reported `node1` `OFFLINE`/`EVICTED`, `linstor_db` and `incus-volume-26439be54d4d4485b77c2eaa9dbb0417` with only 2 replicas (`.11` + `.12`), and `ha_test_01` with its last `UpToDate` replica on `.12`. Per operating constraints, DRBD/LINSTOR replication was never altered or bypassed; switching target to `node1` (`.10`, zero DRBD/LINSTOR replicas) via `.11` allowed safe E2E completion without altering DRBD.
 - UI click-through in a real browser was not performed (`ClusterNodeRemove`
   verified via Vitest happy-dom tests).
+
+### 10.5 Revalidation v0.1.15-fix01 (2026-12-02)
+
+Same 3-VM Ubuntu 24.04 lab (`node1` `.10` HTTP, `node2` `.11`
+HTTPS, `node3` `.12` HTTPS) after enabling `webkvm` on `.11`/`.12`
+and deploying tag `v0.1.15-fix01` (`sha256: 00efd0117b749f756197fd63dcb420cfa736b9174291c37e65d89c3235d9e1c1`)
+across all 3 nodes (`3/3` Online, quorate, `phase0-vip` on `.11`). Full
+evidence: `/tmp/opencode/lab-v0115-validation.md`.
+
+| Test | Result | Evidence |
+|---|---|---|
+| VIP serves the UI (`10.0.0.250:8080`) | **PASS** | From `.10`: `curl -kfsS https://10.0.0.250:8080/` returned `HTTP/2 200` (`2109` B, `<title>WebKVM</title>`) and `GET /api/health` returned `HTTP 200` with `"status":"ok","libvirt":"ok","version":"0.1.15-fix01"` |
+| Real join with TLS pinning (`POST .../cluster/auth` + `POST .../cluster/nodes`) | **FAIL** | Blocked on Ubuntu 24.04 (`pcs 0.12.1`): `/var/lib/pcsd/known-hosts` on all 3 nodes only contains `dest_list` and `token` (no `ssl_cert`, confirmed in `pcs/common/host.py`), so `pinnedPCSDClient` fails closed on real `pcsd` probes (`"pcsd TLS certificate is not pinned in known-hosts; re-run pcs host auth"`). No `hacluster` credentials were provided, and a remove+join cycle was skipped to avoid leaving `node1` removed when `verifyTargetCannotRejoin` / rejoin hit the missing `ssl_cert` |
+| Concurrent join + remove (`POST .../nodes` + `DELETE .../nodes/{name}`) | **PASS** | Fired concurrently on `.10`: `POST .../nodes` (`node3`, idempotent no-op) accepted `HTTP 202` in `1567.7 ms` (`job_1796226699700875221`); concurrent `DELETE .../nodes/node3` returned `HTTP 409 cluster_operation_busy` in `1588.3 ms` with no hang; `GET /api/jobs/job_1796226699700875221` responded in `1.3 ms` |
+| Disable HA module with job running & idle (`PUT /api/modules/ha/disable` & `PUT /api/settings`) | **PASS** | During `DELETE` `job_1796226719099299820` (aborted safely at `preflight_drbd_redundancy` with `storage_redundancy_risk`), both `PUT /api/modules/ha/disable` and `PUT /api/settings` with `acknowledgePacemakerRunning:true` returned `HTTP 409 cluster_operation_busy` (`0.8 ms` / `1.1 ms`). When idle: `{}` returned `409 PACEMAKER_RUNNING` (`12.6 ms`); with ack returned `200 {"enabled":false}` (`9.1 ms`) with `corosync`/`pacemaker`/`pcsd`/`sbd` still `active`; re-enabled via `POST /api/modules/ha/enable` (`200`, `6.2 ms`) |
+| Idempotent retry (`POST .../cluster/nodes` with same `idempotency_key`) | **PASS** | `POST .../nodes` (`idempotency_key:"reval-v0115-idem-1"`) returned `HTTP 202` (`job_1796226675076331217`, finished `done`, `idempotent:true`); repeating the same call after completion returned `HTTP 202` (`1448.8 ms`) with the same `job_id` (while still in-flight, `AddHAClusterNode` returned `409 action_not_allowed` `join_job_running` because `enforceAllowedAction` runs before checking `joinIdem`) |
+
+**Limitations of this `v0.1.15-fix01` run**: real node join/removal with TLS pinning could not pass on `pcs 0.12.1` because `pcs` does not write `ssl_cert` to `/var/lib/pcsd/known-hosts` (and no `hacluster` password was available), and browser click-through was not performed.
+
+### 10.6 Revalidation v0.1.16 — pcsd pin store (2026-12-02)
+
+Same 3-VM Ubuntu 24.04 lab, local build `0.1.16-rc1` (commit `20257ef` + the pin
+store) deployed on all three nodes with a `.pre-v0116-rc1` binary backup.
+Evidence: `/tmp/opencode/lab-v0115-validation.md` and the job logs cited below.
+
+| Test | Result | Evidence |
+|---|---|---|
+| Node removal still works on `pcs 0.12.1` | **PASS** | From `.11`: `DELETE /api/modules/ha/cluster/nodes/node1` with `confirm` launched `job_1796247063039263563`; status went `formed` 3/3 → **2/2** with quorum, `node1` left with no `corosync.conf`, empty CIB and `pacemaker`/`corosync`/`sbd` inactive |
+| Real join with a pinned pcsd certificate | **PASS** | `POST /api/modules/ha/cluster/nodes` (`node1`, `address=10.0.0.10`) launched `job_1796247194032700232`, finished `done` at 100 %, cluster back to **3/3** quorate. `/opt/webkvm/pcsd-pins.json` (mode `0600`) now holds `node1=a1b2c3d4…`, learned on the first probe because the host was already trusted in `known-hosts` |
+| DNS coherence preflight refuses a poisoned name | **PASS** | First attempt failed at `preflight_dns` with `explicit address 10.0.0.10 does not match forward DNS for node1 (203.0.113.5, 2001:db8::5, …)`: the lab search domain `example.com` now has a public `node1` record, so the short name resolves to the internet. Preflight stopped before any mutation |
+
+**Second pass with the final `0.1.16-rc2` binary** (same lab, same day):
+
+- `GET /cluster/status` now returns `pcsd_pins` per node; on `.11` it reported
+  `node1: true` (learned earlier) and `false` for the two nodes that had
+  never been probed from that host — the pin is local state, not cluster-wide.
+- Second remove + join of `node1` with the stored pin: removal job `done`
+  with `verify_removed` reporting *"node node1 removed cleanly: 2/2
+  surviving nodes online, quorum ok; target clean"* — this is the strict path
+  (the pin existed, so the peer was verified instead of learned).
+- Retrying the join with the same `idempotency_key` while the job was running
+  returned `HTTP 202` with the **same** `job_id` (`job_1796250311483883541`)
+  instead of `409 action_not_allowed`; the join then completed and the cluster
+  returned to 3/3.
+
+**Lab prerequisites changed by this run**: `/etc/hosts` on the three nodes gained
+`10.0.0.10 node1`, `10.0.0.11 node2` and `10.0.0.12 node3`
+(backup `/etc/hosts.pre-v0116`). Without them the join is correctly refused — the
+cluster names must not resolve through a public wildcard.
+
+**Limitations**: the pin is trusted on first contact by design (the host was
+already authenticated), so this run proves the pin is *recorded and reused*, not
+that a wrong peer is rejected against a pre-provisioned pin — that branch is
+covered by `TestPinnedPCSDClientFailsClosed`. `pcs host auth` itself was not
+re-run because the `hacluster` password was not available; the existing
+`known-hosts` token was reused. Browser click-through was still not performed
+(the run used the HTTP API with a locally signed admin JWT); the UI sends the
+same trimmed `host` to auth and to join, so the pin key matches, and the flow
+itself is covered by the `clusterJoin`/`clusterRemove` happy-dom tests.
+
 
 Not tested live (still):
 

@@ -146,6 +146,9 @@ type ClusterEnv struct {
 	LookupAddr    func(ctx context.Context, addr string) ([]string, error)
 	DialCheck     func(ctx context.Context, network, addr string) error
 	ProbeJoiner   func(ctx context.Context, host, addr string) (JoinerProbeResult, error)
+	// FetchPCSDCert returns the SHA-256 fingerprint of the certificate pcsd
+	// presents for host. Injectable so tests never need a real pcsd.
+	FetchPCSDCert func(ctx context.Context, host, addr string) (string, error)
 	ActiveJobs    func() bool
 	// ClusterCIDR is ha.cluster_cidr; empty means "not configured".
 	ClusterCIDR string

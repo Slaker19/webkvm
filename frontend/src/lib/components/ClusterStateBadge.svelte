@@ -27,6 +27,16 @@
   const nodesOnline = $derived(clusterState?.nodes_online ?? null);
   const nodesConfigured = $derived(clusterState?.nodes_configured ?? null);
   const clusterName = $derived(clusterState?.cluster_name || '');
+  const pins = $derived(clusterState?.pcsd_pins || null);
+  const pinnedCount = $derived(pins ? Object.values(pins).filter(Boolean).length : null);
+  const pinsTotal = $derived(pins ? Object.keys(pins).length : null);
+  const unpinned = $derived(
+    pins
+      ? Object.entries(pins)
+          .filter(([, ok]) => !ok)
+          .map(([h]) => h)
+      : []
+  );
 
   const badgeVariant = $derived(BADGE_VARIANT[state] || 'secondary');
   const stateLabel = $derived.by(() => {
@@ -63,6 +73,17 @@
           online: nodesOnline,
           configured: nodesConfigured,
         })}
+      </span>
+    {/if}
+    {#if pinnedCount !== null && pinsTotal > 0}
+      <span
+        class="text-xs text-muted-foreground"
+        title={unpinned.length
+          ? t('nodes.clusterLifecycle.pcsdPinsMissing', { hosts: unpinned.join(', ') })
+          : t('nodes.clusterLifecycle.pcsdPinsOk')}
+        data-testid="cluster-pcsd-pins"
+      >
+        {t('nodes.clusterLifecycle.pcsdPins', { pinned: pinnedCount, total: pinsTotal })}
       </span>
     {/if}
     {#if jobId}

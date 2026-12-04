@@ -3,9 +3,12 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -13,6 +16,7 @@ import (
 
 	"webkvm/internal/audit"
 	"webkvm/internal/cloudinit"
+	"webkvm/internal/compute"
 	"webkvm/internal/config"
 	"webkvm/internal/models"
 )
@@ -133,6 +137,39 @@ func TestPreviewCloudInit(t *testing.T) {
 	}
 }
 
+func TestPreviewCloudInitSudoPolicy(t *testing.T) {
+	h, _ := newTestHandlerWithSnippets(t)
+	for _, tt := range []struct {
+		name string
+		req  PreviewCloudInitRequest
+		want string
+	}{
+		{name: "default", want: "ALL"},
+		{name: "explicit opt-in", req: PreviewCloudInitRequest{SudoNoPassword: true}, want: "NOPASSWD:ALL"},
+		{name: "Ansible preset", req: PreviewCloudInitRequest{SnippetID: "preset-ansible"}, want: "NOPASSWD:ALL"},
+		{name: "Ansible in selection", req: PreviewCloudInitRequest{SnippetIDs: []string{"preset-ansible"}}, want: "NOPASSWD:ALL"},
+		{name: "custom data overrides preset", req: PreviewCloudInitRequest{SnippetID: "preset-ansible", CustomUserData: "#cloud-config\n"}, want: "ALL"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.req.User = "automation"
+			body, err := json.Marshal(tt.req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/api/cloudinit/preview", bytes.NewReader(body))
+			w := httptest.NewRecorder()
+			h.PreviewCloudInit(w, req)
+			var resp map[string]string
+			if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != http.StatusOK || !strings.Contains(resp["user_data"], "    sudo: ALL=(ALL) "+tt.want+"\n") {
+				t.Fatalf("preview status %d, want sudo rule %q", w.Code, tt.want)
+			}
+		})
+	}
+}
+
 func TestCloudInitSeedName(t *testing.T) {
 	cases := map[string]string{
 		"my-vm":       "seed-my-vm.iso",
@@ -202,4 +239,50 @@ func TestBuildCloudInitSeed_UniqueInstanceIDOnReapply(t *testing.T) {
 // dependency BuildNoCloudISO already requires).
 func lookPathXorriso() (string, error) {
 	return exec.LookPath("xorriso")
+}
+
+type failedSeedAttachBackend struct {
+	compute.Backend
+	attachErr error
+}
+
+func (b failedSeedAttachBackend) AttachDisk(string, models.AttachDiskRequest) error {
+	return b.attachErr
+}
+
+func TestApplyCloudInitPreservesExistingSeedAndKeepsNewSeedAfterAttachFailure(t *testing.T) {
+	binDir := t.TempDir()
+	isoWriter := `#!/bin/sh
+while [ "$1" != "-output" ] && [ "$#" -gt 0 ]; do shift; done
+printf 'new seed' > "$2"
+`
+	if err := os.WriteFile(filepath.Join(binDir, "xorriso"), []byte(isoWriter), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+	attachErr := errors.New("attach failed")
+	h := &Handler{cfg: &config.Config{DataDir: t.TempDir()}, compute: failedSeedAttachBackend{attachErr: attachErr}}
+	if err := os.MkdirAll(h.cloudinitDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	existing := filepath.Join(h.cloudinitDir(), cloudInitSeedName("existing"))
+	if err := os.WriteFile(existing, []byte("original seed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	req := &models.CloudInitRequest{Hostname: "vm"}
+	if err := h.applyCloudInit("id1", "existing", req); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("existing seed = %v, want file exists", err)
+	}
+	if got, err := os.ReadFile(existing); err != nil || string(got) != "original seed" {
+		t.Fatalf("existing seed changed: %q, err=%v", got, err)
+	}
+	if err := h.applyCloudInit("id2", "new", req); !errors.Is(err, attachErr) {
+		t.Fatalf("new seed = %v, want attach error", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(h.cloudinitDir(), cloudInitSeedName("new"))); err != nil || string(got) != "new seed" {
+		t.Fatalf("seed for defined VM missing: %q, err=%v", got, err)
+	}
+	if entries, err := os.ReadDir(h.cloudinitDir()); err != nil || len(entries) != 2 {
+		t.Fatalf("staging artifacts left behind: %v, err=%v", entries, err)
+	}
 }

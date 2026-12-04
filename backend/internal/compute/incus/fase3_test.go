@@ -674,7 +674,7 @@ func TestIncusBackendCreateDomainNoImage(t *testing.T) {
 // rejection of KVM-only fields.
 func TestIncusBackendUpdateDomain(t *testing.T) {
 	sock, fake := newFakeLXD3(t, map[string]*api.Instance{
-		"web": {Name: "web", Type: string(api.InstanceTypeContainer), Status: "Stopped",
+		"web": {Name: "web", Type: string(api.InstanceTypeContainer), Status: "Running",
 			InstancePut: api.InstancePut{Config: map[string]string{"limits.cpu": "1", "limits.memory": "512MiB"}}},
 	}, nil)
 	b, err := NewIncusBackend(sock)
@@ -685,6 +685,9 @@ func TestIncusBackendUpdateDomain(t *testing.T) {
 	vm, err := b.UpdateDomain("web", models.UpdateVMRequest{VCPUs: &vcpus, RAMMB: &ram})
 	if err != nil {
 		t.Fatalf("update limits: %v", err)
+	}
+	if vm.VCPUs != 4 || vm.RAMMB != 4096 {
+		t.Fatalf("updated instance limits = %d vCPU/%d MiB", vm.VCPUs, vm.RAMMB)
 	}
 	fake.mu.Lock()
 	put := fake.lastPut

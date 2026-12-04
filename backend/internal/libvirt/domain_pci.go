@@ -298,6 +298,17 @@ func (c *Connector) AttachPCIDevice(id string, addresses []string) error {
 	if len(addresses) == 0 {
 		return fmt.Errorf("no PCI addresses given")
 	}
+	info, err := c.GetHostPCIPreflight()
+	if err != nil {
+		return fmt.Errorf("check PCI passthrough readiness: %w", err)
+	}
+	return c.attachPCIDevice(id, addresses, info)
+}
+
+func (c *Connector) attachPCIDevice(id string, addresses []string, info models.PCIPreflightInfo) error {
+	if !info.IOMMUEnabled {
+		return ErrIOMMUDisabled
+	}
 	dom, err := c.lookupDomain(id)
 	if err != nil {
 		return err

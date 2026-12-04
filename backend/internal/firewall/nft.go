@@ -65,7 +65,10 @@ func managementCIDRs(extra []string) []string {
 			addrs, _ := ifi.Addrs()
 			for _, a := range addrs {
 				if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil {
-					add(n.String())
+					// Show the subnet, not the host address: the page said
+					// "192.168.1.4/24" where the allowed network is .0/24.
+					masked := net.IPNet{IP: n.IP.Mask(n.Mask), Mask: n.Mask}
+					add(masked.String())
 				}
 			}
 		}
@@ -75,6 +78,14 @@ func managementCIDRs(extra []string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// EffectiveManagementCIDRs returns every subnet the always-on input rule
+// allows to reach SSH and the web port: the host's own interface subnets plus
+// server.trusted_cidrs. The firewall page needs this to show the real policy
+// instead of only the user-defined rules.
+func (m *Manager) EffectiveManagementCIDRs() []string {
+	return managementCIDRs(m.mgmtCIDRs)
 }
 
 // SetManagementCIDRs adds operator-supplied management networks (for example

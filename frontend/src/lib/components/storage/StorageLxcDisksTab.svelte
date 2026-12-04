@@ -1,12 +1,13 @@
 <script>
   import EmptyState from '$lib/components/EmptyState.svelte';
+  import Alert from '$lib/components/Alert.svelte';
   import Spinner from '$lib/components/Spinner.svelte';
   import Icon from '$lib/components/Icon.svelte';
   import { formatBytes } from '$lib/utils/format.js';
   import { toast } from '$lib/components/ui/toast';
   import { api } from '$lib/stores/auth.svelte.js';
   import { t } from '$lib/i18n.svelte.js';
-  import { hasPurpose } from '$lib/purpose.js';
+  import { isIncusPool } from '$lib/purpose.js';
 
   let {
     pools = [],
@@ -17,25 +18,37 @@
 
   let volumes = $state([]);
   let loadingVolumes = $state(false);
+  let volumeError = $state('');
   let lxcDiskSearch = $state('');
+  let requestId = 0;
 
-  const lxcPools = $derived(
-    pools.filter((p) => hasPurpose(p, 'container') || (p.type && p.type.includes('incus')))
+  const lxcPools = $derived(pools.filter(isIncusPool));
+  const currentPool = $derived(lxcPools.find((p) => p.name === selectedLxcPool) || lxcPools[0]);
+  const volumeUsage = $derived(
+    volumes.every((v) => v.allocated > 0)
+      ? volumes.reduce((total, v) => total + v.allocated, 0)
+      : null
   );
 
   $effect(() => {
-    if (selectedLxcPool) {
-      loadVolumes(selectedLxcPool);
-    }
+    if (currentPool) loadVolumes(currentPool.name);
+    return () => {
+      requestId += 1;
+    };
   });
 
   async function loadVolumes(pool) {
-    if (!pool) return;
+    const request = ++requestId;
     loadingVolumes = true;
+    volumes = [];
+    volumeError = '';
     try {
-      volumes = (await api.listVolumes(pool).catch(() => [])) || [];
+      const result = await api.listVolumes(pool);
+      if (request === requestId) volumes = (result || []).filter((v) => v.pool === pool);
+    } catch (e) {
+      if (request === requestId) volumeError = e.message;
     } finally {
-      loadingVolumes = false;
+      if (request === requestId) loadingVolumes = false;
     }
   }
 
@@ -65,7 +78,7 @@
         try {
           await api.deleteVolume(pool, name);
           toast.success(t('storage.volumeDeleted', { name }));
-          loadVolumes(pool);
+          if (currentPool?.name === pool) loadVolumes(pool);
         } catch (e) {
           showStorageErr(t('storage.deleteVolumeTitle', { name }), e);
         }
@@ -81,12 +94,24 @@
         <span class="text-xs font-semibold text-muted-foreground"
           >{t('storage.incusPoolLabel')}</span
         >
-        <select bind:value={selectedLxcPool} class="input !py-1 !text-xs !w-auto font-medium">
+        <select
+          value={currentPool?.name || ''}
+          onchange={(e) => (selectedLxcPool = e.currentTarget.value)}
+          aria-label={t('storage.incusPoolLabel')}
+          class="input !py-1 !text-xs !w-auto font-medium"
+        >
           {#each lxcPools as p (p.name)}
             <option value={p.name}>{p.name} ({p.type || 'dir'})</option>
           {/each}
         </select>
       </div>
+      {#if currentPool && !loadingVolumes && !volumeError}
+        <span class="text-xs text-muted-foreground">
+          {t('storage.lxcVolumeUsage', {
+            size: volumeUsage === null ? '-' : formatBytes(volumeUsage),
+          })}
+        </span>
+      {/if}
 
       <div class="relative w-48 sm:w-60">
         <Icon
@@ -104,13 +129,17 @@
     </div>
   </div>
 
-  {#if loadingVolumes}
+  {#if !currentPool}
+    <EmptyState compact icon="boxes" title={t('storage.noLxcPools')} />
+  {:else if loadingVolumes}
     <div class="flex justify-center py-12"><Spinner size="lg" /></div>
+  {:else if volumeError}
+    <Alert variant="error">{volumeError}</Alert>
   {:else if filteredLxcVolumes.length === 0}
     <EmptyState compact icon="boxes" title={t('storage.noLxcDisks')} />
   {:else}
     <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-      {#each filteredLxcVolumes as vol (vol.name)}
+      {#each filteredLxcVolumes as vol (vol.path)}
         <div
           class="p-3.5 rounded-xl border border-border bg-background flex flex-col justify-between gap-3 shadow-xs"
         >

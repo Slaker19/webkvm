@@ -98,3 +98,21 @@ func (r *Registry) RefreshLocalCapacity() {
 		}
 	}
 }
+
+// HostUptimeSec returns the host OS uptime from /proc/uptime. The node card
+// used the backend process uptime, so restarting webkvm looked like a reboot.
+func HostUptimeSec() int64 {
+	data, err := os.ReadFile("/proc/uptime")
+	if err != nil {
+		return 0
+	}
+	fields := strings.Fields(string(data))
+	if len(fields) == 0 {
+		return 0
+	}
+	secs, err := strconv.ParseFloat(fields[0], 64)
+	if err != nil {
+		return 0
+	}
+	return int64(secs)
+}

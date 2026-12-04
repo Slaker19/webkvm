@@ -220,6 +220,12 @@ nodelist {
 			}
 		},
 		DialCheck: func(_ context.Context, _, _ string) error { return nil },
+		FetchPCSDCert: func(_ context.Context, host, addr string) (string, error) {
+			if addr == "" {
+				return "", errors.New("no address")
+			}
+			return "fp-" + host, nil
+		},
 		ProbeJoiner: func(_ context.Context, _, _ string) (JoinerProbeResult, error) {
 			synced := true
 			return JoinerProbeResult{

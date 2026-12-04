@@ -59,6 +59,10 @@ type ClusterStateView struct {
 	NodesOnline     int                  `json:"nodes_online"`
 	NodeNames       []string             `json:"node_names"`
 	Quorum          *bool                `json:"quorum,omitempty"`
+	// PCSDPins reports whether each known node has a pinned pcsd certificate.
+	// Filled by the API layer (it needs the data dir), never by the pure state
+	// derivation.
+	PCSDPins map[string]bool `json:"pcsd_pins,omitempty"`
 }
 
 // ActionAllowed reports whether action is permitted by this derived state.

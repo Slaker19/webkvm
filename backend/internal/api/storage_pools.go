@@ -189,6 +189,21 @@ func (h *Handler) CreatePool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	isContainerPool := req.Purpose == compute.PoolPurposeContainer || req.Purpose == "lxc" || strings.HasPrefix(req.Type, "incus-") || req.Type == "container"
+	// Fail closed: without the Incus secondary this used to create a
+	// libvirt dir pool labelled "container", which the wizard then offered
+	// as a real container pool (and the create fell through to KVM).
+	if isContainerPool && req.Type != "iscsi" && !h.canCreateContainers() {
+		jsonErrCode(w, http.StatusConflict, "container_backend_unavailable",
+			"no Incus container backend is available on this host (disabled, or its daemon/socket is unreachable); install/start Incus before creating a container pool")
+		return
+	}
+	// The container-pool form says the path is optional and defaults to the
+	// data dir. Enforce that promise: an empty path used to reach the libvirt
+	// XML validator and fail with `invalid target path "" (must be absolute)`.
+	if isContainerPool && req.Path == "" &&
+		!strings.Contains(req.Name, "/") && !strings.Contains(req.Name, "..") {
+		req.Path = filepath.Join(h.cfg.DataDir, "pools", req.Name)
+	}
 	if req.Type == "iscsi" {
 		if req.Path == "" {
 			req.Path = "/dev/disk/by-path"

@@ -171,25 +171,38 @@ func TestRequireInTruncatesLongLists(t *testing.T) {
 }
 
 func TestResolveGraphicsType(t *testing.T) {
-	// "none" always stays "none"
-	if got := resolveGraphicsType("none"); got != "none" {
-		t.Errorf("resolveGraphicsType('none') = %q, want 'none'", got)
-	}
-	// "vnc" always stays "vnc"
-	if got := resolveGraphicsType("vnc"); got != "vnc" {
-		t.Errorf("resolveGraphicsType('vnc') = %q, want 'vnc'", got)
-	}
-	caps := hostcaps.Get()
-	if caps.Parsed && !caps.SPICESupported {
-		// When host does not support SPICE, "spice", "both", or "" must degrade to "vnc"
-		if got := resolveGraphicsType(""); got != "vnc" {
-			t.Errorf("resolveGraphicsType('') = %q, want 'vnc' when SPICE unsupported", got)
+	for _, tc := range []struct {
+		requested, want   string
+		unavailable, warn bool
+	}{
+		{"none", "none", true, false},
+		{"vnc", "vnc", true, false},
+		{"", "vnc", true, false},
+		{"both", "vnc", true, true},
+		{"spice", "vnc", true, true},
+		{"both", "both", false, false},
+		{"spice", "spice", false, false},
+	} {
+		got, warn := resolveGraphicsType(tc.requested, tc.unavailable)
+		if got != tc.want || warn != tc.warn {
+			t.Errorf("%q with unavailable=%v resolved to %q, warning=%v", tc.requested, tc.unavailable, got, warn)
 		}
-		if got := resolveGraphicsType("both"); got != "vnc" {
-			t.Errorf("resolveGraphicsType('both') = %q, want 'vnc' when SPICE unsupported", got)
-		}
-		if got := resolveGraphicsType("spice"); got != "vnc" {
-			t.Errorf("resolveGraphicsType('spice') = %q, want 'vnc' when SPICE unsupported", got)
+	}
+}
+
+func TestGraphicsXMLLacksSPICE(t *testing.T) {
+	for _, tc := range []struct {
+		devices     string
+		unavailable bool
+	}{
+		{"<graphics supported='yes'><enum name='type'><value>vnc</value></enum></graphics>", true},
+		{"<graphics supported='yes'><enum name='type'><value>vnc</value><value>spice</value></enum></graphics>", false},
+		{"<graphics supported='no'/>", true},
+		{"", false},
+	} {
+		xml := "<domainCapabilities><devices>" + tc.devices + "</devices></domainCapabilities>"
+		if got := graphicsXMLLacksSPICE(xml); got != tc.unavailable {
+			t.Errorf("%s: SPICE unavailable = %v, want %v", tc.devices, got, tc.unavailable)
 		}
 	}
 }

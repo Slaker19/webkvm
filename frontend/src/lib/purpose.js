@@ -37,6 +37,17 @@ export function hasPurpose(p, v) {
   return purposeList(p).includes(needle);
 }
 
+const INCUS_POOL_STATES = new Set(['created', 'pending', 'errored', 'unknown', 'unavailable']);
+
+export function isIncusPool(pool) {
+  // Incus reports its driver and Incus states. Libvirt uses active/inactive
+  // and can still carry a legacy container purpose.
+  return (
+    pool.type?.startsWith('incus-') ||
+    (hasPurpose(pool, 'container') && INCUS_POOL_STATES.has(pool.state))
+  );
+}
+
 /** True when the pool carries the ISO nature and nothing else. */
 export function isIsoOnly(p) {
   const list = purposeList(p);

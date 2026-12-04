@@ -106,6 +106,9 @@
   let eAudioModel = $state('none');
   let eSerialPort = $state(true);
   let eGraphicsType = $state('both');
+  const spiceUnavailable = $derived(
+    !vm.node_id && capabilities.loaded && capabilities.parsed && !capabilities.spiceSupported
+  );
   let eAutostart = $state(false);
   let eSelectedGroups = $state([]);
   let eNetwork = $state('default');
@@ -217,42 +220,45 @@
         data.ram_mb = eRamMB;
         if (eAllowLowRam && eRamMB < MIN_VM_RAM_MB) data.allow_low_ram = true;
       }
+      if (eAutostart !== !!vm.autostart) data.autostart = eAutostart;
       if (!isContainerVm) {
         if (eMinRamMB !== (vm.min_ram_mb || 0)) data.min_ram_mb = eMinRamMB;
         if (eIOThreads !== (vm.iothreads || 0)) data.iothreads = eIOThreads;
+
+        if (eCPUMode !== (vm.cpu_mode || 'host-passthrough')) data.cpu_mode = eCPUMode;
+        if (eCPUMode === 'custom' && eCPUModel !== (vm.cpu_model || '')) data.cpu_model = eCPUModel;
+        if (eCPUUnits !== (vm.cpu_units || 1024)) data.cpu_units = eCPUUnits;
+        if (eKVMHidden !== !!vm.kvm_hidden) data.kvm_hidden = eKVMHidden;
+        if (JSON.stringify(eCPUFlags) !== JSON.stringify(vm.cpu_flags || []))
+          data.cpu_flags = eCPUFlags;
+        if (eVideoModel !== (vm.video_model || 'virtio')) data.video_model = eVideoModel;
+        const effAccel3D = eVideoModel === 'virtio' ? eAccel3D : false;
+        if (effAccel3D !== !!vm.accel_3d) data.accel_3d = effAccel3D;
+        if (eAudioModel !== (vm.audio_model || 'none')) data.audio_model = eAudioModel;
+        if (eSerialPort !== (vm.serial_port !== false)) data.serial_port = eSerialPort;
+        if (eGraphicsType !== (vm.graphics_type || 'both')) data.graphics_type = eGraphicsType;
+        if (eNetwork !== (vm.networks?.[0]?.network || vmNetworks[0]?.name || 'default'))
+          data.network = eNetwork;
+        if (eNetworkModel !== (vm.networks?.[0]?.model || 'virtio'))
+          data.network_model = eNetworkModel;
+        if (eOSType !== (vm.os_type || '')) data.os_type = eOSType;
+        if (eOSVersion !== (vm.os_version || '')) data.os_version = eOSVersion;
+        const effSecureBoot = eFirmware === 'uefi' ? eSecureBoot : false;
+        const effTPM = eFirmware === 'uefi' ? eTPM : false;
+        if (effSecureBoot !== !!vm.secure_boot) data.secure_boot = effSecureBoot;
+        if (effTPM !== !!vm.tpm_enabled) data.tpm_enabled = effTPM;
+        if (effTPM && eTPMVersion !== (vm.tpm_version || '2.0')) data.tpm_version = eTPMVersion;
+        if (eWatchdog !== (vm.watchdog_enabled || false)) data.watchdog_enabled = eWatchdog;
+        if (eFirmware !== (vm.chipset === 'i440fx' ? 'seabios' : vm.firmware || 'seabios'))
+          data.firmware = eFirmware;
+        if (eBootOrder !== (vm.boot_order || 'disk')) data.boot_order = eBootOrder;
+      } else {
+        if (ePrivileged !== vm.privileged) data.privileged = ePrivileged;
+        if (eNesting !== vm.nesting) data.nesting = eNesting;
+        if (eGPU !== !!vm.gpu) data.gpu = eGPU;
+        const curProfiles = JSON.stringify(vm.profiles?.length ? vm.profiles : ['default']);
+        if (JSON.stringify(eProfiles || []) !== curProfiles) data.profiles = eProfiles;
       }
-      if (eCPUMode !== (vm.cpu_mode || 'host-passthrough')) data.cpu_mode = eCPUMode;
-      if (eCPUMode === 'custom' && eCPUModel !== (vm.cpu_model || '')) data.cpu_model = eCPUModel;
-      if (eCPUUnits !== (vm.cpu_units || 1024)) data.cpu_units = eCPUUnits;
-      if (eKVMHidden !== !!vm.kvm_hidden) data.kvm_hidden = eKVMHidden;
-      if (JSON.stringify(eCPUFlags) !== JSON.stringify(vm.cpu_flags || []))
-        data.cpu_flags = eCPUFlags;
-      if (eVideoModel !== (vm.video_model || 'virtio')) data.video_model = eVideoModel;
-      const effAccel3D = eVideoModel === 'virtio' ? eAccel3D : false;
-      if (effAccel3D !== !!vm.accel_3d) data.accel_3d = effAccel3D;
-      if (eAudioModel !== (vm.audio_model || 'none')) data.audio_model = eAudioModel;
-      if (eSerialPort !== (vm.serial_port !== false)) data.serial_port = eSerialPort;
-      if (eGraphicsType !== (vm.graphics_type || 'both')) data.graphics_type = eGraphicsType;
-      if (eNetwork !== (vm.networks?.[0]?.network || vmNetworks[0]?.name || 'default'))
-        data.network = eNetwork;
-      if (eNetworkModel !== (vm.networks?.[0]?.model || 'virtio'))
-        data.network_model = eNetworkModel;
-      if (eOSType !== (vm.os_type || '')) data.os_type = eOSType;
-      if (eOSVersion !== (vm.os_version || '')) data.os_version = eOSVersion;
-      const effSecureBoot = eFirmware === 'uefi' ? eSecureBoot : false;
-      const effTPM = eFirmware === 'uefi' ? eTPM : false;
-      if (effSecureBoot !== vm.secure_boot) data.secure_boot = effSecureBoot;
-      if (effTPM !== vm.tpm_enabled) data.tpm_enabled = effTPM;
-      if (effTPM && eTPMVersion !== (vm.tpm_version || '2.0')) data.tpm_version = eTPMVersion;
-      if (eWatchdog !== (vm.watchdog_enabled || false)) data.watchdog_enabled = eWatchdog;
-      if (eFirmware !== (vm.firmware || 'uefi')) data.firmware = eFirmware;
-      if (eBootOrder !== (vm.boot_order || 'disk')) data.boot_order = eBootOrder;
-      if (eAutostart !== !!vm.autostart) data.autostart = eAutostart;
-      if (ePrivileged !== vm.privileged) data.privileged = ePrivileged;
-      if (eNesting !== vm.nesting) data.nesting = eNesting;
-      if (isContainerVm && eGPU !== !!vm.gpu) data.gpu = eGPU;
-      const curProfiles = JSON.stringify(vm.profiles || ['default']);
-      if (JSON.stringify(eProfiles || []) !== curProfiles) data.profiles = eProfiles;
 
       await api.updateVM(vmId, data);
 
@@ -738,12 +744,22 @@
 
             <SettingRow
               label={t('vmCreate.graphicsServerLabel')}
-              helper={t('vmCreate.graphicsServerHelper')}
+              helper={t(
+                spiceUnavailable ? 'vmCreate.spiceUnavailable' : 'vmCreate.graphicsServerHelper'
+              )}
             >
-              <select bind:value={eGraphicsType} class="input max-w-xs">
-                <option value="both">{t('vmCreate.graphicsBoth')}</option>
+              <select
+                bind:value={eGraphicsType}
+                class="input max-w-xs"
+                aria-label={t('vmCreate.graphicsServerLabel')}
+              >
+                <option value="both" disabled={spiceUnavailable}
+                  >{t('vmCreate.graphicsBoth')}</option
+                >
                 <option value="vnc">{t('vmCreate.graphicsVNC')}</option>
-                <option value="spice">{t('vmCreate.graphicsSPICE')}</option>
+                <option value="spice" disabled={spiceUnavailable}
+                  >{t('vmCreate.graphicsSPICE')}</option
+                >
                 <option value="none">{t('vmCreate.graphicsNone')}</option>
               </select>
             </SettingRow>

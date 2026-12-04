@@ -180,6 +180,16 @@ func HostAuth(ctx context.Context, env ClusterEnv, req HostAuthRequest) (HostAut
 		if err := runPCSHostAuth(ctx, env.Runner, k.pass, args, secrets); err != nil {
 			return HostAuthResult{}, err
 		}
+
+		// Authentication is the trust-on-first-use moment: record the pcsd
+		// certificate of every host we just authenticated so later probes can
+		// require that exact peer. pcs 0.12 does not write ssl_cert into
+		// known-hosts, so without this the token has no peer to be checked against.
+		for _, n := range batch {
+			if err := pinPCSDHost(ctx, env, n.Host, n.Address); err != nil {
+				return HostAuthResult{}, err
+			}
+		}
 	}
 
 	return HostAuthResult{

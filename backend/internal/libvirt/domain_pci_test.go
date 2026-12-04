@@ -1,10 +1,21 @@
 package libvirt
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"webkvm/internal/models"
 )
+
+func TestAttachPCIDeviceRejectsDisabledIOMMU(t *testing.T) {
+	conn := &Connector{}
+	err := conn.attachPCIDevice("test-vm", []string{"0000:01:00.0"}, models.PCIPreflightInfo{})
+	if !errors.Is(err, ErrIOMMUDisabled) {
+		t.Fatalf("attach returned %v, want ErrIOMMUDisabled before domain lookup", err)
+	}
+}
 
 func TestParsePCIAddressHex(t *testing.T) {
 	tests := []struct {

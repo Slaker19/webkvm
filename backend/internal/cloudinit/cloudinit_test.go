@@ -9,6 +9,20 @@ import (
 	"testing"
 )
 
+func TestBuildUserDataSudoRequiresPasswordByDefault(t *testing.T) {
+	data := BuildUserData(Config{User: "deploy", Password: "secret1"})
+	if !strings.Contains(data, "    sudo: ALL=(ALL) ALL\n") || strings.Contains(data, "NOPASSWD") {
+		t.Fatal("expected a password-required sudo rule for the provisioned user")
+	}
+}
+
+func TestBuildUserDataSudoNoPasswordOptIn(t *testing.T) {
+	data := BuildUserData(Config{User: "deploy", Password: "secret1", SudoNoPassword: true})
+	if !strings.Contains(data, "    sudo: ALL=(ALL) NOPASSWD:ALL\n") || strings.Contains(data, "    sudo: ALL=(ALL) ALL\n") {
+		t.Fatal("expected passwordless sudo after explicit opt-in")
+	}
+}
+
 func TestValidate(t *testing.T) {
 	valid := []Config{
 		{User: "webkvm", Password: "secret1", Hostname: "vm1"},
@@ -18,6 +32,8 @@ func TestValidate(t *testing.T) {
 		// v1.4 Fase 4.1: root-only — password without a dedicated user.
 		{Password: "secret1", Hostname: "ct1"},
 		{Password: "secret1"},
+		{User: "webkvm", Password: strings.Repeat("x", 64)},
+		{User: "webkvm", Password: strings.Repeat("🔑", 64)},
 	}
 	for i, c := range valid {
 		if err := c.Validate(); err != nil {
@@ -30,10 +46,10 @@ func TestValidate(t *testing.T) {
 		{User: "admin"},                     // collides with a system group
 		{User: "deploy_user"},               // user without password (password required)
 		{User: "webkvm", Password: "12345"}, // password too short
-		{User: "webkvm", Password: "1234567890123"}, // password too long
-		{Hostname: "../evil"},                       // bad hostname
-		{SSHKey: "garbage key"},                     // not a key
-		{SSHKey: "ssh-ed25519 AA\nBB"},              // multiline / newline injection
+		{User: "webkvm", Password: strings.Repeat("x", 65)}, // password too long
+		{Hostname: "../evil"},                               // bad hostname
+		{SSHKey: "garbage key"},                             // not a key
+		{SSHKey: "ssh-ed25519 AA\nBB"},                      // multiline / newline injection
 	}
 	for i, c := range invalid {
 		if err := c.Validate(); err == nil {

@@ -82,8 +82,15 @@ linters-settings:
       - os.RemoveAll
       - (*os/exec.Cmd).Run
   # No locale: the codebase writes British English in comments, so only
-  # flag genuine misspellings, not UK/US spelling variants.
-  misspell: {}
+  # flag genuine misspellings, not UK/US spelling variants. The configstore
+  # schema carries Spanish and Catalan descriptions (B-01), so words that
+  # are correct in those languages must not be flagged as English typos.
+  misspell:
+    ignore-words:
+      - exemple
+      - clientes
+      - comando
+      - comandos
 issues:
   max-same-issues: 0
   max-issues-per-linter: 0

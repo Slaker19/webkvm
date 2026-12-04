@@ -608,8 +608,11 @@ func verifyTargetCannotRejoin(ctx context.Context, env ClusterEnv, target, targe
 	info, err := probeJoinerNode(ctx, env, target, probeIP)
 	if err != nil {
 		code := codedErrorCode(err, "")
-		if code == CodeHostAuthMissing || code == CodeHostAuthUnknown {
-			return "target not trusted in pcsd known-hosts", nil
+		if code == CodeHostAuthMissing || code == CodeHostAuthUnknown || code == CodePCSPinMissing {
+			// The node is already out of the cluster: a missing pin means the
+			// probe cannot run, not that the removal failed. Never fail the job
+			// after the irreversible step for a verification limitation.
+			return "target not trusted in pcsd known-hosts (could not verify)", nil
 		}
 		return "", fmt.Errorf("could not verify target node %s is stopped/clean: %w", target, err)
 	}

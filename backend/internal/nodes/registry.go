@@ -952,16 +952,17 @@ func (r *Registry) ProbeNode(id string) (Node, error) {
 			if resp.StatusCode == http.StatusOK {
 				body, _ := io.ReadAll(resp.Body)
 				var health struct {
-					Status    string `json:"status"`
-					Version   string `json:"version"`
-					Uptime    int64  `json:"uptime"`
-					DiskFree  int64  `json:"disk_free"`
-					DiskTotal int64  `json:"disk_total"`
-					Libvirt   string `json:"libvirt"`
+					Status     string `json:"status"`
+					Version    string `json:"version"`
+					Uptime     int64  `json:"uptime"`
+					HostUptime int64  `json:"host_uptime_sec"`
+					DiskFree   int64  `json:"disk_free"`
+					DiskTotal  int64  `json:"disk_total"`
+					Libvirt    string `json:"libvirt"`
 				}
 				_ = json.Unmarshal(body, &health)
 				return finish(probeResult{
-					version: health.Version, uptimeSec: health.Uptime,
+					version: health.Version, uptimeSec: hostUptimeOrProcess(health.HostUptime, health.Uptime),
 					diskFree: health.DiskFree, diskTotal: health.DiskTotal, libvirtStatus: health.Libvirt,
 				})
 			}
@@ -1196,4 +1197,13 @@ func (r *Registry) ClusterSummary() ClusterSummary {
 		summary.AvgLatencyMs = latencySum / onlineCount
 	}
 	return summary
+}
+
+// hostUptimeOrProcess prefers the node's real host uptime and falls back to
+// the process uptime reported by nodes still on an older build.
+func hostUptimeOrProcess(host, process int64) int64 {
+	if host > 0 {
+		return host
+	}
+	return process
 }

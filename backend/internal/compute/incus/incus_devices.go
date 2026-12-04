@@ -66,16 +66,12 @@ func (b *IncusBackend) AttachDisk(id string, req models.AttachDiskRequest) error
 	}
 
 	inst.Devices[devName] = dev
-	op, err := b.client.UpdateInstance(id, api.InstancePut{
+	return b.updateInstance(id, api.InstancePut{
 		Config:      inst.Config,
 		Devices:     inst.Devices,
 		Profiles:    inst.Profiles,
 		Description: inst.Description,
-	}, etag)
-	if err != nil {
-		return err
-	}
-	return waitOperation(op)
+	}, etag, waitOperation)
 }
 
 func (b *IncusBackend) DetachDisk(id, target string) error {
@@ -100,16 +96,12 @@ func (b *IncusBackend) DetachDisk(id, target string) error {
 	if !found {
 		return fmt.Errorf("disk %q not found on container", target)
 	}
-	op, err := b.client.UpdateInstance(id, api.InstancePut{
+	return b.updateInstance(id, api.InstancePut{
 		Config:      inst.Config,
 		Devices:     inst.Devices,
 		Profiles:    inst.Profiles,
 		Description: inst.Description,
-	}, etag)
-	if err != nil {
-		return err
-	}
-	return waitOperation(op)
+	}, etag, waitOperation)
 }
 
 func (b *IncusBackend) ChangeDiskBus(id, target, newBus string) error {
@@ -141,16 +133,12 @@ func (b *IncusBackend) ResizeDomainDisk(ctx context.Context, id, target string, 
 	}
 	root["size"] = fmt.Sprintf("%dGB", newSizeGB)
 	inst.Devices["root"] = root
-	op, err := b.client.UpdateInstance(id, api.InstancePut{
+	if err := b.updateInstance(id, api.InstancePut{
 		Config:      inst.Config,
 		Devices:     inst.Devices,
 		Profiles:    inst.Profiles,
 		Description: inst.Description,
-	}, etag)
-	if err != nil {
-		return 0, err
-	}
-	if err := waitOperation(op); err != nil {
+	}, etag, waitOperation); err != nil {
 		return 0, err
 	}
 	return newSizeGB, nil
@@ -168,16 +156,12 @@ func (b *IncusBackend) AttachNetworkIface(id string, req models.AttachNetRequest
 	nicName := nextNicName(inst.Devices)
 	inst.Devices[nicName] = incusBridgedNIC(nicName, bridge, req.VLANTag)
 	inst.Config["user.network-config"] = lxdNetworkConfig(inst.Devices, nil)
-	op, err := b.client.UpdateInstance(id, api.InstancePut{
+	if err := b.updateInstance(id, api.InstancePut{
 		Config:      inst.Config,
 		Devices:     inst.Devices,
 		Profiles:    inst.Profiles,
 		Description: inst.Description,
-	}, etag)
-	if err != nil {
-		return err
-	}
-	if err := waitOperation(op); err != nil {
+	}, etag, waitOperation); err != nil {
 		return err
 	}
 	b.afterAttachConfigureGuestNetwork(id, nicName)
@@ -245,16 +229,12 @@ func (b *IncusBackend) DetachNetworkIface(id, mac string) error {
 	}
 	delete(inst.Devices, devName)
 	inst.Config["user.network-config"] = lxdNetworkConfig(inst.Devices, nil)
-	op, err := b.client.UpdateInstance(id, api.InstancePut{
+	if err := b.updateInstance(id, api.InstancePut{
 		Config:      inst.Config,
 		Devices:     inst.Devices,
 		Profiles:    inst.Profiles,
 		Description: inst.Description,
-	}, etag)
-	if err != nil {
-		return err
-	}
-	if err := waitOperation(op); err != nil {
+	}, etag, waitOperation); err != nil {
 		return err
 	}
 	if state, _, err := b.client.GetInstanceState(id); err == nil && state.Status == "Running" {
@@ -308,16 +288,12 @@ func (b *IncusBackend) UpdateNetworkIface(id, oldMAC string, req models.UpdateNe
 		return nil
 	}
 
-	op, err := b.client.UpdateInstance(id, api.InstancePut{
+	return b.updateInstance(id, api.InstancePut{
 		Config:      inst.Config,
 		Devices:     inst.Devices,
 		Profiles:    inst.Profiles,
 		Description: inst.Description,
-	}, etag)
-	if err != nil {
-		return err
-	}
-	return waitOperation(op)
+	}, etag, waitOperation)
 }
 
 func (b *IncusBackend) AttachUSBDevice(id, vendorID, productID string) error {
@@ -342,16 +318,12 @@ func (b *IncusBackend) AttachUSBDevice(id, vendorID, productID string) error {
 		"productid": pClean,
 	}
 
-	op, err := b.client.UpdateInstance(id, api.InstancePut{
+	return b.updateInstance(id, api.InstancePut{
 		Config:      inst.Config,
 		Devices:     inst.Devices,
 		Profiles:    inst.Profiles,
 		Description: inst.Description,
-	}, etag)
-	if err != nil {
-		return err
-	}
-	return waitOperation(op)
+	}, etag, waitOperation)
 }
 
 func (b *IncusBackend) DetachUSBDevice(id, vendorID, productID string) error {
@@ -382,16 +354,12 @@ func (b *IncusBackend) DetachUSBDevice(id, vendorID, productID string) error {
 		return fmt.Errorf("USB device %s:%s not found on container", vendorID, productID)
 	}
 
-	op, err := b.client.UpdateInstance(id, api.InstancePut{
+	return b.updateInstance(id, api.InstancePut{
 		Config:      inst.Config,
 		Devices:     inst.Devices,
 		Profiles:    inst.Profiles,
 		Description: inst.Description,
-	}, etag)
-	if err != nil {
-		return err
-	}
-	return waitOperation(op)
+	}, etag, waitOperation)
 }
 
 func (b *IncusBackend) ListHostUSBDevices() ([]models.USBDevice, error) {
@@ -422,16 +390,12 @@ func (b *IncusBackend) AttachPCIDevice(id string, addresses []string) error {
 		}
 	}
 
-	op, err := b.client.UpdateInstance(id, api.InstancePut{
+	return b.updateInstance(id, api.InstancePut{
 		Config:      inst.Config,
 		Devices:     inst.Devices,
 		Profiles:    inst.Profiles,
 		Description: inst.Description,
-	}, etag)
-	if err != nil {
-		return err
-	}
-	return waitOperation(op)
+	}, etag, waitOperation)
 }
 
 func (b *IncusBackend) DetachPCIDevice(id, address string) error {
@@ -463,16 +427,12 @@ func (b *IncusBackend) DetachPCIDevice(id, address string) error {
 		return fmt.Errorf("PCI device %s not found on container", address)
 	}
 
-	op, err := b.client.UpdateInstance(id, api.InstancePut{
+	return b.updateInstance(id, api.InstancePut{
 		Config:      inst.Config,
 		Devices:     inst.Devices,
 		Profiles:    inst.Profiles,
 		Description: inst.Description,
-	}, etag)
-	if err != nil {
-		return err
-	}
-	return waitOperation(op)
+	}, etag, waitOperation)
 }
 
 func (b *IncusBackend) ListHostPCIDevices() ([]models.PCIIOMMUGroup, error) {
@@ -514,16 +474,12 @@ func (b *IncusBackend) AttachSharedFolder(id, hostPath, tag string, readOnly boo
 		"readonly": ro,
 	}
 
-	op, err := b.client.UpdateInstance(id, api.InstancePut{
+	return b.updateInstance(id, api.InstancePut{
 		Config:      inst.Config,
 		Devices:     inst.Devices,
 		Profiles:    inst.Profiles,
 		Description: inst.Description,
-	}, etag)
-	if err != nil {
-		return err
-	}
-	return waitOperation(op)
+	}, etag, waitOperation)
 }
 
 func (b *IncusBackend) DetachSharedFolder(id, tag string) error {
@@ -551,14 +507,10 @@ func (b *IncusBackend) DetachSharedFolder(id, tag string) error {
 	if !found {
 		return fmt.Errorf("shared folder %q not found on container", tag)
 	}
-	op, err := b.client.UpdateInstance(id, api.InstancePut{
+	return b.updateInstance(id, api.InstancePut{
 		Config:      inst.Config,
 		Devices:     inst.Devices,
 		Profiles:    inst.Profiles,
 		Description: inst.Description,
-	}, etag)
-	if err != nil {
-		return err
-	}
-	return waitOperation(op)
+	}, etag, waitOperation)
 }

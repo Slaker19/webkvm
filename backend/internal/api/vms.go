@@ -666,6 +666,17 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 		req.Type = "container"
 	}
 	isContainer := req.Type == "container" || req.Image != ""
+	// Fail closed: only the Incus secondary can create a container. The
+	// Settings flag is not proof — when the daemon socket is missing or
+	// unreachable, main.go keeps the KVM-only backend and libvirt ignores
+	// Type, creating a KVM domain for a container request (seen twice in the
+	// lab, once with the flag on but Incus never installed). Ask the
+	// backend, not the config.
+	if isContainer && req.BaseImageID == "" && !h.canCreateContainers() {
+		jsonErrCode(w, http.StatusConflict, "container_backend_unavailable",
+			"no Incus container backend is available on this host (disabled, or its daemon/socket is unreachable); install/start Incus, or create a virtual machine instead")
+		return
+	}
 	wantPurpose := compute.PoolPurposeDisk
 	if isContainer {
 		wantPurpose = compute.PoolPurposeContainer
@@ -799,14 +810,22 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 		req.Scope = h.mediaScope(r)
 		vm, err := conn.CreateDomain(req)
 		if err != nil {
+			if errors.Is(err, libvirt.ErrExistingDiskInUse) {
+				jsonErrCode(w, http.StatusConflict, "existing_disk_in_use", err.Error())
+				return
+			}
 			slog.Warn("remote_vm_create_failed", "node", target.ID, "err", err)
 			jsonErr(w, http.StatusInternalServerError, "failed to create the VM on the node")
 			return
 		}
 		r = withDispatch(r, dispatchInfo{Node: target.Name, NodeID: target.ID, HV: "kvm"})
 		vm.Node = target.Name
-		jsonResp(w, http.StatusCreated, map[string]any{"id": vm.ID, "name": vm.Name, "node": vm.Node, "node_id": target.ID})
-		h.audit.Log(auditFor(r, "vm.create", vm.ID, map[string]interface{}{"name": vm.Name}))
+		resp := map[string]any{"id": vm.ID, "name": vm.Name, "node": vm.Node, "node_id": target.ID}
+		if vm.CreateWarning != "" {
+			resp["warning"] = vm.CreateWarning
+		}
+		jsonResp(w, http.StatusCreated, resp)
+		h.audit.Log(auditFor(r, "vm.create", vm.ID, map[string]interface{}{"name": vm.Name, "type": vm.Type, "hypervisor": vm.Hypervisor}))
 		return
 	}
 
@@ -941,8 +960,13 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 	}
 
 	req.Scope = h.mediaScope(r)
+	req.OwnerID = owner
 	vm, err := h.compute.CreateDomain(req)
 	if err != nil {
+		if errors.Is(err, compute.ErrExistingDiskInUse) {
+			jsonErrCode(w, http.StatusConflict, "existing_disk_in_use", err.Error())
+			return
+		}
 		if errors.Is(err, compute.ErrForbidden) {
 			jsonErr(w, http.StatusForbidden, err.Error())
 			return
@@ -971,46 +995,41 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	// Record the owner in VM metadata for quota accounting.
-	if owner != "" {
+	// Incus stores the owner with the create request.
+	if owner != "" && vm.Hypervisor != "incus" {
 		_, _ = h.compute.UpdateVMMeta(vm.ID, models.VMMetaUpdate{OwnerID: &owner})
 	}
-	// Optional cloud-init provisioning (user / password / SSH key / hostname).
-	var createdPassword string
-	if req.CloudInit != nil {
-		// Remember the cloud-init username for later password resets.
-		if req.CloudInit.User != "" {
-			u := req.CloudInit.User
-			_, _ = h.compute.UpdateVMMeta(vm.ID, models.VMMetaUpdate{CiUser: &u})
-		}
-		createdPassword = req.CloudInit.Password
-		// LXD containers already received their cloud-init natively at
-		// creation (user.user-data / user.network-config config keys) —
-		// the NoCloud ISO path is KVM-only and would 501 on a container.
-		if vm.Hypervisor != "incus" {
-			if err := h.applyCloudInit(vm.ID, vm.Name, req.CloudInit); err != nil {
-				resp := map[string]any{
-					"id":      vm.ID,
-					"name":    vm.Name,
-					"warning": "cloud-init failed: " + err.Error(),
-				}
-				// Do not let Pacemaker start a VM whose seed never
-				// attached: it would boot unprovisioned.
-				if req.HA != nil {
-					resp["ha_warning"] = "high availability was not enabled because cloud-init failed"
-				}
-				jsonResp(w, http.StatusCreated, resp)
-				return
-			}
-		}
-	}
-	h.audit.Log(auditFor(r, "vm.create", vm.ID, map[string]interface{}{"name": vm.Name}))
 	resp := map[string]any{"id": vm.ID, "name": vm.Name}
-	if createdPassword != "" {
-		resp["password"] = createdPassword
-		resp["password_warning"] = "Save this password! It won't be shown again."
+	if vm.CreateWarning != "" {
+		resp["warning"] = vm.CreateWarning
 	}
-	h.addCreatedHAResult(r, vm, req.HA, resp)
+	var cloudInitErr error
+	if req.CloudInit != nil {
+		// Incus receives native cloud-init data with the create request.
+		if vm.Hypervisor != "incus" {
+			if req.CloudInit.User != "" {
+				u := req.CloudInit.User
+				_, _ = h.compute.UpdateVMMeta(vm.ID, models.VMMetaUpdate{CiUser: &u})
+			}
+			cloudInitErr = h.applyCloudInit(vm.ID, vm.Name, req.CloudInit)
+		}
+		if cloudInitErr != nil {
+			warning := "cloud-init failed: " + cloudInitErr.Error()
+			if vm.CreateWarning != "" {
+				warning = vm.CreateWarning + ". " + warning
+			}
+			resp["warning"] = warning
+		} else if req.CloudInit.Password != "" {
+			resp["password"] = req.CloudInit.Password
+			resp["password_warning"] = "Save this password! It won't be shown again."
+		}
+	}
+	h.audit.Log(auditFor(r, "vm.create", vm.ID, map[string]any{"name": vm.Name, "type": vm.Type, "hypervisor": vm.Hypervisor}))
+	if cloudInitErr == nil {
+		h.addCreatedHAResult(r, vm, req.HA, resp)
+	} else if req.HA != nil {
+		resp["ha_warning"] = "high availability was not enabled because cloud-init failed"
+	}
 	jsonResp(w, http.StatusCreated, resp)
 }
 
@@ -1043,6 +1062,14 @@ func (h *Handler) addCreatedHAResult(r *http.Request, vm models.VM, opts *models
 		return
 	}
 	resp["ha"] = true
+}
+
+// canCreateContainers reports whether the effective compute backend can
+// actually create Incus containers, regardless of the Settings flag.
+func (h *Handler) canCreateContainers() bool {
+	type containerCapable interface{ HasContainerBackend() bool }
+	c, ok := h.compute.(containerCapable)
+	return ok && c.HasContainerBackend()
 }
 
 func (h *Handler) UpdateVM(w http.ResponseWriter, r *http.Request) {
@@ -1128,6 +1155,9 @@ func (h *Handler) UpdateVM(w http.ResponseWriter, r *http.Request) {
 	}
 
 	req.Scope = h.mediaScope(r)
+	// Best-effort snapshot for the audit detail: without it the row can say
+	// which fields changed but not from what.
+	before, _ := h.compute.GetDomain(id)
 	vm, err := h.compute.UpdateDomain(id, req)
 	if err != nil {
 		if errors.Is(err, compute.ErrForbidden) {
@@ -1138,10 +1168,14 @@ func (h *Handler) UpdateVM(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, http.StatusConflict, err.Error())
 			return
 		}
+		if errors.Is(err, compute.ErrSPICEUnavailable) {
+			jsonErrCode(w, http.StatusConflict, "spice_unavailable", err.Error())
+			return
+		}
 		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	h.audit.Log(auditFor(r, "vm.update", id, nil))
+	h.audit.Log(auditFor(r, "vm.update", id, vmUpdateAudit(vm, before, req)))
 	jsonResp(w, http.StatusOK, vm)
 }
 
@@ -1385,4 +1419,56 @@ func validateVMName(name string) error {
 		return fmt.Errorf("invalid VM name: must be 1-64 characters, alphanumeric, dots, hyphens, or underscores")
 	}
 	return nil
+}
+
+// vmUpdateAudit builds the audit detail for a VM update: the name and type of
+// the instance plus the fields the request touched, with their old values when
+// the pre-update snapshot could be read. The row used to carry detail=nil, so
+// "what changed on which VM" was unrecoverable from the trail.
+func vmUpdateAudit(after, before models.VM, req models.UpdateVMRequest) map[string]interface{} {
+	detail := map[string]interface{}{"name": after.Name}
+	if after.Type != "" {
+		detail["type"] = after.Type
+	}
+	haveBefore := before.ID != ""
+	changes := map[string]interface{}{}
+	add := func(field string, from, to interface{}) {
+		if !haveBefore {
+			from = nil
+		}
+		changes[field] = map[string]interface{}{"from": from, "to": to}
+	}
+	// shortcut: only the fields the settings editor exposes are diffed; add
+	// the rest when they get their own UI.
+	if req.Name != nil && *req.Name != before.Name {
+		add("name", before.Name, *req.Name)
+	}
+	if req.VCPUs != nil && *req.VCPUs != before.VCPUs {
+		add("vcpus", before.VCPUs, *req.VCPUs)
+	}
+	if req.RAMMB != nil && *req.RAMMB != before.RAMMB {
+		add("ram_mb", before.RAMMB, *req.RAMMB)
+	}
+	if req.DiskGB != nil && *req.DiskGB != before.DiskGB {
+		add("disk_gb", before.DiskGB, *req.DiskGB)
+	}
+	if req.OSType != nil && *req.OSType != before.OSType {
+		add("os_type", before.OSType, *req.OSType)
+	}
+	if req.OSVersion != nil && *req.OSVersion != before.OSVersion {
+		add("os_version", before.OSVersion, *req.OSVersion)
+	}
+	if req.Chipset != nil && *req.Chipset != before.Chipset {
+		add("chipset", before.Chipset, *req.Chipset)
+	}
+	if req.SecureBoot != nil && *req.SecureBoot != before.SecureBoot {
+		add("secure_boot", before.SecureBoot, *req.SecureBoot)
+	}
+	if req.TPMEnabled != nil && *req.TPMEnabled != before.TPMEnabled {
+		add("tpm_enabled", before.TPMEnabled, *req.TPMEnabled)
+	}
+	if len(changes) > 0 {
+		detail["changes"] = changes
+	}
+	return detail
 }

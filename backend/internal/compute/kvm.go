@@ -53,6 +53,12 @@ func kvmErr(err error) error {
 		return ErrDomainAlreadyRunning
 	case errors.Is(err, libvirt.ErrDomainMustBeStoppedToRename):
 		return ErrDomainMustBeStoppedToRename
+	case errors.Is(err, libvirt.ErrSPICEUnavailable):
+		return ErrSPICEUnavailable
+	case errors.Is(err, libvirt.ErrIOMMUDisabled):
+		return ErrIOMMUDisabled
+	case errors.Is(err, libvirt.ErrExistingDiskInUse):
+		return ErrExistingDiskInUse
 	case errors.Is(err, libvirt.ErrDomainMustBeStoppedToClone):
 		return ErrDomainMustBeStoppedToClone
 	case errors.Is(err, libvirt.ErrDomainMustBeStoppedToMove):
@@ -89,7 +95,8 @@ func (b *KVMBackend) GetDomain(id string) (models.VM, error) {
 }
 func (b *KVMBackend) DomainExists(name string) (bool, error) { return b.lv.DomainExists(name) }
 func (b *KVMBackend) CreateDomain(req models.CreateVMRequest) (models.VM, error) {
-	return b.lv.CreateDomain(req)
+	vm, err := b.lv.CreateDomain(req)
+	return vm, kvmErr(err)
 }
 func (b *KVMBackend) UpdateDomain(id string, req models.UpdateVMRequest) (models.VM, error) {
 	vm, err := b.lv.UpdateDomain(id, req)
@@ -183,7 +190,7 @@ func (b *KVMBackend) ListHostUSBDevices() ([]models.USBDevice, error) {
 	return b.lv.ListHostUSBDevices()
 }
 func (b *KVMBackend) AttachPCIDevice(id string, addresses []string) error {
-	return b.lv.AttachPCIDevice(id, addresses)
+	return kvmErr(b.lv.AttachPCIDevice(id, addresses))
 }
 func (b *KVMBackend) DetachPCIDevice(id, address string) error {
 	return b.lv.DetachPCIDevice(id, address)

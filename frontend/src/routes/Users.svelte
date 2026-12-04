@@ -313,7 +313,7 @@
 {/snippet}
 
 {#snippet lastLoginCell(row)}
-  {row.last_login_at ? row.last_login_at.replace('T', ' ').slice(0, 16) : '—'}
+  {row.last_login_at ? new Date(row.last_login_at).toLocaleString() : '—'}
 {/snippet}
 
 {#snippet activeCell(row)}

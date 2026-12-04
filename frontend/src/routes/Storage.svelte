@@ -13,7 +13,7 @@
   import ErrorModal from '$lib/components/ErrorModal.svelte';
   import SmartModal from '$lib/components/SmartModal.svelte';
   import { t } from '../lib/i18n.svelte.js';
-  import { hasPurpose, isIsoOnly } from '$lib/purpose.js';
+  import { hasPurpose, isIncusPool, isIsoOnly } from '$lib/purpose.js';
 
   import StoragePoolsTab from '$lib/components/storage/StoragePoolsTab.svelte';
   import StorageHostDisksTab from '$lib/components/storage/StorageHostDisksTab.svelte';
@@ -107,7 +107,6 @@
     return sum;
   }
   const totalCapacity = $derived(sumDedupedByDevice(pools, 'capacity'));
-  const totalAllocated = $derived(sumDedupedByDevice(pools, 'allocated'));
 
   async function loadBreakdown() {
     try {
@@ -216,13 +215,6 @@
       if (!selectedDiskPool || !diskPools.find((p) => p.name === selectedDiskPool)) {
         selectedDiskPool = diskPools[0]?.name || pools[0]?.name || '';
       }
-
-      const lxcList = pools.filter(
-        (p) => hasPurpose(p, 'container') || (p.type && p.type.includes('incus'))
-      );
-      if (!selectedLxcPool || !lxcList.find((p) => p.name === selectedLxcPool)) {
-        selectedLxcPool = lxcList[0]?.name || '';
-      }
     } catch (e) {
       error = e.message;
     } finally {
@@ -244,7 +236,7 @@
     if (isIsoOnly(p)) {
       selectedISOPool = p.name;
       switchTab('isos');
-    } else if (hasPurpose(p, 'container') || (p.type && p.type.includes('incus'))) {
+    } else if (isIncusPool(p)) {
       selectedLxcPool = p.name;
       switchTab('lxc-disks');
     } else {
@@ -286,17 +278,9 @@
     <Alert variant="error">{error}</Alert>
   {/if}
 
-  <!-- 4 Clean Metric Cards Strip -->
-  <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+  <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
     <StatCard label={t('storage.storagePools')} value={String(pools.length)} hint="KVM + Incus" />
-    <StatCard label={t('storage.usedSpace')} value={formatBytes(totalAllocated)} />
-    <StatCard
-      label={t('storage.totalCapacity')}
-      value={formatBytes(totalCapacity)}
-      hint={totalCapacity > 0
-        ? t('storage.occupiedPct', { pct: Math.round((totalAllocated / totalCapacity) * 100) })
-        : '-'}
-    />
+    <StatCard label={t('storage.totalCapacity')} value={formatBytes(totalCapacity)} />
     <StatCard
       label={t('storage.tabLxcTemplates')}
       value={String(lxcImages.length)}

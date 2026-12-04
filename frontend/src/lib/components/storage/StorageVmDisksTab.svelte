@@ -15,7 +15,7 @@
   import { api } from '$lib/stores/auth.svelte.js';
   import { navigate } from '$lib/router.svelte.js';
   import { t } from '$lib/i18n.svelte.js';
-  import { hasPurpose, movablePools } from '$lib/purpose.js';
+  import { hasPurpose, isIncusPool, movablePools } from '$lib/purpose.js';
 
   let {
     pools = [],
@@ -47,7 +47,9 @@
   let moveVolName = $state('');
   let moveVolSrcPool = $state('');
 
-  const kvmPools = $derived(pools.filter((p) => hasPurpose(p, 'disk')));
+  const kvmPools = $derived(
+    pools.filter((p) => !isIncusPool(p) && (hasPurpose(p, 'disk') || p.name === selectedDiskPool))
+  );
 
   $effect(() => {
     if (selectedDiskPool) {

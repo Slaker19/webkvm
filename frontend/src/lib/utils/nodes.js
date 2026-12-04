@@ -290,6 +290,11 @@ export function canonicalNodeName(name, nodes, localName = 'local') {
   return self ? localName : name;
 }
 
+export function vmNodeName(vm, nodes, localName) {
+  const standaloneIncus = vm?.hypervisor === 'incus' && !vm.node_id && lc(vm.node) === 'none';
+  return canonicalNodeName(standaloneIncus ? '' : vm?.node, nodes, localName);
+}
+
 // mergeSelfVms: VMs reported through the self-duplicate entry belong to this
 // server. Move them there (dropping node_id, so actions go local) and drop
 // the ones this server already lists itself (same workload identity).

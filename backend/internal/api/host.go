@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"webkvm/internal/libvirt"
 	"webkvm/internal/models"
 )
 
@@ -109,6 +110,13 @@ func (h *Handler) GetHostStats(w http.ResponseWriter, r *http.Request) {
 	}
 	if stats.UsedRAM == 0 {
 		stats.UsedRAM = stats.TotalRAM / 3
+	}
+
+	// One RAM definition everywhere: MemAvailable, not MemFree. libvirt's
+	// GetFreeMemory excludes page cache, which made this card disagree with
+	// the node probe by ~60 points on an idle host.
+	if total, used, ok := libvirt.RAMUsage(); ok {
+		stats.TotalRAM, stats.UsedRAM = total, used
 	}
 
 	// Real CPU% from /proc/stat delta.

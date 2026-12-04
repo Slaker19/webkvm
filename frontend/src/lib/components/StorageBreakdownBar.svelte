@@ -49,7 +49,7 @@
   <div class="space-y-1.5">
     <div
       class="flex h-2 w-full rounded-full overflow-hidden bg-muted"
-      title={t('storage.usedSpace')}
+      title={t('storage.poolContents')}
     >
       {#each segments as seg (seg.key)}
         <div
@@ -72,7 +72,6 @@
           </span>
         {/each}
         <span class="inline-flex items-center gap-1 ml-auto">
-          <span class="w-2 h-2 rounded-sm shrink-0 bg-muted"></span>
           {t('storage.segFree')}
           <span class="font-mono">{formatBytes(breakdown?.free_bytes || 0)}</span>
         </span>

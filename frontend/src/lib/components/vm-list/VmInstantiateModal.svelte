@@ -28,6 +28,7 @@
   let ci = $state(false);
   let ciUser = $state('');
   let ciPassword = $state('');
+  let ciSudoNoPassword = $state(false);
   let ciKey = $state('');
   let ciHostname = $state('');
   const selectedTemplate = $derived(templates.find((template) => template.id === templateId));
@@ -47,6 +48,7 @@
       ci = false;
       ciUser = '';
       ciPassword = '';
+      ciSudoNoPassword = false;
       ciKey = '';
       ciHostname = '';
     }
@@ -71,6 +73,7 @@
       ci,
       ciUser,
       ciPassword,
+      ciSudoNoPassword,
       ciKey,
       ciHostname,
     });
@@ -221,6 +224,14 @@
                   </button>
                 </div>
               </div>
+              <label class="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  bind:checked={ciSudoNoPassword}
+                  class="w-4 h-4 rounded border-border"
+                />
+                {t('vmCreate.cloudInitSudoNoPassword')}
+              </label>
               <div>
                 <Label for="inst-ci-key-comp">{t('vmCreate.cloudInitSSHKey')}</Label>
                 <Input id="inst-ci-key-comp" bind:value={ciKey} placeholder="ssh-ed25519 AAAA..." />

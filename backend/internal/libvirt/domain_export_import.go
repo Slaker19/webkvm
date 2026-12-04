@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -188,6 +189,46 @@ func cloneDiskFile(srcPath, dstPath, format string, linked bool) error {
 		return fmt.Errorf("qemu-img convert: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// prepareBaseImageDisk publishes a new overlay and returns its rollback.
+func (c *Connector) prepareBaseImageDisk(basePath, diskPath, poolName string, sizeBytes uint64) (func() error, error) {
+	tempDir, err := os.MkdirTemp(filepath.Dir(diskPath), ".webkvm-overlay-")
+	if err != nil {
+		return nil, fmt.Errorf("stage cached base image disk: %w", err)
+	}
+	defer os.RemoveAll(tempDir)
+	staged := filepath.Join(tempDir, "disk.qcow2")
+	if err := createBaseImageOverlay(basePath, staged, sizeBytes); err != nil {
+		return nil, fmt.Errorf("create disk from cached base image: %w", err)
+	}
+	created, err := os.Stat(staged)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Link(staged, diskPath); err != nil {
+		if os.IsExist(err) {
+			return nil, fmt.Errorf("destination disk already exists: %w", err)
+		}
+		return nil, fmt.Errorf("publish cached base image disk: %w", err)
+	}
+	cleanup := func() error {
+		current, err := os.Lstat(diskPath)
+		if os.IsNotExist(err) || (err == nil && !os.SameFile(created, current)) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := os.Remove(diskPath); err != nil {
+			return err
+		}
+		return c.RefreshPool(poolName)
+	}
+	if err := c.RefreshPool(poolName); err != nil {
+		return nil, errors.Join(fmt.Errorf("refresh disk pool after base image clone: %w", err), cleanup())
+	}
+	return cleanup, nil
 }
 
 // createBaseImageOverlay creates a VM disk backed by a cached qcow2 image.

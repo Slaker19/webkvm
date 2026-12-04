@@ -17,13 +17,18 @@
   import { Card } from '$lib/components/ui/card';
   import Switch from '$lib/components/Switch.svelte';
   import Icon from '$lib/components/Icon.svelte';
-  import { t } from '$lib/i18n.svelte.js';
+  import { getLocale, t } from '$lib/i18n.svelte.js';
 
   let { fields, values, editing, errors = {}, onChange } = $props();
+  const locale = $derived(getLocale());
 
   function currentValue(f) {
+    // A pending edit wins even when it is empty (the operator cleared it).
     if (editing[f.key] !== undefined) return editing[f.key];
-    if (values[f.key] !== undefined) return values[f.key];
+    // A stored empty/null value means "unset", not "blank": show the
+    // effective default (24h, 0, 30) instead of an input with no value.
+    const v = values[f.key];
+    if (v !== undefined && v !== null && v !== '') return v;
     return f.default;
   }
 
@@ -81,17 +86,19 @@
 
 <Card class="gap-0 py-0 divide-y divide-border max-w-3xl">
   {#each fields as f (f.key)}
+    {@const label = f[`label_${locale}`] || f.label}
+    {@const description = f[`description_${locale}`] || f.description}
     <div
       class="grid grid-cols-1 sm:grid-cols-[200px_1fr] gap-2 sm:gap-4 px-4 py-3 {errors[f.key]
         ? 'bg-destructive/5'
         : ''}"
     >
       <div class="flex items-center gap-1.5">
-        <label for={f.key} class="text-sm font-medium">{f.label}</label>
-        {#if f.description}
+        <label for={f.key} class="text-sm font-medium">{label}</label>
+        {#if description}
           <span
             class="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-muted text-muted-foreground text-[10px] cursor-help"
-            title={f.description}
+            title={description}
           >
             ?
           </span>

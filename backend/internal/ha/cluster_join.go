@@ -596,7 +596,11 @@ func checkDNSCoherent(ctx context.Context, env ClusterEnv, host, explicitAddr st
 			}
 		}
 		if !matched {
-			return "", fmt.Errorf("explicit address %s does not match forward DNS for %s (%s)", explicitAddr, host, strings.Join(parsed, ", "))
+			return "", fmt.Errorf(
+				"explicit address %s does not match forward DNS for %s, which resolves to %s; "+
+					"add the line \"%s %s\" to /etc/hosts on every node (it also answers the reverse lookup) "+
+					"or fix the DNS record: a cluster name that resolves elsewhere makes the pcsd handshake untrustworthy",
+				explicitAddr, host, strings.Join(parsed, ", "), explicitAddr, host)
 		}
 		targetIP = explicitAddr
 	}
@@ -769,9 +773,9 @@ func defaultProbeJoiner(ctx context.Context, env ClusterEnv, host, targetIP stri
 		return JoinerProbeResult{}, newCodedError(CodeHostAuthMissing, "pcs host auth has not been performed for "+host)
 	}
 
-	var expectedFP string
-	if entry.SSLCert != "" {
-		expectedFP = pemCertSHA256(entry.SSLCert)
+	expectedFP, err := ensurePCSDPin(ctx, env, host, targetIP, entry.SSLCert)
+	if err != nil {
+		return JoinerProbeResult{}, err
 	}
 
 	client := pinnedPCSDClient(expectedFP)

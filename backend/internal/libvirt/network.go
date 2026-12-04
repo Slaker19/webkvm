@@ -138,6 +138,9 @@ func networkView(name string) models.Network {
 
 	cidr := bridgeIPv4(name)
 	if gateway == "" {
+		gateway = defaultGatewayFor(name)
+	}
+	if gateway == "" {
 		gateway = gatewayFromCIDR(cidr)
 	}
 	dhcp := dnsmasqUnitExists(name)
@@ -1180,6 +1183,30 @@ func bridgeIPv4(br string) string {
 		if strings.Contains(f, "/") {
 			return f
 		}
+	}
+	return ""
+}
+
+// defaultGatewayFor returns the IPv4 default gateway routed through iface, or
+// "" when iface is not the default route. gatewayFromCIDR assumes the bridge
+// IP is the gateway, which only holds for NAT bridges (virbr0 ends in .1); on
+// a normal bridge such as br0 (192.168.1.4/24) it returned the host's own
+// address as the gateway.
+func defaultGatewayFor(iface string) string {
+	data, err := os.ReadFile("/proc/net/route")
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(data), "\n")[1:] {
+		f := strings.Fields(line)
+		if len(f) < 4 || f[0] != iface || f[1] != "00000000" {
+			continue
+		}
+		gw, err := strconv.ParseUint(f[2], 16, 32)
+		if err != nil {
+			continue
+		}
+		return net.IPv4(byte(gw), byte(gw>>8), byte(gw>>16), byte(gw>>24)).String()
 	}
 	return ""
 }

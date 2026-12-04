@@ -135,10 +135,21 @@ evacuation, Pacemaker/Incus integration, cluster module) must ship with its
 live-validation slice green — the relevant checks of
 [GUIDED-VALIDATION.md](runbooks/GUIDED-VALIDATION.md) executed against the
 3-node lab, with results recorded in [HA-CLUSTER.md](runbooks/HA-CLUSTER.md)
-citing the environment (e.g. "3 Ubuntu VMs, Proxmox"), never a bare
-"validated". Labels are only upgraded with that lab evidence; SBD/watchdog
-stays "simulated only" until tested on real hardware. A release whose HA
-features lack their green slice does not go out.
+citing the published tag (e.g. `v0.1.15-fix01`) and the environment (e.g. "3
+Ubuntu VMs, Proxmox"), never a bare "validated". Labels are only upgraded with
+that lab evidence; SBD/watchdog stays "simulated only" until tested on real
+hardware. A release whose HA features lack their green slice does not go out.
+
+**CodeQL alerts (HA / security):** before tagging or right after the scan runs,
+review open CodeQL alerts on the touched paths and dismiss intentional,
+test-covered exceptions with a written justification referencing the covering
+test (precedent: alerts #129/#134/#136/#137).
+
+**Automated gate:** `make release-check` (and the `HA evidence gate` step in
+`.github/workflows/release.yml`) fail when §10 of *both* HA runbooks has no entry
+citing the version being released. Write the entry before tagging and cite the
+version number; the tag only re-checks it. A failed step in the release workflow
+means the tag exists but no release, assets or image are published.
 
 The in-app button updates only the node serving the panel. For a real HA
 cluster, follow [HA-CLUSTER.md](runbooks/HA-CLUSTER.md#1211-updating-webkvm-in-an-ha-cluster):

@@ -19,7 +19,7 @@
     try {
       const [pf, pci] = await Promise.all([api.getHostPCIPreflight(), api.listHostPCIDevices()]);
       preflight = pf;
-      groups = pci || [];
+      groups = (pci || []).filter((group) => group.devices?.length);
     } catch (e) {
       toast.error(t('hardwareVfio.loadError', { error: e.message }));
     } finally {
@@ -148,6 +148,13 @@
         </div>
       </div>
     </div>
+  {:else if !loading}
+    <div
+      class="flex items-center justify-between flex-wrap gap-3 rounded-xl border border-border bg-card/60 p-4"
+    >
+      <p class="text-sm text-muted-foreground" role="status">{t('hardwareVfio.noPreflight')}</p>
+      <Button variant="outline" size="sm" onclick={loadData}>{t('common.refresh')}</Button>
+    </div>
   {/if}
 
   <!-- Device filter and counts -->
@@ -173,7 +180,7 @@
     <div
       class="text-center p-8 border border-border rounded-xl bg-card/40 text-muted-foreground text-sm"
     >
-      {t('hardwareVfio.noDevicesFound')}
+      {groups.length === 0 ? t('hardwareVfio.noInventory') : t('hardwareVfio.noDevicesFound')}
     </div>
   {:else}
     <div class="space-y-4">
@@ -216,6 +223,12 @@
                     >
                       {dev.driver ? `driver: ${dev.driver}` : t('hardwareVfio.noDriver')}
                     </span>
+
+                    {#if dev.driver && !dev.host_critical && dev.driver !== 'vfio-pci'}
+                      <span class="w-full text-[11px] text-warning">
+                        {t('hardwareVfio.isolateHostDriverWarning', { driver: dev.driver })}
+                      </span>
+                    {/if}
 
                     {#if dev.in_use}
                       <span class="px-2 py-0.5 rounded text-[11px] bg-warning/20 text-warning">

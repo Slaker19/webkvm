@@ -53,6 +53,12 @@
   let status = $state('idle'); // idle | connecting | connected | closed | error
   let fullscreen = $state(false);
   let autoRetry = $state(true);
+  // Host terminal is /bin/login: an idle login prompt exits after 60s, the
+  // socket closes and the client used to reconnect forever, writing a
+  // connect/disconnect pair into the audit log every minute. After two
+  // short-lived host sessions, stop and let the operator reconnect.
+  let openedAt = 0;
+  let shortHostSessions = 0;
   let showThemeMenu = $state(false);
   // Text the guest asked to put on the clipboard (OSC 52). Never applied
   // automatically; the user must click "Copy" in the banner.
@@ -245,6 +251,7 @@
       ws.binaryType = 'arraybuffer';
       ws.onopen = () => {
         openedThisAttempt = true;
+        openedAt = Date.now();
         status = 'connected';
         showedDisconnect = false;
         failedAttempts = 0;
@@ -297,6 +304,16 @@
         if (!showedDisconnect) {
           appendLine('\r\n' + t('terminal.reconnecting'));
           showedDisconnect = true;
+        }
+        if (mode === 'host') {
+          const lived = openedAt ? Date.now() - openedAt : 0;
+          shortHostSessions = lived > 0 && lived < 90000 ? shortHostSessions + 1 : 0;
+          if (shortHostSessions >= 2) {
+            autoRetry = false;
+            status = 'closed';
+            appendLine('\r\n' + t('terminal.hostLoginTimeout'));
+            return;
+          }
         }
         if (autoRetry && status !== 'error') {
           const wait = Math.min(2000 * Math.pow(2, failedAttempts), 10000);

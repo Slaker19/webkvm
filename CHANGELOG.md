@@ -6,6 +6,63 @@ and [Semantic Versioning](https://semver.org/).
 
 Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
+## [Unreleased]
+
+- Settings labels and tooltips follow the selected language across English, Spanish and Catalan.
+- New Cloud-Init users require a password for sudo unless passwordless sudo is selected. The Ansible preset enables passwordless sudo and displays a warning. New Incus containers require explicit, authorized opt-in for nesting.
+- KVM PCI passthrough requires an enabled IOMMU. The hardware tab explains when PCI inventory or IOMMU diagnostics are unavailable.
+- WebKVM audits external instance creation, deletion and updates across projects on the connected local Incus daemon. The audit entry records the instance name, project and type when available.
+- Confirmed instance creation returns the instance ID and a warning when a follow-up read or setup step fails. A failed KVM definition only rolls back the new root disk when libvirt confirms the request's UUID is absent.
+- The creation wizard prevents duplicate submissions, blocks reuse of VM disks already in use, and marks SPICE availability. Cloud-init passwords can contain 6–64 characters.
+- Container forms label privileged mode directly and save CPU changes without sending KVM hardware settings. Container responses omit Secure Boot, TPM, watchdog and serial port flags.
+
+## [0.1.16] — 2026-12-02
+
+Fix release: the web node join works again on the pcs releases that ship with
+Ubuntu 24.04 and Debian 13, without reopening the pcsd token exposure that
+v0.1.15 closed. A read-only audit of the UI also turned up a set of creation and
+telemetry bugs, fixed here.
+
+### Added
+
+- **pcsd pin visibility**: `GET /api/modules/ha/cluster/status` now returns `pcsd_pins` (host → pinned) and `ClusterStateBadge` shows `N/M pcsd certificates pinned`, naming the nodes that are not. The pin store is trust-on-first-use, so an operator must be able to see whether a node's pin is missing or stale without opening the JSON by hand.
+- **Release evidence gate**: `scripts/check-ha-evidence.sh`, `make release-check` and an `HA evidence gate` step in `release.yml` fail the release when §10 of _both_ HA runbooks has no entry citing the version being released. The rule existed only as prose and was violated once: v0.1.15 shipped with a join that could not work on `pcs 0.12`.
+- **VM audit detail**: `vm.create` now records the instance type and hypervisor, and `vm.update` records the VM name, its type and every changed field with its old and new value (`vcpus`, `ram_mb`, `disk_gb`, OS, chipset, secure boot, TPM). The update row used to be `detail: nil`, so the trail could not answer "what changed on which VM".
+- **Effective firewall policy is visible**: `GET /api/firewall/host` returns `management_cidrs` and the host firewall page shows that ports 22 and 8080 are always restricted to those subnets, instead of claiming "no input rules" while the drop rule was live.
+
+### Fixed
+
+- **A retry while the join is in flight now returns the same job**: the state gate ran before the idempotency lookup, so repeating a `POST /api/modules/ha/cluster/nodes` with the same `idempotency_key` answered `409 action_not_allowed join_job_running` instead of replaying `job_id`. The key exists exactly for that case. `TestAddHAClusterNodeReplaysInFlightJobInsteadOfRefusing` pins it.
+- **The DNS-coherence refusal explains itself**: the error now shows what the name resolves to and the exact `/etc/hosts` line to add, instead of only "does not match".
+- **Web join was impossible on `pcs 0.12`**: `pcs` stopped writing `ssl_cert` into `/var/lib/pcsd/known-hosts`, so the fail-closed pinning added in 0.1.15 had nothing to verify against and every join preflight was rejected. WebKVM now records the pcsd certificate fingerprint when the operator authenticates a node (`pcs host auth`), stores it in `DATA_DIR/pcsd-pins.json` (mode `0600`, written atomically) and verifies every later probe against that pin; `known-hosts.ssl_cert` is still honoured for older pcs releases. A node already trusted in `known-hosts` but authenticated before this release learns its pin on first contact (same model as SSH `known_hosts`), so upgrading does not force a re-authentication. If the certificate cannot be read, authentication and the probe fail with `pcsd_pin_missing`, so the problem shows up at the step that can fix it.
+- **A failed verification no longer marks a completed removal as failed**: `verifyTargetCannotRejoin` runs after `pcs cluster node remove`, which cannot be undone. A missing pin or missing trusted host is now reported as a limitation in the job log instead of failing the job with the node already removed.
+- **Dev dependency advisories**: `minimatch` 11.0.3 → 11.0.10 (`GHSA-cf2h-pxjq-68xw`), `cross-spawn` 7.0.6 → 7.1.2 (`GHSA-ghv9-86vm-4v8m`) and `ws` 8.21.3 → 8.23.1 (`GHSA-37g9-w4hg-h9qr`). All three are build/test-only; `npm audit` is clean and nothing reaches the shipped bundle.
+- **The container wizard no longer creates a KVM VM**: with Incus disabled the request fell through to libvirt, which ignores the type and created a KVM domain labelled as a VM while the operator had asked for a container. The API now fails closed with `409 container_backend_disabled` and the Review step disables Create with the reason.
+- **The VM card no longer mislabels the network**: a bridge-attached interface has only `<source bridge='...'>`, so `Network` was empty and the card fell back to the libvirt `default` network. The applied bridge (`br0`) is now read from the domain XML. The VM was on `br0` all along; the card was wrong.
+- **Node uptime is the host's, not the backend's**: the node card showed `time.Since(startedAt)`, so restarting webkvm looked like a host reboot and produced a false "unregistered reboot" finding. `/api/health` now reports `host_uptime_sec` from `/proc/uptime` (older nodes fall back to the process uptime) and the local probe reads it too.
+- **One RAM definition**: the dashboard counted page cache as used (`MemFree` was matched before `MemAvailable` in `/proc/meminfo`), so an idle host with 1.2 GB in use showed 71.7% while the node card showed 8%. Both now use `MemAvailable`.
+- **Per-pool storage is the pool's own content**: libvirt reports the filesystem allocation for a dir pool, so every dir pool on the same filesystem showed the same number (an empty ISO pool read as ~15 GB). Dir pools now sum their volumes.
+- **The network gateway is the real default route**: `gatewayFromCIDR` assumed the bridge IP is the gateway, which only holds for NAT bridges; on `br0` it returned the host's own address. The default route (`/proc/net/route`) now wins, with the old behaviour kept for NAT bridges.
+- **Users and Audit use the same timezone**: the Users page rendered the raw UTC timestamp while the Audit page converted to local time, so the same login appeared an hour apart. Both render local time.
+- **"Backed up:" no longer claims coverage that does not exist**: the backup target label described the VM filter, not a completed backup, so a target with zero schedules read "Backed up: all VMs". The label is now "Covers:".
+- **The audit log states its coverage**: the subtitle promised "immutable traceability"; it now says the log records logins, security events and WebKVM operations, and that changes made directly through Incus or libvirt can be absent. An empty search is not evidence that nothing happened.
+- **Container creation fails closed on the real backend, not the setting**: with the Incus flag on but the daemon socket missing (Incus never installed), the effective backend stayed KVM-only and a container request created a KVM VM. The handler now asks the compute backend whether it has an Incus secondary (`container_backend_unavailable`) instead of trusting `server.incus_enabled`. Creating a container _pool_ fails closed the same way: without Incus it used to become a libvirt dir pool labelled "container", which the wizard then offered as real.
+- **Container pool path is genuinely optional**: an empty path reached the libvirt XML validator and failed with `invalid target path "" (must be absolute)`. Container pools now default to `DATA_DIR/pools/<name>`, matching what the form promised.
+- **VLAN hint for host bridges**: the VM card said "network not found" for `br0` because it looked it up as a libvirt network. Host bridges now report their real `vlan_filtering` state.
+- **The host terminal stops its 60-second reconnect loop**: `/bin/login` exits an idle login prompt after 60s, the socket closed and the client reconnected forever, writing a connect/disconnect pair into the audit log every minute (852 events from one tab). After two short-lived host sessions the client stops and explains why; VM consoles keep retrying.
+- **Guest-agent hint is distro-neutral**: it hardcoded `apt`; it now points at the distribution's package manager (apt, dnf, pacman or apk).
+- **IOMMU passthrough warns about the whole group**: attaching a group passes every device in it to the VM, which the card now says before the operator clicks.
+- **Accessibility/i18n**: the sidebar no longer has two entries called "System"/"Sistema", and every "View JSON" button in the audit log has an accessible name with the action and timestamp.
+
+### Docs
+
+- **HA runbook §10.5** records the `v0.1.15-fix01` revalidation that found the join defect, including the `known-hosts` evidence on `pcs 0.12.1`.
+- **`RELEASING.md` §8**: the runbook entry must cite the published tag, and CodeQL alerts on HA paths are reviewed and dismissed with a written justification before tagging.
+
+### Known limitations
+
+- **Settings descriptions are English-only**: the text under each setting comes from the backend schema (`configstore/defaults.go`), which has no translations, so the Spanish UI shows English help there. Localizing the schema is a separate feature, not a one-file fix.
+
 ## [0.1.15] — 2026-11-29
 
 Cluster lifecycle automation and HA safety release: fail-closed Proxmox VE host refusal, honest module-disable acknowledgement, async host-auth / node-join / graceful node-remove jobs, and a server-derived cluster state machine.

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"webkvm/internal/compute"
+	"webkvm/internal/config"
 	"webkvm/internal/models"
 	"webkvm/internal/nodes"
 	"webkvm/internal/user"
@@ -19,10 +20,16 @@ import (
 // fails loudly if the handler starts reaching for something new.
 type createContainerBackend struct {
 	compute.Backend
-	pools   []models.StoragePool
-	vms     []models.VM
-	created []models.CreateVMRequest
+	pools            []models.StoragePool
+	vms              []models.VM
+	created          []models.CreateVMRequest
+	containerBackend bool
+	createWarning    string
 }
+
+// HasContainerBackend is what the handler now asks instead of trusting the
+// Settings flag.
+func (b *createContainerBackend) HasContainerBackend() bool { return b.containerBackend }
 
 func (b *createContainerBackend) ListStoragePools() ([]models.StoragePool, error) {
 	return b.pools, nil
@@ -34,7 +41,7 @@ func (b *createContainerBackend) ListDomains() ([]models.VM, error) { return b.v
 
 func (b *createContainerBackend) CreateDomain(req models.CreateVMRequest) (models.VM, error) {
 	b.created = append(b.created, req)
-	return models.VM{ID: "ct-" + req.Name, Name: req.Name, Hypervisor: "incus", Type: "container"}, nil
+	return models.VM{ID: "ct-" + req.Name, Name: req.Name, Hypervisor: "incus", Type: "container", CreateWarning: b.createWarning}, nil
 }
 
 func (b *createContainerBackend) UpdateVMMeta(id string, upd models.VMMetaUpdate) (models.VMMeta, error) {
@@ -58,13 +65,14 @@ func newCreateContainerHarness(t *testing.T, q models.Quota, vms ...models.VM) (
 		t.Fatal(err)
 	}
 	be := &createContainerBackend{
+		containerBackend: true,
 		pools: []models.StoragePool{
 			{Name: "webkvm-disks", Purpose: compute.PoolPurposeDisk, State: "active"},
 			{Name: "webkvm-incus", Purpose: compute.PoolPurposeContainer, State: "created"},
 		},
 		vms: vms,
 	}
-	return &Handler{userStore: us, compute: be}, be
+	return &Handler{userStore: us, compute: be, cfg: &config.Config{IncusEnabled: true}}, be
 }
 
 func postCreateVM(t *testing.T, h *Handler, body models.CreateVMRequest, userName, role string) *httptest.ResponseRecorder {
@@ -180,5 +188,43 @@ func TestCreateVM_RemoteIncusMissingCredentialsFailsClosed(t *testing.T) {
 	}
 	if len(be.created) != 0 {
 		t.Fatal("remote Incus create fell through to the local compute backend")
+	}
+}
+
+// A container request with the Incus backend disabled must be refused. It used
+// to fall through to libvirt, which ignores Type and created a KVM VM, so the
+// operator asked for a container and got a VM with no error.
+func TestCreateVM_ContainerWhenIncusDisabled_FailsClosed(t *testing.T) {
+	h, be := newCreateContainerHarness(t, models.Quota{})
+	// The flag may be on (the operator enabled it) while the daemon is
+	// unreachable and the effective backend is KVM-only.
+	be.containerBackend = false
+
+	rec := postCreateVM(t, h, models.CreateVMRequest{
+		Name: "ct-disabled", Type: "container", Image: "images:debian/12", DiskGB: 8,
+	}, "carol", models.RoleOperator)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409; body=%s", rec.Code, rec.Body.String())
+	}
+	if len(be.created) != 0 {
+		t.Fatalf("CreateDomain must not run when the container backend is disabled")
+	}
+}
+
+func TestCreateVMReturnsIDAndWarningForCreatedContainer(t *testing.T) {
+	h, be := newCreateContainerHarness(t, models.Quota{})
+	be.createWarning = "Instance created, but its details could not be read"
+	res := postCreateVM(t, h, models.CreateVMRequest{
+		Name: "partial", Type: "container", Image: "images:debian/12",
+	}, "carol", models.RoleOperator)
+	var body map[string]any
+	if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if res.Code != http.StatusCreated || body["id"] != "ct-partial" || body["warning"] != be.createWarning {
+		t.Fatalf("status = %d, body = %s", res.Code, res.Body)
+	}
+	if len(be.created) != 1 || be.created[0].OwnerID != "carol" {
+		t.Fatal("expected the authenticated owner to be sent with the create request")
 	}
 }

@@ -149,6 +149,12 @@ func setupJoinAPIHandler(t *testing.T, f *apiJoinFake) (*Handler, http.Handler, 
 			return nil, errors.New("no ptr")
 		}
 		e.DialCheck = func(context.Context, string, string) error { return nil }
+		e.FetchPCSDCert = func(_ context.Context, host, addr string) (string, error) {
+			if host == "n3" && addr == "10.0.0.3" {
+				return "fp-n3", nil
+			}
+			return "", errors.New("no pcsd")
+		}
 		e.ProbeJoiner = func(context.Context, string, string) (ha.JoinerProbeResult, error) {
 			synced := true
 			return ha.JoinerProbeResult{
@@ -333,5 +339,46 @@ func TestAddHAClusterNodeEndpoint_BusyAndAdminGated(t *testing.T) {
 			t.Fatalf("admin %s %s = %d %s, want 400 from the handler (401/403 = authZ rejects admin)",
 				rt.method, rt.path, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+// A retry that carries the same idempotency key while the join is still running
+// must get the job it already created. The state machine refuses ActionJoinNode
+// during a join, so the replay has to be checked before the state gate —
+// otherwise the idempotency contract is a lie exactly when it matters.
+func TestAddHAClusterNodeReplaysInFlightJobInsteadOfRefusing(t *testing.T) {
+	f := &apiJoinFake{}
+	h, mux, _ := setupJoinAPIHandler(t, f)
+	hs := h.haState()
+
+	const host = "n3"
+	const idem = "retry-while-in-flight"
+	job := &models.DownloadJob{
+		ID:       "job_inflight_replay",
+		Name:     "ha_cluster_node_add:" + host,
+		Status:   "running",
+		Progress: 42,
+	}
+	storeJob(job)
+
+	hs.joinMu.Lock()
+	hs.joinIdem = map[string]string{host + "\x00" + idem: job.ID}
+	hs.joinRunning.Store(true)
+	hs.joinJobID = job.ID
+	hs.joinMu.Unlock()
+
+	rec := doRequest(t, mux, http.MethodPost, "/api/modules/ha/cluster/nodes",
+		`{"host":"n3","address":"10.0.0.3","idempotency_key":"`+idem+`"}`)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("retry while in flight = %d %s, want 202 with the existing job", rec.Code, rec.Body.String())
+	}
+	var accepted struct {
+		JobID string `json:"job_id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &accepted); err != nil {
+		t.Fatal(err)
+	}
+	if accepted.JobID != job.ID {
+		t.Fatalf("job_id = %q, want %q (a retry must not queue a second join)", accepted.JobID, job.ID)
 	}
 }

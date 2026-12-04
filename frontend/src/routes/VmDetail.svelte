@@ -62,6 +62,7 @@
     vmHv,
     remoteLoadUnsupported,
   } from '$lib/utils/remoteRoutes.js';
+  import { vmNodeName } from '$lib/utils/nodes.js';
   import { safeStorage } from '$lib/utils/storage.js';
   import HaToggle from '$lib/components/HaToggle.svelte';
   import { clusterModule, refreshClusterModule } from '$lib/stores/clusterModule.svelte.js';
@@ -104,6 +105,8 @@
   const remoteVm = $derived(isRemoteVm(vm));
   const registryNode = $derived(findNode(clusterNodes, vm));
   const isIncusInstance = $derived(vm?.hypervisor === 'incus');
+  const localNodeName = $derived(clusterNodes.find((n) => n.type === 'local')?.name || 'local');
+  const nodeLabel = $derived(vmNodeName(vm, clusterNodes, localNodeName));
   const canMoveMember = $derived(
     isIncusInstance && !remoteVm && auth.isAdmin() && incusMembers.length > 1
   );
@@ -295,7 +298,7 @@
   let identityTab = $state('alias'); // 'alias' | 'cover' | 'network' | 'notes' | 'groups'
   let eAlias = $state('');
   let eNotes = $state('');
-  let eNotesOriginal = $state(''); // tracks the last-saved value for blur autosave
+  let eNotesOriginal = $state('');
   // Selected group names for this VM. A Set, not free text — a group
   // name can itself contain spaces (e.g. "APPS WEBS"), and the old
   // comma-or-space-separated text field silently split those into
@@ -720,15 +723,14 @@
     }
   }
 
-  // Notes blur-autosave: only fires if the value actually changed since
-  // the last save (openIdentity / successful save updates eNotesOriginal).
   async function saveNotesIfChanged() {
     if (eNotes === eNotesOriginal) return;
+    const notes = eNotes;
     notesStatus = 'saving';
     notesError = '';
     try {
-      await api.updateVMMeta(vmId, { notes: eNotes }, vmNode, vmHvSel);
-      eNotesOriginal = eNotes;
+      await api.updateVMMeta(vmId, { notes }, vmNode, vmHvSel);
+      eNotesOriginal = notes;
       notesStatus = 'saved';
       later(() => {
         if (notesStatus === 'saved') notesStatus = '';
@@ -1807,8 +1809,13 @@
     </Alert>
   {/if}
 
-  {#if vm && (remoteVm || (isIncusInstance && vm.node))}
-    <RemoteNodeBanner {vm} node={registryNode} error={loadError} />
+  {#if vm && (remoteVm || isIncusInstance)}
+    <RemoteNodeBanner
+      {vm}
+      node={registryNode}
+      nodeLabel={remoteVm ? vm.node : nodeLabel}
+      error={loadError}
+    />
   {/if}
   {#if remoteVm && vmMeta?.template}
     <Alert variant="info">{t('vmDetail.remoteTemplateLocalOnly')}</Alert>
@@ -3350,7 +3357,7 @@
                     />
                   </div>
                 </div>
-                {#if support && !support.supported}
+                {#if edit.vlan && support && !support.supported}
                   <p class="text-xs text-warning">
                     {t('vmDetail.vlanUnavailable', { reason: support.reason })}
                   </p>
@@ -3383,16 +3390,15 @@
           <textarea
             id="ident-notes"
             bind:value={eNotes}
-            onblur={() => saveNotesIfChanged()}
             rows="8"
             class="input !text-sm font-mono"
             placeholder={t('vmDetail.notesPlaceholder')}
           ></textarea>
-          <p class="text-xs text-muted-foreground mt-1 flex items-center gap-1.5">
+          <p role="status" class="text-xs text-muted-foreground mt-1 flex items-center gap-1.5">
             {#if notesStatus === 'saving'}
               <Spinner size="xs" />
               <span>{t('vmDetail.notesSaving')}</span>
-            {:else if notesStatus === 'saved'}
+            {:else if notesStatus === 'saved' && eNotes === eNotesOriginal}
               <svg
                 class="w-3 h-3 text-success"
                 fill="none"
@@ -3416,10 +3422,16 @@
                 /></svg
               >
               <span class="text-destructive">{notesError}</span>
-            {:else}
-              <span>{t('vmDetail.autoSaves')}</span>
             {/if}
           </p>
+        </div>
+        <div class="flex justify-end pt-2">
+          <Button
+            onclick={saveNotesIfChanged}
+            disabled={eNotes === eNotesOriginal || notesStatus === 'saving'}
+          >
+            {t('common.save')}
+          </Button>
         </div>
       </div>
     {:else if identityTab === 'groups'}

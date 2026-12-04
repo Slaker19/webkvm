@@ -1455,6 +1455,13 @@
               </div>
 
               <div class="space-y-1.5 text-xs text-muted-foreground">
+                <div>
+                  {iface.state === 'up'
+                    ? t('networks.linkStateUp')
+                    : iface.state === 'down'
+                      ? t('networks.linkStateDown')
+                      : t('networks.linkStateOther', { state: iface.state })}
+                </div>
                 <div class="flex items-center justify-between">
                   <span>MAC:</span>
                   <span class="font-mono text-foreground text-[11px]">{iface.mac || '—'}</span>
@@ -1511,7 +1518,11 @@
                       size={12}
                       class={iface.state === 'up' ? 'text-warning' : 'text-success'}
                     />
-                    <span class="ml-1">{iface.state === 'up' ? 'Down' : 'Up'}</span>
+                    <span class="ml-1">
+                      {iface.state === 'up'
+                        ? t('networks.toggleStateDown')
+                        : t('networks.toggleStateUp')}
+                    </span>
                   </Button>
 
                   <Button

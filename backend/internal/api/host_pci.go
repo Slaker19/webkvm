@@ -1,11 +1,13 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
 
 	"github.com/go-chi/chi/v5"
 
+	"webkvm/internal/compute"
 	"webkvm/internal/models"
 )
 
@@ -47,6 +49,10 @@ func (h *Handler) AttachPCIDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.compute.AttachPCIDevice(id, req.Addresses); err != nil {
+		if errors.Is(err, compute.ErrIOMMUDisabled) {
+			jsonErr(w, http.StatusConflict, err.Error())
+			return
+		}
 		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}

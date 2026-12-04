@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -104,10 +105,7 @@ func (c *Connector) AttachDisk(id string, req models.AttachDiskRequest) error {
 
 	var driverXML string
 	var diskType string
-	// createdVol names a volume this call created, so a failed attach
-	// below does not leave it orphaned (a retry would then fail with
-	// "volume exists already").
-	var createdPool, createdVol string
+	var createdVol *libvirt.StorageVol
 	if req.Device == "cdrom" {
 		driverXML = "<driver name='qemu' type='raw'/>"
 		diskType = "file"
@@ -143,16 +141,11 @@ func (c *Connector) AttachDisk(id string, req models.AttachDiskRequest) error {
 		if sizeMB <= 0 {
 			sizeMB = 10
 		}
-		if err := c.createDiskInPool(poolName, volName, sizeMB*1024, format); err != nil {
-			// Do NOT dom.Undefine() here: this AttachDisk runs against an
-			// already-defined, possibly in-use VM. Undefining on a mere
-			// volume-creation failure would delete the whole VM definition
-			// (the deferred dom.Free() is all the cleanup needed). This
-			// mirrors CreateDomain, where Undefine is correct precisely
-			// because the domain was just defined in this call.
+		createdVol, err = c.createDiskInPool(poolName, volName, sizeMB*1024, format)
+		if err != nil {
 			return fmt.Errorf("create disk: %w", err)
 		}
-		createdPool, createdVol = poolName, volName
+		defer createdVol.Free()
 		sourceXML = fmt.Sprintf("<source file='%s'/>", xmlEscape(diskPath))
 		driverXML = fmt.Sprintf("<driver %s/>", diskDriverXMLAttrs(format, req.DiskCacheIO, req.DiskDiscard))
 	}
@@ -216,9 +209,9 @@ func (c *Connector) AttachDisk(id string, req models.AttachDiskRequest) error {
 		flags |= libvirt.DOMAIN_DEVICE_MODIFY_LIVE
 	}
 	if err := dom.AttachDeviceFlags(devXML, flags); err != nil {
-		if createdVol != "" {
-			if derr := c.DeleteStorageVolume(createdPool, createdVol); derr != nil {
-				slog.Warn("attach_disk_cleanup_failed", "pool", createdPool, "vol", createdVol, "err", derr)
+		if createdVol != nil {
+			if derr := createdVol.Delete(0); derr != nil {
+				slog.Warn("attach_disk_cleanup_failed", "id", id, "err", derr)
 			}
 		}
 		return err
@@ -709,9 +702,23 @@ func (c *Connector) CheckVLANSupport(networkName string) (models.VlanSupport, er
 		}, nil
 	}
 
-	// Network must exist.
+	// Network must exist. Host bridges (br0, vmbr0) are not libvirt
+	// networks: for them the kernel's vlan_filtering flag decides, and
+	// saying "network not found" made the VM card show a bogus warning
+	// whenever the VLAN field was empty.
 	net, err := c.conn.LookupNetworkByName(networkName)
 	if err != nil {
+		if validIfaceName(networkName) && !strings.Contains(networkName, "/") && !strings.Contains(networkName, "..") {
+			if data, rerr := os.ReadFile("/sys/class/net/" + networkName + "/bridge/vlan_filtering"); rerr == nil { // lgtm[go/path-injection] - name validated above
+				if strings.TrimSpace(string(data)) == "1" {
+					return models.VlanSupport{Supported: true}, nil
+				}
+				return models.VlanSupport{
+					Supported: false,
+					Reason:    "VLAN filtering is disabled on this bridge (enable vlan_filtering on it to tag VLANs)",
+				}, nil
+			}
+		}
 		return models.VlanSupport{Supported: false, Reason: "network not found"}, nil
 	}
 	defer net.Free()

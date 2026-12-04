@@ -252,3 +252,11 @@ func TestCPGroupSettingDefaultAndValidation(t *testing.T) {
 		t.Fatalf("stored = %q", got)
 	}
 }
+
+func TestDefaultSchemaLocalizesEveryField(t *testing.T) {
+	for _, field := range DefaultSchema().Fields {
+		if field.LabelES == "" || field.DescriptionES == "" || field.LabelCA == "" || field.DescriptionCA == "" {
+			t.Errorf("%s is missing a Spanish or Catalan label or description", field.Key)
+		}
+	}
+}

@@ -3,6 +3,7 @@
   import {
     migrationTargets,
     canonicalNodeName,
+    vmNodeName,
     mergeSelfVms,
     missingHaWorkloads,
     foldHaMissing,
@@ -18,6 +19,7 @@
     remoteErrorText,
   } from '$lib/utils/remoteRoutes.js';
   import { mergePendingVms } from '$lib/utils/pendingVms.js';
+  import { getCloudInitPasswordErrorKey } from '$lib/utils/cloudInitValidation.js';
   import NodeHealthBanner from '$lib/components/NodeHealthBanner.svelte';
   import VmNodeCell from '$lib/components/vm-list/VmNodeCell.svelte';
   import SearchInput from '$lib/components/SearchInput.svelte';
@@ -166,7 +168,7 @@
   // A remote registry entry that points back at this server (is_self) is
   // this server: never a second chip, group or target.
   const remoteNodes = $derived(withoutSelfDuplicates(clusterNodes));
-  const nodeKey = (v) => canonicalNodeName(v?.node, clusterNodes, localNodeName);
+  const nodeKey = (v) => vmNodeName(v, clusterNodes, localNodeName);
   const availableNodes = $derived.by(() => {
     const set = new SvelteSet([localNodeName]);
     for (const n of remoteNodes) {
@@ -310,6 +312,7 @@
   let instCI = $state(false);
   let instCIUser = $state('');
   let instCIPassword = $state('');
+  let instCISudoNoPassword = $state(false);
   let instCIKey = $state('');
   let instCIHostname = $state('');
   let instSaving = $state(false);
@@ -327,6 +330,7 @@
   let appNames = $state({}); // applianceId -> custom VM name
   let appCIUsers = $state({}); // applianceId -> cloud-init username
   let appCIPasswords = $state({}); // applianceId -> cloud-init password
+  let appCISudoNoPassword = $state({});
   let showAppPass = $state({}); // applianceId -> password visibility
   let appNets = $state({}); // applianceId -> network name
   // V13-DATA-02: per-appliance eligible-pool selection + the loaded list.
@@ -1103,6 +1107,7 @@ apt-get update -y
     instCI = false;
     instCIUser = '';
     instCIPassword = '';
+    instCISudoNoPassword = false;
     instCIKey = '';
     instCIHostname = '';
     instLinked = false;
@@ -1159,11 +1164,8 @@ apt-get update -y
       ) {
         return ciFail(t('vmCreate.ciUserReserved'));
       }
-      if (!instCIPassword) {
-        return ciFail(t('vmCreate.ciPasswordRequired'));
-      }
-      if (instCIPassword.length < 6) return ciFail(t('vmCreate.ciPasswordMin'));
-      if (instCIPassword.length > 12) return ciFail(t('vmCreate.ciPasswordMax'));
+      const passwordError = getCloudInitPasswordErrorKey(instCIPassword);
+      if (passwordError) return ciFail(t(passwordError));
     }
     instSaving = true;
     try {
@@ -1180,6 +1182,7 @@ apt-get update -y
         data.cloud_init = {
           user: instCIUser || undefined,
           password: instCIPassword || undefined,
+          sudo_no_password: instCISudoNoPassword,
           ssh_key: instCIKey || undefined,
           hostname: instCIHostname || undefined,
         };
@@ -1523,12 +1526,12 @@ apt-get update -y
             `"${user}" is a system group and would fail to provision; choose a different user name`
           );
         }
-        if (!pass) return ciFail(t('vmCreate.ciPasswordRequired'));
-        if (pass.length < 6) return ciFail(t('vmCreate.ciPasswordMin'));
-        if (pass.length > 12) return ciFail(t('vmCreate.ciPasswordMax'));
+        const passwordError = getCloudInitPasswordErrorKey(pass);
+        if (passwordError) return ciFail(t(passwordError));
         body.cloud_init = {
           user,
           password: pass,
+          sudo_no_password: appCISudoNoPassword[app.id] ?? false,
           hostname: vmName || app.id,
         };
       }
@@ -1550,7 +1553,7 @@ apt-get update -y
     } catch (e) {
       const msg = e.message || '';
       toast.error(msg);
-      if (/system group|password is required|at most 12/i.test(msg)) {
+      if (/system group|password is required|password must be at (?:least|most)/i.test(msg)) {
         appErrorTitle = 'Provisioning not possible';
         appErrorMessage = msg;
         showAppError = true;
@@ -3312,6 +3315,7 @@ apt-get update -y
     instCI = payload.ci;
     instCIUser = payload.ciUser;
     instCIPassword = payload.ciPassword;
+    instCISudoNoPassword = payload.ciSudoNoPassword;
     instCIKey = payload.ciKey;
     instCIHostname = payload.ciHostname;
     await doInstantiate();
@@ -3434,6 +3438,7 @@ apt-get update -y
                                 <Input
                                   id={'apppass-' + app.id}
                                   type={showAppPass[app.id] ? 'text' : 'password'}
+                                  minlength="6"
                                   class="w-full pr-10"
                                   placeholder={t('vmCreate.cloudInitPasswordPlaceholder')}
                                   bind:value={appCIPasswords[app.id]}
@@ -3456,6 +3461,16 @@ apt-get update -y
                               </div>
                             </div>
                           </div>
+                          <label class="flex items-center gap-2 text-xs mt-2">
+                            <input
+                              type="checkbox"
+                              checked={appCISudoNoPassword[app.id] ?? false}
+                              onchange={(e) =>
+                                (appCISudoNoPassword[app.id] = e.currentTarget.checked)}
+                              class="w-4 h-4 rounded border-border"
+                            />
+                            {t('vmCreate.cloudInitSudoNoPassword')}
+                          </label>
                           <p class="text-[10px] text-muted-foreground mt-1">
                             Used to log in on the serial console. QEMU guest agent is installed
                             automatically for password resets from WebKVM.

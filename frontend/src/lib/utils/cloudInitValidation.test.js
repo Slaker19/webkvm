@@ -68,7 +68,7 @@ describe('cloudInitValidation', () => {
           enabled: true,
           instanceType: 'container',
           user: '',
-          password: '123456789012345',
+          password: 'x'.repeat(65),
         })
       ).toBe('vmCreate.ciPasswordMax');
 
@@ -77,9 +77,17 @@ describe('cloudInitValidation', () => {
           enabled: true,
           instanceType: 'container',
           user: '',
-          password: 'validpass',
+          password: 'x'.repeat(64),
         })
       ).toBe('');
+    });
+
+    it.each(['vm', 'container', 'cloudinit'])('accepts 64 characters for %s', (instanceType) => {
+      const options = { enabled: true, instanceType, user: 'webkvm' };
+      expect(getCloudInitErrorKey({ ...options, password: '🔑'.repeat(64) })).toBe('');
+      expect(getCloudInitErrorKey({ ...options, password: 'x'.repeat(65) })).toBe(
+        'vmCreate.ciPasswordMax'
+      );
     });
 
     it('checks reserved username for container when user is provided', () => {

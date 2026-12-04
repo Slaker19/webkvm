@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	lv "libvirt.org/go/libvirt"
 )
 
 func TestImportNormalizesMachineType(t *testing.T) {
@@ -381,5 +383,38 @@ func TestCreateBaseImageOverlayRejectsChainedBackingFile(t *testing.T) {
 	}
 	if _, statErr := os.Stat(overlay); !os.IsNotExist(statErr) {
 		t.Fatalf("rejected overlay left a file behind: %v", statErr)
+	}
+}
+
+func TestPrepareBaseImageDiskKeepsExistingDiskAndRollsBackNewOverlay(t *testing.T) {
+	if _, err := exec.LookPath("qemu-img"); err != nil {
+		t.Skip("qemu-img not available in test environment")
+	}
+	conn, err := lv.NewConnect("test:///default")
+	if err != nil {
+		t.Skipf("libvirt test driver unavailable: %v", err)
+	}
+	defer conn.Close()
+	c := &Connector{conn: conn, uri: "test:///default"}
+	dir := t.TempDir()
+	base := filepath.Join(dir, "base.qcow2")
+	existing := filepath.Join(dir, "existing.qcow2")
+	if out, err := exec.Command("qemu-img", "create", "-f", "qcow2", base, "16M").CombinedOutput(); err != nil {
+		t.Fatalf("create test base image: %v (%s)", err, out)
+	}
+	if err := os.WriteFile(existing, []byte("existing disk"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	overlay := filepath.Join(dir, "new.qcow2")
+	for _, disk := range []string{existing, overlay} {
+		if _, err := c.prepareBaseImageDisk(base, disk, "missing-pool", 0); err == nil {
+			t.Fatalf("expected provisioning to fail for %s", filepath.Base(disk))
+		}
+	}
+	if got, err := os.ReadFile(existing); err != nil || string(got) != "existing disk" {
+		t.Fatalf("preexisting disk changed: %q, err=%v", got, err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 2 {
+		t.Fatalf("failed provisioning left artifacts: %v, err=%v", entries, err)
 	}
 }

@@ -289,10 +289,15 @@ func (h *Handler) probeClusterStateForStatus(ctx context.Context) ha.ClusterStat
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	return ha.ProbeClusterState(probeCtx, env, ha.ClusterStateProbeOptions{
+	view := ha.ProbeClusterState(probeCtx, env, ha.ClusterStateProbeOptions{
 		Transition:    transition,
 		SkipDRBDProbe: false,
 	})
+	// Pins live on disk, so the pure derivation cannot see them.
+	if len(view.NodeNames) > 0 {
+		view.PCSDPins = ha.PCSDPinStatus(env, view.NodeNames)
+	}
+	return view
 }
 
 // GetHAClusterStatus returns the formation job snapshot AND the server-derived
@@ -408,9 +413,6 @@ func (h *Handler) AddHAClusterNode(w http.ResponseWriter, r *http.Request) {
 	if h.refuseIfProxmoxManaged(w, r.Context()) {
 		return
 	}
-	if h.enforceAllowedAction(w, r, ha.ActionJoinNode) {
-		return
-	}
 	var raw ha.NodeJoinRequest
 	if err := decodeBody(r, &raw); err != nil {
 		jsonErrCode(w, http.StatusBadRequest, "invalid_body", "the request body is not valid JSON")
@@ -422,6 +424,9 @@ func (h *Handler) AddHAClusterNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Replay before the state gate: while the join is in flight the state
+	// machine refuses ActionJoinNode, and a retry that carries the same
+	// idempotency key must get the job it already created, not a 409.
 	hs := h.haState()
 	hs.joinMu.Lock()
 	if req.IdempotencyKey != "" && hs.joinIdem != nil {
@@ -437,6 +442,13 @@ func (h *Handler) AddHAClusterNode(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	hs.joinMu.Unlock()
+
+	if h.enforceAllowedAction(w, r, ha.ActionJoinNode) {
+		return
+	}
+
+	hs.joinMu.Lock()
 	if hs.joinRunning.Load() || h.removeOperationRunning() || h.otherClusterOperationRunning() {
 		hs.joinMu.Unlock()
 		jsonErrCode(w, http.StatusConflict, "cluster_operation_busy", "another cluster setup or node operation is already running")

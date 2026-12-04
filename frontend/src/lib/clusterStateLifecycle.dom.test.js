@@ -265,4 +265,27 @@ describe('Cluster lifecycle server-derived state machine (Phase 2)', () => {
     expect(t.querySelector('#fence-node').disabled).toBe(true);
     expect(btnByText(t, 'Fence this node now').disabled).toBe(true);
   });
+
+  it('shows how many pcsd certificates are pinned and names the ones that are not', async () => {
+    fx.clusterStatus = {
+      state: 'idle',
+      steps: [],
+      cluster_state: {
+        state: 'formed',
+        reasons: [],
+        allowed_actions: ['remove_node', 'view_diagnostics'],
+        nodes_configured: 3,
+        nodes_online: 3,
+        node_names: ['n1', 'n2', 'n3'],
+        quorum: true,
+        pcsd_pins: { n1: true, n2: true, n3: false },
+      },
+    };
+    const t = await mountComp(ClusterWizard, { pollMs: 5 });
+
+    const pins = t.querySelector('[data-testid=cluster-pcsd-pins]');
+    expect(pins).toBeTruthy();
+    expect(pins.textContent).toContain('2/3');
+    expect(pins.getAttribute('title')).toContain('n3');
+  });
 });

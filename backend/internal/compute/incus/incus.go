@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -55,6 +56,7 @@ type IncusBackend struct {
 	// allowedProfiles returns the profile names a non-admin may attach
 	// (setting incus.allowed_profiles). nil means only "default".
 	allowedProfiles func() []string
+	instanceAudit   *instanceAudit
 }
 
 // IncusBackendOption customizes the backend at construction time.
@@ -101,10 +103,13 @@ func NewIncusBackend(socketPath string, opts ...IncusBackendOption) (*IncusBacke
 	if socketPath == "" {
 		socketPath = DefaultSocketPath()
 	}
-	client, err := incus.ConnectIncusUnix(socketPath, &incus.ConnectionArgs{})
+	httpClient := &http.Client{Timeout: 5 * time.Second}
+	client, err := incus.ConnectIncusUnix(socketPath, &incus.ConnectionArgs{HTTPClient: httpClient})
 	if err != nil {
 		return nil, err
 	}
+	// The initial probe is bounded. Later requests include long-lived streams.
+	httpClient.Timeout = 0
 	return newIncusBackend(client, socketPath, opts...), nil
 }
 

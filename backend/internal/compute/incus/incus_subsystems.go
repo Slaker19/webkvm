@@ -465,16 +465,12 @@ func (b *IncusBackend) setMetaConfig(uuid string, fn func(map[string]string), et
 	if len(etag) > 0 {
 		curETag = etag[0]
 	}
-	op, err := b.client.UpdateInstance(uuid, api.InstancePut{
+	return b.updateInstance(uuid, api.InstancePut{
 		Config:      cfg,
 		Devices:     inst.Devices,
 		Profiles:    inst.Profiles,
 		Description: inst.Description,
-	}, curETag)
-	if err != nil {
-		return err
-	}
-	return waitOperation(op)
+	}, curETag, waitOperation)
 }
 
 func (b *IncusBackend) GetVNCInfo(id string) (compute.GraphicsInfo, error) {
@@ -632,7 +628,9 @@ func (b *IncusBackend) ImportDomain(tarPath, newName, poolName string, opts comp
 		args.PoolName = ""
 	}
 
+	finish := b.trackInstanceMutation(newName, api.EventLifecycleInstanceCreated)
 	op, err := b.client.CreateInstanceFromBackup(args)
+	defer finish(err == nil)
 	if err != nil {
 		return "", "", nil, fmt.Errorf("create instance from backup: %w", err)
 	}
@@ -675,9 +673,7 @@ func (b *IncusBackend) ImportDomain(tarPath, newName, poolName string, opts comp
 			if changed {
 				put := inst.Writable()
 				put.Devices = inst.Devices
-				if uop, uerr := b.client.UpdateInstance(resolvedName, put, curETag); uerr == nil {
-					_ = waitOperation(uop)
-				} else {
+				if uerr := b.updateInstance(resolvedName, put, curETag, waitOperation); uerr != nil {
 					slog.Warn("import: failed to update instance network", "name", resolvedName, "err", uerr)
 				}
 			}

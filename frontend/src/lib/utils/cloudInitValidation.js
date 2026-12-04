@@ -46,6 +46,14 @@ export function isSystemReservedUser(username) {
   return SYSTEM_RESERVED_USERS.has(username.trim().toLowerCase());
 }
 
+export function getCloudInitPasswordErrorKey(password) {
+  if (!password) return 'vmCreate.ciPasswordRequired';
+  const length = [...password].length;
+  if (length < 6) return 'vmCreate.ciPasswordMin';
+  if (length > 64) return 'vmCreate.ciPasswordMax';
+  return '';
+}
+
 /**
  * Validates cloud-init credentials and returns an i18n translation key, or '' if valid.
  *
@@ -62,20 +70,12 @@ export function getCloudInitErrorKey({ enabled, instanceType, user, password }) 
   }
 
   const trimmedUser = (user || '').trim();
-  const pwd = password || '';
   const isContainer = instanceType === 'container';
   const isCloudInit = instanceType === 'cloudinit';
 
   if (isContainer || isCloudInit) {
-    if (!pwd) {
-      return 'vmCreate.ciPasswordRequired';
-    }
-    if (pwd.length < 6) {
-      return 'vmCreate.ciPasswordMin';
-    }
-    if (pwd.length > 12) {
-      return 'vmCreate.ciPasswordMax';
-    }
+    const passwordError = getCloudInitPasswordErrorKey(password);
+    if (passwordError) return passwordError;
     if (trimmedUser && isSystemReservedUser(trimmedUser)) {
       return 'vmCreate.ciUserReserved';
     }
@@ -89,15 +89,5 @@ export function getCloudInitErrorKey({ enabled, instanceType, user, password }) 
   if (isSystemReservedUser(trimmedUser)) {
     return 'vmCreate.ciUserReserved';
   }
-  if (!pwd) {
-    return 'vmCreate.ciPasswordRequired';
-  }
-  if (pwd.length < 6) {
-    return 'vmCreate.ciPasswordMin';
-  }
-  if (pwd.length > 12) {
-    return 'vmCreate.ciPasswordMax';
-  }
-
-  return '';
+  return getCloudInitPasswordErrorKey(password);
 }

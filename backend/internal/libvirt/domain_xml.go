@@ -3,6 +3,7 @@ package libvirt
 import (
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"os"
 	"os/exec"
@@ -160,18 +161,50 @@ func tpmModelAndVersion(reqVersion *string) (model, version string) {
 	return "tpm-crb", "2.0"
 }
 
-func resolveGraphicsType(requested string) string {
-	gType := strings.ToLower(strings.TrimSpace(requested))
-	caps := hostcaps.Get()
-	if caps.Parsed && !caps.SPICESupported {
-		if gType == "both" || gType == "spice" || gType == "" {
-			return "vnc"
+func (c *Connector) spiceUnavailable() bool {
+	if !c.isRemote() {
+		caps := hostcaps.Get()
+		return caps.Parsed && !caps.SPICESupported
+	}
+	desc, err := c.conn.GetDomainCapabilities("", "", "", "kvm", 0)
+	return err == nil && graphicsXMLLacksSPICE(desc)
+}
+
+func graphicsXMLLacksSPICE(desc string) bool {
+	var caps struct {
+		Graphics struct {
+			Supported string `xml:"supported,attr"`
+			Enums     []struct {
+				Name   string   `xml:"name,attr"`
+				Values []string `xml:"value"`
+			} `xml:"enum"`
+		} `xml:"devices>graphics"`
+	}
+	if err := xml.Unmarshal([]byte(desc), &caps); err != nil {
+		return false
+	}
+	for _, enum := range caps.Graphics.Enums {
+		if enum.Name == "type" && len(enum.Values) > 0 {
+			for _, value := range enum.Values {
+				if value == "spice" {
+					return false
+				}
+			}
+			return true
 		}
 	}
+	return caps.Graphics.Supported == "no"
+}
+
+func resolveGraphicsType(requested string, spiceUnavailable bool) (resolved string, fellBack bool) {
+	gType := strings.ToLower(strings.TrimSpace(requested))
 	if gType == "" {
-		return "both"
+		gType = "both"
 	}
-	return gType
+	if spiceUnavailable && (gType == "both" || gType == "spice") {
+		return "vnc", requested != ""
+	}
+	return gType, false
 }
 
 // buildOSFeaturesXML renders the <os> and <features> blocks of a domain
@@ -608,6 +641,13 @@ func parseNetworks(xmlDesc string) []models.NetIface {
 		}
 		if iface.Source == "" {
 			iface.Source = extractTagAttr(i, "bridge")
+		}
+		// A bridge-attached interface has no <source network='...'>, only
+		// <source bridge='...'>. The UI's network label reads Network, so
+		// without this a VM attached to br0 is displayed as the libvirt
+		// "default" network.
+		if iface.Network == "" {
+			iface.Network = iface.Source
 		}
 		// model from <model type='xxx'>
 		modelRe := regexp.MustCompile(`<model\b[^>]*type='([^']+)'`)

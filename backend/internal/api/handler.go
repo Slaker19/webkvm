@@ -201,12 +201,15 @@ func (h *Handler) acquireDeployLock(vmName string) func() {
 // uses as the rollback trigger.
 func (h *Handler) Health(w http.ResponseWriter, r *http.Request) {
 	health := map[string]interface{}{
-		"status":     "ok",
-		"libvirt":    "ok",
-		"uptime":     int64(time.Since(h.StartedAt).Seconds()),
-		"data_dir":   h.cfg.DataDir,
-		"version":    h.cfg.Version,
-		"build_time": h.cfg.BuildTime,
+		"status":  "ok",
+		"libvirt": "ok",
+		"uptime":  int64(time.Since(h.StartedAt).Seconds()),
+		// Real host OS uptime. The node card used the process uptime above,
+		// so a service restart looked like a host reboot.
+		"host_uptime_sec": readHostUptimeSec(),
+		"data_dir":        h.cfg.DataDir,
+		"version":         h.cfg.Version,
+		"build_time":      h.cfg.BuildTime,
 	}
 
 	// libvirt connectivity. h.lv can be nil in unit tests that

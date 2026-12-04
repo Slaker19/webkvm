@@ -150,6 +150,7 @@
         {:else if hostPCIGroups.length === 0}
           <EmptyState compact icon="circuitBoard" title={t('vmDetail.pciNoneFound')} />
         {:else}
+          <p class="mb-2 text-xs text-muted-foreground">{t('vmDetail.pciGroupWarning')}</p>
           <div class="space-y-2">
             {#each hostPCIGroups as group (group.group)}
               <PciGroupCard

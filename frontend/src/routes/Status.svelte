@@ -29,6 +29,10 @@
   let hostMetrics = $state(null);
   let activeAlerts = $state([]);
   let incidents = $state([]);
+  // System notifications (SMART, RAID, ZFS…) live in the notify ring, not in
+  // the threshold-alert store. Without this the panel said "0 alerts" while
+  // two disk warnings sat in Settings -> Notifications.
+  let notifyEvents = $state([]);
   let clearingResolved = $state(false);
   let backupJobs = $state([]);
   let dashboardLoading = $state(true);
@@ -56,6 +60,16 @@
     }
   }
 
+  // Only recent, actionable events: the ring keeps history since boot.
+  const recentNotify = $derived.by(() => {
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+    return (notifyEvents || []).filter((e) => {
+      const t = Date.parse(e.time);
+      const level = String(e.level || '').toLowerCase();
+      return Number.isFinite(t) && t >= cutoff && (level === 'warning' || level === 'critical');
+    });
+  });
+
   const hostCpuPoints = $derived(
     (hostMetrics?.points || []).map((p) => ({ t: p.t, v: p.cpu_usage }))
   );
@@ -71,16 +85,18 @@
     // (it leaks destination paths and remote hosts), so for a viewer it
     // now answers 403 — which previously would have taken the host
     // metrics and the alert list down with it.
-    const [hm, al, jb, inc] = await Promise.allSettled([
+    const [hm, al, jb, inc, ne] = await Promise.allSettled([
       api.hostMetrics(),
       api.listActiveAlerts(),
       auth.isAdmin() ? api.listBackupJobs() : Promise.resolve({ jobs: [] }),
       api.listIncidents(),
+      auth.isAdmin() ? api.listNotifyEvents() : Promise.resolve({ events: [] }),
     ]);
     if (hm.status === 'fulfilled') hostMetrics = hm.value;
     if (al.status === 'fulfilled') activeAlerts = al.value?.alerts || [];
     if (jb.status === 'fulfilled') backupJobs = (jb.value?.jobs || []).slice(0, 5);
     if (inc.status === 'fulfilled') incidents = inc.value?.incidents || [];
+    if (ne.status === 'fulfilled') notifyEvents = ne.value?.events || [];
     dashboardLoading = false;
   }
 
@@ -504,7 +520,12 @@
           </div>
         {/each}
 
-        {#if activeAlerts.length === 0 && incidents.length === 0}
+        {#if recentNotify.length > 0}
+          <p class="text-xs text-warning">
+            {t('status.recentNotifications', { n: recentNotify.length })}
+          </p>
+        {/if}
+        {#if activeAlerts.length === 0 && incidents.length === 0 && recentNotify.length === 0}
           <p class="text-sm text-muted-foreground py-2 text-center">{t('status.noIncidents')}</p>
         {/if}
       </div>
@@ -766,34 +787,35 @@
               </div>
             </div>
           </button>
-          <button
-            onclick={() => (showUpdateConfirm = true)}
-            disabled={!status.update_available}
-            class="w-full flex items-start gap-3 px-3 py-2.5 text-sm rounded-md border border-border bg-background hover:bg-muted hover:border-border-hover transition text-left disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-background disabled:hover:border-border"
-          >
-            <Icon name="download" size={16} class="text-muted-foreground mt-0.5 shrink-0" />
-            <div class="min-w-0 flex-1">
-              <div class="font-medium">
-                {#if status.update_mode === 'source'}
-                  {t('status.updateFromSource')}
-                {:else}
-                  {t('status.updateTo', {
-                    version: status.latest_version || status.backend.version,
-                  })}
-                  {#if status.latest_commit}
-                    <span class="ml-1.5 font-mono text-xs text-muted-foreground">
-                      · {status.latest_commit}
-                    </span>
+          {#if status.update_available}
+            <button
+              onclick={() => (showUpdateConfirm = true)}
+              class="w-full flex items-start gap-3 px-3 py-2.5 text-sm rounded-md border border-border bg-background hover:bg-muted hover:border-border-hover transition text-left disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-background disabled:hover:border-border"
+            >
+              <Icon name="download" size={16} class="text-muted-foreground mt-0.5 shrink-0" />
+              <div class="min-w-0 flex-1">
+                <div class="font-medium">
+                  {#if status.update_mode === 'source'}
+                    {t('status.updateFromSource')}
+                  {:else}
+                    {t('status.updateTo', {
+                      version: status.latest_version || status.backend.version,
+                    })}
+                    {#if status.latest_commit}
+                      <span class="ml-1.5 font-mono text-xs text-muted-foreground">
+                        · {status.latest_commit}
+                      </span>
+                    {/if}
                   {/if}
-                {/if}
+                </div>
+                <div class="text-xs text-muted-foreground mt-0.5">
+                  {status.update_mode === 'source'
+                    ? t('status.updateDescSource')
+                    : t('status.updateDescRelease')}
+                </div>
               </div>
-              <div class="text-xs text-muted-foreground mt-0.5">
-                {status.update_mode === 'source'
-                  ? t('status.updateDescSource')
-                  : t('status.updateDescRelease')}
-              </div>
-            </div>
-          </button>
+            </button>
+          {/if}
           <button
             onclick={() => (showBackupConfirm = true)}
             data-testid="backup-now-btn"

@@ -25,6 +25,8 @@ var (
 	// ErrDomainNotRunning is returned when an operation (e.g. serial
 	// console) requires the instance to be running.
 	ErrDomainNotRunning = errors.New("the VM must be running to use the console")
+	// ErrIOMMUDisabled is returned when the host cannot use PCI passthrough.
+	ErrIOMMUDisabled = errors.New("PCI passthrough requires IOMMU to be enabled on the host")
 	// ErrNoSerialDevice is returned when the instance has no serial or
 	// console device. It is terminal: retrying cannot make one appear,
 	// so console callers must report it instead of waiting out a grace
@@ -42,6 +44,8 @@ var (
 	// ErrDomainMustBeStoppedToRename is returned when a rename targets a
 	// VM that is still running (libvirt only renames inactive domains).
 	ErrDomainMustBeStoppedToRename = errors.New("the VM must be stopped to rename it")
+	ErrSPICEUnavailable            = errors.New("SPICE is unavailable on the target host; choose VNC or no graphics")
+	ErrExistingDiskInUse           = errors.New("the selected disk is in use by another VM")
 	// ErrDomainMustBeStoppedToClone is returned when a clone targets a
 	// VM that is still running (its disk can't be safely copied while
 	// QEMU holds the write lock).

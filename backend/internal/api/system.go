@@ -187,6 +187,10 @@ func (h *Handler) SystemStatus(w http.ResponseWriter, r *http.Request) {
 		si.LatestCommit = latestCommit
 		si.BuildCommit = h.cfg.Commit
 		si.UpdateAvail = isNewer(latest, h.cfg.Version)
+		// A local/rc build is not "behind" just because its commit label is
+		// not the published one: that offered a downgrade to the previous
+		// stable release (rc4 -> v0.1.15-fix01).
+		si.UpdateAvail = updateAvailable(latest, h.cfg.Version, h.cfg.Commit, latestCommit, false)
 	}
 	// In a checkout the button rebuilds from source, where "newer" is a
 	// commit, not a published release. Compare the build commit against the
@@ -195,7 +199,7 @@ func (h *Handler) SystemStatus(w http.ResponseWriter, r *http.Request) {
 	if h.cfg.RepoDir != "" && pathExists(filepath.Join(h.cfg.RepoDir, ".git")) {
 		si.UpdateMode = "source"
 		si.BuildCommit = h.cfg.Commit
-		si.UpdateAvail = latestCommit == "" || h.cfg.Commit == "" || h.cfg.Commit != latestCommit
+		si.UpdateAvail = updateAvailable(latest, h.cfg.Version, h.cfg.Commit, latestCommit, true)
 	} else {
 		si.UpdateMode = "release"
 	}
@@ -1162,3 +1166,14 @@ func parseSemver(v string) [3]int {
 }
 
 // (no libvirt import needed in this file; uses h.lv methods)
+
+// updateAvailable decides whether to offer an update. A newer published
+// version always wins. In a source checkout, a commit mismatch only counts
+// when the running version is a development build: a local rc build whose
+// commit label is "local" must not be told to "update" to an older release.
+func updateAvailable(latest, current, commit, latestCommit string, source bool) bool {
+	if source && (current == "dev" || current == "") {
+		return latestCommit == "" || commit == "" || commit != latestCommit
+	}
+	return isNewer(latest, current)
+}

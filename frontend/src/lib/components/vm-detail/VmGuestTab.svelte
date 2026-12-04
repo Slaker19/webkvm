@@ -183,14 +183,12 @@
     <div class="rounded-lg border border-border bg-muted/20 p-4 text-center">
       <Icon name="info" size={20} class="mx-auto mb-2 text-muted-foreground" />
       <p class="text-sm text-muted-foreground mb-1">
-        {guestInfo?.error || t('vmDetail.guestUnavailable')}
+        {guestInfo?.error === 'the VM is not running'
+          ? t('vmDetail.guestVmNotRunning')
+          : guestInfo?.error || t('vmDetail.guestUnavailable')}
       </p>
       <p class="text-xs text-muted-foreground">{t('vmDetail.guestInstallHint')}</p>
-      <code
-        class="mt-2 inline-block text-left p-2 rounded bg-muted font-mono text-[11px] select-all"
-      >
-        sudo apt install qemu-guest-agent && sudo systemctl enable --now qemu-guest-agent
-      </code>
+      <p class="mt-2 text-xs text-muted-foreground">{t('vmDetail.guestAgentInstall')}</p>
     </div>
   {:else}
     <!-- OS identity -->

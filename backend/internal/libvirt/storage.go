@@ -688,6 +688,9 @@ func (c *Connector) ListStorageVolumes(poolName string) ([]models.StorageVolume,
 		// classification and return plain volumes.
 		vms = nil
 	}
+	// Listings are best effort. CreateDomain repeats the disk usage check
+	// and refuses reuse if it cannot complete the scan.
+	used, _ := c.diskSourcesInUse()
 
 	result := make([]models.StorageVolume, 0, len(vols))
 	for i := range vols {
@@ -706,6 +709,7 @@ func (c *Connector) ListStorageVolumes(poolName string) ([]models.StorageVolume,
 		if err != nil {
 			continue
 		}
+		v.InUse = used.contains(v)
 		result = append(result, v)
 	}
 	return result, nil
@@ -1140,13 +1144,29 @@ func (c *Connector) storagePoolToModel(pool *libvirt.StoragePool) (models.Storag
 		state = "active"
 	}
 
+	// libvirt reports the filesystem's allocation for a dir pool, so every
+	// dir pool on the same filesystem showed the same number (an empty ISO
+	// pool read as ~15 GB). Sum the volumes for dir pools instead.
+	allocated := safeUint64ToInt64(info.Allocation)
+	if pType == "dir" {
+		if vols, verr := pool.ListAllStorageVolumes(0); verr == nil {
+			var sum uint64
+			for _, v := range vols {
+				if vi, ierr := v.GetInfo(); ierr == nil {
+					sum += vi.Allocation
+				}
+			}
+			allocated = safeUint64ToInt64(sum)
+		}
+	}
+
 	return models.StoragePool{
 		Name:         name,
 		Type:         pType,
 		Path:         pPath,
 		Purpose:      c.poolPurpose(name),
 		Capacity:     safeUint64ToInt64(info.Capacity),
-		Allocated:    safeUint64ToInt64(info.Allocation),
+		Allocated:    allocated,
 		Available:    safeUint64ToInt64(info.Available),
 		State:        state,
 		Autostart:    autostart,

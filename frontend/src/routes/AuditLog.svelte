@@ -397,9 +397,18 @@
                   </span>
                 </td>
 
-                <!-- Resource -->
+                <!-- Resource: the VM name when the event carries it, so a
+                     row reads "Hardware updated audit-test-kvm" instead of a
+                     bare UUID. Older events keep the raw resource. -->
                 <td class="px-4 py-3 whitespace-nowrap font-medium text-foreground">
-                  {e.resource || '—'}
+                  {#if e.detail?.name}
+                    {e.detail.name}
+                    <span class="ml-1 font-mono text-xs font-normal text-muted-foreground"
+                      >{e.resource?.slice(0, 8)}</span
+                    >
+                  {:else}
+                    {e.resource || '—'}
+                  {/if}
                 </td>
 
                 <!-- IP -->
@@ -429,6 +438,7 @@
                 <!-- Details Action Button -->
                 <td class="px-4 py-3 text-right whitespace-nowrap font-sans">
                   <button
+                    aria-label={`${t('audit.viewJson')}: ${e.action} ${e.time}`}
                     onclick={() => (detailModalEntry = e)}
                     class="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md bg-muted/60 hover:bg-muted text-foreground transition-all"
                   >

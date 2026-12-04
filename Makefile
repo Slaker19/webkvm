@@ -1,4 +1,4 @@
-.PHONY: all install-deps build build-cli run dev stop clean install uninstall update status logs install-systemd install-systemd-force install-caddy install-all regen-cert rollback docker-build
+.PHONY: all install-deps build build-cli run dev stop clean install uninstall update status logs install-systemd install-systemd-force install-caddy install-all regen-cert rollback docker-build release-check
 
 # F12-02: recipes below use bash-only syntax (`read ... <<< "$$(...)"`,
 # a here-string). make(1) runs recipes with /bin/sh regardless of the
@@ -318,6 +318,11 @@ uninstall:
 	@echo "Note: data in $(DATADIR) and logs in $(LOGDIR) were kept. Remove manually if desired."
 
 # ---- Service management ----
+
+# Run before tagging: refuses the release when the HA runbook has no §10 entry
+# citing this version (docs/RELEASING.md §8). release.yml runs the same check.
+release-check:
+	@bash scripts/check-ha-evidence.sh "$$(git describe --tags --always 2>/dev/null || echo dev)"
 
 status:
 	@systemctl status webkvm --no-pager || true

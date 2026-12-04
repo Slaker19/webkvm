@@ -1,9 +1,11 @@
 package incus
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 
+	"github.com/lxc/incus/v7/shared/api"
 	"webkvm/internal/compute"
 	"webkvm/internal/models"
 )
@@ -51,46 +53,54 @@ func TestAuthorizeSpec_AllowedProfilesSetting(t *testing.T) {
 }
 
 func TestCreateDomain_NestingDefaultAndEnforcement(t *testing.T) {
-	if findAnyPhysicalBridge() == "" {
-		t.Skip("no physical Linux bridge on host; container creation requires shared L2")
-	}
-	sock, fake := newFakeLXD3(t, nil, nil)
-	b, err := NewIncusBackend(sock)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	// Operator: nesting off by default.
-	if _, err := b.CreateDomain(models.CreateVMRequest{Name: "op1", Image: "ubuntu:24.04"}); err != nil {
-		t.Fatalf("operator create: %v", err)
-	}
-	fake.mu.Lock()
-	got := fake.lastCreate.Config["security.nesting"]
-	fake.mu.Unlock()
-	if got != "false" {
-		t.Errorf("operator security.nesting = %q, want false", got)
-	}
-	// Operator asking for privileged / nesting / profiles: refused before any create.
-	for name, req := range map[string]models.CreateVMRequest{
-		"privileged": {Name: "p", Image: "ubuntu:24.04", Privileged: boolp(true)},
-		"nesting":    {Name: "n", Image: "ubuntu:24.04", Nesting: boolp(true)},
-		"profile":    {Name: "f", Image: "ubuntu:24.04", Profiles: []string{"default", "evil"}},
+	admin := models.MediaScope{Admin: true}
+	operator := models.MediaScope{CanNesting: true}
+	for _, tt := range []struct {
+		name       string
+		scope      models.MediaScope
+		nesting    *bool
+		privileged *bool
+		profiles   []string
+		want       string
+	}{
+		{name: "operator defaults off", want: "false"},
+		{name: "admin defaults off", scope: admin, privileged: boolp(true), want: "false"},
+		{name: "nesting permission defaults off", scope: operator, want: "false"},
+		{name: "admin opt-in", scope: admin, nesting: boolp(true), want: "true"},
+		{name: "authorized operator opt-in", scope: operator, nesting: boolp(true), want: "true"},
+		{name: "explicit off", scope: admin, nesting: boolp(false), want: "false"},
+		{name: "nesting without permission", nesting: boolp(true)},
+		{name: "privileged without permission", privileged: boolp(true)},
+		{name: "profile without permission", profiles: []string{"default", "evil"}},
 	} {
-		if _, err := b.CreateDomain(req); !errors.Is(err, compute.ErrForbidden) {
-			t.Errorf("%s: err = %v, want ErrForbidden", name, err)
-		}
-	}
-	// Admin keeps the historic default (nesting on) and can still go privileged.
-	if _, err := b.CreateDomain(models.CreateVMRequest{
-		Name: "adm", Image: "ubuntu:24.04", Privileged: boolp(true),
-		Scope: models.MediaScope{Admin: true},
-	}); err != nil {
-		t.Fatalf("admin create: %v", err)
-	}
-	fake.mu.Lock()
-	cfg := fake.lastCreate.Config
-	fake.mu.Unlock()
-	if cfg["security.nesting"] != "true" || cfg["security.privileged"] != "true" {
-		t.Errorf("admin config = %v", cfg)
+		t.Run(tt.name, func(t *testing.T) {
+			fake := &clusterMock{instances: map[string]api.Instance{"web": inst("web", "container", "Stopped", "a")}}
+			b := fake.start(t)
+			_, err := b.CreateDomain(models.CreateVMRequest{
+				Name: "web", Image: "images:alpine/3.20", Network: "br0",
+				Scope: tt.scope, Nesting: tt.nesting, Privileged: tt.privileged, Profiles: tt.profiles,
+			})
+			posts := fake.calls("POST", "/1.0/instances")
+			if tt.want == "" {
+				if !errors.Is(err, compute.ErrForbidden) || len(posts) != 0 {
+					t.Fatalf("got error %v and %d create requests, want ErrForbidden before posting", err, len(posts))
+				}
+				return
+			}
+			if err != nil || len(posts) != 1 {
+				t.Fatalf("got error %v and %d create requests, want one successful create", err, len(posts))
+			}
+			var body api.InstancesPost
+			if err := json.Unmarshal([]byte(posts[0].Body), &body); err != nil {
+				t.Fatal(err)
+			}
+			if got := body.Config["security.nesting"]; got != tt.want {
+				t.Errorf("security.nesting = %q, want %q", got, tt.want)
+			}
+			if tt.privileged != nil && body.Config["security.privileged"] != "true" {
+				t.Error("admin's explicit privileged setting was dropped")
+			}
+		})
 	}
 }
 

@@ -136,11 +136,24 @@ evacuación, integración Pacemaker/Incus, módulo de clúster) debe publicarse 
 su slice de validación en vivo en verde — las comprobaciones pertinentes de
 [GUIDED-VALIDATION.md](runbooks/GUIDED-VALIDATION.es.md) ejecutadas contra el
 lab de 3 nodos, con los resultados anotados en
-[HA-CLUSTER.es.md](runbooks/HA-CLUSTER.es.md) citando el entorno (p. ej. «3
-Ubuntu VMs, Proxmox»), nunca un «validado» a secas. Las etiquetas solo se
-actualizan con esa evidencia del lab; SBD/watchdog sigue «solo simulado» hasta
-probarse en hardware real. Una release cuyas features HA no tengan su slice
-verde no sale.
+[HA-CLUSTER.es.md](runbooks/HA-CLUSTER.es.md) citando el tag publicado (p. ej.
+`v0.1.15-fix01`) y el entorno (p. ej. «3 Ubuntu VMs, Proxmox»), nunca un
+«validado» a secas. Las etiquetas solo se actualizan con esa evidencia del lab;
+SBD/watchdog sigue «solo simulado» hasta probarse en hardware real. Una release
+cuyas features HA no tengan su slice verde no sale.
+
+**Alertas de CodeQL (HA / seguridad):** antes de etiquetar o justo tras
+ejecutarse el escaneo, revisa las alertas abiertas de CodeQL en las rutas
+tocadas y descarta las excepciones intencionales cubiertas por tests dejando
+justificación escrita que cite el test correspondiente (precedente: alertas
+#129/#134/#136/#137).
+
+**Gate automático:** `make release-check` (y el paso `HA evidence gate` de
+`.github/workflows/release.yml`) falla cuando §10 de **ambos** runbooks HA no
+tiene una entrada que cite la versión que se libera. Escribe la entrada antes de
+etiquetar citando el número de versión; el tag solo la reverifica. Un paso
+fallido en el workflow de release significa que el tag existe pero no se publica
+ni release, ni assets, ni imagen.
 
 El botón de la UI solo actualiza el nodo que sirve el panel. Para un clúster HA
 real, sigue [HA-CLUSTER.es.md](runbooks/HA-CLUSTER.es.md#1211-actualizar-webkvm-en-un-clúster-ha):

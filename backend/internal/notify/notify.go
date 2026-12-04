@@ -32,6 +32,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -98,21 +99,26 @@ type AlertEvent struct {
 	Message string    `json:"message"`
 }
 
-// Notifier owns configuration, the secrets file and the alert ring.
+const (
+	eventMax          = 200
+	persistedEventMax = 50
+)
+
+// Notifier owns configuration, secrets and the persisted alert ring.
 type Notifier struct {
 	mu          sync.RWMutex
 	cfg         Config
 	sec         secrets
 	secretsPath string
 
-	events   []AlertEvent
-	eventMax int
+	events     []AlertEvent
+	eventsPath string
 
 	logger     *slog.Logger
 	httpClient *http.Client
 }
 
-// New loads the config + secrets. Callers wire the config from their
+// New loads the config, secrets and recent alerts. Callers wire the config from their
 // own store; the secrets file path is derived from dataDir.
 func New(dataDir string, cfg Config, logger *slog.Logger) (*Notifier, error) {
 	if logger == nil {
@@ -121,15 +127,57 @@ func New(dataDir string, cfg Config, logger *slog.Logger) (*Notifier, error) {
 	n := &Notifier{
 		cfg:         cfg,
 		secretsPath: filepath.Join(dataDir, "notify-secrets.json"),
-		events:      make([]AlertEvent, 0, 32),
-		eventMax:    200,
+		eventsPath:  filepath.Join(dataDir, "notify-events.json"),
 		logger:      logger,
 		httpClient:  newSafeClient(10 * time.Second),
 	}
 	if err := n.loadSecrets(); err != nil {
 		return nil, err
 	}
+	if err := n.loadEvents(); err != nil {
+		n.logger.Warn("could not load notification history", "err", err)
+	}
 	return n, nil
+}
+
+func (n *Notifier) loadEvents() error {
+	data, err := os.ReadFile(n.eventsPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var events []AlertEvent
+	if err := json.Unmarshal(data, &events); err != nil {
+		return err
+	}
+	if len(events) > persistedEventMax {
+		events = events[:persistedEventMax]
+	}
+	n.events = events
+	return nil
+}
+
+// saveEvents runs under mu so concurrent records reach disk in ring order.
+func (n *Notifier) saveEvents() error {
+	data, err := json.Marshal(n.events[:min(len(n.events), persistedEventMax)])
+	if err != nil {
+		return err
+	}
+	file, err := os.CreateTemp(filepath.Dir(n.eventsPath), ".notify-events-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	_, writeErr := file.Write(data)
+	if writeErr == nil {
+		writeErr = file.Sync()
+	}
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), n.eventsPath)
 }
 
 func (n *Notifier) client() *http.Client {
@@ -303,17 +351,21 @@ func validateConfig(cfg Config, newTelegramToken, existingTelegramToken, newGoti
 	return nil
 }
 
-// Record appends an event to the bounded ring (no-op if alerts are
-// disabled). Always returns the event for callers to inspect.
+// Record adds an event to the bounded ring even when delivery is disabled.
 func (n *Notifier) Record(level, subject, message string) AlertEvent {
 	e := AlertEvent{Time: time.Now().UTC(), Level: level, Subject: subject, Message: message}
 	n.mu.Lock()
-	n.events = append(n.events, e)
-	if len(n.events) > n.eventMax {
-		n.events = n.events[len(n.events)-n.eventMax:]
+	n.events = slices.Insert(n.events, 0, e)
+	if len(n.events) > eventMax {
+		clear(n.events[eventMax:])
+		n.events = n.events[:eventMax]
 	}
+	err := n.saveEvents()
 	enabled := n.cfg.Enabled
 	n.mu.Unlock()
+	if err != nil {
+		n.logger.Warn("could not save notification history", "err", err)
+	}
 	if !enabled {
 		return e
 	}
@@ -328,9 +380,6 @@ func (n *Notifier) Events() []AlertEvent {
 	defer n.mu.RUnlock()
 	out := make([]AlertEvent, len(n.events))
 	copy(out, n.events)
-	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-		out[i], out[j] = out[j], out[i]
-	}
 	return out
 }
 

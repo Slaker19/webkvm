@@ -15,9 +15,10 @@
   } from '$lib/utils/remoteRoutes.js';
 
   // vm: the loaded VM; node: registry entry (or null); error: last ApiError
-  let { vm, node = null, error = null } = $props();
+  let { vm, node = null, nodeLabel = null, error = null } = $props();
 
   const openUrl = $derived(nodeUiUrl(node));
+  const displayNode = $derived(nodeLabel ?? vm?.node);
   const isMember = $derived(!vm?.node_id);
   const health = $derived(nodeHealth(node, vm ? [vm] : []));
   const code = $derived(error?.code || '');
@@ -31,8 +32,8 @@
   <div class="flex flex-wrap items-center gap-x-3 gap-y-1" data-testid="remote-node-banner">
     <span class="font-medium">
       {isMember
-        ? t('remote.banner.livesMember', { node: vm?.node })
-        : t('remote.banner.lives', { node: vm?.node })}
+        ? t('remote.banner.livesMember', { node: displayNode })
+        : t('remote.banner.lives', { node: displayNode })}
     </span>
     {#if !isMember}
       <span class="rounded border border-current/30 px-1.5 text-xs" data-testid="remote-node-state">
@@ -47,7 +48,7 @@
         class="text-xs font-medium underline underline-offset-2"
         data-testid="remote-node-open"
       >
-        {t('remote.banner.open', { node: vm?.node })}
+        {t('remote.banner.open', { node: displayNode })}
       </a>
     {/if}
   </div>

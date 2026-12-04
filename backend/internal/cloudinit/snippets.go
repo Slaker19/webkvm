@@ -14,16 +14,17 @@ import (
 
 // Snippet is a reusable Cloud-Init template snippet.
 type Snippet struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Description string    `json:"description,omitempty"`
-	Category    string    `json:"category,omitempty"` // containers, kubernetes, security, monitoring, networking, web, devops
-	Type        string    `json:"type"`               // user-data | meta-data | network-config
-	Content     string    `json:"content"`
-	IsPreset    bool      `json:"is_preset"`
-	Owner       string    `json:"owner,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID             string    `json:"id"`
+	Name           string    `json:"name"`
+	Description    string    `json:"description,omitempty"`
+	Category       string    `json:"category,omitempty"` // containers, kubernetes, security, monitoring, networking, web, devops
+	Type           string    `json:"type"`               // user-data | meta-data | network-config
+	Content        string    `json:"content"`
+	IsPreset       bool      `json:"is_preset"`
+	SudoNoPassword bool      `json:"-"`
+	Owner          string    `json:"owner,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 // TemplateVars is the context passed to Snippet text/template evaluation.
@@ -55,7 +56,7 @@ var builtInPresets = []Snippet{
 	{
 		ID:          "preset-docker",
 		Name:        "Docker CE & Compose Ready",
-		Description: "Installs Docker Engine, Docker Compose plugin, and configures the daemon on first boot.",
+		Description: "Ubuntu only. Installs Docker Engine and the Docker Compose plugin from Docker's Ubuntu APT repository on first boot.",
 		Category:    "containers",
 		Type:        "user-data",
 		IsPreset:    true,
@@ -353,12 +354,13 @@ packages:
 `,
 	},
 	{
-		ID:          "preset-ansible",
-		Name:        "Ansible Automation Bootstrap",
-		Description: "Configures Python 3 environment and passwordless sudo for automation.",
-		Category:    "devops",
-		Type:        "user-data",
-		IsPreset:    true,
+		ID:             "preset-ansible",
+		Name:           "Ansible Automation Bootstrap",
+		Description:    "Configures Python 3 for Ansible. Warning: the automation user can run any command as root without a password (NOPASSWD:ALL).",
+		Category:       "devops",
+		Type:           "user-data",
+		IsPreset:       true,
+		SudoNoPassword: true,
 		Content: `#cloud-config
 # Ansible Bootstrap
 package_update: true

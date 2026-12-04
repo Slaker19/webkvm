@@ -24,7 +24,7 @@ func (h *Handler) cloudinitDir() string {
 }
 
 // applyCloudInit generates a NoCloud seed ISO for vmName and attaches
-// it to the VM as a SATA cdrom. Returns the ISO path on success.
+// it to the VM as a SATA cdrom.
 // A nil/empty config is a no-op. Failures are returned so the caller
 // can surface them (provisioning is optional; a bad seed is not fatal
 // to the VM itself, but the operator should know).
@@ -79,6 +79,7 @@ func (h *Handler) applyCloudInit(vmID, vmName string, req *models.CloudInitReque
 	cfg := cloudinit.Config{
 		User:            strings.TrimSpace(req.User),
 		Password:        req.Password,
+		SudoNoPassword:  req.SudoNoPassword,
 		SSHKey:          strings.TrimSpace(req.SSHKey),
 		Hostname:        strings.TrimSpace(req.Hostname),
 		Networks:        nets,
@@ -93,8 +94,17 @@ func (h *Handler) applyCloudInit(vmID, vmName string, req *models.CloudInitReque
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	isoPath := filepath.Join(dir, "seed-"+sanitizeFilename(vmName)+".iso")
-	if _, err := cloudinit.BuildNoCloudISO(isoPath, cfg); err != nil {
+	stageDir, err := os.MkdirTemp(dir, ".webkvm-seed-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stageDir)
+	staged := filepath.Join(stageDir, "seed.iso")
+	if _, err := cloudinit.BuildNoCloudISO(staged, cfg); err != nil {
+		return err
+	}
+	isoPath := filepath.Join(dir, cloudInitSeedName(vmName))
+	if err := os.Link(staged, isoPath); err != nil {
 		return err
 	}
 	attach := models.AttachDiskRequest{
@@ -103,11 +113,7 @@ func (h *Handler) applyCloudInit(vmID, vmName string, req *models.CloudInitReque
 		Source: isoPath,
 		Scope:  models.MediaScope{Admin: true}, // server-built seed ISO outside the pools
 	}
-	if err := h.compute.AttachDisk(vmID, attach); err != nil {
-		_ = os.Remove(isoPath)
-		return err
-	}
-	return nil
+	return h.compute.AttachDisk(vmID, attach)
 }
 
 // sanitizeFilename makes a name safe to use as a filename component.
@@ -293,12 +299,27 @@ func (h *Handler) scrubSnippetRefs(r *http.Request, id *string, ids *[]string) {
 	}
 }
 
-// scrubCloudInitSnippets applies scrubSnippetRefs to a CloudInitRequest.
 func (h *Handler) scrubCloudInitSnippets(r *http.Request, req *models.CloudInitRequest) {
 	if req == nil {
 		return
 	}
 	h.scrubSnippetRefs(r, &req.SnippetID, &req.SnippetIDs)
+	req.SudoNoPassword = req.SudoNoPassword || h.presetSudoNoPassword(req.CustomUserData, req.SnippetID, req.SnippetIDs)
+}
+
+func (h *Handler) presetSudoNoPassword(customData, id string, ids []string) bool {
+	if customData != "" || h.snippets == nil {
+		return false
+	}
+	if len(ids) == 0 && id != "" {
+		ids = []string{id}
+	}
+	for _, id := range ids {
+		if snippet, ok := h.snippets.Get(id); ok && snippet.SudoNoPassword {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *Handler) isSnippetOwnerOrAdmin(r *http.Request, owner string) bool {
@@ -316,6 +337,7 @@ type PreviewCloudInitRequest struct {
 	CustomUserData string                 `json:"custom_user_data,omitempty"`
 	User           string                 `json:"user,omitempty"`
 	Password       string                 `json:"password,omitempty"`
+	SudoNoPassword bool                   `json:"sudo_no_password,omitempty"`
 	SSHKey         string                 `json:"ssh_key,omitempty"`
 	Hostname       string                 `json:"hostname,omitempty"`
 	IP             string                 `json:"ip,omitempty"`
@@ -363,6 +385,7 @@ func (h *Handler) PreviewCloudInit(w http.ResponseWriter, r *http.Request) {
 	cfg := cloudinit.Config{
 		User:           req.User,
 		Password:       req.Password,
+		SudoNoPassword: req.SudoNoPassword || h.presetSudoNoPassword(req.CustomUserData, req.SnippetID, req.SnippetIDs),
 		SSHKey:         req.SSHKey,
 		Hostname:       req.Hostname,
 		CustomUserData: expanded,
@@ -376,8 +399,7 @@ func (h *Handler) PreviewCloudInit(w http.ResponseWriter, r *http.Request) {
 }
 
 // cloudInitSeedName returns the deterministic seed ISO filename for a
-// VM, matching applyCloudInit's naming so both can find/replace the
-// same file.
+// VM, shared by initial provisioning and reapplication.
 func cloudInitSeedName(vmName string) string {
 	return "seed-" + sanitizeFilename(vmName) + ".iso"
 }
@@ -559,6 +581,7 @@ func (h *Handler) buildCloudInitSeed(vmName string, req *models.CloudInitRequest
 	cfg := cloudinit.Config{
 		User:             strings.TrimSpace(req.User),
 		Password:         req.Password,
+		SudoNoPassword:   req.SudoNoPassword,
 		SSHKey:           strings.TrimSpace(req.SSHKey),
 		Hostname:         strings.TrimSpace(req.Hostname),
 		Networks:         nets,

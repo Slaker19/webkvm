@@ -210,7 +210,7 @@ func readRAM() (free, total, used int64, ok bool) {
 		return 0, 0, 0, false
 	}
 	defer f.Close()
-	var memTotal, memAvail int64
+	var memTotal, memAvail, memFree int64
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
 		fields := strings.Fields(scanner.Text())
@@ -226,14 +226,20 @@ func readRAM() (free, total, used int64, ok bool) {
 		switch fields[0] {
 		case "MemTotal:":
 			memTotal = val
-		case "MemAvailable:", "MemFree:":
-			if memAvail == 0 {
-				memAvail = val
-			}
+		case "MemAvailable:":
+			memAvail = val
+		case "MemFree:":
+			memFree = val
 		}
 	}
 	if memTotal == 0 {
 		return 0, 0, 0, false
+	}
+	// MemFree appears before MemAvailable in /proc/meminfo; the old
+	// single case took the first match, so "used" counted page cache and
+	// the dashboard showed ~72% on an idle host.
+	if memAvail == 0 {
+		memAvail = memFree
 	}
 	return memAvail, memTotal, memTotal - memAvail, true
 }
@@ -294,4 +300,12 @@ func readNetTotals() (rx, tx int64, ok bool) {
 		return 0, 0, false
 	}
 	return rx, tx, true
+}
+
+// RAMUsage returns the host total and used memory in bytes, counting
+// MemAvailable (not MemFree) as free. Used by the /host/stats endpoint so it
+// agrees with the metrics history and the node probe.
+func RAMUsage() (total, used int64, ok bool) {
+	_, t, u, ok := readRAM()
+	return t, u, ok
 }

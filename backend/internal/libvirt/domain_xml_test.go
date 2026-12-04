@@ -134,6 +134,36 @@ func TestParseNetworksVLAN(t *testing.T) {
 	}
 }
 
+// A bridge-attached interface has only <source bridge='...'>. The UI's network
+// label reads Network, so an empty Network made a VM on br0 display as the
+// libvirt "default" network.
+func TestParseNetworksBridgePopulatesNetwork(t *testing.T) {
+	xmlDesc := `<domain>
+  <devices>
+    <interface type='bridge'>
+      <mac address='52:54:00:aa:bb:cc'/>
+      <source bridge='br0'/>
+      <model type='virtio'/>
+    </interface>
+    <interface type='network'>
+      <mac address='52:54:00:aa:bb:cd'/>
+      <source network='default'/>
+      <model type='virtio'/>
+    </interface>
+  </devices>
+</domain>`
+	ifaces := parseNetworks(xmlDesc)
+	if len(ifaces) != 2 {
+		t.Fatalf("expected 2 interfaces, got %d", len(ifaces))
+	}
+	if ifaces[0].Network != "br0" || ifaces[0].Source != "br0" {
+		t.Errorf("bridge iface = network %q source %q, want both br0", ifaces[0].Network, ifaces[0].Source)
+	}
+	if ifaces[1].Network != "default" {
+		t.Errorf("libvirt network iface = %q, want default", ifaces[1].Network)
+	}
+}
+
 func TestSerialPortAndAudioXMLHandling(t *testing.T) {
 	xmlWithSerialAndAudio := `<domain>
   <devices>

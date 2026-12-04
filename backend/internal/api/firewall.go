@@ -161,6 +161,9 @@ func (h *Handler) GetHostFirewall(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]any{
 		"firewall":        fw,
 		"protected_ports": firewall.ProtectedPorts(h.cfg.Port),
+		// The effective ingress policy: 22 + the web port are always
+		// restricted to these subnets even with zero user input rules.
+		"management_cidrs": h.fwMgr.EffectiveManagementCIDRs(),
 	}
 	if next, deadline, hasPending := h.fwMgr.PendingApply(); hasPending {
 		resp["pending"] = map[string]any{

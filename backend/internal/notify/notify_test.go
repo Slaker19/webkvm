@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strconv"
 	"testing"
 )
 
@@ -180,4 +182,36 @@ func jsonMarshal(v interface{}) ([]byte, error) {
 
 func contains(b []byte, s string) bool {
 	return bytes.Contains(b, []byte(s))
+}
+
+func TestEventsPersistAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	n, err := New(dir, Config{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []AlertEvent
+	for i := 0; i < 55; i++ {
+		event := n.Record("warning", "SMART", strconv.Itoa(i))
+		want = append([]AlertEvent{event}, want...)
+	}
+	if got := n.Events(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("live events: got %d events, want %d in newest-first order", len(got), len(want))
+	}
+	want = want[:50]
+
+	reopened, err := New(dir, Config{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reopened.Events(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("reopened events: got %d events, want %d in newest-first order", len(got), len(want))
+	}
+	info, err := os.Stat(filepath.Join(dir, "notify-events.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Fatalf("permissions = %o, want 600", got)
+	}
 }

@@ -350,7 +350,7 @@
   // autostart). Unprivileged containers are the safe default.
   let bootOrder = $state('cdrom');
   let privileged = $state(false);
-  let nesting = $state(auth.isAdmin());
+  let nesting = $state(false);
   let gpuAcceleration = $state(false);
   let profiles = $state(['default']);
   // Off by default: a new VM should not silently start with the host.
@@ -412,6 +412,12 @@
   );
   const isRemoteKvmTarget = $derived(
     isKvm && node !== 'local' && (selectedTargetNode?.backend || 'libvirt') === 'libvirt'
+  );
+  const spiceUnavailable = $derived(
+    !isRemoteKvmTarget && capabilities.loaded && capabilities.parsed && !capabilities.spiceSupported
+  );
+  const effectiveGraphicsType = $derived(
+    spiceUnavailable && (graphicsType === 'both' || graphicsType === 'spice') ? 'vnc' : graphicsType
   );
   const baseImageTargetError = $derived(
     baseImageID && ((!isKvm && !isCloudInit) || isRemoteKvmTarget)
@@ -556,6 +562,7 @@
   let ciEnabled = $state(false);
   let ciUser = $state('');
   let ciPassword = $state('');
+  let ciSudoNoPassword = $state(false);
   let ciSSHKey = $state('');
   let ciHostname = $state('');
   let ciIpMode = $state('dhcp');
@@ -585,6 +592,7 @@
   let existingDiskName = $state('');
   let existingVolumes = $state([]);
   let loadingVolumes = $state(false);
+  let volumeRequest = 0;
 
   // Validation
   const nameError = $derived(
@@ -607,6 +615,11 @@
   const diskSizeError = $derived(
     !useExistingDisk && (diskSize < 1 || diskSize > 1024) ? t('vmCreate.diskSizeRange') : ''
   );
+  const existingDiskError = $derived(
+    useExistingDisk && !existingVolumes.some((v) => v.name === existingDiskName && !v.in_use)
+      ? t(loadingVolumes ? 'vmCreate.loadingVolumes' : 'vmCreate.existingVolumeRequired')
+      : ''
+  );
   // LXC image reference: required for containers.
   const imageError = $derived(
     !isContainer
@@ -616,6 +629,15 @@
         : !isValidImageRef(containerImage)
           ? t('vmCreate.imageFormatError')
           : ''
+  );
+  // The container wizard used to offer Create with no Incus backend or pool,
+  // and the request landed as a KVM VM. Fail closed here; the backend refuses
+  // the same request.
+  // Remote Incus targets have their own, more specific message below.
+  const containerBackendError = $derived(
+    isContainer && !isRemoteIncusTarget && lxcPools.length === 0
+      ? t('vmCreate.containerBackendUnavailable')
+      : ''
   );
   const applianceError = $derived(
     isCloudInit && !baseImageID && !selectedAppliance ? t('vmCreate.cloudApplianceRequired') : ''
@@ -640,8 +662,10 @@
       !vcpusError &&
       !ramError &&
       !diskSizeError &&
+      !existingDiskError &&
       !imageError &&
       !applianceError &&
+      !containerBackendError &&
       !ciError &&
       !baseImageError &&
       !baseImageTargetError &&
@@ -658,6 +682,7 @@
       vcpusError,
       ramError,
       diskSizeError,
+      existingDiskError,
       imageError,
       applianceError,
       ciError,
@@ -685,6 +710,7 @@
       (touched.vcpus && vcpusError) ||
       (touched.ramMB && ramError) ||
       (touched.diskSize && diskSizeError) ||
+      existingDiskError ||
       cpuTopologyError
     )
   );
@@ -697,6 +723,9 @@
     if (at(STEP_IDENTITY) && touched.name && nameError) return nameError;
     if (at(STEP_IMAGE) && touched.image && imageError) return imageError;
     if (at(STEP_IMAGE) && touched.image && applianceError) return applianceError;
+    // The Create button is disabled while there is no container backend or
+    // pool; without this it was disabled with no visible reason.
+    if (containerBackendError) return containerBackendError;
     if (baseImageError) return baseImageError;
     if (baseImageTargetError) return baseImageTargetError;
     if (at(STEP_IMAGE) && remoteIncusImageUnavailable) {
@@ -707,6 +736,7 @@
     if (at(STEP_RESOURCES) && touched.vcpus && vcpusError) return vcpusError;
     if (at(STEP_RESOURCES) && touched.ramMB && ramError) return ramError;
     if (at(STEP_RESOURCES) && touched.diskSize && diskSizeError) return diskSizeError;
+    if (at(STEP_RESOURCES) && existingDiskError) return existingDiskError;
     if (at(STEP_RESOURCES) && cpuTopologyError) return cpuTopologyError;
     if (at(STEP_IDENTITY) && ciError) return ciError;
     // Target node problems: the node is chosen on the first step and its
@@ -842,7 +872,9 @@
     }
     if (activeStepId === STEP_IDENTITY) return Boolean(nameError || ciError);
     if (activeStepId === STEP_RESOURCES) {
-      return Boolean(vcpusError || ramError || diskSizeError || cpuTopologyError);
+      return Boolean(
+        vcpusError || ramError || diskSizeError || existingDiskError || cpuTopologyError
+      );
     }
     if (activeStepId === STEP_REVIEW) return !isValid;
     return false;
@@ -1180,6 +1212,7 @@
         custom_user_data: ciCustomUserData || undefined,
         user: ciUser || (isContainer ? 'ubuntu' : 'webkvm'),
         password: ciPassword || undefined,
+        sudo_no_password: ciSudoNoPassword,
         ssh_key: ciSSHKey || undefined,
         hostname: ciHostname || name || 'my-instance',
       });
@@ -1507,15 +1540,19 @@
   });
 
   async function loadExistingVolumes(pool) {
+    const request = ++volumeRequest;
+    const target = remoteKvmNode;
+    const selected = existingDiskName;
+    existingVolumes = [];
+    existingDiskName = '';
+    loadingVolumes = Boolean(pool);
     if (!pool) {
-      existingVolumes = [];
       return;
     }
-    loadingVolumes = true;
     try {
       // A remote KVM target lists the volumes of ITS pool (?node=).
-      const all = (await api.listVolumes(pool, remoteKvmNode)) || [];
-      if (destroyed) return;
+      const all = (await api.listVolumes(pool, target)) || [];
+      if (destroyed || request !== volumeRequest || target !== remoteKvmNode) return;
       // Internal qcow2 snapshots (e.g. "ubuntu-1.gnome") are
       // valid StorageVolume entries but must never be selected
       // as a primary disk for a new VM — they share the
@@ -1523,17 +1560,18 @@
       // backing file. Filter them out by the is_snapshot flag
       // set by the backend's H3a classifier.
       existingVolumes = all.filter((v) => !v.is_snapshot);
-      if (!existingVolumes.find((v) => v.name === existingDiskName)) {
-        existingDiskName = existingVolumes[0]?.name || '';
-      }
+      const available = existingVolumes.filter((v) => !v.in_use);
+      existingDiskName =
+        available.find((v) => v.name === selected)?.name || available[0]?.name || '';
     } catch {
-      existingVolumes = [];
+      // An unavailable list leaves no selectable disk.
     } finally {
-      loadingVolumes = false;
+      if (request === volumeRequest) loadingVolumes = false;
     }
   }
 
   async function create() {
+    if (loading) return;
     touched = { name: true, vcpus: true, ramMB: true, diskSize: true, image: true };
     if (!isValid) {
       error = t('vmCreate.fixErrors');
@@ -1582,6 +1620,7 @@
           cloud_init: {
             user: ciUser || 'webkvm',
             password: ciPassword,
+            sudo_no_password: ciSudoNoPassword,
             ssh_key: ciSSHKey || undefined,
             hostname: ciHostname || name || selectedAppliance.id,
             networks: deployNetworks,
@@ -1639,7 +1678,7 @@
             kvm_hidden: kvmHidden ? true : undefined,
             video_model: videoModel,
             accel_3d: videoModel === 'virtio' ? accel3d : undefined,
-            graphics_type: graphicsType,
+            graphics_type: effectiveGraphicsType,
             audio_model: audioModel !== 'none' ? audioModel : undefined,
             network,
             network_model: networkModel,
@@ -1706,6 +1745,7 @@
         payload.cloud_init = {
           user: ciUser || (isContainer ? 'ubuntu' : 'webkvm'),
           password: ciPassword || undefined,
+          sudo_no_password: ciSudoNoPassword,
           ssh_key: ciSSHKey || undefined,
           hostname: ciHostname || undefined,
           networks,
@@ -1852,6 +1892,7 @@
       const msg = e.message || '';
       error = msg;
       toast.error(msg);
+      if (e.code === 'existing_disk_in_use') loadExistingVolumes(existingDiskPool);
       if (/collides with a system group/i.test(msg)) {
         errorTitle = t('vmCreate.errorUserNameNotAvailable');
         errorMessage = msg;
@@ -2293,6 +2334,7 @@
                 <CloudInitFields
                   bind:user={ciUser}
                   bind:password={ciPassword}
+                  bind:sudoNoPassword={ciSudoNoPassword}
                   bind:hostname={ciHostname}
                   bind:sshKey={ciSSHKey}
                   bind:ipMode={ciIpMode}
@@ -2330,6 +2372,7 @@
                     <CloudInitFields
                       bind:user={ciUser}
                       bind:password={ciPassword}
+                      bind:sudoNoPassword={ciSudoNoPassword}
                       bind:hostname={ciHostname}
                       bind:sshKey={ciSSHKey}
                       bind:ipMode={ciIpMode}
@@ -2593,7 +2636,7 @@
                   <select
                     bind:value={existingDiskPool}
                     aria-label={t('vmCreate.diskPool')}
-                    onchange={() => loadExistingVolumes(existingDiskPool)}
+                    onchange={(event) => loadExistingVolumes(event.currentTarget.value)}
                     class="input max-w-xs"
                   >
                     {#each vmPools as p (p.name)}
@@ -2604,9 +2647,11 @@
                 <SettingRow
                   label={t('vmCreate.existingVolume')}
                   helper={t('vmCreate.existingVolumeHelper')}
+                  error={existingDiskError}
                 >
                   <select
                     bind:value={existingDiskName}
+                    aria-label={t('vmCreate.existingVolume')}
                     class="input max-w-xs"
                     disabled={loadingVolumes || existingVolumes.length === 0}
                   >
@@ -2615,10 +2660,15 @@
                     {:else if existingVolumes.length === 0}
                       <option value="">{t('vmCreate.noVolumes')}</option>
                     {:else}
+                      {#if !existingVolumes.some((v) => !v.in_use)}
+                        <option value="">{t('vmCreate.existingVolumeRequired')}</option>
+                      {/if}
                       {#each existingVolumes as v (v.name)}
-                        <option value={v.name}
-                          >{v.name} ({(v.capacity / 1024 / 1024 / 1024).toFixed(1)} GB)</option
-                        >
+                        <option value={v.name} disabled={v.in_use}>
+                          {v.name} ({(v.capacity / 1024 / 1024 / 1024).toFixed(1)} GB){v.in_use
+                            ? ' · ' + t('vmCreate.existingVolumeInUse')
+                            : ''}
+                        </option>
                       {/each}
                     {/if}
                   </select>
@@ -2853,12 +2903,23 @@
 
                 <SettingRow
                   label={t('vmCreate.graphicsServerLabel')}
-                  helper={t('vmCreate.graphicsServerHelper')}
+                  helper={t(
+                    spiceUnavailable ? 'vmCreate.spiceUnavailable' : 'vmCreate.graphicsServerHelper'
+                  )}
                 >
-                  <select bind:value={graphicsType} class="input max-w-xs">
-                    <option value="both">{t('vmCreate.graphicsBoth')}</option>
+                  <select
+                    value={effectiveGraphicsType}
+                    onchange={(event) => (graphicsType = event.currentTarget.value)}
+                    aria-label={t('vmCreate.graphicsServerLabel')}
+                    class="input max-w-xs"
+                  >
+                    <option value="both" disabled={spiceUnavailable}
+                      >{t('vmCreate.graphicsBoth')}</option
+                    >
                     <option value="vnc">{t('vmCreate.graphicsVNC')}</option>
-                    <option value="spice">{t('vmCreate.graphicsSPICE')}</option>
+                    <option value="spice" disabled={spiceUnavailable}
+                      >{t('vmCreate.graphicsSPICE')}</option
+                    >
                     <option value="none">{t('vmCreate.graphicsNone')}</option>
                   </select>
                 </SettingRow>
@@ -3030,7 +3091,7 @@
               {/if}
             {/if}
 
-            {#if isAdvanced}
+            {#if isAdvanced && !isContainer}
               <SettingRow label={t('vmDetail.adapter')} helper={t('vmCreate.adapterHelper')}>
                 <select bind:value={networkModel} class="input max-w-xs">
                   {#each networkModels as m (m.value)}
@@ -3109,25 +3170,30 @@
                   {/if}
                 </div>
               {/if}
-              <SettingRow
-                label={t('vmCreate.audioDevice')}
-                helper={t('vmCreate.audioDeviceHelper')}
-              >
-                <select bind:value={audioModel} class="input max-w-xs">
-                  {#each audioModels as m (m.value)}
-                    <option value={m.value} disabled={!supports('sound', m.value)}>
-                      {m.label}{!supports('sound', m.value)
-                        ? ' — ' + unavailableReason('sound', m.value)
-                        : ''}
-                    </option>
-                  {/each}
-                </select>
-              </SettingRow>
-              <SettingRow label={t('vmCreate.serialPort')} helper={t('vmCreate.serialPortHelper')}>
-                <Switch bind:checked={serialPort} ariaLabel={t('vmCreate.serialPort')} />
-              </SettingRow>
+              {#if !isContainer}
+                <SettingRow
+                  label={t('vmCreate.audioDevice')}
+                  helper={t('vmCreate.audioDeviceHelper')}
+                >
+                  <select bind:value={audioModel} class="input max-w-xs">
+                    {#each audioModels as m (m.value)}
+                      <option value={m.value} disabled={!supports('sound', m.value)}>
+                        {m.label}{!supports('sound', m.value)
+                          ? ' — ' + unavailableReason('sound', m.value)
+                          : ''}
+                      </option>
+                    {/each}
+                  </select>
+                </SettingRow>
+                <SettingRow
+                  label={t('vmCreate.serialPort')}
+                  helper={t('vmCreate.serialPortHelper')}
+                >
+                  <Switch bind:checked={serialPort} ariaLabel={t('vmCreate.serialPort')} />
+                </SettingRow>
+              {/if}
               <!-- Advanced Disk Settings (KVM) -->
-              {#if isAdvanced}
+              {#if isAdvanced && !isContainer}
                 {#if !useExistingDisk}
                   {#if !baseImageID}
                     <SettingRow
@@ -3251,6 +3317,9 @@
               {/if}
             {/if}
           {:else}
+            {#if !isContainer && spiceUnavailable}
+              <Alert variant="warning">{t('vmCreate.spiceUnavailable')}</Alert>
+            {/if}
             {#if !isValid && reviewBlockers.length > 0}
               <Alert variant="error">
                 <p class="font-medium">{t('vmCreate.reviewBlocked')}</p>

@@ -7,6 +7,7 @@ import { mount, unmount, flushSync } from 'svelte';
 const fx = vi.hoisted(() => ({
   isoCalls: [],
   volCalls: [],
+  volumes: [],
   createVM: null,
   disks: [],
   nics: [],
@@ -36,8 +37,9 @@ vi.mock('$lib/stores/auth.svelte.js', () => {
       },
       listVolumes: (pool, node) => {
         fx.volCalls.push([pool, node]);
-        return Promise.resolve([]);
+        return Promise.resolve(fx.volumes);
       },
+      getCapabilities: () => Promise.resolve({ parsed: true, spice_supported: false }),
       listNodes: () =>
         Promise.resolve({
           nodes: [
@@ -114,6 +116,7 @@ beforeEach(() => {
   localStorage.removeItem('webkvm.createWizardMode');
   fx.isoCalls = [];
   fx.volCalls = [];
+  fx.volumes = [];
   fx.disks = [];
   fx.nics = [];
   fx.createVM = vi.fn(() => Promise.resolve({ id: 'vm-uuid-1', name: 'remote-vm1' }));
@@ -186,6 +189,32 @@ describe('VmCreate on a remote KVM node: media from the node', () => {
     expect(values).not.toContain('/srv/isos/debian.iso');
   });
 
+  it('disables SPICE locally and keeps in-use disks unavailable on the target', async () => {
+    fx.volumes = [{ name: 'attached.qcow2', capacity: 1024 ** 3, in_use: true }];
+    await settle();
+    await click(/^\s*Advanced Mode\s*$/);
+    await click(/\bResources\b/);
+    const graphics = target.querySelector('[aria-label="Graphical console servers"]');
+    expect(graphics.value).toBe('vnc');
+    expect(graphics.querySelector('[value="both"]').disabled).toBe(true);
+    expect(graphics.querySelector('[value="spice"]').disabled).toBe(true);
+    expect(target.textContent).toContain('SPICE is unavailable on this host.');
+
+    await click(/Type and image|\bImage\b/);
+    await pick('remote-kvm');
+    await click(/\bResources\b/);
+    expect(
+      target.querySelector('[aria-label="Graphical console servers"] [value="both"]').disabled
+    ).toBe(false);
+    const existing = target.querySelector('[aria-label="Toggle existing disk"]');
+    existing.click();
+    await settle();
+    const disk = target.querySelector('[aria-label="Existing volume"]');
+    expect(disk.querySelector('[value="attached.qcow2"]').disabled).toBe(true);
+    expect(disk.value).toBe('');
+    expect(target.textContent).toContain('Select an existing disk that is not in use.');
+  });
+
   it('sends the ISO as a volume name + pool and attaches extra disks/NICs on that node', async () => {
     await settle();
     await pick('remote-kvm');
@@ -208,7 +237,15 @@ describe('VmCreate on a remote KVM node: media from the node', () => {
     await click(/\bReview\b/);
     const create = button(/Create VM/);
     expect(create, target.textContent).toBeTruthy();
+    let finishCreate;
+    fx.createVM.mockImplementationOnce(() => new Promise((resolve) => (finishCreate = resolve)));
     create.click();
+    // A second submit can already be queued before Svelte disables the button.
+    target.querySelector('form').dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle();
+    expect(fx.createVM).toHaveBeenCalledOnce();
+    expect(target.querySelector('button[type="submit"]').disabled).toBe(true);
+    finishCreate({ id: 'vm-uuid-1', name: 'remote-vm1' });
     await settle();
     expect(fx.createVM).toHaveBeenCalledOnce();
     const payload = fx.createVM.mock.calls[0][0];

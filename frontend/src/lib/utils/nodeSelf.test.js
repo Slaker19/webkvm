@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   canonicalNodeName,
+  vmNodeName,
   mergeSelfVms,
   nodeHealthCounts,
   missingHaWorkloads,
@@ -39,6 +40,15 @@ describe('canonicalNodeName', () => {
     expect(canonicalNodeName('old-name', nodes, 'node-b')).toBe('node-b');
     expect(canonicalNodeName('d1', nodes, 'node-b')).toBe('node-b');
     expect(canonicalNodeName('node-a', nodes, 'node-b')).toBe('node-a');
+  });
+});
+
+describe('vmNodeName', () => {
+  it('uses the local name for standalone Incus and preserves named cluster members', () => {
+    expect(vmNodeName({ hypervisor: 'incus' }, nodes, local.name)).toBe(local.name);
+    expect(vmNodeName({ hypervisor: 'incus', node: 'none' }, nodes, local.name)).toBe(local.name);
+    expect(vmNodeName({ hypervisor: 'incus', node: 'node-a' }, nodes, local.name)).toBe('node-a');
+    expect(vmNodeName({ hypervisor: 'kvm', node: 'none' }, nodes, local.name)).toBe('none');
   });
 });
 

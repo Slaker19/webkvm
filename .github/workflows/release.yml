@@ -37,6 +37,12 @@ jobs:
         with:
           fetch-depth: 0 # git describe needs the tag history
 
+      # Fail before anything is published when the HA runbook does not record
+      # this release's live validation. A failed step here means the tag exists
+      # but no release, no assets and no image are produced.
+      - name: HA evidence gate
+        run: bash scripts/check-ha-evidence.sh "${GITHUB_REF_NAME#v}"
+
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: ${{ env.GO_VERSION }}

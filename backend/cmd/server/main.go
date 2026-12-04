@@ -473,7 +473,6 @@ func main() {
 	libvirt.SetDefaultPool(libvirtPool)
 	defer libvirtPool.Close()
 
-	serverBootTime := time.Now()
 	nodesReg.SetLocalProber(func() (string, string, int64, int64, int64, string, error) {
 		status := "online"
 		lvStatus := "ok"
@@ -487,7 +486,7 @@ func main() {
 			free = int64(stat.Bavail) * int64(stat.Bsize)
 			total = int64(stat.Blocks) * int64(stat.Bsize)
 		}
-		uptime := int64(time.Since(serverBootTime).Seconds())
+		uptime := nodes.HostUptimeSec()
 		return status, cfg.Version, uptime, free, total, lvStatus, nil
 	})
 	nodesReg.SetRemoteProber(func(uri string) (int, int64, int64, error) {
@@ -856,10 +855,27 @@ func main() {
 		incusSocket := cfg.IncusSocket
 		if incusBackend, lerr := incus.NewIncusBackend(incusSocket, incus.WithAllowedProfiles(func() []string {
 			return settingsStore.GetList("incus.allowed_profiles")
+		}), incus.WithInstanceAudit(func(event incus.InstanceAuditEvent) {
+			auditLogger.Log(audit.Entry{
+				Time: event.At.UTC().Format(time.RFC3339Nano),
+				User: "incus", Role: "system", IP: "local",
+				Action: "incus.external." + event.Action, Resource: event.Name,
+				Detail: map[string]any{"project": event.Project, "type": event.Type, "source": "external"},
+			})
 		})); lerr != nil {
 			logger.Warn("incus_disabled", "err", lerr, "socket", incusSocket)
 		} else {
 			computeBackend = compute.NewCombined(computeBackend, incusBackend)
+			auditCtx, stopIncusAudit := context.WithCancel(eventCtx)
+			auditDone := make(chan struct{})
+			go func() {
+				defer close(auditDone)
+				incusBackend.RunInstanceAudit(auditCtx)
+			}()
+			defer func() {
+				stopIncusAudit()
+				<-auditDone
+			}()
 			logger.Info("incus_connected", "socket", incusSocket, "server_version", mustContainerVersion(incusBackend))
 			// Container metrics feed the same history store + alert
 			// engine as KVM, so charts and alerts just work for LXC.

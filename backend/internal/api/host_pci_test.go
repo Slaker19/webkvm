@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -17,6 +18,19 @@ type mockPCIBoundBackend struct {
 	compute.Backend
 	boundAddress   string
 	unboundAddress string
+	attachErr      error
+}
+
+func (m *mockPCIBoundBackend) AttachPCIDevice(string, []string) error { return m.attachErr }
+
+func TestAttachPCIDeviceReportsDisabledIOMMU(t *testing.T) {
+	h := &Handler{compute: &mockPCIBoundBackend{attachErr: compute.ErrIOMMUDisabled}}
+	req := httptest.NewRequest(http.MethodPost, "/api/vms/test-vm/pci", strings.NewReader(`{"addresses":["0000:01:00.0"]}`))
+	rec := httptest.NewRecorder()
+	h.AttachPCIDevice(rec, req)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "IOMMU") {
+		t.Fatalf("got %d %q, want 409 with IOMMU error", rec.Code, rec.Body.String())
+	}
 }
 
 func (m *mockPCIBoundBackend) BindHostPCIDeviceVFIO(address string) error {

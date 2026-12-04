@@ -1,6 +1,9 @@
 package models
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 type VMState string
 
@@ -15,6 +18,8 @@ const (
 type VM struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	// CreateWarning is set when creation succeeds but later setup or inspection fails.
+	CreateWarning string `json:"-"`
 	// Type is the instance kind: "vm" (KVM or LXD virtual machine) or
 	// "container" (LXC). Added in v1.4 Fase 1 so the UI can render
 	// containers alongside VMs (unified model).
@@ -115,6 +120,22 @@ type VM struct {
 	SharedFolders   []SharedFolder `json:"shared_folders,omitempty"`
 }
 
+// MarshalJSON preserves the explicit hardware flags for VMs and omits them
+// from containers, where the devices do not apply.
+func (vm VM) MarshalJSON() ([]byte, error) {
+	type instance VM
+	if vm.Type != "container" {
+		return json.Marshal(instance(vm))
+	}
+	return json.Marshal(struct {
+		instance
+		SecureBoot      *bool `json:"secure_boot,omitempty"`
+		TPMEnabled      *bool `json:"tpm_enabled,omitempty"`
+		WatchdogEnabled *bool `json:"watchdog_enabled,omitempty"`
+		SerialPort      *bool `json:"serial_port,omitempty"`
+	}{instance: instance(vm)})
+}
+
 // MediaScope tells the libvirt layer how far a caller may reach when a
 // request references host files (ISO, virtio ISO, cdrom source, existing
 // disk). It is never decoded from JSON: handlers fill it from the
@@ -146,7 +167,9 @@ type CreateHAOptions struct {
 type CreateVMRequest struct {
 	// Scope is set by the handler (never from the request body).
 	Scope MediaScope `json:"-"`
-	Name  string     `json:"name"`
+	// OwnerID is assigned by the API to make new Incus instances visible to their owner.
+	OwnerID string `json:"-"`
+	Name    string `json:"name"`
 	// Type is the instance kind to create: "vm" (default, KVM) or
 	// "container" (LXD). Empty keeps the historical default (vm).
 	Type string `json:"type,omitempty"`
@@ -810,6 +833,8 @@ type StorageVolume struct {
 	// ParentVolume is the name of the root disk (e.g. "vm1.qcow2")
 	// that this snapshot belongs to. Empty when IsSnapshot is false.
 	ParentVolume string `json:"parent_volume,omitempty"`
+	// InUse marks a volume referenced by a VM on this storage host.
+	InUse bool `json:"in_use,omitempty"`
 }
 
 type CreateVolumeRequest struct {
@@ -1049,6 +1074,7 @@ type CloudInitNetworkConfig struct {
 type CloudInitRequest struct {
 	User           string                   `json:"user,omitempty"`
 	Password       string                   `json:"password,omitempty"`
+	SudoNoPassword bool                     `json:"sudo_no_password,omitempty"`
 	SSHKey         string                   `json:"ssh_key,omitempty"`
 	Hostname       string                   `json:"hostname,omitempty"`
 	Networks       []CloudInitNetworkConfig `json:"networks,omitempty"`

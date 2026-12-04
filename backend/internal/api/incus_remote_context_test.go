@@ -47,17 +47,35 @@ func newTrustedIncusMock(t *testing.T) *httptest.Server {
 		case "/1.0":
 			write(w, api.Server{
 				ServerUntrusted: api.ServerUntrusted{
-					APIExtensions: []string{"certificate_project", "projects", "network", "storage"},
+					APIExtensions: []string{"certificate_project", "projects", "network", "storage", "instances"},
 					APIStatus:     "stable", APIVersion: "1.0", Auth: "trusted",
 				},
 				Environment: api.ServerEnvironment{Server: "incus", ServerName: "test-incus", ServerVersion: "6.0", KernelArchitecture: "x86_64"},
 			})
 		case "/1.0/instances":
+			if r.Method == http.MethodPost {
+				var post api.InstancesPost
+				if err := json.NewDecoder(r.Body).Decode(&post); err != nil {
+					fail(w, http.StatusBadRequest, "invalid create request")
+					return
+				}
+				if post.Name == "create-rejected" {
+					fail(w, http.StatusConflict, "instance already exists")
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"type":"async","operation":"/1.0/operations/create","metadata":{"id":"create","status":"Success","status_code":200}}`)
+				return
+			}
 			write(w, []api.Instance{{Name: "ct1", Type: "container", Status: "Running", StatusCode: api.Running}})
 		case "/1.0/instances/ct1":
 			write(w, api.Instance{Name: "ct1", Type: "container", Status: "Running", StatusCode: api.Running})
+		case "/1.0/instances/created-unreadable":
+			fail(w, http.StatusServiceUnavailable, "inventory unavailable")
 		case "/1.0/networks":
 			write(w, []api.Network{{Name: "other-br0", Type: "bridge", Managed: true}})
+		case "/1.0/networks/other-br0":
+			write(w, api.Network{Name: "other-br0", Type: "bridge", Managed: true})
 		case "/1.0/storage-pools":
 			write(w, []api.StoragePool{})
 		case "/1.0/profiles":
@@ -149,5 +167,41 @@ func TestCreateRemoteIncusVMKeepsClientContextAliveAfterConnect(t *testing.T) {
 	}
 	if !strings.Contains(res.Body.String(), "incusbr0") || strings.Contains(res.Body.String(), "context canceled") {
 		t.Fatalf("unexpected error body: %s", res.Body.String())
+	}
+}
+
+func TestCreateRemoteIncusVMReportsConfirmedCreation(t *testing.T) {
+	server := newTrustedIncusMock(t)
+	registry, node := newEnrolledIncusNode(t, server)
+	h := &Handler{nodes: registry}
+	for _, tc := range []struct {
+		name   string
+		code   int
+		wantID bool
+	}{
+		{"created-unreadable", http.StatusCreated, true},
+		{"create-rejected", http.StatusBadGateway, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/api/vms", nil)
+			h.createRemoteIncusVM(res, req, models.CreateVMRequest{
+				Name: tc.name, Type: "container", Image: "images:alpine/3.20", Network: "other-br0",
+			}, node)
+			var body map[string]any
+			if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if res.Code != tc.code {
+				t.Fatalf("status = %d, want %d; body=%s", res.Code, tc.code, res.Body)
+			}
+			if tc.wantID {
+				if body["id"] != tc.name || body["warning"] == nil {
+					t.Fatalf("missing known instance ID or warning in %s", res.Body)
+				}
+			} else if body["id"] != nil {
+				t.Fatalf("rejected create returned an instance ID in %s", res.Body)
+			}
+		})
 	}
 }

@@ -64,6 +64,7 @@
   let inputRules = $state([]);
   let forwardRules = $state([]);
   let protectedPorts = $state([]);
+  let managementCidrs = $state([]);
 
   // Safe Apply pending state (from the server; survives page reloads).
   let pendingDeadline = $state(0);
@@ -99,6 +100,7 @@
       inputRules = (r.firewall?.input || []).map((x) => ({ ...x }));
       forwardRules = (r.firewall?.forwards || []).map((x) => ({ ...x }));
       protectedPorts = r.protected_ports || [];
+      managementCidrs = r.management_cidrs || [];
       if (r.pending) {
         pendingDeadline = r.pending.deadline * 1000;
       } else {
@@ -885,6 +887,14 @@
               <tr>
                 <td colspan="8">
                   <EmptyState compact icon="shieldOff" title={t('firewall.noInput')} />
+                  {#if managementCidrs.length > 0}
+                    <p class="mt-1 text-center text-xs text-muted-foreground">
+                      {t('firewall.managedInput', {
+                        ports: protectedPorts.join(', '),
+                        cidrs: managementCidrs.join(', '),
+                      })}
+                    </p>
+                  {/if}
                 </td>
               </tr>
             {/if}

@@ -506,15 +506,7 @@ func (h *Handler) DeployAppliance(w http.ResponseWriter, r *http.Request) {
 		if baseImg == "" {
 			baseImg = "images:ubuntu/26.04"
 		}
-		// Nesting and autostart stay on by default — several community
-		// installers run containerised workloads, and an appliance the
-		// operator deployed is expected back after a reboot — but an
-		// explicit choice from the caller now wins over that default.
 		scope := h.mediaScope(r)
-		nesting := scope.Admin || scope.CanNesting // audit #4: off for users without the nesting permission
-		if req.Nesting != nil {
-			nesting = *req.Nesting
-		}
 		autostart := true
 		if req.Autostart != nil {
 			autostart = *req.Autostart
@@ -548,7 +540,7 @@ func (h *Handler) DeployAppliance(w http.ResponseWriter, r *http.Request) {
 			VCPUs:       app.VCPUs,
 			RAMMB:       app.RAMMB,
 			DiskGB:      app.DiskGB,
-			Nesting:     &nesting,
+			Nesting:     req.Nesting,
 			Privileged:  &privileged,
 			Autostart:   &autostart,
 			Profiles:    req.Profiles,
@@ -602,6 +594,9 @@ func (h *Handler) DeployAppliance(w http.ResponseWriter, r *http.Request) {
 		}
 		if started {
 			resp["status"] = "started"
+		}
+		if vm.CreateWarning != "" {
+			resp["warning"] = vm.CreateWarning
 		}
 		if meta != nil {
 			resp["app_info"] = meta

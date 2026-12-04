@@ -8,7 +8,7 @@
   import { auth, api } from '$lib/stores/auth.svelte.js';
   import { toast } from '$lib/components/ui/toast';
   import { t } from '$lib/i18n.svelte.js';
-  import { hasPurpose, isIsoOnly, purposeLabel, isBuiltinPool } from '$lib/purpose.js';
+  import { isIncusPool, isIsoOnly, purposeLabel, isBuiltinPool } from '$lib/purpose.js';
   import CreatePoolDialog from './CreatePoolDialog.svelte';
   import RetagPoolDialog from './RetagPoolDialog.svelte';
 
@@ -75,7 +75,7 @@
     <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
       {#each pools as p (p.name)}
         {@const isISO = isIsoOnly(p)}
-        {@const isLXC = hasPurpose(p, 'container') || (p.type && p.type.includes('incus'))}
+        {@const isLXC = isIncusPool(p)}
         <div
           class="relative flex flex-col justify-between gap-3 p-4 rounded-xl border border-border bg-background hover:border-accent/40 hover:shadow-sm transition-all duration-150 cursor-pointer group"
           onclick={() => onOpenPool(p)}
@@ -123,7 +123,7 @@
               </span>
             </div>
 
-            {#if p.capacity > 0}
+            {#if p.capacity > 0 && !(isLXC && (p.type === 'dir' || p.type === 'incus-dir'))}
               {@const bd = breakdownByPool[p.name]}
               <div class="space-y-1 my-3">
                 {#if bd}
@@ -138,7 +138,11 @@
                 <div
                   class="flex items-center justify-between text-[11px] text-muted-foreground font-mono"
                 >
-                  <span>{formatBytes(p.allocated)} {t('storage.usedSpace')}</span>
+                  <span>
+                    {p.type === 'dir'
+                      ? t('storage.poolContentsSize', { size: formatBytes(p.allocated) })
+                      : `${formatBytes(p.allocated)} ${t('storage.usedSpace')}`}
+                  </span>
                   <span>{formatBytes(p.capacity)}</span>
                 </div>
               </div>

@@ -54,18 +54,22 @@ const (
 
 // Field is a single configurable setting.
 type Field struct {
-	Key         string      `json:"key"`
-	Section     string      `json:"section"`
-	Label       string      `json:"label"`
-	Description string      `json:"description"`
-	Type        FieldType   `json:"type"`
-	Default     interface{} `json:"default"`
-	Enum        []string    `json:"enum,omitempty"`     // for FieldEnum
-	HotReload   bool        `json:"hot_reload"`         // applies without restart
-	Advanced    bool        `json:"advanced,omitempty"` // collapsed by default in UI
-	Min         *float64    `json:"min,omitempty"`      // for FieldInt
-	Max         *float64    `json:"max,omitempty"`      // for FieldInt
-	Placeholder string      `json:"placeholder,omitempty"`
+	Key           string      `json:"key"`
+	Section       string      `json:"section"`
+	Label         string      `json:"label"`
+	Description   string      `json:"description"`
+	LabelES       string      `json:"label_es,omitempty"`
+	LabelCA       string      `json:"label_ca,omitempty"`
+	DescriptionES string      `json:"description_es,omitempty"`
+	DescriptionCA string      `json:"description_ca,omitempty"`
+	Type          FieldType   `json:"type"`
+	Default       interface{} `json:"default"`
+	Enum          []string    `json:"enum,omitempty"`     // for FieldEnum
+	HotReload     bool        `json:"hot_reload"`         // applies without restart
+	Advanced      bool        `json:"advanced,omitempty"` // collapsed by default in UI
+	Min           *float64    `json:"min,omitempty"`      // for FieldInt
+	Max           *float64    `json:"max,omitempty"`      // for FieldInt
+	Placeholder   string      `json:"placeholder,omitempty"`
 }
 
 // Schema is the full set of configurable fields.

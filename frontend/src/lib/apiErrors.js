@@ -21,6 +21,8 @@ const API_ERROR_KEYS = {
   ram_below_minimum: 'apiErrors.ramBelowMinimum',
   ram_below_floor: 'apiErrors.ramBelowFloor',
   min_ram_above_ram: 'apiErrors.minRamAboveRam',
+  existing_disk_in_use: 'vmCreate.existingDiskInUse',
+  spice_unavailable: 'vmCreate.spiceUnavailable',
 };
 
 // Typed errors of the remote-node / Incus-cluster surface: translated

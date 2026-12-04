@@ -149,6 +149,11 @@ func isNotFound(err error) bool {
 
 // --- Instance-scoped operations: routed to the owning backend ---
 
+// HasContainerBackend reports whether the Incus secondary is wired. The
+// Settings flag alone is not proof: if the daemon socket is unreachable,
+// main.go keeps the KVM-only backend and libvirt would ignore Type.
+func (c *Combined) HasContainerBackend() bool { return c.secondary != nil }
+
 // CreateDomain routes to the secondary backend when the request names
 // an LXD image (or an explicit container type) — a container has no
 // owner to route by yet. Without a secondary it is a clean 501.

@@ -103,6 +103,9 @@ func TestHealth_NilLibvirtReturns503(t *testing.T) {
 	if _, ok := body["uptime"]; !ok {
 		t.Errorf("uptime missing: %v", body)
 	}
+	if _, ok := body["host_uptime_sec"]; !ok {
+		t.Errorf("health body has no host_uptime_sec: %v", body)
+	}
 	if up, ok := body["uptime"].(float64); !ok || up < 30 {
 		t.Errorf("uptime = %v, want >= 30", body["uptime"])
 	}

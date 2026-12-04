@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   purposeList,
   hasPurpose,
+  isIncusPool,
   isIsoOnly,
   usableForDisks,
   deployablePools,
@@ -18,6 +19,15 @@ import {
   poolsForFolders,
   isBuiltinPool,
 } from './purpose.js';
+
+describe('isIncusPool', () => {
+  it('distinguishes Incus dir pools from libvirt dir pools with the same purpose', () => {
+    const pool = { type: 'dir', purpose: 'container' };
+    expect(isIncusPool({ ...pool, state: 'created' })).toBe(true);
+    expect(isIncusPool({ ...pool, state: 'active' })).toBe(false);
+    expect(isIncusPool({ ...pool, state: 'inactive' })).toBe(false);
+  });
+});
 
 describe('purposeList', () => {
   it('splits a CSV list', () => {

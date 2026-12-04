@@ -6,6 +6,64 @@ y [Semantic Versioning](https://semver.org/lang/es/).
 
 Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
+## [Sin publicar]
+
+- Las etiquetas y ayudas de Ajustes siguen el idioma seleccionado en inglés, español y catalán.
+- Los usuarios nuevos de Cloud-Init necesitan contraseña para usar sudo salvo que se active sudo sin contraseña. El preset Ansible activa esa opción y muestra un aviso. El nesting de Incus requiere una solicitud explícita y permisos.
+- El passthrough PCI de KVM requiere IOMMU habilitado. La pestaña de hardware indica cuándo faltan el inventario PCI o los datos de diagnóstico de IOMMU.
+- WebKVM audita las altas, bajas y actualizaciones externas de instancias de todos los proyectos del daemon Incus local conectado. La entrada guarda el nombre, el proyecto y el tipo cuando está disponible.
+- El alta confirmada devuelve el ID y un aviso si falla una consulta o configuración posterior. Si falla la definición KVM, solo se revierte el nuevo disco raíz cuando libvirt confirma que el UUID de la petición no existe.
+- El asistente evita envíos duplicados, bloquea la reutilización de discos de VM en uso e indica la disponibilidad de SPICE. Las contraseñas de cloud-init admiten entre 6 y 64 caracteres.
+- Los formularios de contenedores identifican el modo privilegiado y guardan cambios de CPU sin enviar ajustes de hardware de KVM. Las respuestas de contenedores omiten los campos de Arranque Seguro, TPM, watchdog y puerto serie.
+
+## [0.1.16] — 2026-12-02
+
+Versión de corrección: el alta de nodos por web vuelve a funcionar en las
+versiones de pcs que traen Ubuntu 24.04 y Debian 13, sin reabrir la exposición
+del token de pcsd que cerró la 0.1.15. Una auditoría de solo lectura de la
+interfaz destapó además varios fallos de creación y de telemetría, corregidos
+aquí.
+
+### Añadido
+
+- **Visibilidad del pin de pcsd**: `GET /api/modules/ha/cluster/status` devuelve ahora `pcsd_pins` (host → fijado) y `ClusterStateBadge` muestra `N/M certificados de pcsd fijados`, nombrando los nodos que no lo están. El pin es de confianza en el primer uso, así que el operador tiene que poder ver si a un nodo le falta el pin o está obsoleto sin abrir el JSON a mano.
+- **Gate de evidencia de release**: `scripts/check-ha-evidence.sh`, `make release-check` y un paso `HA evidence gate` en `release.yml` fallan cuando §10 de **ambos** runbooks HA no tiene una entrada que cite la versión que se libera. La regla solo existía en prosa y se violó una vez: la 0.1.15 salió con un alta que no podía funcionar en `pcs 0.12`.
+- **Detalle de auditoría de VM**: `vm.create` registra ahora el tipo de instancia y el hipervisor, y `vm.update` guarda el nombre, el tipo y cada campo modificado con su valor anterior y nuevo (`vcpus`, `ram_mb`, `disk_gb`, SO, chipset, arranque seguro, TPM). La fila del update era `detail: nil`, así que la auditoría no podía responder "qué cambió en qué VM".
+- **La política de firewall efectiva es visible**: `GET /api/firewall/host` devuelve `management_cidrs` y la página de firewall del host muestra que los puertos 22 y 8080 siempre están restringidos a esas subredes, en lugar de decir "sin reglas input" mientras la regla de descarte estaba activa.
+
+### Corregido
+
+- **Un reintento con el alta en vuelo devuelve el mismo job**: el gate de estado se ejecutaba antes de mirar la idempotencia, así que repetir `POST /api/modules/ha/cluster/nodes` con la misma `idempotency_key` respondía `409 action_not_allowed join_job_running` en lugar de reenganchar el `job_id`. La clave existe justo para eso. `TestAddHAClusterNodeReplaysInFlightJobInsteadOfRefusing` lo fija.
+- **El rechazo por coherencia DNS se explica solo**: el error muestra ahora a qué resuelve el nombre y la línea exacta para `/etc/hosts`, en lugar de solo "no coincide".
+- **El alta por web era imposible con `pcs 0.12`**: `pcs` dejó de escribir `ssl_cert` en `/var/lib/pcsd/known-hosts`, así que la fijación fail-closed de la 0.1.15 no tenía contra qué comparar y todo preflight de alta se rechazaba. WebKVM ahora registra la huella del certificado de pcsd cuando el operador autentica un nodo (`pcs host auth`), la guarda en `DATA_DIR/pcsd-pins.json` (modo `0600`, escritura atómica) y verifica contra ella todas las sondas posteriores; se sigue aceptando `known-hosts.ssl_cert` en versiones antiguas de pcs. Un nodo ya confiado en `known-hosts` pero autenticado antes de esta versión aprende su pin en el primer contacto (mismo modelo que `known_hosts` de SSH), así que actualizar no obliga a reautenticar. Si el certificado no se puede leer, la autenticación y la sonda fallan con `pcsd_pin_missing`, para que el problema aparezca en el paso donde se puede arreglar.
+- **Una verificación fallida ya no marca como fallido un borrado completado**: `verifyTargetCannotRejoin` se ejecuta después de `pcs cluster node remove`, que no se puede deshacer. La falta de pin o de host de confianza se informa ahora como limitación en el log del job en lugar de fallar con el nodo ya expulsado.
+- **Avisos de dependencias de desarrollo**: `minimatch` 11.0.3 → 11.0.10 (`GHSA-cf2h-pxjq-68xw`), `cross-spawn` 7.0.6 → 7.1.2 (`GHSA-ghv9-86vm-4v8m`) y `ws` 8.21.3 → 8.23.1 (`GHSA-37g9-w4hg-h9qr`). Las tres son solo de compilación y pruebas; `npm audit` queda limpio y ninguna llega al bundle publicado.
+- **El asistente de contenedor ya no crea una VM KVM**: con Incus desactivado, la petición caía en libvirt, que ignora el tipo y creaba un dominio KVM etiquetado como VM aunque el operador hubiera pedido un contenedor. La API ahora falla cerrada con `409 container_backend_disabled` y el paso Revisar deshabilita Crear con el motivo.
+- **La ficha de la VM ya no etiqueta mal la red**: una interfaz conectada a un bridge solo tiene `<source bridge='...'>`, así que `Network` quedaba vacío y la ficha caía en la red `default` de libvirt. Ahora se lee el bridge aplicado (`br0`) del XML del dominio. La VM siempre estuvo en `br0`; la ficha era la que mentía.
+- **El uptime del nodo es el del host, no el del backend**: la ficha mostraba `time.Since(startedAt)`, así que reiniciar webkvm parecía un reinicio del host y produjo un falso hallazgo de "reinicio no registrado". `/api/health` informa ahora `host_uptime_sec` desde `/proc/uptime` (los nodos antiguos caen al uptime del proceso) y la sonda local también lo lee.
+- **Una sola definición de RAM**: el panel contaba la caché de página como usada (`MemFree` se leía antes que `MemAvailable` en `/proc/meminfo`), así que un host ocioso con 1,2 GB en uso marcaba 71,7 % mientras la ficha del nodo marcaba 8 %. Ambos usan ahora `MemAvailable`.
+- **El uso por pool es el contenido del pool**: libvirt informa la asignación del sistema de ficheros para un pool dir, así que todos los pools dir del mismo sistema mostraban el mismo número (un pool de ISOs vacío leía ~15 GB). Los pools dir suman ahora sus volúmenes.
+- **El gateway de la red es la ruta por defecto real**: `gatewayFromCIDR` asumía que la IP del bridge es el gateway, lo que solo vale para bridges NAT; en `br0` devolvía la propia dirección del host. Ahora gana la ruta por defecto (`/proc/net/route`), manteniendo el comportamiento anterior para bridges NAT.
+- **Usuarios y Auditoría usan la misma zona horaria**: la página de Usuarios pintaba la marca UTC en crudo y la de Auditoría la convertía a hora local, así que el mismo login aparecía con una hora de diferencia. Ambas usan hora local.
+- **"Respaldado:" ya no afirma una cobertura que no existe**: la etiqueta del destino describía el filtro de VMs, no una copia hecha, así que un destino con cero programaciones decía "Respaldado: todas las VMs". Ahora dice "Incluye:".
+- **La auditoría declara su cobertura**: el subtítulo prometía "trazabilidad inmutable"; ahora dice que registra inicios de sesión, eventos de seguridad y las operaciones de WebKVM, y que los cambios hechos directamente con Incus o libvirt pueden faltar. Una búsqueda vacía no prueba que no pasó nada.
+- **El alta de contenedores falla cerrada contra el backend real, no contra el ajuste**: con el flag de Incus activo pero el socket del daemon inexistente (Incus sin instalar), el backend efectivo seguía siendo solo KVM y una petición de contenedor creaba una VM KVM. El handler pregunta ahora al backend si tiene secundario Incus (`container_backend_unavailable`) en lugar de fiarse de `server.incus_enabled`. Crear un _pool_ de contenedores falla cerrada igual: sin Incus se creaba un pool dir de libvirt etiquetado "container", que el asistente ofrecía como real.
+- **La ruta del pool de contenedores es opcional de verdad**: una ruta vacía llegaba al validador del XML de libvirt y fallaba con `invalid target path "" (must be absolute)`. Los pools de contenedores usan ahora `DATA_DIR/pools/<name>` por defecto, como prometía el formulario.
+- **Aviso de VLAN en bridges del host**: la ficha decía "network not found" para `br0` porque lo buscaba como red de libvirt. Los bridges del host informan ahora de su estado real de `vlan_filtering`.
+- **El terminal del host deja de reconectar cada 60 s**: `/bin/login` cierra el aviso de login tras 60 s de inactividad, el socket se cerraba y el cliente reconectaba sin fin, escribiendo un par connect/disconnect en la auditoría cada minuto (852 eventos desde una sola pestaña). Tras dos sesiones cortas el cliente se detiene y explica por qué; las consolas de VM siguen reintentando.
+- **La pista del agente invitado es neutra**: fijaba `apt`; ahora apunta al gestor de paquetes de la distribución (apt, dnf, pacman o apk).
+- **El passthrough IOMMU avisa del grupo completo**: adjuntar un grupo pasa todos sus dispositivos a la VM, y la tarjeta lo dice ahora antes de pulsar.
+- **Accesibilidad/i18n**: la barra lateral ya no tiene dos entradas llamadas "Sistema", y cada botón "Ver JSON" de la auditoría tiene nombre accesible con la acción y la marca de tiempo.
+
+### Documentación
+
+- **Runbook HA §10.5** recoge la revalidación de `v0.1.15-fix01` que destapó el defecto del alta, con la evidencia de `known-hosts` en `pcs 0.12.1`.
+- **`RELEASING.es.md` §8**: la entrada del runbook debe citar el tag publicado, y las alertas de CodeQL en rutas HA se revisan y descartan con justificación escrita antes de etiquetar.
+
+### Limitaciones conocidas
+
+- **Las descripciones de los ajustes están solo en inglés**: el texto bajo cada ajuste viene del esquema del backend (`configstore/defaults.go`), que no tiene traducciones, así que la interfaz en español muestra ayuda en inglés. Localizar el esquema es una función aparte, no un arreglo de un fichero.
+
 ## [0.1.15] — 2026-11-29
 
 Release de automatización del ciclo de vida de clúster y seguridad HA: rechazo fail-closed en hosts Proxmox VE, confirmación honesta al desactivar el módulo, jobs asíncronos de autenticación/unión/retirada ordenada de nodos y máquina de estados del clúster derivada del servidor.
