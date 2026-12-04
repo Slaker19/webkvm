@@ -157,6 +157,11 @@ func (s *Store) load() error {
 		return fmt.Errorf("configstore: parse %s: %w", s.path, err)
 	}
 	s.values = f.Values
+	if s.values == nil {
+		// A hand-written or truncated config.json without "values" would
+		// otherwise panic in fillDefaults (assignment to nil map).
+		s.values = Set{}
+	}
 	s.fillDefaults()
 	return nil
 }

@@ -33,6 +33,23 @@ type apiJoinFake struct {
 	authOut    string
 	authErr    error
 	lookupFail bool
+	verifies   []string
+}
+
+// n3PCSDFingerprint is the SHA-256 of the pcsd certificate the simulated n3
+// presents, as the administrator would read it on the node.
+var n3PCSDFingerprint = strings.Repeat("a1", 32)
+
+func (f *apiJoinFake) credentialDeliveries() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, c := range f.calls {
+		if strings.HasPrefix(c, "pcsd exchange") {
+			n++
+		}
+	}
+	return n
 }
 
 func (f *apiJoinFake) runner() *sysutil.MockCommandRunner {
@@ -149,12 +166,24 @@ func setupJoinAPIHandler(t *testing.T, f *apiJoinFake) (*Handler, http.Handler, 
 			return nil, errors.New("no ptr")
 		}
 		e.DialCheck = func(context.Context, string, string) error { return nil }
-		e.FetchPCSDCert = func(_ context.Context, host, addr string) (string, error) {
-			if host == "n3" && addr == "10.0.0.3" {
-				return "fp-n3", nil
+		// Double of the pinned /remote/auth exchange (the channel itself is
+		// tested in internal/ha against localhost TLS peers): n3's pcsd
+		// presents the certificate whose SHA-256 is n3PCSDFingerprint.
+		e.PCSDAuthExchange = func(_ context.Context, host, addr, expectedFP, _, password string) (string, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.verifies = append(f.verifies, host+"@"+addr+"="+expectedFP)
+			if host != "n3" || addr != "10.0.0.3" || expectedFP != n3PCSDFingerprint {
+				return "", &ha.CodedError{ErrCode: ha.CodePCSPinMismatch, Message: "fingerprint mismatch"}
 			}
-			return "", errors.New("no pcsd")
+			f.ptyInputs = append(f.ptyInputs, password)
+			f.calls = append(f.calls, "pcsd exchange "+host)
+			if f.authErr != nil {
+				return "", &ha.CodedError{ErrCode: "pcs_host_auth_failed", Message: f.authOut}
+			}
+			return "tok-" + host, nil
 		}
+		e.PCSDRegisterKnownHosts = func(context.Context, []ha.PCSDKnownHost) error { return nil }
 		e.ProbeJoiner = func(context.Context, string, string) (ha.JoinerProbeResult, error) {
 			synced := true
 			return ha.JoinerProbeResult{
@@ -205,7 +234,7 @@ func TestAuthHAClusterHostsEndpoint_AndSecretRedaction(t *testing.T) {
 	h, mux, logBuf := setupJoinAPIHandler(t, f)
 	secret := "TopSecretPass!77"
 
-	rec := doRequest(t, mux, http.MethodPost, "/api/modules/ha/cluster/auth", `{"nodes":[{"host":"n3","address":"10.0.0.3","username":"hacluster","password":"`+secret+`"}]}`)
+	rec := doRequest(t, mux, http.MethodPost, "/api/modules/ha/cluster/auth", `{"nodes":[{"host":"n3","address":"10.0.0.3","username":"hacluster","password":"`+secret+`","pcsd_fingerprint":"`+n3PCSDFingerprint+`"}]}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("auth = %d %s", rec.Code, rec.Body.String())
 	}
@@ -213,6 +242,7 @@ func TestAuthHAClusterHostsEndpoint_AndSecretRedaction(t *testing.T) {
 		t.Fatalf("password leaked in response: %s", rec.Body.String())
 	}
 
+	// The approved identity was persisted: later requests need no fingerprint.
 	// Failure case where pcs output echoes the password: must never leak in response, audit, or slog.
 	f.authErr = errors.New("exit 1")
 	f.authOut = "Password: " + secret + " rejected"
@@ -231,6 +261,48 @@ func TestAuthHAClusterHostsEndpoint_AndSecretRedaction(t *testing.T) {
 		if strings.Contains(blob, secret) {
 			t.Fatalf("password leaked in logs/audit/calls: %s", blob)
 		}
+	}
+}
+
+// Audit finding #8 at the HTTP boundary: without an approved pcsd identity, or
+// with a peer that does not match it, the password never reaches pcs.
+func TestAuthHAClusterHostsEndpoint_RequiresApprovedPCSDIdentity(t *testing.T) {
+	f := &apiJoinFake{}
+	_, mux, _ := setupJoinAPIHandler(t, f)
+
+	cases := []struct {
+		name   string
+		body   string
+		status int
+		code   string
+	}{
+		{"missing", `{"host":"n3","password":"pw"}`, http.StatusConflict, ha.CodePCSPinMissing},
+		{"mismatch", `{"host":"n3","password":"pw","pcsd_fingerprint":"` + strings.Repeat("b2", 32) + `"}`, http.StatusConflict, ha.CodePCSPinMismatch},
+		{"invalid", `{"host":"n3","password":"pw","pcsd_fingerprint":"nope"}`, http.StatusBadRequest, ha.CodePCSPinInvalid},
+	}
+	for _, tc := range cases {
+		rec := doRequest(t, mux, http.MethodPost, "/api/modules/ha/cluster/auth", tc.body)
+		var env map[string]string
+		_ = json.Unmarshal(rec.Body.Bytes(), &env)
+		if rec.Code != tc.status || env["code"] != tc.code {
+			t.Fatalf("%s: got %d %s, want %d %s", tc.name, rec.Code, rec.Body.String(), tc.status, tc.code)
+		}
+		if n := f.credentialDeliveries(); n != 0 {
+			t.Fatalf("%s: password delivered %d times without a verified identity", tc.name, n)
+		}
+	}
+
+	// Rotation needs the explicit flag even after a valid approval.
+	ok := doRequest(t, mux, http.MethodPost, "/api/modules/ha/cluster/auth", `{"host":"n3","password":"pw","pcsd_fingerprint":"`+n3PCSDFingerprint+`"}`)
+	if ok.Code != http.StatusOK {
+		t.Fatalf("approved auth = %d %s", ok.Code, ok.Body.String())
+	}
+	rot := doRequest(t, mux, http.MethodPost, "/api/modules/ha/cluster/auth", `{"host":"n3","password":"pw","pcsd_fingerprint":"`+strings.Repeat("c3", 32)+`"}`)
+	if rot.Code != http.StatusConflict || !strings.Contains(rot.Body.String(), ha.CodePCSPinMismatch) {
+		t.Fatalf("unconfirmed rotation = %d %s", rot.Code, rot.Body.String())
+	}
+	if n := f.credentialDeliveries(); n != 1 {
+		t.Fatalf("credential deliveries = %d, want 1", n)
 	}
 }
 

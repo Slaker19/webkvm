@@ -10,7 +10,7 @@
    *  - Filter by All / Running / Success / Error.
    *  - Full XSS protection (pure text/escaped log lines).
    */
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import {
     Activity,
     CheckCircle2,
@@ -46,12 +46,19 @@
   // Recent finished jobs from the persisted backend history (survives a
   // server restart); refreshed whenever the drawer opens.
   let history = $state([]);
+  let historyLoading = $state(false);
+  let historyFailed = $state(false);
   async function loadHistory() {
+    if (historyLoading) return;
+    historyLoading = true;
+    historyFailed = false;
     try {
       const res = await api.getJobHistory(10);
       history = res.jobs || [];
     } catch {
-      history = [];
+      historyFailed = true;
+    } finally {
+      historyLoading = false;
     }
   }
 
@@ -169,7 +176,7 @@
   });
 
   $effect(() => {
-    if (taskDrawer.open) loadHistory();
+    if (taskDrawer.open) untrack(loadHistory);
   });
 
   function formatDuration(startedAt, endedAt) {
@@ -197,8 +204,9 @@
       <button
         type="button"
         onclick={toggleTaskDrawer}
-        class="flex items-center gap-1.5 font-medium hover:text-accent transition-colors focus:outline-none"
+        class="flex items-center gap-1.5 font-medium hover:text-accent transition-colors rounded focus-visible:outline-2 focus-visible:outline-ring"
         aria-label={t('taskDrawer.toggle')}
+        aria-expanded={taskDrawer.open}
       >
         {#if activeCount > 0}
           <span class="flex h-2 w-2 relative">
@@ -251,6 +259,8 @@
       <button
         type="button"
         onclick={toggleTaskDrawer}
+        aria-label={taskDrawer.open ? t('taskDrawer.hide') : t('taskDrawer.show')}
+        aria-expanded={taskDrawer.open}
         class="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground transition-colors px-1.5 py-0.5 rounded hover:bg-muted"
         title="{t('taskDrawer.shortcut')} (Ctrl+J / ⌘J)"
       >
@@ -315,6 +325,7 @@
             <button
               type="button"
               onclick={clearFinished}
+              aria-label={t('taskDrawer.clearFinished')}
               class="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-destructive transition-colors px-1.5 py-0.5 rounded hover:bg-muted"
             >
               <Trash2 size={12} />
@@ -338,7 +349,7 @@
         <div
           class="w-full md:w-[45%] lg:w-[40%] overflow-y-auto divide-y divide-border/40 shrink-0"
         >
-          {#if filteredTasks.length === 0}
+          {#if filteredTasks.length === 0 && history.length === 0 && !historyLoading && !historyFailed}
             <EmptyState compact icon="activity" title={t('taskDrawer.noTasks')} />
           {:else}
             {#each filteredTasks as task (task.id)}
@@ -346,7 +357,11 @@
                 role="button"
                 tabindex="0"
                 onclick={() => selectTask(task.id)}
-                onkeydown={(e) => e.key === 'Enter' && selectTask(task.id)}
+                onkeydown={(e) => {
+                  if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
+                  e.preventDefault();
+                  selectTask(task.id);
+                }}
                 class="p-2.5 flex items-start gap-2.5 cursor-pointer text-xs transition-colors hover:bg-muted/40 {selectedTask?.id ===
                 task.id
                   ? 'bg-accent/10 border-l-2 border-accent'
@@ -416,6 +431,7 @@
                     }}
                     class="p-1 text-muted-foreground hover:text-foreground rounded hover:bg-muted shrink-0"
                     title={t('common.dismiss')}
+                    aria-label={t('common.dismiss')}
                   >
                     <X size={12} />
                   </button>
@@ -424,6 +440,22 @@
             {/each}
           {/if}
 
+          {#if historyLoading}
+            <p role="status" class="p-2.5 text-xs text-muted-foreground">
+              {t('common.loading')}
+            </p>
+          {:else if historyFailed}
+            <div role="alert" class="p-2.5 text-xs">
+              <p class="text-destructive">{t('taskDrawer.historyFailed')}</p>
+              <button
+                type="button"
+                onclick={loadHistory}
+                class="mt-2 px-2 py-1 rounded border border-border hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                {t('layout.retry')}
+              </button>
+            </div>
+          {/if}
           {#if history.length > 0}
             <div class="px-2.5 pt-2 pb-1">
               <p class="text-[10px] font-semibold text-muted-foreground uppercase tracking-wide">
@@ -454,6 +486,7 @@
                       type="button"
                       class="flex items-center gap-1 text-muted-foreground hover:text-foreground transition-colors"
                       title={t('taskCenter.downloadLog')}
+                      aria-label={t('taskCenter.downloadLog')}
                       onclick={() => downloadLog(job)}
                     >
                       <Download size={11} />

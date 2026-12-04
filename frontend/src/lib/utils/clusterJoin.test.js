@@ -4,6 +4,7 @@ import {
   buildAuthBody,
   buildNodeJoinBody,
   deriveJoinSteps,
+  normalizePcsdFingerprint,
   JOIN_STEPS_ORDER,
 } from './clusterJoin.js';
 
@@ -39,11 +40,50 @@ describe('clusterJoin validation', () => {
       address: 'address_invalid',
       username: 'username_invalid',
       password: 'password_required',
+      pcsdFingerprint: null,
     });
 
     expect(validateJoinForm({ host: 'node3', password: 'line\nbreak' }).errors.password).toBe(
       'password_invalid'
     );
+  });
+
+  it('normalizes pcsd fingerprints like the server and rejects malformed ones', () => {
+    const fp = 'ab'.repeat(32);
+    const colon = 'sha256 Fingerprint=' + Array(32).fill('AB').join(':');
+    expect(normalizePcsdFingerprint(fp)).toBe(fp);
+    expect(normalizePcsdFingerprint(colon)).toBe(fp);
+    expect(normalizePcsdFingerprint('SHA256:' + fp.toUpperCase())).toBe(fp);
+    expect(normalizePcsdFingerprint('')).toBe('');
+    expect(normalizePcsdFingerprint('abc')).toBeNull();
+    expect(normalizePcsdFingerprint('g'.repeat(64))).toBeNull();
+
+    const base = { host: 'node3', password: 'secret' };
+    expect(validateJoinForm({ ...base, pcsdFingerprint: colon }).valid).toBe(true);
+    expect(validateJoinForm({ ...base, pcsdFingerprint: 'zz' }).errors.pcsdFingerprint).toBe(
+      'fingerprint_invalid'
+    );
+  });
+
+  it('sends the approved pcsd fingerprint and rotation only when explicitly given', () => {
+    const fp = 'cd'.repeat(32);
+    const withFp = buildAuthBody({
+      host: 'node3',
+      password: 'pw',
+      pcsdFingerprint: fp.toUpperCase(),
+      rotatePcsdPin: true,
+    });
+    expect(withFp.pcsd_fingerprint).toBe(fp);
+    expect(withFp.rotate_pcsd_pin).toBe(true);
+
+    const noFp = buildAuthBody({ host: 'node3', password: 'pw', rotatePcsdPin: true });
+    expect(noFp).not.toHaveProperty('pcsd_fingerprint');
+    // Rotation without a new fingerprint means nothing: never sent alone.
+    expect(noFp).not.toHaveProperty('rotate_pcsd_pin');
+
+    expect(
+      buildAuthBody({ host: 'node3', password: 'pw', pcsdFingerprint: fp })
+    ).not.toHaveProperty('rotate_pcsd_pin');
   });
 
   it('sends password only in buildAuthBody, never in buildNodeJoinBody', () => {

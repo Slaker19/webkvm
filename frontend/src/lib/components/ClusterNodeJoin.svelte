@@ -4,9 +4,14 @@
    * (HA Phase 1b).
    *
    * Sequence:
-   *  1. Operator enters host, optional IP, pcsd user (default hacluster) and password.
-   *  2. POST /api/modules/ha/cluster/auth authenticates the joiner via PTY; password
-   *     is immediately cleared from memory and never saved to stores or localStorage.
+   *  1. Operator enters host, optional IP, pcsd user (default hacluster), password
+   *     and the SHA-256 fingerprint of the node's pcsd certificate read on the
+   *     node itself (required unless the server already holds an approved one).
+   *  2. POST /api/modules/ha/cluster/auth: the server exchanges the password for a
+   *     pcsd token only over a TLS connection pinned to that approved identity and
+   *     registers the token through the local pcsd; the password is cleared from
+   *     memory here right after the call and never saved to stores or localStorage.
+   *     Replacing an approved fingerprint needs the explicit rotation checkbox.
    *  3. POST /api/modules/ha/cluster/nodes starts the async join job (HTTP 202),
    *     which runs the 8 blocking preflights, `pcs cluster node add`, and online check.
    *  4. Polls GET /api/jobs/{id} + GET /api/jobs/{id}/log until done/error.
@@ -44,6 +49,8 @@
   let address = $state('');
   let username = $state('hacluster');
   let password = $state('');
+  let pcsdFingerprint = $state('');
+  let rotatePcsdPin = $state(false);
   let showErrors = $state(false);
 
   // 'form' | 'authenticating' | 'running' | 'done' | 'error'
@@ -63,7 +70,9 @@
   let polling = false;
   let destroyed = false;
 
-  const validation = $derived(validateJoinForm({ host, address, username, password }));
+  const validation = $derived(
+    validateJoinForm({ host, address, username, password, pcsdFingerprint })
+  );
   const busy = $derived(phase === 'authenticating' || phase === 'running');
   const steps = $derived(deriveJoinSteps(job));
   const progressPct = $derived(
@@ -199,7 +208,14 @@
     pollErrors = 0;
     pollStopped = false;
 
-    const authBody = buildAuthBody({ host, address, username, password });
+    const authBody = buildAuthBody({
+      host,
+      address,
+      username,
+      password,
+      pcsdFingerprint,
+      rotatePcsdPin,
+    });
     // Reuse the key across retries so a lost response replays the same job
     // instead of queueing a second join.
     if (idempotencyHost !== host) {
@@ -214,6 +230,8 @@
       if (destroyed) return;
       // Clear password from memory as soon as auth completes so it cannot linger.
       clearPassword();
+      // A rotation is a one-shot confirmation, never sticky across requests.
+      rotatePcsdPin = false;
       authenticatedHost = authRes?.authenticated?.[0] || authBody.host;
     } catch (err) {
       if (destroyed) return;
@@ -260,6 +278,7 @@
   function resetForm() {
     clearPoll();
     clearPassword();
+    rotatePcsdPin = false;
     phase = 'form';
     showErrors = false;
     submitError = '';
@@ -397,6 +416,51 @@
               ? t(`nodes.cw.join.fieldErrors.${validation.errors.password}`)
               : t('nodes.cw.join.passwordHint')}
           </p>
+        </div>
+
+        <div class="space-y-1 sm:col-span-2">
+          <label class="text-xs font-medium text-foreground" for="cnj-pcsd-fp">
+            {t('nodes.cw.join.pcsdFingerprint')}
+          </label>
+          <Input
+            id="cnj-pcsd-fp"
+            name="pcsd_fingerprint"
+            bind:value={pcsdFingerprint}
+            placeholder={t('nodes.cw.join.pcsdFingerprintPlaceholder')}
+            autocomplete="off"
+            spellcheck="false"
+            class="font-mono text-xs"
+            disabled={disabled || busy || clusterModule.proxmoxManaged}
+            aria-invalid={showErrors && !!validation.errors.pcsdFingerprint}
+            aria-describedby="cnj-pcsd-fp-hint"
+          />
+          <p
+            id="cnj-pcsd-fp-hint"
+            class="text-[11px] {showErrors && validation.errors.pcsdFingerprint
+              ? 'text-destructive'
+              : 'text-muted-foreground'}"
+          >
+            {showErrors && validation.errors.pcsdFingerprint
+              ? t(`nodes.cw.join.fieldErrors.${validation.errors.pcsdFingerprint}`)
+              : t('nodes.cw.join.pcsdFingerprintHint')}
+          </p>
+          <code class="block rounded bg-muted px-2 py-1 text-[11px] break-all"
+            >openssl x509 -in /var/lib/pcsd/pcsd.crt -noout -fingerprint -sha256</code
+          >
+          <label class="flex items-start gap-2 pt-1 text-xs">
+            <input
+              id="cnj-rotate-pin"
+              type="checkbox"
+              bind:checked={rotatePcsdPin}
+              class="mt-0.5 h-4 w-4 rounded border-border"
+              disabled={disabled || busy || clusterModule.proxmoxManaged}
+            />
+            <span>
+              <span class="block font-medium">{t('nodes.cw.join.rotatePcsdPin')}</span>
+              <span class="block text-muted-foreground">{t('nodes.cw.join.rotatePcsdPinHint')}</span
+              >
+            </span>
+          </label>
         </div>
       </div>
 

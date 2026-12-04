@@ -619,6 +619,7 @@ func (h *Handler) DeleteBackupChain(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusNotFound, "target not found")
 		return
 	}
+	defer h.backupStore.LockTarget(tgt.ID)()
 	cs := backupstore.NewChainStore(h.cfg.DataDir, tgt.ID)
 
 	// Delete libvirt checkpoints first to release dirty bitmaps.
@@ -734,6 +735,9 @@ func (h *Handler) RestoreBackup(w http.ResponseWriter, r *http.Request) {
 	// a background job and the handler returns 202 immediately —
 	// the UI polls /api/backup/jobs and renders a live bar.
 	op := func(onProg func(int, string, map[string]any)) (backupstore.RestoreResult, error) {
+		if req.Checkpoint == "" {
+			defer h.backupStore.LockTarget(t.ID)()
+		}
 		switch {
 		case req.Checkpoint != "":
 			// Point-in-time restore: flatten the incremental chain
@@ -1210,7 +1214,7 @@ func (h *Handler) DeleteBackupRun(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusNotFound, "target not found")
 		return
 	}
-	removed, err := backupstore.DeleteBackupRun(t, suffix)
+	removed, err := h.backupStore.RemoveBackupRun(t, suffix)
 	if err != nil {
 		jsonErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -1234,6 +1238,7 @@ func (h *Handler) DeleteBackupConfig(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusNotFound, "target not found")
 		return
 	}
+	defer h.backupStore.LockTarget(t.ID)()
 	if err := backupstore.DeleteBackupConfig(t); err != nil {
 		if os.IsNotExist(err) {
 			jsonErr(w, http.StatusNotFound, "config snapshot not found")
@@ -1248,12 +1253,7 @@ func (h *Handler) DeleteBackupConfig(w http.ResponseWriter, r *http.Request) {
 	jsonResp(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-// DeleteBackupFile removes one archive from a target's path. This
-// is the only way an operator can clean up disk usage now: there
-// is no retention policy, no auto-prune, no scheduled cleanup.
-// The filename is matched against the runner's strict
-// webkvm-<host>-<UTC>.tar.gz pattern server-side so a request for
-// "../../etc/passwd" gets a 400, not a surprise deletion.
+// DeleteBackupFile removes one archive that is not part of an incremental chain.
 func (h *Handler) DeleteBackupFile(w http.ResponseWriter, r *http.Request) {
 	if h.backupStore == nil {
 		jsonErr(w, http.StatusServiceUnavailable, "backup store not initialized")
@@ -1270,7 +1270,7 @@ func (h *Handler) DeleteBackupFile(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusNotFound, "target not found")
 		return
 	}
-	if err := backupstore.DeleteBackupFile(t, filename); err != nil {
+	if err := h.backupStore.RemoveBackupFile(t, filename); err != nil {
 		// 404 for missing file is more useful to the UI than 500:
 		// the file may have been deleted from another tab, and
 		// the user just wants a quiet refresh.

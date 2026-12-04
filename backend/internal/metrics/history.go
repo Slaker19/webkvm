@@ -528,9 +528,15 @@ func (s *TimeSeriesStore) History(vmID string, window time.Duration) (models.VMM
 		{&out.NetTx, "net_tx", "B/s"},
 	}
 	for _, sdef := range series {
+		count := 0
+		for _, k := range keys {
+			if _, ok := byKey[k].pointsFor(sdef.kind); ok {
+				count++
+			}
+		}
 		*sdef.dst = models.MetricsSeries{
 			Kind: sdef.kind, Unit: sdef.unit, Window: int(window.Seconds()),
-			Points: []models.MetricsSample{},
+			Points: make([]models.MetricsSample, 0, count),
 		}
 		for _, k := range keys {
 			if v, ok := byKey[k].pointsFor(sdef.kind); ok {

@@ -99,11 +99,13 @@ WebKVM runs on Debian/Ubuntu, the Fedora/RHEL family and Arch Linux.
 
 ### Official Release Assets
 
-Official releases (tagged `v0.1.13`) publish standalone prebuilt binaries (`webkvm-0.1.13-linux_amd64`, `webkvm-cli-0.1.13-linux_amd64`), native package formats (`.deb`, `.rpm`), the full source tarball, and verifiable `SHA256SUMS`.
+The [latest stable release](https://github.com/Slaker19/webkvm/releases/latest) provides prebuilt server and CLI binaries for Linux amd64, `.deb` and `.rpm` packages, a tarball, and `SHA256SUMS`.
 
 ### Updating WebKVM
 
-Native systemd installs update from **Status → Update** (`/#/status`). The updater verifies `SHA256SUMS`, keeps `/usr/local/bin/webkvm.previous`, health-checks the new binary and rolls back automatically. Docker installs must pull the new image instead. In an HA cluster the button updates only the node serving the panel; update every node through Pacemaker. See [Upgrade & Rollback](docs/runbooks/UPGRADE-ROLLBACK.md) and the [release checklist](docs/RELEASING.md).
+- **Standalone (systemd):** In **System Status** (`/#/status`), review and confirm the update when a newer stable release is available. The updater verifies `SHA256SUMS`, keeps the previous binary and checks the service after restart.
+- **Source checkout:** Use **Rebuild from source** to follow the checkout’s configured upstream branch. **`.deb`, `.rpm` and Docker:** update through your package manager or pull the new image, respectively.
+- **High availability:** follow the [upgrade and rollback runbook](docs/runbooks/UPGRADE-ROLLBACK.md) to update the cluster node by node. See the [installation guide](docs/INSTALLATION.md) for standalone upgrades.
 
 ---
 
@@ -155,7 +157,10 @@ Native systemd installs update from **Status → Update** (`/#/status`). The upd
 ### 10. Host Operating System Updates
 - **Multi-Distribution Support**: Integrated package updates for APT (Debian/Ubuntu), DNF (RHEL/Fedora), and Pacman (Arch).
 - **Security Visibility**: Security advisory badges, category filtering (Security, Regular, Held), and pending reboot detection.
-- **In-App WebKVM Updater**: Administrators can trigger one-click WebKVM updates directly from the Status page (`/#/status`). The backend verifies release binary `webkvm-<version>-linux_amd64` against `SHA256SUMS`, backs up `/usr/local/bin/webkvm.previous`, and performs an automated health check with auto-rollback on failure (see [UPGRADE-ROLLBACK.md](docs/runbooks/UPGRADE-ROLLBACK.md)).
+- **In-app WebKVM updates:** Administrators on standalone installations can review and confirm a stable release from **System Status**.
+
+### 11. Backups and Restore
+- Schedule full backups and, on supported local KVM targets, incremental backups. Retention keeps the files needed by any chain it retains and pauses pruning if it cannot verify those dependencies. See the [user guide](docs/USAGE.md).
 
 ---
 

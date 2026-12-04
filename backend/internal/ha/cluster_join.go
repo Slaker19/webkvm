@@ -3,12 +3,7 @@ package ha
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
-	"crypto/tls"
-	"crypto/x509"
-	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -446,8 +441,8 @@ func cloneJoinStatus(s NodeJoinStatus) NodeJoinStatus {
 }
 
 func codedErrorCode(err error, fallback string) string {
-	type coder interface{ Code() string }
-	if c, ok := err.(coder); ok && c.Code() != "" {
+	var c interface{ Code() string }
+	if errors.As(err, &c) && c.Code() != "" {
 		return c.Code()
 	}
 	return fallback
@@ -761,8 +756,7 @@ func defaultProbeJoiner(ctx context.Context, env ClusterEnv, host, targetIP stri
 	}
 	var kh struct {
 		KnownHosts map[string]struct {
-			Token   string `json:"token"`
-			SSLCert string `json:"ssl_cert"`
+			Token string `json:"token"`
 		} `json:"known_hosts"`
 	}
 	if json.Unmarshal(data, &kh) != nil || kh.KnownHosts == nil {
@@ -773,14 +767,17 @@ func defaultProbeJoiner(ctx context.Context, env ClusterEnv, host, targetIP stri
 		return JoinerProbeResult{}, newCodedError(CodeHostAuthMissing, "pcs host auth has not been performed for "+host)
 	}
 
-	expectedFP, err := ensurePCSDPin(ctx, env, host, targetIP, entry.SSLCert)
+	// The token only travels over a connection pinned to an identity the
+	// administrator approved. Nothing is learned here: without an approved
+	// identity the probe stops before any connection is made.
+	expectedFP, err := approvedPCSDPin(env, host)
 	if err != nil {
 		return JoinerProbeResult{}, err
 	}
 
 	client := pinnedPCSDClient(expectedFP)
 
-	baseURL := "https://" + net.JoinHostPort(targetIP, pcsdPort)
+	baseURL := "https://" + net.JoinHostPort(targetIP, pcsdDialPort)
 	status, body, err := doPCSDProbeGET(ctx, client, baseURL+"/remote/check_host", entry.Token, host)
 	if err != nil {
 		return JoinerProbeResult{}, err
@@ -805,31 +802,19 @@ func defaultProbeJoiner(ctx context.Context, env ClusterEnv, host, targetIP stri
 
 // pinnedPCSDClient returns the HTTPS client used to talk to a node's pcsd.
 // pcsd presents a self-signed per-node certificate, so the standard chain
-// verification cannot apply: the certificate is pinned by SHA-256 against the
-// ssl_cert recorded in pcsd known-hosts, and the request fails closed when the
-// pin is missing or does not match. The pcsd token is a cluster credential, so
-// falling back to "accept any certificate" is never acceptable.
+// verification cannot apply: the leaf must match the administrator-approved
+// SHA-256 fingerprint on the same handshake that later carries the token
+// (pcsdPinnedTLSConfig). The request fails closed when the pin is missing or
+// does not match, and redirects are refused so the token cookie is never
+// replayed to another URL.
 func pinnedPCSDClient(expectedFP string) *http.Client {
 	return &http.Client{
 		Timeout: 5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{
-				//nolint:gosec // verification happens in VerifyPeerCertificate below
-				InsecureSkipVerify: true,
-				VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-					if expectedFP == "" {
-						return errors.New("pcsd TLS certificate is not pinned in known-hosts; re-run pcs host auth")
-					}
-					if len(rawCerts) == 0 {
-						return errors.New("pcsd presented no TLS certificate")
-					}
-					sum := sha256.Sum256(rawCerts[0])
-					if !strings.EqualFold(hex.EncodeToString(sum[:]), expectedFP) {
-						return errors.New("pcsd TLS certificate fingerprint mismatch against known-hosts")
-					}
-					return nil
-				},
-			},
+			TLSClientConfig: pcsdPinnedTLSConfig(expectedFP),
 		},
 	}
 }
@@ -913,19 +898,6 @@ func parsePCSDStatusV2(body []byte, host string) (JoinerProbeResult, error) {
 	}
 	res.PCSVersion = extractPCSDVersion(raw["pcsd_version"])
 	return res, nil
-}
-
-func pemCertSHA256(pemText string) string {
-	block, _ := pem.Decode([]byte(pemText))
-	if block == nil {
-		return ""
-	}
-	cert, err := x509.ParseCertificate(block.Bytes)
-	if err == nil {
-		sum := sha256.Sum256(cert.Raw)
-		return hex.EncodeToString(sum[:])
-	}
-	return ""
 }
 
 func extractPCSDVersion(v any) string {

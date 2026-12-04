@@ -85,10 +85,16 @@ func (cs *ChainStore) Load() ([]*Chain, error) {
 	if err := json.Unmarshal(data, &cf); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", cs.path, err)
 	}
+	if cf.Version != 1 {
+		return nil, fmt.Errorf("parse %s: unsupported chain catalog version %d", cs.path, cf.Version)
+	}
 
 	// Defensive: ensure Entries is never nil so callers can range
 	// without nil checks.
 	for _, c := range cf.Chains {
+		if c == nil {
+			return nil, fmt.Errorf("parse %s: null chain", cs.path)
+		}
 		if c.Entries == nil {
 			c.Entries = []CheckpointEntry{}
 		}

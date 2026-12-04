@@ -941,6 +941,59 @@ Límites:
 
 Este parche solo cambia el actualizador desde código y Estado del sistema; no se modificó código específico de HA ni se volvió a probar en el laboratorio HA.
 
+### 10.8 Modelo de identidad de pcsd (hallazgo #8 de la auditoría, sin publicar, pendiente de laboratorio)
+
+Sustituye el pin aprendido en el primer contacto de 10.6. El protocolo procede
+del código oficial de pcs (ClusterLabs/pcs v0.12.1, commit `89d9bfd`); **aún no
+se ha validado con pcs/pcsd 0.12 reales**.
+
+- **Raíz de confianza:** el SHA-256 del certificado de pcsd del nodo, leído en el
+  propio nodo (`openssl x509 -in /var/lib/pcsd/pcsd.crt -noout -fingerprint -sha256`
+  desde la consola o una sesión SSH ya verificada) e introducido por un
+  administrador en **Añadir nodo**. WebKVM nunca aprende un pin de la red.
+- **Almacén:** `DATA_DIR/pcsd-identities.json` (modo `0600`, versionado, escrito
+  con bloqueo y compare-and-swap; un almacén corrupto falla cerrado y nunca se
+  sobrescribe).
+- **Autenticación asistida:** WebKVM ya no entrega la contraseña a
+  `pcs host auth`, porque pcs 0.12 usa `SSL_VERIFYPEER=0`
+  (`pcs/common/node_communicator.py`). En su lugar, WebKVM hace tres cosas:
+  1. Antes de usar ninguna contraseña, verifica el pcsd del propio nodo. La
+     dirección sale del `dest_list` del nodo local en `known-hosts` y la
+     conexión se fija a `/var/lib/pcsd/pcsd.crt`.
+  2. Envía `POST /remote/auth` (`username`/`password`) al destino por la conexión
+     TLS fijada al certificado aprobado. Un certificado distinto rompe el
+     handshake antes de escribir ningún byte de la petición. Rechaza
+     redirecciones, respuestas distintas de 200 y tokens mal formados o
+     demasiado grandes (más de 256 bytes).
+  3. Registra el token con `POST /remote/known_hosts_change` del pcsd local
+     (`data_json` con `known_hosts_add` y `dest_list` `[{addr, port}]`),
+     autenticado con el token del propio nodo. pcsd lo guarda y lo sincroniza
+     como `pcs host auth`. La identidad solo se aprueba si esto funciona.
+
+  `pcsd_local_unavailable` indica que este nodo no está en su propio
+  `known-hosts` o que su endpoint no presenta su `pcsd.crt`.
+- **Sondeo de alta:** sin identidad aprobada devuelve `pcsd_pin_missing` antes
+  de abrir ninguna conexión; el token solo viaja por una conexión TLS fijada a
+  esa identidad (si no, `pcsd_pin_mismatch`).
+- **Rotación:** una huella distinta se rechaza salvo que se marque «Sustituye el
+  certificado aprobado»; el valor anterior queda en `previous_sha256`.
+- **Migración:** `pcsd-pins.json` / `webkvm-pcsd-pins.json` y el `ssl_cert` de
+  `known-hosts` no se modifican ni se usan como confianza. Tras actualizar,
+  ejecuta **Añadir nodo** una vez por nodo con la huella leída en ese nodo.
+- **Límites que siguen (de pcs, no de WebKVM):** tras el registro, pcs usa los
+  tokens guardados por sus propias conexiones sin verificar certificados. Esto
+  afecta a `pcs cluster node add` y a otros comandos del clúster
+  (`node_communicator.py`: cookie `token` + `SSL_VERIFYPEER=0`) y, muy
+  probablemente, también a la sincronización de known-hosts de pcsd (cliente
+  Ruby no revisado). Un atacante en la ruta de la red del clúster aún puede
+  capturar un token durante esas operaciones. Usa una red de clúster de
+  confianza.
+- **Pendiente de laboratorio real:**
+  - Que pcsd acepte `known_hosts_change` autenticado con el token del nodo local
+    (permiso FULL), tanto sin clúster como con clúster formado.
+  - Que la entrada se persista y se sincronice.
+  - Que el nodo local esté en su propio `known-hosts`.
+
 ## 11. Resolución de problemas
 
 | Síntoma | Causa | Solución |

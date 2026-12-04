@@ -35,6 +35,7 @@ class EventsStore {
   reconnecting = $state(false);
   reconnectAttempts = $state(0);
   lastError = $state(null);
+  reconnectVersion = $state(0);
 
   constructor() {
     this._es = null;
@@ -72,13 +73,17 @@ class EventsStore {
     this._es = es;
 
     es.addEventListener('open', () => {
+      if (this._es !== es) return;
+      const recovered = this.reconnecting;
       this.connected = true;
       this.reconnecting = false;
       this.reconnectAttempts = 0;
       this.lastError = null;
+      if (recovered) this.reconnectVersion += 1;
     });
 
     es.addEventListener('connected', () => {
+      if (this._es !== es) return;
       this.connected = true;
     });
 
@@ -99,6 +104,9 @@ class EventsStore {
     });
 
     es.addEventListener('error', () => {
+      if (this._es !== es) return;
+      es.close();
+      this._es = null;
       this.connected = false;
       // If the session is gone, stop reconnecting entirely.
       if (!auth.isLoggedIn) {

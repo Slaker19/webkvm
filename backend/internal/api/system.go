@@ -38,14 +38,14 @@ type SystemInfo struct {
 	StartTime string         `json:"start_time"`
 	Pools     []PoolDiskInfo `json:"pools"`
 	Latest    string         `json:"latest_version"`
-	// LatestCommit is the short SHA of the newest commit on the default
-	// branch (main). Distinct from latest_version, which is the newest
-	// published release tag — main can sit ahead of the latest tag.
+	// LatestCommit is the short SHA of the checkout's upstream, in source mode only.
 	LatestCommit string `json:"latest_commit,omitempty"`
-	// BuildCommit is the short SHA baked into this binary at build time,
+	// BuildCommit is the SHA baked into this binary at build time,
 	// empty for `go run` or builds without the -X main.Commit ldflag.
 	BuildCommit string `json:"build_commit,omitempty"`
 	UpdateAvail bool   `json:"update_available"`
+	// UpdateCheckOK distinguishes a confirmed result from an unknown one.
+	UpdateCheckOK bool `json:"update_check_ok"`
 	// UpdateMode is which path POST /api/system/update would take:
 	// "release" (verified GitHub asset) or "source" (rebuild the checkout).
 	UpdateMode string `json:"update_mode"`
@@ -152,7 +152,8 @@ func (h *Handler) SystemStatus(w http.ResponseWriter, r *http.Request) {
 			GOARCH:     runtime.GOARCH,
 			Goroutines: runtime.NumGoroutine(),
 		},
-		BuildTime: h.cfg.BuildTime,
+		BuildTime:   h.cfg.BuildTime,
+		BuildCommit: h.cfg.Commit,
 		Libvirt: LibvirtInfo{
 			Connected: h.lv.IsConnected(),
 			URI:       h.cfg.LibvirtURI,
@@ -184,31 +185,7 @@ func (h *Handler) SystemStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Update check (best-effort, short timeout).
-	source := h.cfg.RepoDir != "" && pathExists(filepath.Join(h.cfg.RepoDir, ".git"))
-	commitAPI := latestCommitAPI
-	if source {
-		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
-		commitAPI = sourceCommitAPI(ctx, h.cfg.RepoDir)
-		cancel()
-	}
-	latest, latestCommit, ok := checkLatestVersion(r.Context(), commitAPI)
-	if ok {
-		si.Latest = latest
-		si.LatestCommit = latestCommit
-		si.BuildCommit = h.cfg.Commit
-		// A local/rc build is not "behind" just because its commit label is
-		// not the published one: that offered a downgrade to the previous
-		// stable release (rc4 -> v0.1.15-fix01).
-		si.UpdateAvail = updateAvailable(latest, h.cfg.Version, h.cfg.Commit, latestCommit, false)
-	}
-	if source {
-		si.UpdateMode = "source"
-		si.BuildCommit = h.cfg.Commit
-		si.LatestCommit = latestCommit
-		si.UpdateAvail = updateAvailable(latest, h.cfg.Version, h.cfg.Commit, latestCommit, true)
-	} else {
-		si.UpdateMode = "release"
-	}
+	si.checkUpdate(r.Context(), http.DefaultClient, h.cfg.RepoDir)
 
 	// Aggregate host disk (same statfs GetHostStats already does on DataDir).
 	var dstat syscall.Statfs_t
@@ -1048,10 +1025,9 @@ func tailFile(path string, n int) ([]byte, error) {
 // install.sh and update.sh.
 const latestReleaseAPI = "https://api.github.com/repos/Slaker19/webkvm/releases/latest"
 
-// latestCommitAPI is the default branch commit shown for release installs.
-const latestCommitAPI = "https://api.github.com/repos/Slaker19/webkvm/git/ref/heads/main"
-
 var githubRemote = regexp.MustCompile(`^(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)([A-Za-z0-9-]+)/([A-Za-z0-9_.-]+)$`)
+var stableReleaseTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(?:-fix[0-9]+)?$`)
+var gitCommitSHA = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
 
 // sourceCommitAPI follows the same upstream as git pull in update.sh.
 func sourceCommitAPI(ctx context.Context, repoDir string) string {
@@ -1087,25 +1063,24 @@ func sourceCommitAPI(ctx context.Context, repoDir string) string {
 	return endpoint.String()
 }
 
-// checkLatestVersion asks the GitHub API for (a) the newest release tag and
-// (b) the newest commit on the selected branch. The queries share a ~2s timeout.
-// ok reports whether the release lookup succeeded; the commit is independent.
-func checkLatestVersion(ctx context.Context, commitAPI string) (latest, latestCommit string, ok bool) {
+func (si *SystemInfo) checkUpdate(ctx context.Context, cl *http.Client, repoDir string) {
+	commitAPI := ""
+	si.UpdateMode = "release"
+	if repoDir != "" && pathExists(filepath.Join(repoDir, ".git")) {
+		si.UpdateMode = "source"
+		gitCtx, cancel := context.WithTimeout(ctx, time.Second)
+		commitAPI = sourceCommitAPI(gitCtx, repoDir)
+		cancel()
+		if commitAPI == "" {
+			return
+		}
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	cl := &http.Client{Timeout: 3 * time.Second}
-
-	type tagResp struct {
-		TagName string `json:"tag_name"`
-	}
-	type commitResp struct {
-		Object struct {
-			SHA string `json:"sha"`
-		} `json:"object"`
-	}
 
 	fetch := func(url string, dst any) error {
-		req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
 			return err
 		}
@@ -1115,32 +1090,36 @@ func checkLatestVersion(ctx context.Context, commitAPI string) (latest, latestCo
 			return err
 		}
 		defer resp.Body.Close()
-		if resp.StatusCode != 200 {
+		if resp.StatusCode != http.StatusOK {
 			return fmt.Errorf("http %d", resp.StatusCode)
 		}
 		return json.NewDecoder(resp.Body).Decode(dst)
 	}
 
-	var tag tagResp
-	headSHA := make(chan string, 1)
 	if commitAPI != "" {
-		go func() {
-			var head commitResp
-			if err := fetch(commitAPI, &head); err != nil {
-				headSHA <- ""
-				return
-			}
-			headSHA <- shortSHA(head.Object.SHA)
-		}()
-	} else {
-		headSHA <- ""
+		var head struct {
+			Object struct {
+				SHA string `json:"sha"`
+			} `json:"object"`
+		}
+		if err := fetch(commitAPI, &head); err != nil || !gitCommitSHA.MatchString(head.Object.SHA) {
+			return
+		}
+		si.LatestCommit = shortSHA(head.Object.SHA)
+		si.UpdateCheckOK = gitCommitSHA.MatchString(si.BuildCommit)
+		si.UpdateAvail = si.UpdateCheckOK && !strings.HasPrefix(head.Object.SHA, si.BuildCommit)
+		return
 	}
-	tagErr := fetch(latestReleaseAPI, &tag)
-	short := <-headSHA
-	if tagErr != nil || tag.TagName == "" {
-		return "", short, false
+
+	var release struct {
+		TagName string `json:"tag_name"`
 	}
-	return strings.TrimPrefix(tag.TagName, "v"), short, true
+	if err := fetch(latestReleaseAPI, &release); err != nil || !stableReleaseTag.MatchString(release.TagName) {
+		return
+	}
+	si.Latest = strings.TrimPrefix(release.TagName, "v")
+	si.UpdateCheckOK = true
+	si.UpdateAvail = isNewer(si.Latest, si.Backend.Version)
 }
 
 // shortSHA truncates a full 40-char SHA to the 7-char git abbreviation.
@@ -1151,8 +1130,7 @@ func shortSHA(sha string) string {
 	return sha
 }
 
-// isNewer returns true when `latest` is a higher semver than `current`.
-// Treats non-numeric suffixes leniently.
+// isNewer compares the numeric version first, then WebKVM's release suffixes.
 func isNewer(latest, current string) bool {
 	if current == "dev" || current == "" {
 		return latest != ""
@@ -1167,31 +1145,37 @@ func isNewer(latest, current string) bool {
 			return false
 		}
 	}
-	// Same numeric version: a "-fixNN" suffix is a post-release fix and
-	// must be offered to users running the base version.
-	return fixLevel(latest) > fixLevel(current)
+	latestRank, latestLevel := versionSuffix(latest)
+	currentRank, currentLevel := versionSuffix(current)
+	if latestRank != currentRank {
+		return latestRank > currentRank
+	}
+	return latestLevel > currentLevel
 }
 
-// fixLevel extracts NN from a "-fixNN" suffix (1 for a bare "-fix").
-// Other pre-release suffixes are treated as 0.
-func fixLevel(v string) int {
-	v = strings.ToLower(strings.TrimPrefix(v, "v"))
-	i := strings.LastIndex(v, "-fix")
-	if i < 0 {
-		return 0
+var rankedVersionSuffix = regexp.MustCompile(`^(alpha|beta|rc|fix)\.?([0-9]*)(?:-[0-9]+-g[0-9a-f]+)?$`)
+
+func versionSuffix(version string) (rank, level int) {
+	version, _, _ = strings.Cut(version, "+")
+	_, suffix, _ := strings.Cut(strings.ToLower(version), "-")
+	match := rankedVersionSuffix.FindStringSubmatch(suffix)
+	if match == nil {
+		return 3, 0
 	}
-	n, seen := 0, false
-	for _, c := range v[i+4:] {
-		if c < '0' || c > '9' {
-			break
+	level, _ = strconv.Atoi(match[2])
+	switch match[1] {
+	case "alpha":
+		return 0, level
+	case "beta":
+		return 1, level
+	case "rc":
+		return 2, level
+	default: // "-fix" is shorthand for "-fix01".
+		if match[2] == "" {
+			level = 1
 		}
-		seen = true
-		n = n*10 + int(c-'0')
+		return 4, level
 	}
-	if !seen {
-		return 1
-	}
-	return n
 }
 
 func parseSemver(v string) [3]int {
@@ -1212,13 +1196,3 @@ func parseSemver(v string) [3]int {
 }
 
 // (no libvirt import needed in this file; uses h.lv methods)
-
-// updateAvailable decides whether to offer an update. A newer published
-// version always wins. In a source checkout, a commit mismatch only counts
-// for source updates, and compare release versions for release installs.
-func updateAvailable(latest, current, commit, latestCommit string, source bool) bool {
-	if source {
-		return latestCommit == "" || shortSHA(commit) != shortSHA(latestCommit)
-	}
-	return isNewer(latest, current)
-}

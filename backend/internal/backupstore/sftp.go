@@ -322,14 +322,13 @@ func sftpDeleteRun(tgt Target, runSuffix string) (int, error) {
 	}
 	removed := 0
 	for _, info := range infos {
-		if info.IsDir() || !strings.Contains(info.Name(), runSuffix) {
-			continue
-		}
-		if !ValidBackupFilename(info.Name()) {
+		if info.IsDir() || runSuffixFromFilename(info.Name()) != runSuffix {
 			continue
 		}
 		if err := client.Remove(remoteJoin(tgt, info.Name())); err == nil {
 			removed++
+		} else if !os.IsNotExist(err) {
+			return removed, fmt.Errorf("sftp delete %s: %w", info.Name(), err)
 		}
 	}
 	return removed, nil
@@ -492,7 +491,7 @@ func stageSFTPFiles(tgt Target, runSuffix string, filenames []string, dataDir st
 			continue
 		}
 		if runSuffix != "" {
-			if strings.Contains(name, runSuffix) {
+			if runSuffixFromFilename(name) == runSuffix {
 				picks = append(picks, name)
 			}
 		} else if want[name] {

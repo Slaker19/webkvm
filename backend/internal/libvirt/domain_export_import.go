@@ -3,7 +3,6 @@ package libvirt
 import (
 	"archive/tar"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,6 +22,8 @@ import (
 	"webkvm/internal/models"
 	"webkvm/internal/sysutil"
 )
+
+var cloneNames sync.Map
 
 // CloneDomain duplicates a domain into a new one named req.Name. The
 // source VM must be shut off — a running qcow2 file can't be safely
@@ -39,15 +41,34 @@ import (
 //     source breaks it. Only valid for qcow2 sources.
 //   - req.Linked=false (default): a fully independent copy via
 //     qemu-img convert. Slower, uses full disk space, no dependency.
-func (c *Connector) CloneDomain(id string, req models.CloneVMRequest) (models.VM, error) {
+func (c *Connector) CloneDomain(id string, req models.CloneVMRequest) (_ models.VM, retErr error) {
+	if c.isRemote() {
+		return models.VM{}, fmt.Errorf("KVM cloning is only supported on the WebKVM server managing the source disks")
+	}
+	newName := req.Name
+	if !diskBasename(newName) || strings.Contains(newName, "\\") || strings.Contains(newName, "..") {
+		return models.VM{}, fmt.Errorf("invalid VM name %q", newName)
+	}
+	if _, busy := cloneNames.LoadOrStore(newName, struct{}{}); busy {
+		return models.VM{}, fmt.Errorf("clone target %q is already being created: %w", newName, os.ErrExist)
+	}
+	defer cloneNames.Delete(newName)
 	dom, err := c.lookupDomain(id)
 	if err != nil {
 		return models.VM{}, err
 	}
 	defer dom.Free()
 
-	if state, _, serr := dom.GetState(); serr == nil && state != libvirt.DOMAIN_SHUTOFF {
+	if state, _, err := dom.GetState(); err != nil {
+		return models.VM{}, fmt.Errorf("check clone source state: %w", err)
+	} else if state != libvirt.DOMAIN_SHUTOFF {
 		return models.VM{}, ErrDomainMustBeStoppedToClone
+	}
+	if existing, err := c.conn.LookupDomainByName(newName); err == nil {
+		existing.Free()
+		return models.VM{}, fmt.Errorf("domain %q already exists: %w", newName, os.ErrExist)
+	} else if !isNoDomainErr(err) {
+		return models.VM{}, fmt.Errorf("check clone target: %w", err)
 	}
 
 	xmlDesc, err := dom.GetXMLDesc(libvirt.DOMAIN_XML_INACTIVE)
@@ -59,12 +80,10 @@ func (c *Connector) CloneDomain(id string, req models.CloneVMRequest) (models.VM
 	}
 
 	newUUID := uuid.New().String()
-	newName := req.Name
-	if newName == "" || strings.Contains(newName, "/") || strings.Contains(newName, "\\") || strings.Contains(newName, "..") {
-		return models.VM{}, fmt.Errorf("invalid VM name %q", newName)
-	}
 
-	xmlDesc = regexp.MustCompile(`<name>[^<]+</name>`).ReplaceAllString(xmlDesc, "<name>"+xmlEscape(newName)+"</name>")
+	xmlDesc = regexp.MustCompile(`<name>[^<]+</name>`).ReplaceAllStringFunc(xmlDesc, func(string) string {
+		return "<name>" + xmlEscape(newName) + "</name>"
+	})
 	xmlDesc = regexp.MustCompile(`<uuid>[^<]+</uuid>`).ReplaceAllString(xmlDesc, "<uuid>"+newUUID+"</uuid>")
 	xmlDesc = regexp.MustCompile(`<title>[^<]*</title>`).ReplaceAllString(xmlDesc, "")
 	// Remove MAC addresses so libvirt generates new ones
@@ -82,197 +101,137 @@ func (c *Connector) CloneDomain(id string, req models.CloneVMRequest) (models.VM
 	if poolName == "" {
 		poolName = c.DiskPoolName()
 	}
-	poolPath, err := c.GetPoolPath(poolName)
+	poolPath, err := c.activeDiskPoolPath(poolName, false)
 	if err != nil {
 		return models.VM{}, fmt.Errorf("get pool path: %w", err)
 	}
 
-	// Clone every <disk device='disk'> block, not just the first —
-	// VMs with a secondary data disk used to silently lose it on
-	// clone (the new domain referenced the *original*'s second disk
-	// file, sharing writable state between two running domains).
-	diskRe := regexp.MustCompile(`<disk\b[^>]+device='disk'[^>]*>[\s\S]*?<source\b[^>]*file='([^']+)'[^>]*/>[\s\S]*?</disk>`)
-	matches := diskRe.FindAllStringSubmatch(xmlDesc, -1)
-
-	clonedPaths := make([]string, 0, len(matches))
-	cleanupAll := func() {
-		for _, p := range clonedPaths {
-			_ = os.Remove(p)
-		}
+	pool, err := os.OpenRoot(poolPath)
+	if err != nil {
+		return models.VM{}, fmt.Errorf("open clone pool: %w", err)
 	}
+	defer pool.Close()
 
-	for i, dm := range matches {
-		fullMatch := dm[0]
-		oldDiskPath := dm[1]
-
-		suffix := ""
-		if i > 0 {
-			suffix = fmt.Sprintf("-%d", i+1)
-		}
-		newDiskName := newName + suffix + ".qcow2"
-		newDiskPath := filepath.Join(poolPath, newDiskName)
-		if rel, rerr := filepath.Rel(poolPath, newDiskPath); rerr != nil || strings.HasPrefix(rel, "..") || rel == ".." {
-			cleanupAll()
-			return models.VM{}, fmt.Errorf("invalid disk path")
-		}
-
-		originalFormat := "qcow2"
-		if fm := regexp.MustCompile(`<driver[^>]*type='([^']+)'`).FindStringSubmatch(fullMatch); len(fm) > 1 {
-			originalFormat = fm[1]
-		}
-
-		if err := cloneDiskFile(oldDiskPath, newDiskPath, originalFormat, req.Linked); err != nil {
-			cleanupAll()
-			return models.VM{}, fmt.Errorf("clone disk %s: %w", filepath.Base(oldDiskPath), err)
-		}
-		clonedPaths = append(clonedPaths, newDiskPath)
-
-		// Only the first occurrence of oldDiskPath is replaced so
-		// disks that happen to share a source file (rare, but not
-		// impossible with hand-edited XML) don't get double-replaced.
-		xmlDesc = strings.Replace(xmlDesc, oldDiskPath, newDiskPath, 1)
-	}
-
-	if len(clonedPaths) > 0 {
-		if pool, perr := c.conn.LookupStoragePoolByName(poolName); perr == nil {
-			if rerr := pool.Refresh(0); rerr != nil {
-				slog.Warn("clone_pool_refresh_failed", "pool", poolName, "err", rerr.Error())
+	published := make(map[string]*os.File)
+	keepDisks := false
+	defer func() {
+		for name, disk := range published {
+			if !keepDisks {
+				retErr = errors.Join(retErr, removePublishedDisk(pool, name, disk))
 			}
-			pool.Free()
+			disk.Close()
+		}
+		if !keepDisks && len(published) > 0 {
+			if err := c.RefreshPool(poolName); err != nil {
+				slog.Warn("clone_pool_refresh_failed", "pool", poolName, "err", err.Error())
+			}
+		}
+	}()
+
+	// Rewrite each disk block in place so repeated sources and other
+	// devices referring to the same file remain distinguishable.
+	diskRe := regexp.MustCompile(`<disk\b[^>]+device='disk'[^>]*>[\s\S]*?</disk>`)
+	var cloneErr error
+	xmlDesc = diskRe.ReplaceAllStringFunc(xmlDesc, func(block string) string {
+		if cloneErr != nil {
+			return block
+		}
+		definition, err := parseStrict([]byte(block))
+		if err != nil {
+			cloneErr = err
+			return block
+		}
+		source := definition.child("source")
+		if source == nil {
+			cloneErr = fmt.Errorf("KVM cloning requires file-backed disks")
+			return block
+		}
+		sourcePath := mustAttr(source, "file")
+		if sourcePath == "" {
+			cloneErr = fmt.Errorf("KVM cloning requires file-backed disks")
+			return block
+		}
+		name := newName + ".qcow2"
+		if len(published) > 0 {
+			name = fmt.Sprintf("%s-%d.qcow2", newName, len(published)+1)
+		}
+		format := ""
+		if driver := definition.child("driver"); driver != nil {
+			format = mustAttr(driver, "type")
+		}
+		if format == "" {
+			format = "qcow2"
+		}
+		disk, err := publishDisk(pool, name, func(staged string) error {
+			return writeCloneDisk(sourcePath, staged, format, req.Linked)
+		})
+		if err != nil {
+			cloneErr = fmt.Errorf("clone disk %s: %w", filepath.Base(sourcePath), err)
+			return block
+		}
+		published[name] = disk
+		source.setAttr("file", filepath.Join(poolPath, name))
+		// Let libvirt discover the new chain from the published disk.
+		definition.Kids = dropKids(definition.Kids, "backingStore")
+		source.Kids = dropKids(source.Kids, "dataStore")
+		var updated strings.Builder
+		definition.serialize(&updated, 0)
+		return updated.String()
+	})
+	if cloneErr != nil {
+		return models.VM{}, cloneErr
+	}
+
+	if len(published) > 0 {
+		if err := c.RefreshPool(poolName); err != nil {
+			slog.Warn("clone_pool_refresh_failed", "pool", poolName, "err", err.Error())
+		}
+		for name, disk := range published {
+			if !diskPathMatches(filepath.Join(poolPath, name), disk) {
+				return models.VM{}, fmt.Errorf("published clone disk %q no longer matches the pool path", name)
+			}
 		}
 	}
 
 	newDom, err := c.defineDomain(xmlDesc, TrustedDomain)
 	if err != nil {
-		cleanupAll()
-		return models.VM{}, fmt.Errorf("define cloned domain: %w", err)
+		var lookupErr error
+		newDom, lookupErr = c.conn.LookupDomainByUUIDString(newUUID)
+		if lookupErr != nil {
+			// A lost RPC reply cannot prove that the disks are unused.
+			keepDisks = !isNoDomainErr(lookupErr)
+			return models.VM{}, fmt.Errorf("define cloned domain: %w", err)
+		}
 	}
+	keepDisks = true
 	defer newDom.Free()
 
 	return c.domainToVM(newDom)
 }
 
-// cloneDiskFile creates dstPath as a copy of srcPath. When linked is
+// writeCloneDisk writes to a private staging path. When linked is
 // true and format is qcow2, it creates a copy-on-write overlay
 // backed by srcPath (near-instant); otherwise it makes a fully
 // independent copy with qemu-img convert (linked is silently ignored
 // for non-qcow2 sources, since raw disks have no backing-file
 // support).
-func cloneDiskFile(srcPath, dstPath, format string, linked bool) error {
-	if strings.Contains(srcPath, "..") || strings.Contains(dstPath, "..") {
-		return fmt.Errorf("invalid disk path: traversal not allowed")
-	}
-	// qemu-img truncates an existing destination without complaining, so a
-	// leftover disk (deleted VM, failed clone, unmanaged volume) would be
-	// silently destroyed before the domain define fails on the name.
-	if _, err := os.Lstat(dstPath); err == nil {
-		return fmt.Errorf("destination disk %q already exists", filepath.Base(dstPath))
-	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("check destination disk: %w", err)
+func writeCloneDisk(srcPath, dstPath, format string, linked bool) error {
+	if !filepath.IsAbs(srcPath) || strings.Contains(srcPath, "..") {
+		return fmt.Errorf("clone source must be an absolute disk path without traversal")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 
 	if linked && format == "qcow2" {
-		cmd := exec.CommandContext(ctx, "qemu-img", "create",
-			"-f", "qcow2", "-F", "qcow2", "-b", srcPath, dstPath)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			_ = os.Remove(dstPath)
+		if out, err := sysutil.DefaultRunner.Run(ctx, "qemu-img", "create",
+			"-f", "qcow2", "-F", "qcow2", "-b", srcPath, dstPath); err != nil {
 			return fmt.Errorf("qemu-img create (linked): %w (%s)", err, strings.TrimSpace(string(out)))
 		}
 		return nil
 	}
 
-	cmd := exec.CommandContext(ctx, "qemu-img", "convert", "-O", format, "-q", srcPath, dstPath)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		_ = os.Remove(dstPath)
+	if out, err := sysutil.DefaultRunner.Run(ctx, "qemu-img", "convert", "-O", format, "-q", srcPath, dstPath); err != nil {
 		return fmt.Errorf("qemu-img convert: %w (%s)", err, strings.TrimSpace(string(out)))
-	}
-	return nil
-}
-
-// prepareBaseImageDisk publishes a new overlay and returns its rollback.
-func (c *Connector) prepareBaseImageDisk(basePath, diskPath, poolName string, sizeBytes uint64) (func() error, error) {
-	tempDir, err := os.MkdirTemp(filepath.Dir(diskPath), ".webkvm-overlay-")
-	if err != nil {
-		return nil, fmt.Errorf("stage cached base image disk: %w", err)
-	}
-	defer os.RemoveAll(tempDir)
-	staged := filepath.Join(tempDir, "disk.qcow2")
-	if err := createBaseImageOverlay(basePath, staged, sizeBytes); err != nil {
-		return nil, fmt.Errorf("create disk from cached base image: %w", err)
-	}
-	created, err := os.Stat(staged)
-	if err != nil {
-		return nil, err
-	}
-	if err := os.Link(staged, diskPath); err != nil {
-		if os.IsExist(err) {
-			return nil, fmt.Errorf("destination disk already exists: %w", err)
-		}
-		return nil, fmt.Errorf("publish cached base image disk: %w", err)
-	}
-	cleanup := func() error {
-		current, err := os.Lstat(diskPath)
-		if os.IsNotExist(err) || (err == nil && !os.SameFile(created, current)) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if err := os.Remove(diskPath); err != nil {
-			return err
-		}
-		return c.RefreshPool(poolName)
-	}
-	if err := c.RefreshPool(poolName); err != nil {
-		return nil, errors.Join(fmt.Errorf("refresh disk pool after base image clone: %w", err), cleanup())
-	}
-	return cleanup, nil
-}
-
-// createBaseImageOverlay creates a VM disk backed by a cached qcow2 image.
-func createBaseImageOverlay(backingPath, dstPath string, sizeBytes uint64) error {
-	if !filepath.IsAbs(backingPath) || !filepath.IsAbs(dstPath) ||
-		strings.Contains(backingPath, "..") || strings.Contains(dstPath, "..") {
-		return fmt.Errorf("invalid base image or destination path")
-	}
-	if _, err := os.Lstat(dstPath); err == nil {
-		return fmt.Errorf("destination disk already exists")
-	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("check destination disk: %w", err)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-	defer cancel()
-	infoJSON, err := sysutil.DefaultRunner.Run(ctx, "qemu-img", "info", "--output=json", backingPath)
-	if err != nil {
-		return fmt.Errorf("inspect base image: %w (%s)", err, strings.TrimSpace(string(infoJSON)))
-	}
-	var info struct {
-		Format      string `json:"format"`
-		VirtualSize uint64 `json:"virtual-size"`
-		BackingFile string `json:"backing-filename"`
-	}
-	if err := json.Unmarshal(infoJSON, &info); err != nil || info.Format != "qcow2" || info.VirtualSize == 0 || info.BackingFile != "" {
-		return fmt.Errorf("base image must be a standalone qcow2 disk")
-	}
-	if sizeBytes > 0 && sizeBytes < info.VirtualSize {
-		return fmt.Errorf("requested disk is smaller than the base image virtual size")
-	}
-
-	out, err := sysutil.DefaultRunner.Run(ctx, "qemu-img", "create", "-f", "qcow2", "-F", "qcow2", "-b", backingPath, dstPath)
-	if err != nil {
-		_ = os.Remove(dstPath)
-		return fmt.Errorf("create copy-on-write disk: %w (%s)", err, strings.TrimSpace(string(out)))
-	}
-	cleanup := func() { _ = os.Remove(dstPath) }
-	if sizeBytes > info.VirtualSize {
-		out, err = sysutil.DefaultRunner.Run(ctx, "qemu-img", "resize", dstPath, fmt.Sprintf("%d", sizeBytes))
-		if err != nil {
-			cleanup()
-			return fmt.Errorf("resize copy-on-write disk: %w (%s)", err, strings.TrimSpace(string(out)))
-		}
 	}
 	return nil
 }

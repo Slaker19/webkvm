@@ -266,11 +266,13 @@ func s3DeleteRun(tgt Target, runSuffix string) (int, error) {
 			return removed, fmt.Errorf("s3 list: %w", obj.Err)
 		}
 		name := strings.TrimPrefix(obj.Key, prefix)
-		if !strings.Contains(name, runSuffix) || !ValidBackupFilename(name) {
+		if runSuffixFromFilename(name) != runSuffix {
 			continue
 		}
 		if err := cli.RemoveObject(context.Background(), tgt.Bucket, obj.Key, minio.RemoveObjectOptions{}); err == nil {
 			removed++
+		} else {
+			return removed, fmt.Errorf("s3 delete %s: %w", name, err)
 		}
 	}
 	return removed, nil
@@ -372,7 +374,7 @@ func stageS3Files(tgt Target, runSuffix string, filenames []string, dataDir stri
 			continue
 		}
 		if runSuffix != "" {
-			if strings.Contains(name, runSuffix) {
+			if runSuffixFromFilename(name) == runSuffix {
 				picks = append(picks, name)
 			}
 		} else if want[name] {

@@ -6,6 +6,21 @@ import { isIP } from './clusterWizard.js';
 export const JOIN_HOST_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 export const AUTH_USERNAME_RE = /^[A-Za-z_][A-Za-z0-9._-]{0,63}$/;
 
+// Normalizes a pcsd certificate SHA-256 fingerprint the way the server does:
+// accepts `openssl x509 -fingerprint -sha256` output, colon-separated or bare
+// hex. Returns 64 lowercase hex digits, '' for empty input, or null if invalid.
+export function normalizePcsdFingerprint(raw) {
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  const eq = s.lastIndexOf('=');
+  if (eq >= 0) s = s.slice(eq + 1);
+  s = s
+    .toLowerCase()
+    .replace(/^sha256:/, '')
+    .replace(/[:\s]/g, '');
+  return /^[0-9a-f]{64}$/.test(s) ? s : null;
+}
+
 export const JOIN_STEPS_ORDER = [
   'preflight_host_not_in_cluster',
   'preflight_dns',
@@ -25,6 +40,7 @@ export function validateJoinForm({
   address = '',
   username = 'hacluster',
   password = '',
+  pcsdFingerprint = '',
 } = {}) {
   const h = String(host || '').trim();
   const a = String(address || '').trim();
@@ -36,15 +52,31 @@ export function validateJoinForm({
     address: !a || isIP(a) ? null : 'address_invalid',
     username: AUTH_USERNAME_RE.test(u) ? null : 'username_invalid',
     password: !p ? 'password_required' : /[\r\n\0]/.test(p) ? 'password_invalid' : null,
+    // Optional when the server already holds an approved identity for the
+    // host; the server answers pcsd_pin_missing otherwise.
+    pcsdFingerprint:
+      normalizePcsdFingerprint(pcsdFingerprint) === null ? 'fingerprint_invalid' : null,
   };
 
   return {
     errors,
-    valid: !errors.host && !errors.address && !errors.username && !errors.password,
+    valid:
+      !errors.host &&
+      !errors.address &&
+      !errors.username &&
+      !errors.password &&
+      !errors.pcsdFingerprint,
   };
 }
 
-export function buildAuthBody({ host, address = '', username = 'hacluster', password = '' } = {}) {
+export function buildAuthBody({
+  host,
+  address = '',
+  username = 'hacluster',
+  password = '',
+  pcsdFingerprint = '',
+  rotatePcsdPin = false,
+} = {}) {
   const body = {
     host: String(host || '').trim(),
     username: String(username || '').trim() || 'hacluster',
@@ -52,6 +84,11 @@ export function buildAuthBody({ host, address = '', username = 'hacluster', pass
   };
   const a = String(address || '').trim();
   if (a) body.address = a;
+  const fp = normalizePcsdFingerprint(pcsdFingerprint);
+  if (fp) {
+    body.pcsd_fingerprint = fp;
+    if (rotatePcsdPin) body.rotate_pcsd_pin = true;
+  }
   return body;
 }
 

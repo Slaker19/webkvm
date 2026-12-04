@@ -99,11 +99,13 @@ WebKVM funciona en Debian/Ubuntu, la familia Fedora/RHEL y Arch Linux.
 
 ### Artefactos de la release oficial
 
-Las releases oficiales (con tag `v0.1.13`) publican binarios precompilados independientes (`webkvm-0.1.13-linux_amd64`, `webkvm-cli-0.1.13-linux_amd64`), formatos de paquete nativos (`.deb`, `.rpm`), el tarball de fuentes completo y sumas de verificación `SHA256SUMS`.
+La [última versión estable](https://github.com/Slaker19/webkvm/releases/latest) ofrece binarios precompilados del servidor y la CLI para Linux amd64, paquetes `.deb` y `.rpm`, un tarball y el archivo `SHA256SUMS`.
 
 ### Actualizar WebKVM
 
-Las instalaciones nativas systemd se actualizan desde **Estado → Actualizar** (`/#/status`). El actualizador verifica `SHA256SUMS`, conserva `/usr/local/bin/webkvm.previous`, hace health check y revierte automáticamente. Las instalaciones Docker deben descargar la imagen nueva. En un clúster HA el botón solo actualiza el nodo que sirve el panel; actualiza todos los nodos a través de Pacemaker. Ver [Actualización y rollback](docs/runbooks/UPGRADE-ROLLBACK.es.md) y la [checklist de release](docs/RELEASING.es.md).
+- **Standalone (systemd):** revisa y confirma la actualización desde **Estado del sistema** (`/#/status`) cuando haya una versión estable más reciente. El actualizador verifica `SHA256SUMS`, conserva el binario anterior y comprueba el servicio después del reinicio.
+- **Instalación desde código:** usa **Recompilar desde el código** para seguir la rama remota configurada. **`.deb`, `.rpm` y Docker:** actualiza con el gestor de paquetes o descarga la nueva imagen, según corresponda.
+- **Alta disponibilidad:** sigue el [procedimiento de actualización y reversión](docs/runbooks/UPGRADE-ROLLBACK.es.md) para actualizar el clúster nodo por nodo. Para instalaciones standalone, consulta la [guía de instalación](docs/INSTALLATION.es.md).
 
 ---
 
@@ -155,7 +157,10 @@ Las instalaciones nativas systemd se actualizan desde **Estado → Actualizar** 
 ### 10. Gestor de Actualizaciones del Sistema Operativo
 - **Soporte Multi-Distribución**: Actualizaciones integradas para APT (Debian/Ubuntu), DNF (RHEL/Fedora) y Pacman (Arch).
 - **Visibilidad de Seguridad**: Distintivos de avisos de seguridad, filtros por categoría (Seguridad, Normales, Retenidos) y detección de reinicio pendiente.
-- **Actualizador integrado de WebKVM**: Los administradores pueden ejecutar la actualización en un clic directamente desde la página de Estado (`/#/status`). El backend verifica el binario oficial `webkvm-<version>-linux_amd64` frente a `SHA256SUMS`, crea copia de seguridad en `/usr/local/bin/webkvm.previous` y realiza una comprobación de salud automática con rollback si falla (ver [UPGRADE-ROLLBACK.es.md](docs/runbooks/UPGRADE-ROLLBACK.es.md)).
+- **Actualizador integrado de WebKVM:** Los administradores de instalaciones standalone pueden revisar y confirmar una versión estable desde **Estado del sistema**.
+
+### 11. Copias de seguridad y restauración
+- Programa copias completas y, en destinos locales KVM compatibles, también incrementales. La retención protege los archivos que necesitan las cadenas conservadas y detiene el borrado si no puede verificar sus dependencias. Consulta el [manual de usuario](docs/USAGE.es.md).
 
 ---
 

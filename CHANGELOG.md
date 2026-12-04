@@ -8,6 +8,12 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 ## [Unreleased]
 
+- The task drawer distinguishes unavailable history from an empty result, offers a retry and keeps previously loaded history if a refresh fails.
+- Metric history queries allocate each series once for its actual sample count, reducing temporary memory without changing retention or filling missing samples with zeroes.
+- Backup retention keeps runs shared by retained incremental chains, stops when dependencies cannot be verified, and preserves the chain catalog when deletion only partially succeeds.
+- The standalone updater restores the previous binary if startup or the health check fails. Published releases include a verified updater script, and a release workflow cannot publish artifacts under a tag that points at a different commit.
+- System Status shows the actual stable release or source commit offered for update, reports failed checks separately, and offers the stable release to installations running a candidate of the same version.
+- KVM clones and cached-image deployments publish new disks without replacing existing files. Run a clone on the WebKVM server that manages the source disks.
 - Settings labels and tooltips follow the selected language across English, Spanish and Catalan.
 - New Cloud-Init users require a password for sudo unless passwordless sudo is selected. The Ansible preset enables passwordless sudo and displays a warning. New Incus containers require explicit, authorized opt-in for nesting.
 - KVM PCI passthrough requires an enabled IOMMU. The hardware tab explains when PCI inventory or IOMMU diagnostics are unavailable.

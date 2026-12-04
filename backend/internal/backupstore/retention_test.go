@@ -420,3 +420,158 @@ func TestApplyRetention_IncrementalChainProtectedEvenWithoutJobRecords(t *testin
 		}
 	}
 }
+
+func TestApplyRetentionKeepsSharedRunAndStopsOnUnreadableCatalog(t *testing.T) {
+	dir := t.TempDir()
+	store, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := filepath.Join(dir, "pool")
+	if err := os.Mkdir(pool, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target, err := store.CreateTargetOpts("loc", pool, TargetLocal, "all", nil, TargetOptions{
+		Retention: RetentionPolicy{KeepLast: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		standalone = "webkvm-host-20260101T120000.000000000Z-111111-config.tar.zst"
+		baseA      = "webkvm-host-20260102T120000.000000000Z-222222-a-vda.qcow2"
+		baseB      = "webkvm-host-20260102T120000.000000000Z-222222-b-vda.qcow2"
+		incrementB = "webkvm-host-20260103T120000.000000000Z-333333-b-vda.qcow2"
+	)
+	for i, filename := range []string{standalone, baseA, baseB, incrementB} {
+		path := filepath.Join(pool, filename)
+		if err := os.WriteFile(path, []byte(filename), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Date(2026, 1, i+1, 12, 0, 0, 0, time.UTC)
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	catalog := NewChainStore(store.dataDir, target.ID)
+	if removed, err := ApplyRetention(store, target); err == nil || removed != 0 {
+		t.Fatalf("missing catalog: removed=%d err=%v; want error and no deletion", removed, err)
+	}
+	if err := os.WriteFile(catalog.path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := ApplyRetention(store, target); err == nil || removed != 0 {
+		t.Fatalf("unreadable catalog: removed=%d err=%v; want error and no deletion", removed, err)
+	}
+	chains := []*Chain{
+		{VMID: "b", Entries: []CheckpointEntry{{BackupFile: baseB}, {BackupFile: incrementB}}},
+		{VMID: "a", Entries: []CheckpointEntry{{BackupFile: baseA}}},
+	}
+	for range 2 {
+		if err := catalog.Save(chains); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ApplyRetention(store, target); err != nil {
+			t.Fatal(err)
+		}
+		for _, filename := range []string{baseA, baseB, incrementB} {
+			if _, err := os.Stat(filepath.Join(pool, filename)); err != nil {
+				t.Fatalf("retention lost %s: %v", filename, err)
+			}
+		}
+		chains[0], chains[1] = chains[1], chains[0]
+	}
+	if _, err := store.RemoveBackupRun(target, runSuffixFromFilename(baseA)); err == nil {
+		t.Fatal("manual deletion must reject a run shared by incremental chains")
+	}
+	if err := store.RemoveBackupFile(target, baseB); err == nil {
+		t.Fatal("manual deletion must reject a file belonging to an incremental chain")
+	}
+	if _, err := os.Stat(filepath.Join(pool, standalone)); !os.IsNotExist(err) {
+		t.Fatalf("expired standalone copy should be gone, stat err=%v", err)
+	}
+}
+
+func TestApplyRetentionKeepsCatalogAfterPartialDeletion(t *testing.T) {
+	dir := t.TempDir()
+	store, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := store.CreateTargetOpts("loc", dir, TargetLocal, "all", nil, TargetOptions{
+		Retention: RetentionPolicy{KeepLast: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		oldDisk   = "webkvm-host-20260101T120000.000000000Z-111111-a-vda.qcow2"
+		oldConfig = "webkvm-host-20260101T120000.000000000Z-111111-config.tar.zst"
+		newConfig = "webkvm-host-20260102T120000.000000000Z-222222-config.tar.zst"
+	)
+	for _, name := range []string{oldDisk, newConfig} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A symlink in place of the old config must fail the deletion of that run.
+	if err := os.Symlink(newConfig, filepath.Join(dir, oldConfig)); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-24 * time.Hour)
+	if err := os.Chtimes(filepath.Join(dir, oldDisk), old, old); err != nil {
+		t.Fatal(err)
+	}
+	newest := time.Now().Add(24 * time.Hour)
+	if err := os.Chtimes(filepath.Join(dir, newConfig), newest, newest); err != nil {
+		t.Fatal(err)
+	}
+	catalog := NewChainStore(store.dataDir, target.ID)
+	if err := catalog.Save([]*Chain{{VMID: "a", Entries: []CheckpointEntry{{BackupFile: oldDisk}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplyRetention(store, target); err == nil {
+		t.Fatal("partial run deletion should return an error")
+	}
+	if chain, err := catalog.GetChain("a"); err != nil || chain == nil {
+		t.Fatalf("catalog was lost after partial deletion: chain=%v err=%v", chain, err)
+	}
+	if err := os.Remove(filepath.Join(dir, oldConfig)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, oldConfig), []byte(oldConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(dir, oldConfig), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplyRetention(store, target); err != nil {
+		t.Fatal(err)
+	}
+	if chain, err := catalog.GetChain("a"); err != nil || chain != nil {
+		t.Fatalf("completed deletion must clear the chain: chain=%v err=%v", chain, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, newConfig)); err != nil || string(data) != newConfig {
+		t.Fatalf("retained config changed: data=%q err=%v", data, err)
+	}
+}
+
+func TestDeleteBackupRunMatchesTheCompleteSuffix(t *testing.T) {
+	target := Target{Type: TargetLocal, Path: t.TempDir()}
+	const (
+		suffix  = "20260101T120000.000000000Z-abcdef"
+		expired = "webkvm-host-" + suffix + "-config.tar.zst"
+		keep    = "webkvm-host-" + suffix + "123456-config.tar.zst"
+	)
+	for _, file := range []string{expired, keep} {
+		if err := os.WriteFile(filepath.Join(target.Path, file), []byte(file), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if count, err := DeleteBackupRun(target, suffix); err != nil || count != 1 {
+		t.Fatalf("delete exact run: removed=%d err=%v", count, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(target.Path, keep)); err != nil || string(got) != keep {
+		t.Fatalf("unrelated run changed: got=%q err=%v", got, err)
+	}
+}

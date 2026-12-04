@@ -29,7 +29,7 @@
   import EmptyState from '$lib/components/EmptyState.svelte';
   import ProgressBar from '$lib/components/ProgressBar.svelte';
   import { upsertTask, updateTask, finishTask } from '$lib/stores/tasks.svelte.js';
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount, onDestroy, untrack } from 'svelte';
   import { api } from '$lib/stores/auth.svelte.js';
   import { events } from '$lib/stores/events.svelte.js';
   import { getRoute, navigate } from '$lib/router.svelte.js';
@@ -685,6 +685,8 @@ apt-get update -y
     loadSshAccess();
     // Subscribe to VM state events for realtime updates
     const off = events.onVmState((e) => {
+      // An in-flight snapshot may predate this event; follow it with a fresh one.
+      if (listFlight) loadVMs({ silent: true });
       const idx = vms.findIndex((v) => v.id === e.vm_id);
       if (idx >= 0) {
         const prev = vms[idx];
@@ -724,8 +726,35 @@ apt-get update -y
   // an action keep the full list on screen and ask for the full list only
   // (no flicker of remote VMs). VMs just created from this browser are
   // merged in until a listing includes them (utils/pendingVms.js).
-  async function loadVMs({ localFirst = false } = {}) {
-    loading = true;
+  let seenReconnect = events.reconnectVersion;
+  $effect(() => {
+    const version = events.reconnectVersion;
+    if (version !== seenReconnect) {
+      seenReconnect = version;
+      untrack(() => loadVMs({ silent: true }));
+    }
+  });
+
+  let listFlight = null;
+  let queuedList = null;
+  function loadVMs(options = {}) {
+    if (destroyed) return Promise.resolve();
+    if (listFlight) {
+      queuedList = { silent: (queuedList?.silent ?? true) && !!options.silent };
+      return listFlight;
+    }
+    listFlight = (async () => {
+      do {
+        queuedList = null;
+        await loadVMSnapshot(options);
+        options = queuedList;
+      } while (options && !destroyed);
+    })().finally(() => (listFlight = null));
+    return listFlight;
+  }
+
+  async function loadVMSnapshot({ localFirst = false, silent = false } = {}) {
+    if (!silent) loading = true;
     error = '';
     let fullArrived = false;
     if (localFirst) {
@@ -750,7 +779,7 @@ apt-get update -y
       vms = mergePendingVms(list);
       applySelfMerge();
       // Fire-and-forget sparkline load; don't block the table render.
-      loadSparklines();
+      if (!silent) loadSparklines();
     } catch (e) {
       fullArrived = true;
       if (destroyed) return;

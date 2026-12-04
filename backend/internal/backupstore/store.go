@@ -321,6 +321,7 @@ type JobFile struct {
 // Store is the on-disk + in-memory registry for targets, schedules, and jobs.
 type Store struct {
 	mu        sync.RWMutex
+	targetIO  sync.Map // target ID -> *sync.Mutex, serializes writes, restores and pruning
 	dataDir   string
 	targets   map[string]*Target
 	schedules map[string]*Schedule
@@ -333,6 +334,45 @@ type Store struct {
 	// target/schedule/job mutex.
 	verifiedMu sync.RWMutex
 	verified   map[string]verifiedInfo
+}
+
+// LockTarget protects a target's files and chain catalog as one operation.
+func (s *Store) LockTarget(id string) func() {
+	value, _ := s.targetIO.LoadOrStore(id, &sync.Mutex{})
+	mu := value.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
+func (s *Store) RemoveBackupRun(tgt Target, suffix string) (int, error) {
+	defer s.LockTarget(tgt.ID)()
+	if err := s.checkBackupRunUnused(tgt, suffix); err != nil {
+		return 0, err
+	}
+	return DeleteBackupRun(tgt, suffix)
+}
+
+func (s *Store) RemoveBackupFile(tgt Target, filename string) error {
+	defer s.LockTarget(tgt.ID)()
+	if suffix := runSuffixFromFilename(filename); suffix != "" {
+		if err := s.checkBackupRunUnused(tgt, suffix); err != nil {
+			return err
+		}
+	}
+	return DeleteBackupFile(tgt, filename)
+}
+
+func (s *Store) checkBackupRunUnused(tgt Target, suffix string) error {
+	chains, err := s.backupChainRuns(NewChainStore(s.dataDir, tgt.ID))
+	if err != nil {
+		return fmt.Errorf("cannot verify backup chain dependencies: %w", err)
+	}
+	for _, runs := range chains {
+		if runs[suffix] {
+			return fmt.Errorf("backup run %s belongs to an incremental chain", suffix)
+		}
+	}
+	return nil
 }
 
 // File is the on-disk shape. The store is split into three files so
@@ -1166,10 +1206,6 @@ func (s *Store) DeleteTarget(id string) error {
 // <UTC timestamp>.tar.gz) to prevent path traversal — without this
 // guard a caller could pass "../../etc/passwd" and we'd happily
 // delete whatever the backend user can reach.
-//
-// This is the ONLY way backups get cleaned up now: the runner
-// never auto-deletes. Operators are expected to manage disk usage
-// by hand from the Files tab on the Backup page.
 func DeleteBackupFile(tgt Target, filename string) error {
 	if !ValidBackupFilename(filename) {
 		return fmt.Errorf("invalid filename %q: expected webkvm-<host>-<UTC>.tar.gz", filename)
@@ -1180,30 +1216,19 @@ func DeleteBackupFile(tgt Target, filename string) error {
 	case TargetS3:
 		return s3Delete(tgt, filename)
 	}
-	path := filepath.Join(tgt.Path, filename)
-	// Resolve symlinks and confirm we still live under tgt.Path.
-	// filepath.EvalSymlinks returns an error if the file doesn't
-	// exist, which is the right thing — we shouldn't be removing
-	// things that aren't there.
-	real, err := filepath.EvalSymlinks(path)
+	root, err := os.OpenRoot(tgt.Path)
 	if err != nil {
 		return err
 	}
-	realTgt, err := filepath.EvalSymlinks(tgt.Path)
+	defer root.Close()
+	info, err := root.Lstat(filename)
 	if err != nil {
-		// Target path may not exist if no backup has ever run.
-		// We treat that as "file not found" rather than a hard
-		// error, matching ListBackupsOnTarget's behaviour.
-		return os.ErrNotExist
+		return err
 	}
-	if !strings.HasPrefix(real, realTgt+string(os.PathSeparator)) && real != realTgt {
-		return fmt.Errorf("file %q escapes target path", filename)
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("backup %q is not a regular file", filename)
 	}
-	// Check the resolved path is not a symlink (TOCTOU protection).
-	if fi, err := os.Lstat(real); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("refusing to remove symlink: %s", real)
-	}
-	return os.Remove(real)
+	return root.Remove(filename)
 }
 
 // DeleteBackupRun removes every archive in a single backup run from
@@ -1228,18 +1253,18 @@ func DeleteBackupRun(tgt Target, runSuffix string) (int, error) {
 		return 0, err
 	}
 	removed := 0
+	var deleteErr error
 	for _, e := range entries {
-		if e.IsDir() || !strings.Contains(e.Name(), runSuffix) {
-			continue
-		}
-		if !ValidBackupFilename(e.Name()) {
+		if e.IsDir() || runSuffixFromFilename(e.Name()) != runSuffix {
 			continue
 		}
 		if err := DeleteBackupFile(tgt, e.Name()); err == nil {
 			removed++
+		} else if !os.IsNotExist(err) {
+			deleteErr = errors.Join(deleteErr, fmt.Errorf("delete %s: %w", e.Name(), err))
 		}
 	}
-	return removed, nil
+	return removed, deleteErr
 }
 
 // ValidBackupFilename enforces the shape used by Runner.writeBackup.

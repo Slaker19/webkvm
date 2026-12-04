@@ -29,6 +29,17 @@ func contextWithRoute(req *http.Request, ctx *chi.Context) context.Context {
 	return context.WithValue(req.Context(), chi.RouteCtxKey, ctx)
 }
 
+func TestRemoteKVMCloneReturnsNotImplemented(t *testing.T) {
+	h := &Handler{remote: &remoteTarget{}}
+	for _, handler := range []http.HandlerFunc{h.CloneVM, h.BatchCloneVM} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", nil))
+		if rec.Code != http.StatusNotImplemented {
+			t.Fatalf("status = %d, want 501: %s", rec.Code, rec.Body.String())
+		}
+	}
+}
+
 func TestCloneVMRefusesTakenTargetName(t *testing.T) {
 	h := &Handler{compute: &cloneGuardBackend{exist: true}}
 	req := httptest.NewRequest(http.MethodPost, "/api/vms/source/clone", strings.NewReader(`{"name":"taken"}`))

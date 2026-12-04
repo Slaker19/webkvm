@@ -3,7 +3,7 @@ name: Release
 # Builds the self-contained release tarball (embedded frontend + backend
 # binary + CLI + installer scripts) and creates a GitHub release with the
 # SHA256SUMS checksum file. Triggered automatically on any `v*` tag push,
-# or manually from the Actions tab.
+# or manually by selecting a tag ref.
 on:
   push:
     tags: ['v*']
@@ -30,18 +30,36 @@ jobs:
     # the only one that ships assets, so a cancelled-by-design run can
     # never hang a red check on the candidate commit. Fix tags
     # (v0.1.14-fix01) are stable releases by repo convention and ship.
-    if: ${{ !contains(github.ref_name, '-rc') && !contains(github.ref_name, '-beta') && !contains(github.ref_name, '-alpha') }}
+    if: ${{ startsWith(github.ref, 'refs/tags/v') && github.event.deleted != true && !contains(github.ref_name, '-rc') && !contains(github.ref_name, '-beta') && !contains(github.ref_name, '-alpha') }}
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          fetch-depth: 0 # git describe needs the tag history
+          fetch-depth: 0 # Resolve both lightweight and annotated tags.
+
+      - name: Verify release tag
+        env:
+          REQUESTED_TAG: ${{ inputs.version }}
+        run: |
+          TAG="$GITHUB_REF_NAME"
+          [[ "$GITHUB_REF" == "refs/tags/$TAG" && "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-fix[0-9]+)?$ ]] ||
+            { echo "::error::select a stable release tag"; exit 1; }
+          [[ -z "$REQUESTED_TAG" || "$REQUESTED_TAG" == "$TAG" ]] ||
+            { echo "::error::version input does not match the selected tag"; exit 1; }
+          COMMIT=$(git rev-parse --verify HEAD)
+          [[ "$(git rev-parse --verify "$GITHUB_REF^{commit}")" == "$COMMIT" &&
+             "$(git rev-parse --verify "$GITHUB_SHA^{commit}")" == "$COMMIT" ]] ||
+            { echo "::error::selected tag and triggering SHA must identify the checkout"; exit 1; }
+          printf 'TAG=%s\nVERSION=%s\nCOMMIT=%s\n' "$TAG" "${TAG#v}" "$COMMIT" >> "$GITHUB_ENV"
 
       # Fail before anything is published when the HA runbook does not record
       # this release's live validation. A failed step here means the tag exists
       # but no release, no assets and no image are produced.
       - name: HA evidence gate
-        run: bash scripts/check-ha-evidence.sh "${GITHUB_REF_NAME#v}"
+        run: bash scripts/check-ha-evidence.sh "$VERSION"
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
@@ -65,11 +83,7 @@ jobs:
         run: |
           cd frontend
           npm ci
-          # Same tag-derived version the backend bakes below, so the UI
-          # never diverges from the release.
-          WEBKVM_VERSION="${{ github.event.inputs.version || '' }}"
-          [ -n "$WEBKVM_VERSION" ] || WEBKVM_VERSION=$(git describe --tags --always)
-          WEBKVM_VERSION="${WEBKVM_VERSION#v}" npm run build
+          WEBKVM_VERSION="$VERSION" npm run build
 
       - name: Build backend binary + CLI (versioned)
         run: |
@@ -89,31 +103,16 @@ jobs:
           fi
           echo "embedded dist hash verified: $a"
           cd backend
-          # On a tag push, git describe yields the tag (vX.Y.Z). On a
-          # manual dispatch, the operator supplies the version explicitly.
-          VERSION=${{ github.event.inputs.version || '' }}
-          [ -n "$VERSION" ] || VERSION=$(git describe --tags --always)
-          # Baked --version and artifact names use the bare number
-          # (0.0.1), like local `make build` runs — never the v tag.
-          BARE="${VERSION#v}"
           BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          COMMIT=$(git rev-parse --short HEAD)
           CGO_ENABLED=1 go build -buildvcs=false \
-            -ldflags "-s -w -X 'main.Version=$BARE' -X 'main.BuildTime=$BUILD_TIME' -X 'main.Commit=$COMMIT'" \
+            -ldflags "-s -w -X 'main.Version=$VERSION' -X 'main.BuildTime=$BUILD_TIME' -X 'main.Commit=$COMMIT'" \
             -o webkvm ./cmd/server/
           CGO_ENABLED=0 go build -buildvcs=false \
-            -ldflags "-s -w -X 'main.Version=$BARE' -X 'main.BuildTime=$BUILD_TIME' -X 'main.Commit=$COMMIT'" \
+            -ldflags "-s -w -X 'main.Version=$VERSION' -X 'main.BuildTime=$BUILD_TIME' -X 'main.Commit=$COMMIT'" \
             -o webkvm-cli ./cmd/cli/
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
       - name: Assemble dist (tarball + raw binaries + .deb/.rpm) + SHA256SUMS
         run: |
-          # TAG keeps the leading v for gh ops; artifacts use the bare
-          # number (0.0.1), the same one baked into --version above.
-          TAG="${{ env.VERSION }}"
-          echo "TAG=$TAG" >> "$GITHUB_ENV"
-          VERSION="${TAG#v}"
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           mkdir -p dist
           tar -czf "dist/webkvm-$VERSION.tar.gz" \
             backend/webkvm \
@@ -133,6 +132,7 @@ jobs:
           # Raw binaries for update.sh (it installs a binary, not a tarball).
           cp backend/webkvm "dist/webkvm-$VERSION-linux_amd64"
           cp backend/webkvm-cli "dist/webkvm-cli-$VERSION-linux_amd64"
+          cp packaging/standalone/update.sh dist/webkvm-update
           # Native packages (deb 0.0.1 / rpm 0.0.1-1 mapping).
           # NOTE: the yaml files read VERSION_DEB / VERSION_RPM /
           # VERSION_RPM_RELEASE (not DEB_VER) — a wrong name silently
@@ -174,16 +174,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="${{ env.TAG }}"
-          # Idempotent: a re-run (workflow_dispatch, or a tag that already
-          # has a release from a previous attempt) must not fail. Delete
-          # any prior release for this tag (keeps the tag itself), then
-          # recreate it with the freshly built artifacts.
+          verify_remote_tag() {
+            # Compare the tag object too, so both tag types are supported.
+            local local_tag remote_tag
+            local_tag=$(git rev-parse --verify "$GITHUB_REF") || return 1
+            remote_tag=$(git ls-remote --exit-code --refs origin "$GITHUB_REF") || return 1
+            [[ "$remote_tag" == "$local_tag"$'\t'"$GITHUB_REF" ]]
+          }
+          verify_remote_tag || { echo "::error::remote release tag changed or is unavailable"; exit 1; }
           if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "release $TAG already exists — replacing it"
-            gh release delete "$TAG" --yes
+            echo "::error::release $TAG already exists; leave published releases intact and review any failed draft before retrying"
+            exit 1
           fi
-          NOTES="Checksums in SHA256SUMS. Full changelog: https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md"
+          NOTES="Checksums in SHA256SUMS. Full changelog: https://github.com/$GITHUB_REPOSITORY/blob/$TAG/CHANGELOG.md"
           NOTES_FILE="docs/releases/${TAG#v}.md"
           if [[ -f "$NOTES_FILE" ]]; then
             NOTES=$(cat "$NOTES_FILE")
@@ -191,4 +194,6 @@ jobs:
           gh release create "$TAG" dist/* \
             --title "WebKVM $TAG" \
             --notes "$NOTES" \
-            --verify-tag
+            --verify-tag --draft
+          verify_remote_tag || { echo "::error::remote release tag changed or is unavailable; release remains a draft"; exit 1; }
+          gh release edit "$TAG" --draft=false

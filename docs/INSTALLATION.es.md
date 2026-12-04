@@ -267,6 +267,29 @@ bajo `/var/tmp` y se imprime su ruta.
 
 Las actualizaciones se pueden realizar directamente desde la interfaz web o mediante la línea de comandos. Todos los datos bajo `/opt/webkvm` (configuración, discos, ISOs, usuarios, registros de auditoría) se conservan intactos.
 
+Si instalaste WebKVM mediante `.deb`, `.rpm` o Pacman, actualízalo con el gestor de paquetes. El actualizador standalone rechaza los archivos gestionados por un paquete.
+
+#### Transición desde el actualizador standalone anterior
+
+Si instalaste `v0.1.16-fix01` o una release standalone anterior, reemplaza el actualizador **antes** de usarlo para actualizar el servidor. Elige una release publicada que incluya `webkvm-update` y `SHA256SUMS` entre sus archivos y escribe su etiqueta exacta abajo.
+
+```bash
+(
+  set -euo pipefail
+  TAG='<etiqueta-exacta>'
+  BASE="https://github.com/Slaker19/webkvm/releases/download/$TAG"
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  cd "$work"
+  curl -fsSL --proto '=https' -o SHA256SUMS "$BASE/SHA256SUMS"
+  curl -fsSL --proto '=https' -o webkvm-update "$BASE/webkvm-update"
+  awk '$2 == "webkvm-update"' SHA256SUMS | sha256sum --strict --check
+  sudo bash ./webkvm-update --install-updater
+)
+```
+
+El servicio sigue en marcha y el script anterior queda guardado como `webkvm-update.previous` junto al instalado. Después, actualiza desde el panel o con `sudo webkvm-update`. En futuras actualizaciones por release, el actualizador instalado verifica el script con el mismo `SHA256SUMS` del binario y solo se reemplaza tras comprobar la salud del nuevo servidor.
+
 #### Opción 1: Actualización desde la Web UI (instalaciones nativas)
 
 Los administradores pueden iniciar la actualización desde el panel:
@@ -277,7 +300,7 @@ Los administradores pueden iniciar la actualización desde el panel:
 4. **Selección de modo**:
    - **Modo `release`**: Se elige automáticamente cuando `REPO_DIR` no es un repositorio git. Descarga el binario independiente oficial de GitHub (`webkvm-<version>-linux_amd64`) y valida su checksum frente a `SHA256SUMS` antes de reemplazar `/usr/local/bin/webkvm`.
    - **Modo `source`**: Se elige automáticamente cuando `REPO_DIR` es un clon de git. Ejecuta `git pull --ff-only` y recompila tanto el frontend como el backend (requiere Go ≥ 1.26 y Node.js ≥ 20 en el host).
-5. **Seguridad y reversión automática**: El binario actual se respalda en `/usr/local/bin/webkvm.previous`. Tras reemplazarlo, el servicio se reinicia y realiza una comprobación de salud contra `/api/health` durante 30 segundos. Si falla, revierte automáticamente a `webkvm.previous`.
+5. **Reversión automática**: El actualizador conserva `/usr/local/bin/webkvm.previous`. Si falla la instalación, el arranque o la comprobación de `/api/health`, intenta restaurar el servicio anterior y comprueba su salud antes de informar de la recuperación.
 6. **Validación**: Comprueba la versión activa con `webkvm version` y consulta `curl -sk https://localhost:8080/api/health`.
 
 #### Opción 2: Reejecutar el instalador o mediante CLI

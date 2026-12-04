@@ -13,6 +13,10 @@ import (
 )
 
 func (h *Handler) CloneVM(w http.ResponseWriter, r *http.Request) {
+	if h.isRemote() {
+		jsonErr(w, http.StatusNotImplemented, "KVM cloning must be run on the WebKVM server managing the source disks")
+		return
+	}
 	id := chi.URLParam(r, "id")
 	var req models.CloneVMRequest
 	if err := decodeBody(r, &req); err != nil {
@@ -26,8 +30,8 @@ func (h *Handler) CloneVM(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	// The disk copy happens before libvirt rejects a duplicate name, so a
-	// taken target would be left without its disk. Fail before any I/O.
+	// Report existing names before queuing the job. The KVM backend also
+	// reserves the name while running the clone.
 	if exists, derr := h.compute.DomainExists(req.Name); derr != nil {
 		jsonErr(w, http.StatusServiceUnavailable, "cannot verify clone target: "+derr.Error())
 		return
@@ -136,6 +140,10 @@ func vmRootPool(vm models.VM) string {
 
 // BatchCloneVM initiates parallel or batch cloning of a source VM into N replicas.
 func (h *Handler) BatchCloneVM(w http.ResponseWriter, r *http.Request) {
+	if h.isRemote() {
+		jsonErr(w, http.StatusNotImplemented, "KVM cloning must be run on the WebKVM server managing the source disks")
+		return
+	}
 	id := chi.URLParam(r, "id")
 	var req struct {
 		BaseName string `json:"base_name"`
@@ -235,9 +243,7 @@ func (h *Handler) BatchCloneVM(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// The disks are cloned before libvirt rejects a duplicate name, so a
-	// taken target mid-batch would leave an orphaned copy behind. Check
-	// every generated name up front.
+	// Check every generated name before queuing a potentially partial batch.
 	for i := 0; i < req.Count; i++ {
 		instanceName := fmt.Sprintf("%s-%02d", req.BaseName, req.Start+i)
 		if err := validateVMName(instanceName); err != nil {

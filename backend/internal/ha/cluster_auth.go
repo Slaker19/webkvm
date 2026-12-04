@@ -2,24 +2,29 @@ package ha
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
-
-	"webkvm/internal/sysutil"
 )
 
 var authUsernameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9._-]{0,63}$`)
 
-// HostAuthNode is one host credential tuple for `pcs host auth`.
+// HostAuthNode is one host credential tuple for the assisted pcsd authentication.
+//
+// PCSDFingerprint is the SHA-256 of the node's pcsd certificate as read by
+// the administrator on the node itself. It is required unless an approved
+// identity is already stored; RotatePCSDPin must be set to replace one.
 type HostAuthNode struct {
-	Host     string `json:"host"`
-	Address  string `json:"address,omitempty"`
-	Username string `json:"username,omitempty"`
-	Password string `json:"password"`
+	Host            string `json:"host"`
+	Address         string `json:"address,omitempty"`
+	Username        string `json:"username,omitempty"`
+	Password        string `json:"password"`
+	PCSDFingerprint string `json:"pcsd_fingerprint,omitempty"`
+	RotatePCSDPin   bool   `json:"rotate_pcsd_pin,omitempty"`
 }
 
 // HostAuthRequest accepts either `nodes: [...]` or a single-node shorthand
@@ -30,6 +35,9 @@ type HostAuthRequest struct {
 	Address  string         `json:"address,omitempty"`
 	Username string         `json:"username,omitempty"`
 	Password string         `json:"password,omitempty"`
+
+	PCSDFingerprint string `json:"pcsd_fingerprint,omitempty"`
+	RotatePCSDPin   bool   `json:"rotate_pcsd_pin,omitempty"`
 }
 
 // HostAuthResult is returned on successful `pcs host auth`. It never includes
@@ -38,6 +46,9 @@ type HostAuthResult struct {
 	OK            bool     `json:"ok"`
 	Hosts         []string `json:"hosts"`
 	Authenticated []string `json:"authenticated"`
+	// PCSDPins maps each host to the approved pcsd fingerprint the request
+	// was verified against (public data, not a secret).
+	PCSDPins map[string]string `json:"pcsd_pins,omitempty"`
 }
 
 // CodedError is an error carrying a machine-readable code for the project's
@@ -56,12 +67,14 @@ func newCodedError(code, msg string) error {
 
 func normalizeHostAuthRequest(req HostAuthRequest) ([]HostAuthNode, error) {
 	nodes := req.Nodes
-	if len(nodes) == 0 && (req.Host != "" || req.Address != "" || req.Username != "" || req.Password != "") {
+	if len(nodes) == 0 && (req.Host != "" || req.Address != "" || req.Username != "" || req.Password != "" || req.PCSDFingerprint != "") {
 		nodes = []HostAuthNode{{
-			Host:     req.Host,
-			Address:  req.Address,
-			Username: req.Username,
-			Password: req.Password,
+			Host:            req.Host,
+			Address:         req.Address,
+			Username:        req.Username,
+			Password:        req.Password,
+			PCSDFingerprint: req.PCSDFingerprint,
+			RotatePCSDPin:   req.RotatePCSDPin,
 		}}
 	}
 	if len(nodes) == 0 {
@@ -108,32 +121,45 @@ func normalizeHostAuthRequest(req HostAuthRequest) ([]HostAuthNode, error) {
 			return nil, newCodedError("invalid_password", "password must not contain control or newline characters")
 		}
 
+		fp := ""
+		if strings.TrimSpace(n.PCSDFingerprint) != "" {
+			var err error
+			if fp, err = NormalizePCSDFingerprint(n.PCSDFingerprint); err != nil {
+				return nil, err
+			}
+		}
+
 		out = append(out, HostAuthNode{
-			Host:     host,
-			Address:  addr,
-			Username: user,
-			Password: n.Password,
+			Host:            host,
+			Address:         addr,
+			Username:        user,
+			Password:        n.Password,
+			PCSDFingerprint: fp,
+			RotatePCSDPin:   n.RotatePCSDPin,
 		})
 	}
 	return out, nil
 }
 
-// HostAuth runs `pcs host auth -u <user> <hosts...>` to authenticate cluster
-// hosts with pcsd.
+// HostAuth authenticates cluster hosts with pcsd for the assisted flow.
 //
-// Credential delivery mechanism (pcs 0.12):
-//   - Passwords are NEVER passed on argv (`-p` is forbidden because argv is
-//     visible via /proc/<pid>/cmdline and `ps`).
-//   - `pcs 0.12` calls Python's `getpass.getpass()`, which opens `/dev/tty`
-//     directly when the parent process has a controlling terminal and falls
-//     back to stdin when detached. We therefore run `pcs` via
-//     `sysutil.PTYCommandRunner.RunPTY` (backed by `creack/pty`, giving `pcs`
-//     an isolated PTY slave as its `/dev/tty` with echo disabled by getpass)
-//     and fall back to `sysutil.InputCommandRunner.RunInput` if the injected
-//     runner only implements stdin.
-//   - Credentials stay in memory for this single call only, temporary byte
-//     buffers are cleared immediately after execution, and any password value is
-//     scrubbed from captured output and error messages before returning.
+// Credential handling (audit finding #8):
+//   - The hacluster password is sent ONLY by WebKVM itself, as the pcsd
+//     /remote/auth exchange, over a TLS connection pinned to the
+//     administrator-approved certificate of that host. A peer presenting any
+//     other certificate fails the handshake before a request byte is written.
+//     pcs 0.12 never sees the password (its own connections do not verify
+//     pcsd's certificate).
+//   - Before any password is used, every host needs an approved identity
+//     (stored, or supplied as pcsd_fingerprint and confirmed with
+//     rotate_pcsd_pin when it replaces one) and the local registration channel
+//     (this node's pcsd, pinned to its pcsd.crt, authenticated with this
+//     node's own token) must be verified.
+//   - Tokens are registered through the local pcsd /remote/known_hosts_change,
+//     which saves and synchronises known-hosts exactly like pcs host auth.
+//     The identity is approved only after the token is stored.
+//   - Passwords and tokens are never put on argv, in logs or in errors; the
+//     request body is cleared after use.
 func HostAuth(ctx context.Context, env ClusterEnv, req HostAuthRequest) (HostAuthResult, error) {
 	if pve, err := env.PVEManaged(ctx); err != nil || pve {
 		return HostAuthResult{}, newCodedError(CodeProxmoxManaged, ProxmoxManagedMessage)
@@ -141,9 +167,6 @@ func HostAuth(ctx context.Context, env ClusterEnv, req HostAuthRequest) (HostAut
 	nodes, err := normalizeHostAuthRequest(req)
 	if err != nil {
 		return HostAuthResult{}, err
-	}
-	if env.Runner == nil {
-		return HostAuthResult{}, newCodedError("runner_unavailable", "command runner unavailable")
 	}
 
 	secrets := make([]string, 0, len(nodes))
@@ -153,84 +176,108 @@ func HostAuth(ctx context.Context, env ClusterEnv, req HostAuthRequest) (HostAut
 		allHosts = append(allHosts, n.Host)
 	}
 
-	// Group nodes that share (username, password) so the common single-password
-	// multi-host flow executes a single `pcs host auth -u <user> <hosts...>` call,
-	// while heterogeneous credentials still succeed cleanly per group.
-	type credKey struct{ user, pass string }
-	groups := make(map[credKey][]HostAuthNode)
-	order := make([]credKey, 0, len(nodes))
+	// 1. Resolve the approved identity of every host (no network). Any host
+	//    without one stops the whole request before a password is used.
+	type pinPlan struct{ expected, stored, addr string }
+	plans := make(map[string]pinPlan, len(nodes))
 	for _, n := range nodes {
-		k := credKey{user: n.Username, pass: n.Password}
-		if _, exists := groups[k]; !exists {
-			order = append(order, k)
-		}
-		groups[k] = append(groups[k], n)
-	}
-
-	for _, k := range order {
-		batch := groups[k]
-		args := []string{"host", "auth", "-u", k.user}
-		for _, n := range batch {
-			args = append(args, n.Host)
-			if n.Address != "" {
-				args = append(args, "addr="+n.Address)
-			}
-		}
-
-		if err := runPCSHostAuth(ctx, env.Runner, k.pass, args, secrets); err != nil {
+		expected, stored, err := resolvePCSDPin(env, n.Host, n.PCSDFingerprint, n.RotatePCSDPin)
+		if err != nil {
 			return HostAuthResult{}, err
 		}
+		plans[n.Host] = pinPlan{expected: expected, stored: stored}
+	}
 
-		// Authentication is the trust-on-first-use moment: record the pcsd
-		// certificate of every host we just authenticated so later probes can
-		// require that exact peer. pcs 0.12 does not write ssl_cert into
-		// known-hosts, so without this the token has no peer to be checked against.
-		for _, n := range batch {
-			if err := pinPCSDHost(ctx, env, n.Host, n.Address); err != nil {
-				return HostAuthResult{}, err
+	// 2. Fix the IP each host is contacted at; it is also the dest_list
+	//    address registered in known-hosts.
+	for _, n := range nodes {
+		addr := n.Address
+		if addr == "" {
+			ips, err := env.lookupHost(ctx, n.Host)
+			if err != nil || len(ips) == 0 {
+				return HostAuthResult{}, newCodedError(CodePCSDUnverified, fmt.Sprintf(
+					"%s does not resolve to an address; no credentials were sent", n.Host))
 			}
+			ip, perr := netip.ParseAddr(ips[0])
+			if perr != nil {
+				return HostAuthResult{}, newCodedError(CodePCSDUnverified, fmt.Sprintf(
+					"%s resolved to an invalid address; no credentials were sent", n.Host))
+			}
+			addr = ip.Unmap().String()
+		}
+		p := plans[n.Host]
+		p.addr = addr
+		plans[n.Host] = p
+	}
+
+	// 3. Verify the local registration channel before any password is sent.
+	register := env.PCSDRegisterKnownHosts
+	if register == nil {
+		local, err := prepareLocalPCSD(ctx, env)
+		if err != nil {
+			return HostAuthResult{}, err
+		}
+		register = local.register
+	}
+	exchange := env.PCSDAuthExchange
+	if exchange == nil {
+		exchange = func(ctx context.Context, _, addr, fp, user, pass string) (string, error) {
+			return pcsdAuthExchange(ctx, net.JoinHostPort(addr, pcsdDialPort), fp, user, pass)
+		}
+	}
+	port, err := strconv.Atoi(pcsdDialPort)
+	if err != nil {
+		return HostAuthResult{}, newCodedError(CodePCSDUnverified, "invalid pcsd port")
+	}
+
+	// 4. Exchange each password for a token over the pinned connection.
+	entries := make([]PCSDKnownHost, 0, len(nodes))
+	defer func() {
+		for i := range entries {
+			entries[i].Token = ""
+		}
+	}()
+	for _, n := range nodes {
+		p := plans[n.Host]
+		tok, err := exchange(ctx, n.Host, p.addr, p.expected, n.Username, n.Password)
+		if err != nil {
+			code := codedErrorCode(err, "pcs_host_auth_failed")
+			return HostAuthResult{}, newCodedError(code, fmt.Sprintf("pcsd authentication of %s (%s) failed: %s",
+				n.Host, p.addr, scrubSecrets(err.Error(), secrets)))
+		}
+		entries = append(entries, PCSDKnownHost{Name: n.Host, Token: tok, Addr: p.addr, Port: port})
+	}
+
+	// 5. Register every token in one known-hosts change on the local pcsd.
+	tokens := make([]string, 0, len(entries)+1)
+	for _, e := range entries {
+		tokens = append(tokens, e.Token)
+	}
+	if err := register(ctx, entries); err != nil {
+		code := codedErrorCode(err, CodePCSDKnownHostsFailed)
+		return HostAuthResult{}, newCodedError(code, scrubSecrets(scrubSecrets(err.Error(), secrets), tokens))
+	}
+
+	// 6. Persist the identities the administrator approved and WebKVM just
+	//    used. Compare-and-swap against the value seen in step 1 so a
+	//    concurrent approval or rotation is never silently overwritten.
+	for _, n := range nodes {
+		p := plans[n.Host]
+		if err := approvePCSDIdentity(env, n.Host, p.expected, p.stored, n.RotatePCSDPin, time.Now()); err != nil {
+			return HostAuthResult{}, err
 		}
 	}
 
+	pins := make(map[string]string, len(plans))
+	for h, p := range plans {
+		pins[h] = p.expected
+	}
 	return HostAuthResult{
 		OK:            true,
 		Hosts:         allHosts,
 		Authenticated: allHosts,
+		PCSDPins:      pins,
 	}, nil
-}
-
-func runPCSHostAuth(ctx context.Context, runner sysutil.CommandRunner, password string, args []string, secrets []string) error {
-	cctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-	defer cancel()
-
-	// Build stdin/pty payload as a mutable slice and wipe it right after exec.
-	payload := make([]byte, len(password)+1)
-	copy(payload, password)
-	payload[len(password)] = '\n'
-	defer clear(payload)
-
-	var (
-		out []byte
-		err error
-	)
-	switch r := runner.(type) {
-	case sysutil.PTYCommandRunner:
-		out, err = r.RunPTY(cctx, "pcs", payload, args...)
-	case sysutil.InputCommandRunner:
-		out, err = r.RunInput(cctx, "pcs", payload, args...)
-	default:
-		return newCodedError("runner_unavailable", "command runner does not support PTY or stdin input for pcs host auth")
-	}
-
-	if err != nil {
-		cleanOut := tail([]byte(scrubSecrets(string(out), secrets)))
-		cleanErr := scrubSecrets(err.Error(), secrets)
-		if cleanOut != "" {
-			return newCodedError("pcs_host_auth_failed", fmt.Sprintf("pcs host auth failed: %s: %s", cleanErr, cleanOut))
-		}
-		return newCodedError("pcs_host_auth_failed", fmt.Sprintf("pcs host auth failed: %s", cleanErr))
-	}
-	return nil
 }
 
 func scrubSecrets(text string, secrets []string) string {
@@ -241,5 +288,3 @@ func scrubSecrets(text string, secrets []string) string {
 	}
 	return text
 }
-
-var _ = errors.New

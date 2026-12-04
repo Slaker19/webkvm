@@ -8,6 +8,12 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Sin publicar]
 
+- El panel de tareas distingue un historial no disponible de un resultado vacío, permite reintentar y conserva el historial anterior si falla la actualización.
+- Las consultas del histórico de métricas reservan cada serie una sola vez según sus muestras reales, reduciendo memoria temporal sin cambiar la retención ni rellenar las muestras ausentes con ceros.
+- La retención protege las ejecuciones compartidas por cadenas incrementales que se conservan, se detiene si no puede verificar sus dependencias y mantiene el catálogo si un borrado queda a medias.
+- El actualizador standalone recupera el binario anterior si falla el arranque o la comprobación de salud. Las releases incluyen un script actualizador verificable y el flujo de publicación impide subir archivos bajo una etiqueta de otro commit.
+- Estado del sistema muestra la release estable o el commit que ofrece, distingue un error de consulta y ofrece la versión estable a instalaciones que ejecutan una candidata del mismo número.
+- Los clones KVM y las altas desde una imagen en caché crean discos sin sustituir archivos existentes. Ejecuta el clonado en el servidor WebKVM que gestiona los discos de origen.
 - Las etiquetas y ayudas de Ajustes siguen el idioma seleccionado en inglés, español y catalán.
 - Los usuarios nuevos de Cloud-Init necesitan contraseña para usar sudo salvo que se active sudo sin contraseña. El preset Ansible activa esa opción y muestra un aviso. El nesting de Incus requiere una solicitud explícita y permisos.
 - El passthrough PCI de KVM requiere IOMMU habilitado. La pestaña de hardware indica cuándo faltan el inventario PCI o los datos de diagnóstico de IOMMU.

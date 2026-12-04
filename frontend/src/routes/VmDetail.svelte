@@ -10,7 +10,7 @@
   import Checkbox from '$lib/components/Checkbox.svelte';
   import Tabs from '$lib/components/Tabs.svelte';
   import { upsertTask, updateTask, finishTask } from '$lib/stores/tasks.svelte.js';
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount, onDestroy, untrack } from 'svelte';
   import { fade } from 'svelte/transition';
   import { api, auth } from '$lib/stores/auth.svelte.js';
   import { capabilities, loadCapabilities, supports } from '$lib/stores/capabilities.svelte.js';
@@ -467,7 +467,7 @@
       if (vm && vm.state !== e.state) {
         vm = { ...vm, state: e.state, name: e.name || vm.name };
         // Light refetch to update uptime/ip
-        load(true);
+        load(true, true);
       }
     });
     let unsubscribed = false;
@@ -546,26 +546,68 @@
     }
   }
 
-  async function load(silent = false) {
-    if (!vmId || deleting) return;
+  let seenReconnect = events.reconnectVersion;
+  $effect(() => {
+    const version = events.reconnectVersion;
+    if (version !== seenReconnect) {
+      seenReconnect = version;
+      untrack(() => load(true, true));
+    }
+  });
+
+  let loadFlight = null;
+  let queuedLoad = null;
+  function load(silent = false, snapshotOnly = false) {
+    if (!vmId || deleting || destroyed) return Promise.resolve();
+    if (loadFlight) {
+      queuedLoad = {
+        silent: (queuedLoad?.silent ?? true) && silent,
+        snapshotOnly: (queuedLoad?.snapshotOnly ?? true) && snapshotOnly,
+      };
+      return loadFlight;
+    }
+    let options = { silent, snapshotOnly };
+    loadFlight = (async () => {
+      do {
+        queuedLoad = null;
+        await loadSnapshot(options);
+        options = queuedLoad;
+      } while (options && !destroyed && !deleting);
+    })().finally(() => (loadFlight = null));
+    return loadFlight;
+  }
+
+  async function loadSnapshot({ silent, snapshotOnly }) {
     if (!silent) loading = true;
     error = '';
+    const autostartBeforeLoad = vm?.autostart;
     try {
       const [vmData, snapData, bootData] = await Promise.all([
         api.getVM(vmId, vmNode, hv),
         api.listSnapshots(vmId, vmNode, vmHvSel).catch(() => []),
-        api.getBootDevice(vmId).catch(() => ({ boot_device: 'hd' })),
+        snapshotOnly ? null : api.getBootDevice(vmId).catch(() => ({ boot_device: 'hd' })),
       ]);
-      if (destroyed) return;
-      vm = vmData;
+      if (destroyed || deleting) return;
+      const autostartChanged = autostartSaving || vm?.autostart !== autostartBeforeLoad;
+      vm = snapshotOnly && autostartChanged ? { ...vmData, autostart: vm?.autostart } : vmData;
+      if (snapshotOnly && vmMeta) {
+        vm = {
+          ...vm,
+          alias: vmMeta.alias || '',
+          cover: vmMeta.cover || '',
+          groups: vmMeta.groups || [],
+        };
+      }
       loadError = null;
-      loadRemoteContext();
       snapshots = snapData;
       if (bootData?.boot_device) bootDevice = bootData.boot_device;
       if (!metricsRequested) {
         metricsRequested = true;
         loadMetrics();
       }
+      // Background convergence must not replace unsaved boot/firewall/schedule edits.
+      if (snapshotOnly) return;
+      loadRemoteContext();
       // Class-L reads of a remote VM are skipped (they answer 501).
       if (!remoteLoadUnsupported(vmData, 'firewall')) {
         api
@@ -624,6 +666,7 @@
           .catch(() => {}),
       ]);
     } catch (e) {
+      if (destroyed || deleting) return;
       if (
         e.status === 403 ||
         (e.message && (e.message.toLowerCase().includes('forbidden') || e.message.includes('403')))
@@ -636,7 +679,7 @@
       error = e.message;
       loadError = e;
     } finally {
-      if (!silent) loading = false;
+      if (!destroyed && !silent) loading = false;
     }
   }
 

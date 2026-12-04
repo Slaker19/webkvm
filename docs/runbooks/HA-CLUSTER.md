@@ -898,6 +898,59 @@ Limits:
 
 This hotfix changes the standalone source updater and System Status only; no HA-specific code changed and no new HA lab run was performed.
 
+### 10.8 pcsd identity model (audit finding #8, unreleased, pending lab)
+
+Replaces the trust-on-first-use pin of 10.6. Protocol taken from the official
+pcs sources (ClusterLabs/pcs v0.12.1, commit `89d9bfd`); **not yet validated
+against a real pcs/pcsd 0.12**.
+
+- **Root of trust:** the SHA-256 of the node's pcsd certificate, read on the node
+  itself (`openssl x509 -in /var/lib/pcsd/pcsd.crt -noout -fingerprint -sha256`
+  from the console or an already verified SSH session) and entered in **Add node**
+  by an admin. WebKVM never learns a pin from the network.
+- **Store:** `DATA_DIR/pcsd-identities.json` (mode `0600`, versioned, written
+  under a lock with compare-and-swap; a corrupt store fails closed and is never
+  overwritten).
+- **Assisted authentication:** WebKVM no longer hands the password to
+  `pcs host auth`, because pcs 0.12 sets `SSL_VERIFYPEER=0`
+  (`pcs/common/node_communicator.py`). Instead, WebKVM does three things:
+  1. Before any password is used, it verifies this node's own pcsd. The address
+     comes from the local node's `dest_list` in `known-hosts`, and the
+     connection is pinned to `/var/lib/pcsd/pcsd.crt`.
+  2. It sends `POST /remote/auth` (`username`/`password`) to the target over the
+     TLS connection pinned to the approved certificate. A different certificate
+     fails the handshake before any byte of the request is written. Redirects,
+     non-200 answers and malformed or oversized tokens (over 256 bytes) are
+     rejected.
+  3. It registers the token through the local pcsd
+     `POST /remote/known_hosts_change` (`data_json` with `known_hosts_add` and
+     `dest_list` `[{addr, port}]`), authenticated with this node's own token.
+     pcsd saves and synchronises it like `pcs host auth`. The identity is
+     approved only after this succeeds.
+
+  `pcsd_local_unavailable` means this node is not in its own `known-hosts` or
+  its endpoint does not present its `pcsd.crt`.
+- **Join probe:** without an approved identity it returns `pcsd_pin_missing`
+  before any connection; the token only travels over a TLS connection pinned to
+  that identity (`pcsd_pin_mismatch` otherwise).
+- **Rotation:** a different fingerprint is refused unless "This replaces the
+  approved certificate" is ticked; the previous value is kept as `previous_sha256`.
+- **Migration:** `pcsd-pins.json` / `webkvm-pcsd-pins.json` and `ssl_cert` in
+  `known-hosts` are left untouched and never trusted. After upgrading, run
+  **Add node** once per node with the fingerprint read on that node.
+- **Limits that remain (pcs, not WebKVM):** after registration, pcs itself uses
+  the stored tokens over its own connections without verifying certificates.
+  This covers `pcs cluster node add` and other cluster commands
+  (`node_communicator.py`: `token` cookie + `SSL_VERIFYPEER=0`), and very
+  likely also pcsd's known-hosts synchronisation (Ruby client not reviewed). An
+  on-path attacker on the cluster network can still capture a token during
+  those operations. Use a trusted cluster network.
+- **Pending real-lab checks:**
+  - pcsd accepts `known_hosts_change` authenticated by the local node's token
+    (FULL permission), both before a cluster exists and in a formed cluster.
+  - The entry is persisted and synchronised.
+  - The local node is present in its own `known-hosts`.
+
 ## 11. Troubleshooting
 
 | Symptom | Cause | Fix |

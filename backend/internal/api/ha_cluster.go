@@ -362,8 +362,12 @@ func storeJobFailureResult(jobID string, res any) {
 	jobsMu.Unlock()
 }
 
-// AuthHAClusterHosts runs one-shot `pcs host auth -u <user> <hosts...>` using
-// credentials kept in memory only (fed via PTY/stdin, never argv/logs).
+// AuthHAClusterHosts authenticates cluster hosts with pcsd using credentials
+// kept in memory only (never argv, logs or responses).
+// The password is exchanged for a pcsd token only over a TLS connection
+// pinned to the administrator-approved certificate (stored, or supplied as
+// pcsd_fingerprint), and the token is registered through the local pcsd;
+// pcs never receives the password. See ha.HostAuth.
 func (h *Handler) AuthHAClusterHosts(w http.ResponseWriter, r *http.Request) {
 	if h.refuseIfProxmoxManaged(w, r.Context()) {
 		return
@@ -386,10 +390,11 @@ func (h *Handler) AuthHAClusterHosts(w http.ResponseWriter, r *http.Request) {
 		switch code {
 		case ha.CodeProxmoxManaged:
 			status = http.StatusConflict
-		case ha.CodeInvalidNodeList, "invalid_node_name", "invalid_node_address", "invalid_username", "password_required", "invalid_password":
+		case ha.CodeInvalidNodeList, "invalid_node_name", "invalid_node_address", "invalid_username", "password_required", "invalid_password", ha.CodePCSPinInvalid:
 			status = http.StatusBadRequest
-		case "runner_unavailable":
-			status = http.StatusServiceUnavailable
+		case ha.CodePCSPinMissing, ha.CodePCSPinMismatch, ha.CodePCSPinConflict, ha.CodePCSDLocalUnavailable:
+			// The administrator must supply or confirm the pcsd identity.
+			status = http.StatusConflict
 		}
 		h.auditHA(r, "ha_cluster.host_auth", "ha", map[string]any{"ok": false, "code": code})
 		jsonErrCode(w, status, code, err.Error())

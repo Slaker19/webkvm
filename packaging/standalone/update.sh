@@ -27,6 +27,8 @@ webkvm updater — installs the latest release, or rebuilds from a checkout.
 Usage:
   webkvm-update            update from the latest verified GitHub release
   webkvm-update --source   update from the local checkout (git pull + build)
+  webkvm-update --install-updater
+                           install this already verified script without updating the service
 
 Environment:
   WEBKVM_REPO_DIR   checkout to rebuild from in --source mode
@@ -40,6 +42,7 @@ USAGE
 case "${1:-}" in
   "")         ;;
   --source)   SOURCE_MODE=1 ;;
+  --install-updater) ;;
   -h|--help)  usage; exit 0 ;;
   *)          usage >&2; die "unknown argument: $1" ;;
 esac
@@ -62,11 +65,13 @@ else
   log "WARNING: flock not found; cannot guard against concurrent updates"
 fi
 
-# Remove a half-downloaded release binary on every exit path, not just the
-# happy one: a checksum mismatch or a failed stop used to leave it behind.
 TMP=""
+BIN_STAGE=""
+UPDATER_STAGE=""
 cleanup() {
-  if [[ -n "${TMP}" && -f "${TMP}" ]]; then rm -f "${TMP}"; fi
+  if [[ -n "${TMP}" ]]; then rm -rf -- "${TMP}"; fi
+  if [[ -n "${BIN_STAGE}" ]]; then rm -f -- "${BIN_STAGE}"; fi
+  if [[ -n "${UPDATER_STAGE}" ]]; then rm -f -- "${UPDATER_STAGE}"; fi
   return 0
 }
 trap cleanup EXIT
@@ -81,10 +86,65 @@ if [[ -z "${BIN}" ]]; then
   [[ -x "${BIN}" ]] || BIN="/opt/webkvm/webkvm"
 fi
 
-# DATA_DIR drives both the .env written by --source and the config.json the
-# health check reads its port from. Detected once, here: hardcoding
-# /opt/webkvm for the health check made a non-default install probe the
-# wrong port and roll back updates that had actually succeeded.
+[[ -f "${BIN}" && -x "${BIN}" && ! -L "${BIN}" ]] || die "expected a regular executable at ${BIN}"
+BIN="$(realpath -e -- "${BIN}")"
+UPDATER="${BIN%/*}/webkvm-update"
+[[ "${UPDATER}" != "${BIN}" && ! -L "${UPDATER}" ]] || die "unexpected updater path: ${UPDATER}"
+
+# Native packages can install in /usr/local/bin too. Check both paths even
+# when the updater was launched from a checkout or a downloaded asset.
+for path in "${BIN}" "${UPDATER}"; do
+  if { command -v dpkg-query >/dev/null && dpkg-query -S -- "${path}" >/dev/null 2>&1; } ||
+     { command -v rpm >/dev/null && rpm -qf -- "${path}" >/dev/null 2>&1; } ||
+     { command -v pacman >/dev/null && pacman -Qo -- "${path}" >/dev/null 2>&1; }; then
+    die "${path} is package-managed; update through the package manager"
+  fi
+done
+
+stage_file() {
+  local source="$1" destination="$2" stage
+  stage="$(mktemp "${destination}.XXXXXX")" || return 1
+  if ! install -m 0755 -- "${source}" "${stage}"; then
+    rm -f -- "${stage}"
+    return 1
+  fi
+  printf '%s\n' "${stage}"
+}
+
+replace_file() {
+  local source="$1" destination="$2" stage
+  stage="$(stage_file "${source}" "${destination}")" || return 1
+  if ! mv -fT -- "${stage}" "${destination}"; then
+    rm -f -- "${stage}"
+    return 1
+  fi
+}
+
+prepare_updater() {
+  local source="$1"
+  [[ -f "${UPDATER}" && -x "${UPDATER}" ]] || return 1
+  [[ "$(head -n 1 "${source}")" == '#!/usr/bin/env bash' ]] &&
+    bash -n "${source}" &&
+    UPDATER_STAGE="$(stage_file "${source}" "${UPDATER}")"
+}
+
+publish_updater() {
+  replace_file "${UPDATER}" "${UPDATER}.previous" &&
+    mv -fT -- "${UPDATER_STAGE}" "${UPDATER}"
+}
+
+if [[ "${1:-}" == --install-updater ]]; then
+  if cmp -s "${BASH_SOURCE[0]}" "${UPDATER}"; then
+    log "updater already installed at ${UPDATER}; service left unchanged"
+    exit 0
+  fi
+  prepare_updater "${BASH_SOURCE[0]}" || die "could not prepare the replacement for ${UPDATER}"
+  publish_updater || die "could not replace ${UPDATER}"
+  log "updater installed at ${UPDATER} (backup: ${UPDATER}.previous); service left unchanged"
+  exit 0
+fi
+
+# Read the configured health-check port for non-default installs.
 DATA_DIR="$(systemctl show "${SERVICE}" -p Environment --value 2>/dev/null | tr ' ' '\n' | sed -n 's/^DATA_DIR=//p' | head -1 || true)"
 [[ -n "${DATA_DIR}" && -d "${DATA_DIR}" ]] || DATA_DIR="/opt/webkvm"
 
@@ -125,7 +185,7 @@ if [[ "${SOURCE_MODE}" == 1 ]]; then
     # Frontend
     if [[ -d frontend ]]; then
       log "building frontend..."
-      (cd frontend && npm ci && npm run build)
+      (cd frontend && npm ci && WEBKVM_VERSION="${VERSION}" npm run build)
       rm -rf backend/internal/frontend/dist
       cp -r frontend/dist backend/internal/frontend/dist
     fi
@@ -135,83 +195,44 @@ if [[ "${SOURCE_MODE}" == 1 ]]; then
       -ldflags "-s -w -X main.Version=${VERSION} -X main.Commit=${COMMIT}" -o webkvm ./cmd/server)
   )
   INSTALL_SRC="${REPO_DIR}/backend/webkvm"
-  # Write version into the data dir .env so the running binary picks it up
-  if [[ -d "${DATA_DIR}" ]]; then
-    if grep -q '^WEBKVM_VERSION=' "${DATA_DIR}/.env" 2>/dev/null; then
-      sed -i "s/^WEBKVM_VERSION=.*/WEBKVM_VERSION=${VERSION}/" "${DATA_DIR}/.env"
-    else
-      echo "WEBKVM_VERSION=${VERSION}" >> "${DATA_DIR}/.env"
-    fi
-    log "set WEBKVM_VERSION=${VERSION} in ${DATA_DIR}/.env"
-  fi
 else
-  # Prefer a proper GitHub release + its SHA256SUMS asset (same source
-  # install.sh's own fallback trusts) so the downloaded binary can
-  # actually be checksum-verified before it's installed and run as root.
-  TMP="$(mktemp /tmp/webkvm-update.XXXXXX)"  # removed by the EXIT trap
-  RELEASE_API="https://api.github.com/repos/Slaker19/webkvm/releases/latest"
-  # Raw binary asset published by `make dist`/`make release`
-  # (dist/webkvm-<version>-linux_amd64). The tarball is NOT used here:
-  # this script installs a binary, and installing a .tar.gz as the
-  # binary would brick the service. Exclude webkvm-cli explicitly.
-  BIN_URL=$(curl -fsSL "${RELEASE_API}" 2>/dev/null | grep -o '"browser_download_url": *"[^"]*webkvm-[^"]*linux_amd64[^"]*"' | grep -v 'webkvm-cli' | head -1 | cut -d'"' -f4 || true)
-  if [[ -n "${BIN_URL}" ]]; then
-    log "downloading release binary from ${BIN_URL}"
-    curl --fail --location --retry 3 --proto '=https' --tlsv1.2 "${BIN_URL}" -o "${TMP}" || die "could not download binary"
-    chmod 0755 "${TMP}"
-    SHA256_URL=$(curl -fsSL "${RELEASE_API}" 2>/dev/null | grep -o '"browser_download_url": *"[^"]*SHA256SUMS[^"]*"' | head -1 | cut -d'"' -f4 || true)
-    BIN_SHA256=""
-    if [[ -n "${SHA256_URL}" ]]; then
-      BIN_NAME=$(basename "${BIN_URL}")
-      BIN_SHA256=$(curl -fsSL "${SHA256_URL}" 2>/dev/null | grep "${BIN_NAME}" | awk '{print $1}' || true)
+  download() {
+    curl --fail --silent --show-error --location --retry 3 --proto '=https' --tlsv1.2 "$@"
+  }
+  RELEASE=$(download "https://api.github.com/repos/Slaker19/webkvm/releases/latest") ||
+    die "could not look up the latest release"
+  TAG=$(sed -nE 's/.*"tag_name":[[:space:]]*"([^"]+)".*/\1/p' <<< "${RELEASE}")
+  [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-fix[0-9]+)?$ ]] || die "invalid stable release tag: ${TAG}"
+  RELEASE_URL="https://github.com/Slaker19/webkvm/releases/download/${TAG}"
+  TMP="$(mktemp -d)"
+  download "${RELEASE_URL}/SHA256SUMS" -o "${TMP}/SHA256SUMS" || die "could not download SHA256SUMS for ${TAG}"
+  fetch_asset() {
+    local name="$1" hash
+    hash=$(awk -v name="${name}" '$2 == name { print $1 }' "${TMP}/SHA256SUMS") || return 1
+    [[ "${hash}" =~ ^[[:xdigit:]]{64}$ ]] &&
+      download "${RELEASE_URL}/${name}" -o "${TMP}/${name}" &&
+      printf '%s  %s\n' "${hash}" "${TMP}/${name}" | sha256sum --check --status
+  }
+  # Match the raw server asset exactly; the webkvm-cli asset is separate.
+  BIN_NAME="webkvm-${TAG#v}-linux_amd64"
+  fetch_asset "${BIN_NAME}" || die "could not download and verify ${BIN_NAME}"
+  INSTALL_SRC="${TMP}/${BIN_NAME}"
+
+  # Only refresh the installed copy that launched this run. Releases from
+  # before the updater asset was introduced contain only the binary.
+  if [[ "${BASH_SOURCE[0]}" -ef "${UPDATER}" ]] &&
+     awk '$2 == "webkvm-update" { found = 1 } END { exit !found }' "${TMP}/SHA256SUMS"; then
+    fetch_asset webkvm-update || die "could not download and verify webkvm-update"
+    if ! cmp -s "${TMP}/webkvm-update" "${UPDATER}"; then
+      prepare_updater "${TMP}/webkvm-update" || die "could not prepare the replacement for ${UPDATER}"
     fi
-    if [[ "${BIN_SHA256}" =~ ^[[:xdigit:]]{64}$ ]]; then
-      printf '%s  %s\n' "${BIN_SHA256}" "${TMP}" | sha256sum --check --status || die "downloaded binary checksum mismatch"
-      log "checksum verified"
-    else
-      # Fail closed: this binary runs as root.
-      die "no SHA256SUMS entry found for this asset; refusing to install an unverified binary as root"
-    fi
-  else
-    # No GitHub release with SHA256SUMS: there is nothing verifiable to
-    # fetch (no binary is committed to git). Fail closed — this binary
-    # runs as root.
-    die "no GitHub release with SHA256SUMS found for Slaker19/webkvm. Update from a checkout with --source, or reinstall with install.sh WEBKVM_BINARY=<path>."
   fi
-  INSTALL_SRC="${TMP}"
 fi
 
-# ── Backup current binary ─────────────────────────────────────────────
-# Before the stop: copying a running binary is harmless, whereas a failed
-# backup *after* the stop would leave the service down for good.
+# Stage and back up while the old service still runs.
+BIN_STAGE="$(stage_file "${INSTALL_SRC}" "${BIN}")" || die "staging the new binary failed; service left unchanged"
 PREV="${BIN}.previous"
-if [[ -f "${BIN}" ]]; then
-  cp -f "${BIN}" "${PREV}" || die "could not back up ${BIN}; nothing was changed"
-fi
-
-# ── Stop old service ───────────────────────────────────────────────────
-log "stopping service..."
-systemctl stop "${SERVICE}" 2>/dev/null || true
-
-# ── Install ────────────────────────────────────────────────────────────
-# Stage beside the target and rename: `install` writing straight over ${BIN}
-# could leave a truncated binary behind if it failed halfway.
-NEWBIN="${BIN}.new"
-if ! install -D -m 0755 "${INSTALL_SRC}" "${NEWBIN}"; then
-  rm -f "${NEWBIN}"
-  systemctl start "${SERVICE}" 2>/dev/null || true
-  die "staging the new binary failed; ${BIN} was left untouched and the service restarted"
-fi
-if ! mv -f "${NEWBIN}" "${BIN}"; then
-  rm -f "${NEWBIN}"
-  systemctl start "${SERVICE}" 2>/dev/null || true
-  die "could not move the new binary into place; the service was restarted with the old one"
-fi
-
-# ── Restart ────────────────────────────────────────────────────────────
-log "restarting service..."
-systemctl daemon-reload
-systemctl start "${SERVICE}"
+replace_file "${BIN}" "${PREV}" || die "could not back up ${BIN}; service left unchanged"
 
 # ── Health check ───────────────────────────────────────────────────────
 CONFIG_PATH="${DATA_DIR}/config.json"
@@ -231,49 +252,46 @@ except Exception:
 PY
 )" || HEALTH_PORT=""
 HEALTH_PORT="${HEALTH_PORT:-${DEFAULT_PORT}}"
-log "waiting for health endpoint on port ${HEALTH_PORT}..."
-ok=0
-for _ in $(seq 1 30); do
-  if curl -kfsS --max-time 2 "https://127.0.0.1:${HEALTH_PORT}/api/health" >/dev/null 2>&1; then ok=1; break; fi
-  if curl -fsS --max-time 2 "http://127.0.0.1:${HEALTH_PORT}/api/health" >/dev/null 2>&1; then ok=1; break; fi
-  sleep 1
-done
+wait_for_health() {
+  log "waiting for health endpoint on port ${HEALTH_PORT}..."
+  for _ in $(seq 1 30); do
+    if systemctl is-active --quiet "${SERVICE}" &&
+       { curl -kfsS --max-time 2 "https://127.0.0.1:${HEALTH_PORT}/api/health" >/dev/null 2>&1 ||
+         curl -fsS --max-time 2 "http://127.0.0.1:${HEALTH_PORT}/api/health" >/dev/null 2>&1; }; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
 
-NEW_VER=""
-if [[ -x "${BIN}" ]]; then
-  NEW_VER=$("${BIN}" version 2>/dev/null | head -1 || echo "unknown")
-fi
-
-if [[ "${ok}" == 1 ]]; then
-  log "update complete: ${CURRENT_VER:-?} -> ${NEW_VER:-?}"
-  log "service is running"
-  exit 0
-fi
-
-# ── Rollback ───────────────────────────────────────────────────────────
-# Every step here is guarded. Under `set -e` a bare `install` that failed
-# (read-only /usr/local, full disk, corrupt backup) aborted the script on
-# the spot: no restart attempt, no error message, service left stopped —
-# the worst possible outcome of the one path that exists to recover.
-log "WARNING: health check failed — rolling back"
-restored=0
-if [[ -f "${PREV}" ]]; then
-  # Stage + rename, like the install above: writing straight onto ${BIN}
-  # can truncate it, and at this point there is nothing left to fall back
-  # on.
-  if install -m 0755 "${PREV}" "${BIN}.rollback" 2>/dev/null && mv -f "${BIN}.rollback" "${BIN}" 2>/dev/null; then
-    restored=1
-  else
-    rm -f "${BIN}.rollback" 2>/dev/null || true
-    log "ERROR: could not restore ${PREV} onto ${BIN}"
+binary_replaced=0
+recover() {
+  local reason="$1"
+  log "WARNING: ${reason}; recovering the previous service"
+  if [[ "${binary_replaced}" == 1 ]] && ! replace_file "${PREV}" "${BIN}"; then
+    die "${reason}; could not restore the previous binary from ${PREV}"
   fi
-else
-  log "ERROR: no backup at ${PREV} to restore"
+  if ! systemctl restart "${SERVICE}"; then
+    die "${reason}; previous binary in place but service restart failed"
+  fi
+  if ! wait_for_health; then
+    die "${reason}; previous binary in place but service health check failed"
+  fi
+  die "${reason}; previous service recovered and health check passed"
+}
+
+log "stopping service..."
+systemctl stop "${SERVICE}" || recover "service stop failed"
+mv -fT -- "${BIN_STAGE}" "${BIN}" || recover "could not move the new binary into place"
+binary_replaced=1
+systemctl daemon-reload || recover "systemd daemon-reload failed"
+systemctl start "${SERVICE}" || recover "new service start failed"
+wait_for_health || recover "new service health check failed"
+if [[ -n "${UPDATER_STAGE}" ]]; then
+  publish_updater || recover "could not install the verified updater"
 fi
 
-systemctl restart "${SERVICE}" 2>/dev/null || true
-
-if [[ "${restored}" == 1 ]]; then
-  die "update failed health check; restored the previous binary and restarted the service"
-fi
-die "update failed health check AND the rollback failed — the service may be down. Reinstall with install.sh, or restore ${PREV} onto ${BIN} by hand."
+NEW_VER=$("${BIN}" version 2>/dev/null | head -1 || echo "unknown")
+log "update complete: ${CURRENT_VER:-?} -> ${NEW_VER:-?}"
+log "service is running"

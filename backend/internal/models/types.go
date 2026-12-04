@@ -226,7 +226,8 @@ type CreateVMRequest struct {
 	ExistingDiskPool string `json:"existing_disk_pool,omitempty"`
 	ExistingDiskName string `json:"existing_disk_name,omitempty"`
 	BaseImageID      string `json:"base_image_id,omitempty"` // Cached local qcow2 image to use as the disk backing file.
-	BaseImagePath    string `json:"-"`                       // Resolved by the API; never accepted from request JSON.
+	BaseImagePool    string `json:"-"`                       // Empty for the legacy cache.
+	BaseImageName    string `json:"-"`                       // Cache filename resolved by the API.
 	// HA, when set, puts the new instance under Pacemaker HA once it exists.
 	// A failure leaves the VM created and reports ha_warning instead.
 	HA *CreateHAOptions `json:"ha,omitempty"`

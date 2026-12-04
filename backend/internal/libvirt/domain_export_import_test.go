@@ -1,6 +1,8 @@
 package libvirt
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,7 +11,204 @@ import (
 	"testing"
 
 	lv "libvirt.org/go/libvirt"
+	"webkvm/internal/config"
+	"webkvm/internal/models"
 )
+
+func TestLegacyBaseImageKeepsPersistentBackingPath(t *testing.T) {
+	if _, err := exec.LookPath("qemu-img"); err != nil {
+		t.Skip("qemu-img not available in test environment")
+	}
+	dataDir := t.TempDir()
+	legacy := filepath.Join(dataDir, "base-images")
+	if err := os.Mkdir(legacy, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(legacy, "legacy.qcow2")
+	if out, err := exec.Command("qemu-img", "create", "-f", "qcow2", base, "1M").CombinedOutput(); err != nil {
+		t.Fatalf("create legacy base: %v (%s)", err, out)
+	}
+	c := &Connector{cfg: &config.Config{DataDir: dataDir}}
+	root, err := c.cachedBaseRoot(models.CreateVMRequest{BaseImageName: filepath.Base(base)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, backing, err := openCachedBase(root, filepath.Base(base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	pool, err := os.OpenRoot(dir)
+	if err != nil {
+		backing.Close()
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	disk, err := publishDisk(pool, "vm.qcow2", func(staged string) error {
+		return writeBaseImageOverlay(path, backing, staged, 0)
+	})
+	backing.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk.Close()
+	if out, err := exec.Command("qemu-img", "compare", base, filepath.Join(dir, "vm.qcow2")).CombinedOutput(); err != nil {
+		t.Fatalf("read overlay after the staging and base descriptors closed: %v (%s)", err, out)
+	}
+}
+
+func TestDiskRollbackPreservesReplacement(t *testing.T) {
+	pool, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	const name = "disk.raw"
+	disk, err := publishDisk(pool, name, func(staged string) error {
+		return os.WriteFile(staged, []byte("published"), 0o600)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer disk.Close()
+	if err := pool.Remove(name); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.WriteFile(name, []byte("replacement"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := removePublishedDisk(pool, name, disk); err != nil {
+		t.Fatal(err)
+	}
+	got, err := pool.ReadFile(name)
+	if err != nil || string(got) != "replacement" {
+		t.Fatalf("rollback touched the replacement: %q, err=%v", got, err)
+	}
+}
+
+func TestCloneDomainPublishesOneWinnerAndRollsBackPartialCopy(t *testing.T) {
+	if _, err := exec.LookPath("qemu-img"); err != nil {
+		t.Skip("qemu-img not available in test environment")
+	}
+	conn, err := lv.NewConnect("test:///default")
+	if err != nil {
+		t.Skipf("libvirt test driver unavailable: %v", err)
+	}
+	defer conn.Close()
+	c := &Connector{conn: conn, uri: "test:///default"}
+	dir := t.TempDir()
+	pool, err := conn.StoragePoolCreateXML(fmt.Sprintf(
+		`<pool type='dir'><name>clone-tests</name><target><path>%s</path></target></pool>`, xmlEscape(dir)), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Free()
+
+	const src = "source-for-cloning"
+	driver := `<driver name='qemu' type='raw'/>`
+	domain, err := conn.DomainDefineXML(fmt.Sprintf(`<domain type='test'>
+		<name>%s</name><memory>8192</memory><vcpu>1</vcpu><os><type>hvm</type></os>
+		<devices>
+			<disk type='file' device='disk'>%s<source file='%s'/><target dev='vda' bus='virtio'/></disk>
+			<disk type='file' device='disk'>%s<source file='%s'/><target dev='vdb' bus='virtio'/></disk>
+		</devices></domain>`, src, driver, xmlEscape(filepath.Join(dir, "root.raw")),
+		driver, xmlEscape(filepath.Join(dir, "data.raw"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	domain.Free()
+	for name, payload := range map[string]string{"root.raw": "root contents", "data.raw": "data contents"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(payload+strings.Repeat("\x00", 512-len(payload))), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := models.CloneVMRequest{Name: "winner", Pool: "clone-tests"}
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for range 2 {
+		go func() {
+			<-start
+			_, err := c.CloneDomain(src, req)
+			results <- err
+		}()
+	}
+	close(start)
+	var successes, conflicts int
+	for range 2 {
+		switch err := <-results; {
+		case err == nil:
+			successes++
+		case errors.Is(err, os.ErrExist):
+			conflicts++
+		default:
+			t.Fatal(err)
+		}
+	}
+	if successes != 1 || conflicts != 1 {
+		t.Fatalf("got %d successful clones and %d conflicts", successes, conflicts)
+	}
+	xmlDesc, err := c.GetDomainXML(req.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, payload := range map[string]string{"winner.qcow2": "root contents", "winner-2.qcow2": "data contents"} {
+		path := filepath.Join(dir, name)
+		got, err := os.ReadFile(path)
+		if err != nil || !strings.HasPrefix(string(got), payload) || !strings.Contains(xmlDesc, path) {
+			t.Fatalf("disk %q did not retain the expected data and attachment: %v", name, err)
+		}
+	}
+
+	req.Name = "partial"
+	unrelated := filepath.Join(dir, "partial-2.qcow2")
+	if err := os.WriteFile(unrelated, []byte("keep me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.CloneDomain(src, req); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("partial clone returned %v, want destination conflict", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "partial.qcow2")); !os.IsNotExist(err) {
+		t.Fatalf("partial clone left a published disk: %v", err)
+	}
+	if got, err := os.ReadFile(unrelated); err != nil || string(got) != "keep me" {
+		t.Fatalf("preexisting disk changed: %q, err=%v", got, err)
+	}
+}
+
+func cloneDiskFile(src, dst, format string, linked bool) error {
+	pool, err := os.OpenRoot(filepath.Dir(dst))
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	disk, err := publishDisk(pool, filepath.Base(dst), func(staged string) error {
+		return writeCloneDisk(src, staged, format, linked)
+	})
+	if err != nil {
+		return err
+	}
+	return disk.Close()
+}
+
+func createBaseImageOverlay(base, dst string, size uint64) error {
+	path, backing, err := openCachedBase(filepath.Dir(base), filepath.Base(base))
+	if err != nil {
+		return err
+	}
+	defer backing.Close()
+	pool, err := os.OpenRoot(filepath.Dir(dst))
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	disk, err := publishDisk(pool, filepath.Base(dst), func(staged string) error {
+		return writeBaseImageOverlay(path, backing, staged, size)
+	})
+	if err != nil {
+		return err
+	}
+	return disk.Close()
+}
 
 func TestImportNormalizesMachineType(t *testing.T) {
 	cases := []struct {
@@ -406,8 +605,18 @@ func TestPrepareBaseImageDiskKeepsExistingDiskAndRollsBackNewOverlay(t *testing.
 		t.Fatal(err)
 	}
 	overlay := filepath.Join(dir, "new.qcow2")
+	path, backing, err := openCachedBase(dir, filepath.Base(base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backing.Close()
+	pool, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
 	for _, disk := range []string{existing, overlay} {
-		if _, err := c.prepareBaseImageDisk(base, disk, "missing-pool", 0); err == nil {
+		if _, err := c.prepareBaseImageDisk(pool, "missing-pool", filepath.Base(disk), path, backing, 0); err == nil {
 			t.Fatalf("expected provisioning to fail for %s", filepath.Base(disk))
 		}
 	}

@@ -91,7 +91,10 @@ func (c *Connector) CreateDomain(req models.CreateVMRequest) (models.VM, error) 
 	}
 
 	usingExistingDisk := req.ExistingDiskPool != "" && req.ExistingDiskName != ""
-	usingBaseImage := req.BaseImagePath != ""
+	usingBaseImage := req.BaseImageName != ""
+	if req.BaseImageID != "" && !usingBaseImage {
+		return models.VM{}, fmt.Errorf("cached base image was not resolved")
+	}
 	if usingExistingDisk && usingBaseImage {
 		return models.VM{}, fmt.Errorf("choose either an existing disk or a cached base image")
 	}
@@ -110,7 +113,13 @@ func (c *Connector) CreateDomain(req models.CreateVMRequest) (models.VM, error) 
 		poolName = c.DiskPoolName()
 	}
 
-	poolPath, err := c.GetPoolPath(poolName)
+	var poolPath string
+	var err error
+	if usingBaseImage {
+		poolPath, err = c.activeDiskPoolPath(poolName, false)
+	} else {
+		poolPath, err = c.GetPoolPath(poolName)
+	}
 	if err != nil {
 		return models.VM{}, fmt.Errorf("get pool path: %w", err)
 	}
@@ -127,7 +136,7 @@ func (c *Connector) CreateDomain(req models.CreateVMRequest) (models.VM, error) 
 		diskExt = ".img"
 	}
 	diskName := req.Name + diskExt
-	diskFullPath := poolPath + "/" + diskName
+	diskFullPath := filepath.Join(poolPath, diskName)
 
 	if usingExistingDisk {
 		existingDiskCreateMu.Lock()
@@ -448,12 +457,35 @@ func (c *Connector) CreateDomain(req models.CreateVMRequest) (models.VM, error) 
 	// can only leave request-owned storage to clean up.
 	var rollbackDisk func() error
 	if usingBaseImage {
+		baseRoot, err := c.cachedBaseRoot(req)
+		if err != nil {
+			return models.VM{}, fmt.Errorf("resolve cached base image root: %w", err)
+		}
+		backingPath, backing, err := openCachedBase(baseRoot, req.BaseImageName)
+		if err != nil {
+			return models.VM{}, fmt.Errorf("open cached base image: %w", err)
+		}
+		defer backing.Close()
+		pool, err := os.OpenRoot(poolPath)
+		if err != nil {
+			return models.VM{}, fmt.Errorf("open disk pool: %w", err)
+		}
+		defer pool.Close()
 		sizeBytes := uint64(req.DiskGB) * 1024 * 1024 * 1024
-		cleanup, err := c.prepareBaseImageDisk(req.BaseImagePath, diskFullPath, poolName, sizeBytes)
+		disk, err := c.prepareBaseImageDisk(pool, poolName, diskName, backingPath, backing, sizeBytes)
 		if err != nil {
 			return models.VM{}, err
 		}
-		rollbackDisk = cleanup
+		defer disk.Close()
+		rollbackDisk = func() error {
+			if err := removePublishedDisk(pool, diskName, disk); err != nil {
+				return err
+			}
+			return c.RefreshPool(poolName)
+		}
+		if !diskPathMatches(backingPath, backing) || !diskPathMatches(diskFullPath, disk) {
+			return models.VM{}, errors.Join(fmt.Errorf("cached base image or disk pool changed during provisioning"), rollbackDisk())
+		}
 	} else if !usingExistingDisk && req.DiskGB > 0 {
 		vol, err := c.createDiskInPool(poolName, diskName, req.DiskGB*1024, diskFormat)
 		if err != nil {

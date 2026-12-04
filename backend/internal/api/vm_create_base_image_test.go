@@ -62,7 +62,7 @@ func TestCreateVMFromCachedBaseImageUsesServerResolvedBackingFile(t *testing.T) 
 	body, err := json.Marshal(map[string]any{
 		"name": "ubuntu-test", "vcpus": 2, "ram_mb": 2048, "disk_gb": 30,
 		"network": "br0", "storage_pool": "webkvm-disks", "base_image_id": "ubuntu-24.04",
-		"base_image_path": "/etc/passwd",
+		"base_image_pool": "ignored", "base_image_name": "ignored.qcow2",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -81,8 +81,8 @@ func TestCreateVMFromCachedBaseImageUsesServerResolvedBackingFile(t *testing.T) 
 	if len(be.created) != 1 {
 		t.Fatalf("CreateDomain calls = %d, want 1", len(be.created))
 	}
-	if got := be.created[0].BaseImagePath; got != basePath {
-		t.Fatalf("resolved backing path = %q, want server-owned cached image %q", got, basePath)
+	if got := be.created[0]; got.BaseImagePool != "webkvm-disks" || got.BaseImageName != filepath.Base(basePath) {
+		t.Fatalf("resolved backing = %q/%q, want webkvm-disks/%s", got.BaseImagePool, got.BaseImageName, filepath.Base(basePath))
 	}
 
 	missingBody := bytes.NewReader([]byte(`{"name":"missing-base","base_image_id":"not-cached"}`))

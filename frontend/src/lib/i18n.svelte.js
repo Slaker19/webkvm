@@ -162,6 +162,7 @@ export const messages = {
       filterError: 'Errors',
       clearFinished: 'Clear completed',
       noTasks: 'No background tasks recorded',
+      historyFailed: 'Could not load task history.',
       lines: 'lines',
       autoScroll: 'Auto-scroll',
       copyLogs: 'Copy logs',
@@ -3188,6 +3189,7 @@ export const messages = {
       disconnected: 'disconnected',
       updateAvailable: 'v{version} available',
       upToDate: 'Up to date',
+      updateCheckFailed: 'Could not check for updates',
       currentVersion: 'current v{version}',
       diskTitle: 'Local filesystem',
       loadTitle: 'Load & uptime',
@@ -4223,7 +4225,15 @@ export const messages = {
           usernameHint: 'Defaults to hacluster.',
           password: 'hacluster password',
           passwordPlaceholder: 'One-time password',
-          passwordHint: 'Sent directly to pcs host auth in memory; never stored or logged.',
+          passwordHint:
+            'Sent only to the node’s pcsd over the connection pinned to its approved certificate; never stored or logged.',
+          pcsdFingerprint: 'pcsd certificate SHA-256 fingerprint',
+          pcsdFingerprintPlaceholder: 'AB:CD:… (64 hex digits)',
+          pcsdFingerprintHint:
+            'Read it on the node itself (console or an already verified SSH session) with the command below. Required the first time; WebKVM checks the node presents this certificate before sending the password and never learns it from the network.',
+          rotatePcsdPin: 'This replaces the approved certificate (rotation)',
+          rotatePcsdPinHint:
+            'Tick only after verifying the new certificate on the node. Without it, a different fingerprint is refused.',
           currentMembers: 'Current members: {nodes}',
           submit: 'Authenticate & add node',
           authenticating: 'Authenticating node…',
@@ -4248,6 +4258,8 @@ export const messages = {
             address_invalid: 'Enter a valid IPv4 or IPv6 address, or leave empty.',
             username_invalid: 'Enter a valid Linux account name.',
             password_required: 'The hacluster password is required.',
+            fingerprint_invalid:
+              'Enter the SHA-256 fingerprint (64 hex digits, colons allowed) or leave empty if already approved.',
             password_invalid: 'Password must not contain newline or control characters.',
           },
           stepIds: {
@@ -4288,6 +4300,21 @@ export const messages = {
             config_backup_failed: 'Failed to back up CIB and corosync.conf before joining.',
             host_auth_missing: 'pcs host auth has not been completed for this node.',
             host_auth_unknown: 'Could not read pcsd known-hosts authentication state.',
+            pcsd_pin_missing:
+              'No approved pcsd certificate for this node. Read its fingerprint on the node and enter it before authenticating.',
+            pcsd_pin_mismatch:
+              'The node’s pcsd certificate does not match the approved fingerprint. Nothing was sent. Verify the certificate on the node; if it was renewed, enter the new fingerprint and confirm the rotation.',
+            pcsd_pin_conflict:
+              'The approved pcsd certificate for this node changed meanwhile. Review it and try again.',
+            invalid_pcsd_fingerprint: 'The pcsd fingerprint is not a valid SHA-256 value.',
+            pcsd_identity_unverified:
+              'Could not verify the node’s pcsd certificate (2224/TCP). No credentials were sent.',
+            pcsd_local_unavailable:
+              'This node’s own pcsd cannot store the token (it is not authenticated in its own known-hosts, or its pcsd certificate does not match). No credentials were sent.',
+            pcsd_invalid_response:
+              'The node’s pcsd gave an invalid answer (redirect, error or malformed token). Nothing was stored.',
+            pcsd_known_hosts_failed:
+              'The local pcsd refused to store the node’s token. Nothing was approved; check pcsd on this node.',
             node_add_failed:
               'pcs cluster node add failed; the candidate node was stopped and deauthenticated.',
             node_verify_failed:
@@ -4740,7 +4767,8 @@ export const messages = {
         nodeCount: '{online}/{configured} nodes online',
         pcsdPins: '{pinned}/{total} pcsd certificates pinned',
         pcsdPinsOk: 'Every node has a pinned pcsd certificate.',
-        pcsdPinsMissing: 'Not pinned (re-authenticate the node): {hosts}',
+        pcsdPinsMissing:
+          'No approved pcsd certificate (authenticate the node with its verified fingerprint): {hosts}',
         jobInProgress: 'Job in progress:',
         reasonsLabel: 'Cluster state reasons',
         reasons: {
@@ -6574,6 +6602,7 @@ export const messages = {
       filterError: 'Errores',
       clearFinished: 'Limpiar finalizadas',
       noTasks: 'No hay tareas registradas',
+      historyFailed: 'No se pudo cargar el historial de tareas.',
       lines: 'líneas',
       autoScroll: 'Auto-scroll',
       copyLogs: 'Copiar logs',
@@ -9654,6 +9683,7 @@ export const messages = {
       disconnected: 'desconectado',
       updateAvailable: 'v{version} disponible',
       upToDate: 'Actualizado',
+      updateCheckFailed: 'No se pudo comprobar si hay actualizaciones',
       currentVersion: 'actual v{version}',
       diskTitle: 'Sistema de ficheros local',
       loadTitle: 'Carga y tiempo activo',
@@ -10704,7 +10734,15 @@ export const messages = {
           usernameHint: 'Por defecto hacluster.',
           password: 'Contraseña de hacluster',
           passwordPlaceholder: 'Contraseña de un solo uso',
-          passwordHint: 'Se envía en memoria a pcs host auth; nunca se guarda ni se registra.',
+          passwordHint:
+            'Se envía solo al pcsd del nodo por la conexión fijada a su certificado aprobado; nunca se guarda ni se registra.',
+          pcsdFingerprint: 'Huella SHA-256 del certificado de pcsd',
+          pcsdFingerprintPlaceholder: 'AB:CD:… (64 dígitos hex)',
+          pcsdFingerprintHint:
+            'Léela en el propio nodo (consola o una sesión SSH ya verificada) con el comando de abajo. Obligatoria la primera vez; WebKVM comprueba que el nodo presenta este certificado antes de enviar la contraseña y nunca la aprende de la red.',
+          rotatePcsdPin: 'Sustituye el certificado aprobado (rotación)',
+          rotatePcsdPinHint:
+            'Márcalo solo tras verificar el nuevo certificado en el nodo. Sin esta casilla, una huella distinta se rechaza.',
           currentMembers: 'Miembros actuales: {nodes}',
           submit: 'Autenticar y añadir nodo',
           authenticating: 'Autenticando nodo…',
@@ -10730,6 +10768,8 @@ export const messages = {
             address_invalid: 'Introduce una dirección IPv4 o IPv6 válida, o déjalo vacío.',
             username_invalid: 'Introduce un nombre de cuenta Linux válido.',
             password_required: 'La contraseña de hacluster es obligatoria.',
+            fingerprint_invalid:
+              'Introduce la huella SHA-256 (64 dígitos hex, se admiten dos puntos) o déjala vacía si ya está aprobada.',
             password_invalid:
               'La contraseña no debe contener saltos de línea ni caracteres de control.',
           },
@@ -10772,6 +10812,21 @@ export const messages = {
               'No se pudo respaldar el CIB y corosync.conf antes de unir el nodo.',
             host_auth_missing: 'No se ha completado pcs host auth para este nodo.',
             host_auth_unknown: 'No se pudo leer el estado de autenticación pcsd known-hosts.',
+            pcsd_pin_missing:
+              'No hay un certificado de pcsd aprobado para este nodo. Lee su huella en el nodo e introdúcela antes de autenticar.',
+            pcsd_pin_mismatch:
+              'El certificado de pcsd del nodo no coincide con la huella aprobada. No se ha enviado nada. Verifica el certificado en el nodo; si se renovó, introduce la nueva huella y confirma la rotación.',
+            pcsd_pin_conflict:
+              'El certificado de pcsd aprobado para este nodo ha cambiado entretanto. Revísalo y vuelve a intentarlo.',
+            invalid_pcsd_fingerprint: 'La huella de pcsd no es un valor SHA-256 válido.',
+            pcsd_identity_unverified:
+              'No se pudo verificar el certificado de pcsd del nodo (2224/TCP). No se han enviado credenciales.',
+            pcsd_local_unavailable:
+              'El pcsd de este nodo no puede guardar el token (no está autenticado en su propio known-hosts o su certificado de pcsd no coincide). No se han enviado credenciales.',
+            pcsd_invalid_response:
+              'El pcsd del nodo respondió de forma no válida (redirección, error o token mal formado). No se ha guardado nada.',
+            pcsd_known_hosts_failed:
+              'El pcsd local rechazó guardar el token del nodo. No se ha aprobado nada; revisa pcsd en este nodo.',
             node_add_failed:
               'Falló pcs cluster node add; el nodo candidato se detuvo y desautenticó.',
             node_verify_failed:
@@ -11235,7 +11290,8 @@ export const messages = {
         nodeCount: '{online}/{configured} nodos en línea',
         pcsdPins: '{pinned}/{total} certificados de pcsd fijados',
         pcsdPinsOk: 'Todos los nodos tienen el certificado de pcsd fijado.',
-        pcsdPinsMissing: 'Sin fijar (reautentica el nodo): {hosts}',
+        pcsdPinsMissing:
+          'Sin certificado de pcsd aprobado (autentica el nodo con su huella verificada): {hosts}',
         jobInProgress: 'Trabajo en curso:',
         reasonsLabel: 'Motivos del estado del clúster',
         reasons: {
@@ -13095,6 +13151,7 @@ export const messages = {
       filterError: 'Errors',
       clearFinished: 'Netejar finalitzades',
       noTasks: 'No hi ha tasques registrades',
+      historyFailed: "No s'ha pogut carregar l'historial de tasques.",
       lines: 'línies',
       autoScroll: 'Auto-scroll',
       copyLogs: 'Copiar registres',
@@ -16175,6 +16232,7 @@ export const messages = {
       disconnected: 'desconnectat',
       updateAvailable: 'v{version} disponible',
       upToDate: 'Actualitzat',
+      updateCheckFailed: 'No s’ha pogut comprovar si hi ha actualitzacions',
       currentVersion: 'actual v{version}',
       diskTitle: 'Sistema de fitxers local',
       loadTitle: 'Càrrega i temps actiu',
@@ -17232,7 +17290,15 @@ export const messages = {
           usernameHint: 'Per defecte hacluster.',
           password: 'Contrasenya de hacluster',
           passwordPlaceholder: 'Contrasenya d’un sol ús',
-          passwordHint: 'S’envia en memòria a pcs host auth; mai es desa ni es registra.',
+          passwordHint:
+            'S’envia només al pcsd del node per la connexió fixada al seu certificat aprovat; mai es desa ni es registra.',
+          pcsdFingerprint: 'Empremta SHA-256 del certificat de pcsd',
+          pcsdFingerprintPlaceholder: 'AB:CD:… (64 dígits hex)',
+          pcsdFingerprintHint:
+            'Llegeix-la al mateix node (consola o una sessió SSH ja verificada) amb l’ordre de sota. Obligatòria la primera vegada; WebKVM comprova que el node presenta aquest certificat abans d’enviar la contrasenya i mai l’aprèn de la xarxa.',
+          rotatePcsdPin: 'Substitueix el certificat aprovat (rotació)',
+          rotatePcsdPinHint:
+            'Marca-ho només després de verificar el nou certificat al node. Sense aquesta casella, una empremta diferent es rebutja.',
           currentMembers: 'Membres actuals: {nodes}',
           submit: 'Autentica i afegeix node',
           authenticating: 'Autenticant node…',
@@ -17258,6 +17324,8 @@ export const messages = {
             address_invalid: 'Introdueix una adreça IPv4 o IPv6 vàlida, o deixa-ho buit.',
             username_invalid: 'Introdueix un nom de compte Linux vàlid.',
             password_required: 'La contrasenya de hacluster és obligatòria.',
+            fingerprint_invalid:
+              'Introdueix l’empremta SHA-256 (64 dígits hex, s’admeten dos punts) o deixa-la buida si ja està aprovada.',
             password_invalid:
               'La contrasenya no ha de contenir salts de línia ni caràcters de control.',
           },
@@ -17300,6 +17368,21 @@ export const messages = {
               'No s’ha pogut fer còpia del CIB i corosync.conf abans d’unir el node.',
             host_auth_missing: 'No s’ha completat pcs host auth per a aquest node.',
             host_auth_unknown: 'No s’ha pogut llegir l’estat d’autenticació pcsd known-hosts.',
+            pcsd_pin_missing:
+              'No hi ha cap certificat de pcsd aprovat per a aquest node. Llegeix-ne l’empremta al node i introdueix-la abans d’autenticar.',
+            pcsd_pin_mismatch:
+              'El certificat de pcsd del node no coincideix amb l’empremta aprovada. No s’ha enviat res. Verifica el certificat al node; si s’ha renovat, introdueix la nova empremta i confirma la rotació.',
+            pcsd_pin_conflict:
+              'El certificat de pcsd aprovat per a aquest node ha canviat mentrestant. Revisa’l i torna-ho a provar.',
+            invalid_pcsd_fingerprint: 'L’empremta de pcsd no és un valor SHA-256 vàlid.',
+            pcsd_identity_unverified:
+              'No s’ha pogut verificar el certificat de pcsd del node (2224/TCP). No s’han enviat credencials.',
+            pcsd_local_unavailable:
+              'El pcsd d’aquest node no pot desar el token (no està autenticat al seu propi known-hosts o el seu certificat de pcsd no coincideix). No s’han enviat credencials.',
+            pcsd_invalid_response:
+              'El pcsd del node ha respost de manera no vàlida (redirecció, error o token mal format). No s’ha desat res.',
+            pcsd_known_hosts_failed:
+              'El pcsd local ha refusat desar el token del node. No s’ha aprovat res; revisa pcsd en aquest node.',
             node_add_failed:
               'Ha fallat pcs cluster node add; el node candidat s’ha aturat i desautenticat.',
             node_verify_failed:
@@ -17763,7 +17846,8 @@ export const messages = {
         nodeCount: '{online}/{configured} nodes en línia',
         pcsdPins: '{pinned}/{total} certificats de pcsd fixats',
         pcsdPinsOk: 'Tots els nodes tenen el certificat de pcsd fixat.',
-        pcsdPinsMissing: 'Sense fixar (reautentica el node): {hosts}',
+        pcsdPinsMissing:
+          'Sense certificat de pcsd aprovat (autentica el node amb la seva empremta verificada): {hosts}',
         jobInProgress: 'Tasca en curs:',
         reasonsLabel: 'Motius de l’estat del clúster',
         reasons: {

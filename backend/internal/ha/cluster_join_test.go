@@ -2,6 +2,8 @@ package ha
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -37,6 +39,22 @@ type joinFakeHost struct {
 	quorum        string
 	existingNodes string
 	authFailOut   string
+	// pcsd exchange double (see testJoinEnv)
+	exchanges  []string // host@addr=fp user
+	sentPasswd []string // passwords handed to the pinned exchange
+	registered []PCSDKnownHost
+}
+
+func (f *joinFakeHost) sent() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.sentPasswd...)
+}
+
+func (f *joinFakeHost) exchangeCalls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.exchanges...)
 }
 
 func newJoinFakeHost() *joinFakeHost {
@@ -220,11 +238,32 @@ nodelist {
 			}
 		},
 		DialCheck: func(_ context.Context, _, _ string) error { return nil },
-		FetchPCSDCert: func(_ context.Context, host, addr string) (string, error) {
+		// Double of the pinned /remote/auth exchange for tests that do not
+		// exercise the channel (that is covered against localhost TLS peers in
+		// pcsd_exchange_test.go). Each simulated node presents the
+		// certificate testNodeFP(host): like the real pinned handshake, any
+		// other expected fingerprint fails before the password is "sent".
+		PCSDAuthExchange: func(_ context.Context, host, addr, expectedFP, user, password string) (string, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.exchanges = append(f.exchanges, host+"@"+addr+"="+expectedFP+" "+user)
 			if addr == "" {
 				return "", errors.New("no address")
 			}
-			return "fp-" + host, nil
+			if expectedFP != testNodeFP(host) {
+				return "", newCodedError(CodePCSPinMismatch, "fingerprint mismatch")
+			}
+			f.sentPasswd = append(f.sentPasswd, password)
+			if f.authFailOut != "" {
+				return "", newCodedError("pcs_host_auth_failed", f.authFailOut)
+			}
+			return "tok-" + host, nil
+		},
+		PCSDRegisterKnownHosts: func(_ context.Context, hosts []PCSDKnownHost) error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.registered = append(f.registered, hosts...)
+			return nil
 		},
 		ProbeJoiner: func(_ context.Context, _, _ string) (JoinerProbeResult, error) {
 			synced := true
@@ -237,7 +276,20 @@ nodelist {
 		},
 		PackagesOK: true,
 	}
+	// The administrator already approved the identities of the nodes these
+	// tests authenticate; pin tests start from an empty store instead.
+	for _, h := range []string{"n1", "n3", "n4"} {
+		if err := approvePCSDIdentity(env, h, testNodeFP(h), "", false, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return env, dir
+}
+
+// testNodeFP is the SHA-256 of the pcsd certificate a simulated node presents.
+func testNodeFP(host string) string {
+	sum := sha256.Sum256([]byte("pcsd-cert-" + host))
+	return hex.EncodeToString(sum[:])
 }
 
 func fastJoinOpts() NodeJoinOptions {
@@ -265,21 +317,34 @@ func TestHostAuthHappyPathAndNeverInArgv(t *testing.T) {
 	if !res.OK || len(res.Hosts) != 2 {
 		t.Fatalf("unexpected result: %+v", res)
 	}
-	calls := f.pcsCalls()
-	if len(calls) != 1 || calls[0] != "pcs host auth -u hacluster n1 addr=10.0.0.1 n3 addr=10.0.0.3" {
-		t.Fatalf("unexpected pcs calls: %v", calls)
+	// The password goes only to the pinned exchange, never to a command.
+	if sent := f.sent(); len(sent) != 2 || sent[0] != secret || sent[1] != secret {
+		t.Fatalf("expected the password on the pinned exchange for both hosts, got %d", len(sent))
 	}
-	if strings.Contains(calls[0], secret) || strings.Contains(calls[0], " -p") {
-		t.Fatalf("password or -p leaked into argv: %q", calls[0])
+	for _, c := range f.callsSnapshot() {
+		if strings.Contains(c, secret) || strings.HasPrefix(c, "pcs host auth") {
+			t.Fatalf("password or pcs host auth reached a command: %q", c)
+		}
 	}
-	if len(f.ptyInputs) != 1 || f.ptyInputs[0] != secret+"\n" {
-		t.Fatalf("expected password on PTY input, got %q", f.ptyInputs)
+	if len(f.ptyInputs) != 0 {
+		t.Fatalf("nothing may be written to a PTY: %d inputs", len(f.ptyInputs))
+	}
+	if len(f.registered) != 2 || f.registered[0].Name != "n1" || f.registered[0].Addr != "10.0.0.1" ||
+		f.registered[1].Token != "tok-n3" || f.registered[1].Port != 2224 {
+		t.Fatalf("unexpected known-hosts registration: %+v", f.registered)
 	}
 }
 
 func TestHostAuthHeterogeneousCredentials(t *testing.T) {
 	f := newJoinFakeHost()
 	env, _ := testJoinEnv(t, f)
+	baseLookup := env.LookupHost
+	env.LookupHost = func(ctx context.Context, host string) ([]string, error) {
+		if host == "n1" {
+			return []string{"10.0.0.1"}, nil
+		}
+		return baseLookup(ctx, host)
+	}
 
 	res, err := HostAuth(context.Background(), env, HostAuthRequest{
 		Nodes: []HostAuthNode{
@@ -293,30 +358,18 @@ func TestHostAuthHeterogeneousCredentials(t *testing.T) {
 	if len(res.Hosts) != 2 {
 		t.Fatalf("unexpected hosts: %+v", res)
 	}
-	calls := f.pcsCalls()
-	if len(calls) != 2 || calls[0] != "pcs host auth -u hacluster n1" || calls[1] != "pcs host auth -u ops n3" {
-		t.Fatalf("unexpected pcs calls: %v", calls)
+	calls := f.exchangeCalls()
+	if len(calls) != 2 || calls[0] != "n1@10.0.0.1="+testNodeFP("n1")+" hacluster" || calls[1] != "n3@10.0.0.3="+testNodeFP("n3")+" ops" {
+		t.Fatalf("unexpected exchanges: %v", calls)
 	}
-	if len(f.ptyInputs) != 2 || f.ptyInputs[0] != "pw1\n" || f.ptyInputs[1] != "pw2\n" {
-		t.Fatalf("unexpected PTY inputs: %q", f.ptyInputs)
+	if sent := f.sent(); len(sent) != 2 || sent[0] != "pw1" || sent[1] != "pw2" {
+		t.Fatalf("each host must receive only its own password: %d", len(sent))
 	}
 }
 
-func TestHostAuthSingleShorthandAndInputFallback(t *testing.T) {
-	var seenArgs []string
-	var seenInput string
-
+func TestHostAuthSingleShorthand(t *testing.T) {
 	f := newJoinFakeHost()
 	env, _ := testJoinEnv(t, f)
-	mock := &sysutil.MockCommandRunner{
-		Handler: f.runner().Handler,
-		InputHandler: func(_ context.Context, name string, input []byte, args ...string) ([]byte, error) {
-			seenArgs = append([]string{name}, args...)
-			seenInput = string(input)
-			return []byte("n3: Authorized\n"), nil
-		},
-	}
-	env.Runner = inputOnlyWrapper{inner: mock}
 
 	res, err := HostAuth(context.Background(), env, HostAuthRequest{
 		Host:     "n3",
@@ -328,28 +381,12 @@ func TestHostAuthSingleShorthandAndInputFallback(t *testing.T) {
 	if !res.OK || len(res.Hosts) != 1 || res.Hosts[0] != "n3" {
 		t.Fatalf("unexpected res: %+v", res)
 	}
-	if strings.Join(seenArgs, " ") != "pcs host auth -u hacluster n3" {
-		t.Fatalf("unexpected args: %v", seenArgs)
+	if calls := f.exchangeCalls(); len(calls) != 1 || calls[0] != "n3@10.0.0.3="+testNodeFP("n3")+" hacluster" {
+		t.Fatalf("unexpected exchange (default user hacluster, resolved address): %v", calls)
 	}
-	if seenInput != "MySinglePass!1\n" {
-		t.Fatalf("unexpected stdin input: %q", seenInput)
+	if sent := f.sent(); len(sent) != 1 || sent[0] != "MySinglePass!1" {
+		t.Fatal("password not delivered to the pinned exchange")
 	}
-}
-
-type inputOnlyWrapper struct {
-	inner *sysutil.MockCommandRunner
-}
-
-func (w inputOnlyWrapper) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
-	return w.inner.Run(ctx, name, args...)
-}
-
-func (w inputOnlyWrapper) RunWithTimeout(name string, timeout time.Duration, args ...string) ([]byte, error) {
-	return w.inner.RunWithTimeout(name, timeout, args...)
-}
-
-func (w inputOnlyWrapper) RunInput(ctx context.Context, name string, input []byte, args ...string) ([]byte, error) {
-	return w.inner.RunInput(ctx, name, input, args...)
 }
 
 func TestHostAuthNeverLeaksPasswordInErrorOrOutput(t *testing.T) {

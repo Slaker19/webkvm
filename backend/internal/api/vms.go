@@ -727,16 +727,17 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 		}
 		releaseBaseImage := h.acquireDeployLock("base-image:" + req.BaseImageID)
 		defer releaseBaseImage()
-		path, _, found := h.findCachedBaseImage(req.BaseImageID)
+		path, pool, found := h.findCachedBaseImage(req.BaseImageID)
 		if !found {
 			jsonErr(w, http.StatusNotFound, "cached base image not found")
 			return
 		}
-		if !isQCow2(path) {
+		if !cachedBaseImageIsQCow2(path) {
 			jsonErr(w, http.StatusBadRequest, "cached base image is not a valid qcow2 file")
 			return
 		}
-		req.BaseImagePath = path
+		req.BaseImagePool = pool
+		req.BaseImageName = filepath.Base(path)
 	}
 	// HA is enabled after creation by this server's Pacemaker, so it cannot
 	// follow a VM created on another node.

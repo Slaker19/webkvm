@@ -37,16 +37,10 @@
   let backupJobs = $state([]);
   let dashboardLoading = $state(true);
 
-  // Latest release tag with its commit SHA beside it (e.g. "v0.1.10 · 7d2203e"),
-  // so the operator sees the tag and how far the default branch has moved.
-  const latestDisplay = $derived(
-    status?.update_mode === 'source'
-      ? status.latest_commit || ''
-      : status?.latest_version
-        ? `v${status.latest_version.replace(/^v/, '')}` +
-          (status.latest_commit ? ` · ${status.latest_commit}` : '')
-        : ''
-  );
+  const sourceUpdate = $derived(status?.update_mode === 'source');
+  const updateChecked = $derived(status?.update_check_ok === true);
+  const updateAvailable = $derived(updateChecked && status.update_available);
+  const canUpdate = $derived(updateAvailable || (sourceUpdate && !updateChecked));
 
   async function clearResolved() {
     clearingResolved = true;
@@ -604,14 +598,16 @@
       />
       <StatCard
         label={t('status.update')}
-        status={status.update_available ? 'paused' : 'running'}
-        value={status.update_available
-          ? status.update_mode === 'source'
-            ? t('status.updateFromSource')
-            : t('status.updateAvailable', { version: status.latest_version })
-          : t('status.upToDate')}
-        hint={status.update_available
-          ? latestDisplay
+        status={updateChecked && !updateAvailable ? 'running' : 'paused'}
+        value={!updateChecked
+          ? t('status.updateCheckFailed')
+          : updateAvailable
+            ? sourceUpdate
+              ? t('status.updateFromSource')
+              : t('status.updateAvailable', { version: status.latest_version })
+            : t('status.upToDate')}
+        hint={updateAvailable && sourceUpdate
+          ? status.latest_commit
           : t('status.currentVersion', {
               version: status.backend?.version ? status.backend.version.replace(/^v/, '') : '',
             })}
@@ -791,7 +787,7 @@
               </div>
             </div>
           </button>
-          {#if status.update_available}
+          {#if canUpdate}
             <button
               onclick={() => (showUpdateConfirm = true)}
               class="w-full flex items-start gap-3 px-3 py-2.5 text-sm rounded-md border border-border bg-background hover:bg-muted hover:border-border-hover transition text-left disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-background disabled:hover:border-border"
@@ -799,23 +795,14 @@
               <Icon name="download" size={16} class="text-muted-foreground mt-0.5 shrink-0" />
               <div class="min-w-0 flex-1">
                 <div class="font-medium">
-                  {#if status.update_mode === 'source'}
+                  {#if sourceUpdate}
                     {t('status.updateFromSource')}
                   {:else}
-                    {t('status.updateTo', {
-                      version: status.latest_version || status.backend.version,
-                    })}
-                    {#if status.latest_commit}
-                      <span class="ml-1.5 font-mono text-xs text-muted-foreground">
-                        · {status.latest_commit}
-                      </span>
-                    {/if}
+                    {t('status.updateTo', { version: status.latest_version })}
                   {/if}
                 </div>
                 <div class="text-xs text-muted-foreground mt-0.5">
-                  {status.update_mode === 'source'
-                    ? t('status.updateDescSource')
-                    : t('status.updateDescRelease')}
+                  {sourceUpdate ? t('status.updateDescSource') : t('status.updateDescRelease')}
                 </div>
               </div>
             </button>
@@ -940,15 +927,11 @@
 <!-- Update confirm -->
 <ConfirmDialog
   bind:open={showUpdateConfirm}
-  title={status?.update_mode === 'source'
+  title={sourceUpdate
     ? t('status.updateFromSourceTitle')
     : t('status.updateToTitle', { version: status?.latest_version || '' })}
-  description={status?.update_mode === 'source'
-    ? t('status.updateConfirmSourceDesc')
-    : t('status.updateConfirmDesc')}
-  confirmLabel={status?.update_mode === 'source'
-    ? t('status.updateFromSource')
-    : t('status.update')}
+  description={sourceUpdate ? t('status.updateConfirmSourceDesc') : t('status.updateConfirmDesc')}
+  confirmLabel={sourceUpdate ? t('status.updateFromSource') : t('status.update')}
   variant="default"
   loading={updateLoading}
   onConfirm={doUpdate}

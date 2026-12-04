@@ -146,10 +146,17 @@ type ClusterEnv struct {
 	LookupAddr    func(ctx context.Context, addr string) ([]string, error)
 	DialCheck     func(ctx context.Context, network, addr string) error
 	ProbeJoiner   func(ctx context.Context, host, addr string) (JoinerProbeResult, error)
-	// FetchPCSDCert returns the SHA-256 fingerprint of the certificate pcsd
-	// presents for host. Injectable so tests never need a real pcsd.
-	FetchPCSDCert func(ctx context.Context, host, addr string) (string, error)
-	ActiveJobs    func() bool
+	// PCSDAuthExchange and PCSDRegisterKnownHosts replace the pinned
+	// /remote/auth exchange and the local known-hosts registration in unit
+	// tests that do not exercise the channel. Production leaves both nil; the
+	// channel itself is tested against localhost TLS peers.
+	PCSDAuthExchange       func(ctx context.Context, host, addr, expectedFP, username, password string) (string, error)
+	PCSDRegisterKnownHosts func(ctx context.Context, hosts []PCSDKnownHost) error
+	// PcsdCertPath is the local pcsd certificate (pcs settings
+	// pcsd_cert_location). Its fingerprint pins the connection that registers
+	// tokens in the local pcsd known-hosts.
+	PcsdCertPath string
+	ActiveJobs   func() bool
 	// ClusterCIDR is ha.cluster_cidr; empty means "not configured".
 	ClusterCIDR string
 	// PackagesOK is the hainstall gate result.
@@ -166,6 +173,7 @@ func DefaultClusterEnv(runner sysutil.CommandRunner) ClusterEnv {
 		CorosyncConf:  "/etc/corosync/corosync.conf",
 		CIBPath:       "/var/lib/pacemaker/cib/cib.xml",
 		PcsKnownHosts: "/var/lib/pcsd/known-hosts",
+		PcsdCertPath:  "/var/lib/pcsd/pcsd.crt",
 		WatchdogGlob:  "/dev/watchdog*",
 		SBDPaths:      []string{"/etc/sysconfig/sbd", "/etc/default/sbd"},
 		ProcMounts:    "/proc/mounts",

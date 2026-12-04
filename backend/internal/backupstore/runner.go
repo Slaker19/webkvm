@@ -383,6 +383,7 @@ func (r *Runner) runOnceAsyncScoped(targetID, scheduleID string, onlyVMs []strin
 // a percentage and a human-readable message so the UI can render
 // a live bar instead of a frozen spinner.
 func (r *Runner) runJob(ctx context.Context, tgt Target, job Job, scheduleID string) (Job, error) {
+	defer r.store.LockTarget(tgt.ID)()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -553,15 +554,8 @@ func (r *Runner) runJob(ctx context.Context, tgt Target, job Job, scheduleID str
 			fmt.Sprintf("Backup job %s to %s completed successfully (%d files).", job.ID, tgt.Name, len(job.Filenames)))
 	}
 
-	// Automatic retention: prune old runs if the target has a retention
-	// policy. This never removes the run we just wrote (it is the newest)
-	// and always removes whole runs, never individual files, so an
-	// in-progress run is never torn apart. Ad-hoc single-VM runs
-	// (job.ScopeVMID) are pruned only against the same VM's ad-hoc runs
-	// and never count toward the fleet policy. V13-BCK-03: run it
-	// ASYNCHRONOUSLY so a slow remote (S3/SMB) never delays job completion
-	// or the next scheduled run — it only touches the store + network, not
-	// r.mu, so it cannot serialize against the cron ticker.
+	// Report completion before pruning. The target lock prevents pruning
+	// from overlapping a subsequent write or restore on the same target.
 	if tgt.Retention.Enabled() {
 		pruneTgt := tgt
 		go func() {
@@ -1105,10 +1099,19 @@ func (r *Runner) writeIncrementalBackup(
 			continue
 		}
 
-		// Look up existing chain to determine parent checkpoint.
+		// Do not append to an unreadable or partly deleted chain.
 		chainStore := NewChainStore(r.dataDir, tgt.ID)
 		parentCheckpoint := ""
-		if chain, cerr := chainStore.GetChain(vm.ID); cerr == nil && chain != nil {
+		chain, err := chainStore.GetChain(vm.ID)
+		if err != nil {
+			return files, totalBytes, fmt.Errorf("load incremental chain for %s: %w", vm.ID, err)
+		}
+		if chain != nil {
+			for _, name := range chain.AllFiles() {
+				if info, err := os.Lstat(filepath.Join(destDir, filepath.Base(name))); err != nil || !info.Mode().IsRegular() {
+					return files, totalBytes, fmt.Errorf("incremental chain for %s is missing a regular archive: %s", vm.ID, filepath.Base(name))
+				}
+			}
 			parentCheckpoint = chain.Checkpoint
 		}
 
@@ -1169,7 +1172,7 @@ func (r *Runner) writeIncrementalBackup(
 			CreatedAt:  time.Now().UTC(),
 		}
 		if _, cerr := chainStore.AppendEntry(vm.ID, tgt.ID, name, entry); cerr != nil {
-			r.logger.Error("chain_append_failed", "vm", vm.ID, "err", cerr)
+			return files, totalBytes, fmt.Errorf("save incremental chain for %s: %w", vm.ID, cerr)
 		}
 
 		progress(vmNextBase, "checkpoint", vmVars)
@@ -1223,6 +1226,9 @@ func (r *Runner) RestoreCheckpoint(
 	vmID string,
 	checkpointName string,
 ) (string, error) {
+	if r.store != nil {
+		defer r.store.LockTarget(tgt.ID)()
+	}
 	cs := NewChainStore(r.dataDir, tgt.ID)
 	chain, err := cs.GetChain(vmID)
 	if err != nil {
@@ -2411,15 +2417,13 @@ func pickRestoreFiles(tgt Target, runSuffix string, filenames []string) ([]resto
 				continue
 			}
 			name := e.Name()
-			if !strings.Contains(name, runSuffix) {
+			if runSuffixFromFilename(name) != runSuffix {
 				continue
 			}
-			if !ValidBackupFilename(name) {
-				// Skip files that look like backups but
-				// don't pass the format check.
-				continue
+			info, err := e.Info()
+			if err != nil {
+				return nil, err
 			}
-			info, _ := e.Info()
 			out = append(out, restoreFile{name: name, size: info.Size()})
 		}
 		return out, nil
