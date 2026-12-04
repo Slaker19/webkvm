@@ -40,10 +40,12 @@
   // Latest release tag with its commit SHA beside it (e.g. "v0.1.10 · 7d2203e"),
   // so the operator sees the tag and how far the default branch has moved.
   const latestDisplay = $derived(
-    status?.latest_version
-      ? `v${status.latest_version.replace(/^v/, '')}` +
+    status?.update_mode === 'source'
+      ? status.latest_commit || ''
+      : status?.latest_version
+        ? `v${status.latest_version.replace(/^v/, '')}` +
           (status.latest_commit ? ` · ${status.latest_commit}` : '')
-      : ''
+        : ''
   );
 
   async function clearResolved() {
@@ -604,7 +606,9 @@
         label={t('status.update')}
         status={status.update_available ? 'paused' : 'running'}
         value={status.update_available
-          ? t('status.updateAvailable', { version: status.latest_version })
+          ? status.update_mode === 'source'
+            ? t('status.updateFromSource')
+            : t('status.updateAvailable', { version: status.latest_version })
           : t('status.upToDate')}
         hint={status.update_available
           ? latestDisplay

@@ -16,6 +16,10 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 - El asistente evita envíos duplicados, bloquea la reutilización de discos de VM en uso e indica la disponibilidad de SPICE. Las contraseñas de cloud-init admiten entre 6 y 64 caracteres.
 - Los formularios de contenedores identifican el modo privilegiado y guardan cambios de CPU sin enviar ajustes de hardware de KVM. Las respuestas de contenedores omiten los campos de Arranque Seguro, TPM, watchdog y puerto serie.
 
+## [0.1.16-fix01] — 2026-12-04
+
+- Estado del sistema busca commits nuevos en la rama remota de GitHub configurada, aunque la versión siga siendo la misma.
+
 ## [0.1.16] — 2026-12-02
 
 Versión de corrección: el alta de nodos por web vuelve a funcionar en las

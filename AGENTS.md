@@ -104,6 +104,7 @@ Ficheros grandes (orientación, no editar monolitos sin descomponer):
 
 Para el historial detallado de cambios, releases y fases de desarrollo, consulta [CHANGELOG.md](CHANGELOG.md) y [CHANGELOG.es.md](CHANGELOG.es.md).
 
+- **Actualizador (2026-12-04)**: Estado del sistema compara el commit compilado con la rama remota de GitHub que sigue el checkout. Si no puede consultarla, conserva la acción manual sin anunciar un commit. El actualizador incorpora al binario el commit compilado.
 - **Auditoría de UI (0.1.16)**: la app ya no afirma estados falsos: uptime del host (`host_uptime_sec`), RAM con `MemAvailable`, uso por pool sumando volúmenes, gateway desde la ruta por defecto, red aplicada leída del XML, detalle en `vm.update`, y el asistente de contenedor falla cerrado si Incus está apagado.
 - **Ajustes y endurecimiento de altas (2026-12-03)**. Ajustes traduce etiquetas y ayudas a en/es/ca. El sudo sin contraseña de Cloud-Init y el nesting de Incus requieren una selección explícita. El preset Ansible activa sudo sin contraseña y muestra un aviso. El passthrough PCI de KVM requiere IOMMU y el diagnóstico indica cuándo faltan datos. Para 9p, la API ya limita las rutas a pools conocidos. La resolución de enlaces simbólicos en nodos remotos queda pendiente.
 - **Incus y altas parciales (2026-12-03)**. El backend local registra altas, bajas y cambios externos de Incus por proyecto. El socket se reconecta con backoff. Las altas confirmadas devuelven el ID y un aviso si falla una consulta posterior. KVM prepara el disco raíz antes de definir la VM.

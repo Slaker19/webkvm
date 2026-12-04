@@ -894,6 +894,10 @@ Limits:
   (`WEBKVM_INCUS_ENABLED`) before initializing the store (see also
   [DOCKER.md](../DOCKER.md)).
 
+### 10.7 Scope of v0.1.16-fix01 (2026-12-04)
+
+This hotfix changes the standalone source updater and System Status only; no HA-specific code changed and no new HA lab run was performed.
+
 ## 11. Troubleshooting
 
 | Symptom | Cause | Fix |

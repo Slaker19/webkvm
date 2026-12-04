@@ -118,6 +118,7 @@ if [[ "${SOURCE_MODE}" == 1 ]]; then
   # otherwise /api/system/status disagrees with the UI and with isNewer().
   GIT_TAG="$(git -C "${REPO_DIR}" describe --tags --abbrev=0 2>/dev/null || echo "dev")"
   VERSION="${GIT_TAG#v}"
+  COMMIT="$(git -C "${REPO_DIR}" rev-parse --verify HEAD)" || die "could not identify the source commit"
   log "rebuilding from source (version ${VERSION})..."
   (
     cd "${REPO_DIR}"
@@ -131,7 +132,7 @@ if [[ "${SOURCE_MODE}" == 1 ]]; then
     # Backend
     log "building backend..."
     (cd backend && CGO_ENABLED=1 go build -trimpath \
-      -ldflags "-s -w -X main.Version=${VERSION}" -o webkvm ./cmd/server)
+      -ldflags "-s -w -X main.Version=${VERSION} -X main.Commit=${COMMIT}" -o webkvm ./cmd/server)
   )
   INSTALL_SRC="${REPO_DIR}/backend/webkvm"
   # Write version into the data dir .env so the running binary picks it up

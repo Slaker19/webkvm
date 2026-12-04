@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -23,6 +25,7 @@ import (
 	"webkvm/internal/compute"
 	"webkvm/internal/logging"
 	"webkvm/internal/safego"
+	"webkvm/internal/sysutil"
 )
 
 // SystemInfo returned by /api/system/status.
@@ -181,24 +184,27 @@ func (h *Handler) SystemStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Update check (best-effort, short timeout).
-	latest, latestCommit, ok := checkLatestVersion(r.Context(), h.cfg.Version)
+	source := h.cfg.RepoDir != "" && pathExists(filepath.Join(h.cfg.RepoDir, ".git"))
+	commitAPI := latestCommitAPI
+	if source {
+		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+		commitAPI = sourceCommitAPI(ctx, h.cfg.RepoDir)
+		cancel()
+	}
+	latest, latestCommit, ok := checkLatestVersion(r.Context(), commitAPI)
 	if ok {
 		si.Latest = latest
 		si.LatestCommit = latestCommit
 		si.BuildCommit = h.cfg.Commit
-		si.UpdateAvail = isNewer(latest, h.cfg.Version)
 		// A local/rc build is not "behind" just because its commit label is
 		// not the published one: that offered a downgrade to the previous
 		// stable release (rc4 -> v0.1.15-fix01).
 		si.UpdateAvail = updateAvailable(latest, h.cfg.Version, h.cfg.Commit, latestCommit, false)
 	}
-	// In a checkout the button rebuilds from source, where "newer" is a
-	// commit, not a published release. Compare the build commit against the
-	// latest commit on main so an up-to-date checkout stops nagging, while a
-	// checkout behind main (or without commit info) keeps the update path.
-	if h.cfg.RepoDir != "" && pathExists(filepath.Join(h.cfg.RepoDir, ".git")) {
+	if source {
 		si.UpdateMode = "source"
 		si.BuildCommit = h.cfg.Commit
+		si.LatestCommit = latestCommit
 		si.UpdateAvail = updateAvailable(latest, h.cfg.Version, h.cfg.Commit, latestCommit, true)
 	} else {
 		si.UpdateMode = "release"
@@ -1042,16 +1048,49 @@ func tailFile(path string, n int) ([]byte, error) {
 // install.sh and update.sh.
 const latestReleaseAPI = "https://api.github.com/repos/Slaker19/webkvm/releases/latest"
 
-// latestCommitAPI is the GitHub endpoint for the newest commit on the
-// default branch. It is what a source-mode update would actually pull,
-// distinct from the newest release tag.
-const latestCommitAPI = "https://api.github.com/repos/Slaker19/webkvm/commits/main"
+// latestCommitAPI is the default branch commit shown for release installs.
+const latestCommitAPI = "https://api.github.com/repos/Slaker19/webkvm/git/ref/heads/main"
+
+var githubRemote = regexp.MustCompile(`^(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)([A-Za-z0-9-]+)/([A-Za-z0-9_.-]+)$`)
+
+// sourceCommitAPI follows the same upstream as git pull in update.sh.
+func sourceCommitAPI(ctx context.Context, repoDir string) string {
+	run := func(args ...string) ([]byte, error) {
+		return sysutil.DefaultRunner.Run(ctx, "git", append([]string{"-C", repoDir}, args...)...)
+	}
+	head, err := run("symbolic-ref", "--quiet", "HEAD")
+	if err != nil {
+		return ""
+	}
+	upstream, err := run("for-each-ref", "--count=1", "--format=%(upstream:remotename)%09%(upstream:remoteref)", "--", strings.TrimSpace(string(head)))
+	if err != nil {
+		return ""
+	}
+	remote, ref, _ := strings.Cut(strings.TrimRight(string(upstream), "\r\n"), "\t")
+	branch, ok := strings.CutPrefix(ref, "refs/heads/")
+	if remote == "" || !ok || branch == "" {
+		return ""
+	}
+	rawURL, err := run("remote", "get-url", "--", remote)
+	if err != nil {
+		return ""
+	}
+	match := githubRemote.FindStringSubmatch(strings.TrimSuffix(strings.TrimSpace(string(rawURL)), ".git"))
+	if match == nil || match[2] == "." || match[2] == ".." {
+		return ""
+	}
+	endpoint := url.URL{
+		Scheme: "https",
+		Host:   "api.github.com",
+		Path:   "/repos/" + match[1] + "/" + match[2] + "/git/ref/heads/" + branch,
+	}
+	return endpoint.String()
+}
 
 // checkLatestVersion asks the GitHub API for (a) the newest release tag and
-// (b) the newest commit on main, in parallel. Best-effort: it never blocks
-// the response for more than ~2s and returns ok=false when either query
-// fails. The returned commit is the short (7-char) SHA.
-func checkLatestVersion(ctx context.Context, _ string) (latest, latestCommit string, ok bool) {
+// (b) the newest commit on the selected branch. The queries share a ~2s timeout.
+// ok reports whether the release lookup succeeded; the commit is independent.
+func checkLatestVersion(ctx context.Context, commitAPI string) (latest, latestCommit string, ok bool) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	cl := &http.Client{Timeout: 3 * time.Second}
@@ -1060,7 +1099,9 @@ func checkLatestVersion(ctx context.Context, _ string) (latest, latestCommit str
 		TagName string `json:"tag_name"`
 	}
 	type commitResp struct {
-		SHA string `json:"sha"`
+		Object struct {
+			SHA string `json:"sha"`
+		} `json:"object"`
 	}
 
 	fetch := func(url string, dst any) error {
@@ -1081,18 +1122,23 @@ func checkLatestVersion(ctx context.Context, _ string) (latest, latestCommit str
 	}
 
 	var tag tagResp
-	var head commitResp
-	tagErr := fetch(latestReleaseAPI, &tag)
-	headErr := fetch(latestCommitAPI, &head)
-
-	// The tag is the authoritative "latest version"; the commit is best-effort
-	// display/compare data. Only the tag failing makes the whole check fail.
-	if tagErr != nil || tag.TagName == "" {
-		return "", "", false
+	headSHA := make(chan string, 1)
+	if commitAPI != "" {
+		go func() {
+			var head commitResp
+			if err := fetch(commitAPI, &head); err != nil {
+				headSHA <- ""
+				return
+			}
+			headSHA <- shortSHA(head.Object.SHA)
+		}()
+	} else {
+		headSHA <- ""
 	}
-	short := shortSHA(head.SHA)
-	if headErr != nil {
-		short = ""
+	tagErr := fetch(latestReleaseAPI, &tag)
+	short := <-headSHA
+	if tagErr != nil || tag.TagName == "" {
+		return "", short, false
 	}
 	return strings.TrimPrefix(tag.TagName, "v"), short, true
 }
@@ -1169,11 +1215,10 @@ func parseSemver(v string) [3]int {
 
 // updateAvailable decides whether to offer an update. A newer published
 // version always wins. In a source checkout, a commit mismatch only counts
-// when the running version is a development build: a local rc build whose
-// commit label is "local" must not be told to "update" to an older release.
+// for source updates, and compare release versions for release installs.
 func updateAvailable(latest, current, commit, latestCommit string, source bool) bool {
-	if source && (current == "dev" || current == "") {
-		return latestCommit == "" || commit == "" || commit != latestCommit
+	if source {
+		return latestCommit == "" || shortSHA(commit) != shortSHA(latestCommit)
 	}
 	return isNewer(latest, current)
 }

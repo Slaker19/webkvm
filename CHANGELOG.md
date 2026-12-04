@@ -16,6 +16,10 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 - The creation wizard prevents duplicate submissions, blocks reuse of VM disks already in use, and marks SPICE availability. Cloud-init passwords can contain 6–64 characters.
 - Container forms label privileged mode directly and save CPU changes without sending KVM hardware settings. Container responses omit Secure Boot, TPM, watchdog and serial port flags.
 
+## [0.1.16-fix01] — 2026-12-04
+
+- System Status checks the configured GitHub upstream for source updates, even when the release version has not changed.
+
 ## [0.1.16] — 2026-12-02
 
 Fix release: the web node join works again on the pcs releases that ship with

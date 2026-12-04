@@ -937,6 +937,10 @@ Límites:
   siembra desde la configuración (`WEBKVM_INCUS_ENABLED`) antes de crear el
   almacén (ver también [DOCKER.md](../DOCKER.md)).
 
+### 10.7 Alcance de v0.1.16-fix01 (2026-12-04)
+
+Este parche solo cambia el actualizador desde código y Estado del sistema; no se modificó código específico de HA ni se volvió a probar en el laboratorio HA.
+
 ## 11. Resolución de problemas
 
 | Síntoma | Causa | Solución |
