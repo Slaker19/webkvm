@@ -164,6 +164,11 @@ type ClusterEnv struct {
 	ClusterCIDR string
 	// PackagesOK is the hainstall gate result.
 	PackagesOK bool
+	// HostsPath is the hosts file corrected by ApplyHostsFix (/etc/hosts).
+	HostsPath string
+	// CloudInitDir receives the cloud-init drop-in (/etc/cloud/cloud.cfg.d).
+	// Empty or missing means cloud-init is not installed; nothing is written.
+	CloudInitDir string
 }
 
 // DefaultClusterEnv points at the real host files.
@@ -182,6 +187,8 @@ func DefaultClusterEnv(runner sysutil.CommandRunner) ClusterEnv {
 		ProcMounts:    "/proc/mounts",
 		PVEMountPoint: "/etc/pve",
 		PVECorosync:   "/etc/pve/corosync.conf",
+		HostsPath:     "/etc/hosts",
+		CloudInitDir:  "/etc/cloud/cloud.cfg.d",
 		LookPath:      exec.LookPath,
 		Hostname:      os.Hostname,
 		LocalIPs:      interfaceAddrs,
