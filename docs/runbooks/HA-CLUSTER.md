@@ -957,6 +957,49 @@ remain open. Do not declare HA stable until they pass.
   - The entry is persisted and synchronised.
   - The local node is present in its own `known-hosts`.
 
+### 10.9 Validation slice for v0.1.17 (2026-12-05)
+
+Scope: HA paths changed in v0.1.17: pcsd identity guard on workload moves
+(API, `409 pcsd_pin_missing`), node-identity state in the cluster view,
+reachability and self-resolution preflights, pcs version warning from dpkg,
+and fencing opt-in at setup (`stonith-enabled=false` unless SBD is requested).
+
+Environment: two Debian 13 VMs with pcs 0.12.0.2-1 forming a two-node cluster on
+one Proxmox host, plus one Debian 13 VM where the WebKVM standalone installer and
+libvirt were run. Binary: built from the source tree of the release candidate, before
+the final commits of this release; the tag v0.1.17 has not been run as a binary on
+the lab. Not tested: pcs 0.12.1 (the repository reference) and any second physical host.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Read-only state of the formed lab cluster | **Observed, not proof** | `pcs property config`: `stonith-enabled=false`; `pcs stonith status`: no stonith devices; `stonith_admin -L`: 0 fence devices; both nodes online, quorate, 0 resources |
+| Reachability preflight on each planned peer (TCP 2224) | **PASS** | Both lab peers `peer_pcsd_port ok=true`; an unreachable address blocks only that node |
+| Self-resolution preflight | **PASS for the failing case** | On the installer VM with its original `/etc/hosts`, the check fails as designed. The duplicated address in the message was fixed in this release |
+| Known-hosts persistence after registration | **PASS (with caveat)** | `known_hosts_change` on the formed cluster returned HTTP 200; known-hosts version went from 4 to 5 on both nodes. Caveat: the entry already existed, so this does not prove a new entry |
+| Wrong password on `POST /remote/auth` | **Documented limit** | pcsd answers HTTP 200 with an empty token, not 401. WebKVM treats an empty token as `pcs_host_auth_failed` |
+| `known_hosts_change` without token | **PASS** | HTTP 401 `{"notauthorized":"true"}` |
+| `/etc/hosts` fix survives reboot | **NOT validated** | On Debian 13 cloud-init's `update_etc_hosts` rewrote `/etc/hosts` at boot. `manage_etc_hosts: false` did not prevent it. Apply/revert works; persistence is open |
+| Standalone installer on a clean VM | **PASS** | `install.sh --dry-run` and real install; `/api/health` status ok, libvirt ok; smoke test passed (domain running) |
+| Identity refusal on workload moves | **Unit and API tests only** | `TestMoveHAWorkloadRefusesUnapprovedTargetBeforePCS` records every command and checks none runs after the refusal. Not exercised on the lab cluster |
+| Fencing opt-in default (`stonith-enabled=false`) | **Unit tests only** | Command sequence pinned by tests. Not exercised by a setup on a formed cluster |
+| Fencing (fence_pve or SBD) | **NOT validated** | No fence device has ever been configured and tested in a formed cluster. `fence_pve` is not installed on the development machine, so its argument names were not checked against `fence_pve -o metadata` |
+| Full automated suite | **PASS** | `go test -race ./...`; golangci-lint 0 issues; frontend unit and DOM suites; i18n and component checks |
+
+Limitations of this run:
+
+- No second physical host, IPMI, PDU or shared storage exists in the lab. A
+  node-loss or network-partition test was therefore not possible.
+- The lab cluster has `stonith-enabled=false`, so it does not reproduce the
+  pre-v0.1.17 default (`stonith-enabled=true` with softdog SBD).
+- Two-node quorum without a tiebreaker has no safe automatic mode. Manual
+  failover only.
+- Node removal evacuates with `pcs node standby`, which bypasses the identity
+  guard. This is a documented exception, to be routed through the guard later.
+
+Verdict for this release: **the identity placement guard and the opt-in fencing
+default are validated only by unit and API tests. Fencing is not validated. HA
+automatic failover must not be used in production.**
+
 ## 11. Troubleshooting
 
 | Symptom | Cause | Fix |

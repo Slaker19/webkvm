@@ -1001,6 +1001,50 @@ estable hasta que pasen.
   - Que la entrada se persista y se sincronice.
   - Que el nodo local esté en su propio `known-hosts`.
 
+### 10.9 Corte de validación para v0.1.17 (2026-12-05)
+
+Alcance: rutas HA cambiadas en v0.1.17: guarda de identidad pcsd en los
+movimientos de cargas (API, `409 pcsd_pin_missing`), estado de identidad por nodo
+en la vista del clúster, preflights de alcance y autorresolución, aviso de versión
+de pcs desde dpkg y fencing opcional en el setup (`stonith-enabled=false` salvo que
+se pida SBD).
+
+Entorno: dos VMs Debian 13 con pcs 0.12.0.2-1 formando un clúster de dos nodos
+sobre un único host Proxmox, más una VM Debian 13 donde se ejecutaron el instalador
+standalone de WebKVM y libvirt. Binario: compilado desde el árbol del candidato de
+release, antes de los últimos commits de esta versión; el tag v0.1.17 no se ha
+ejecutado como binario en el lab. No probado: pcs 0.12.1 (referencia del repo) y
+cualquier segundo host físico.
+
+| Comprobación | Resultado | Evidencia |
+|---|---|---|
+| Estado de solo lectura del clúster de lab formado | **Observado, no es prueba** | `pcs property config`: `stonith-enabled=false`; `pcs stonith status`: sin dispositivos de fencing; `stonith_admin -L`: 0 dispositivos; ambos nodos online, con quórum, 0 recursos |
+| Preflight de alcance a cada peer planificado (TCP 2224) | **PASS** | Los dos peers del lab `peer_pcsd_port ok=true`; una dirección inalcanzable bloquea solo ese nodo |
+| Preflight de autorresolución | **PASS en el caso de fallo** | En la VM del instalador con su `/etc/hosts` original, la comprobación falla como se diseñó. La dirección duplicada del mensaje se corrigió en esta versión |
+| Persistencia de known-hosts tras el registro | **PASS (con salvedad)** | `known_hosts_change` en el clúster formado devolvió HTTP 200; la versión de known-hosts pasó de 4 a 5 en ambos nodos. Salvedad: la entrada ya existía, así que no prueba una entrada nueva |
+| Contraseña incorrecta en `POST /remote/auth` | **Límite documentado** | pcsd responde HTTP 200 con token vacío, no 401. WebKVM trata el token vacío como `pcs_host_auth_failed` |
+| `known_hosts_change` sin token | **PASS** | HTTP 401 `{"notauthorized":"true"}` |
+| Arreglo de `/etc/hosts` tras reinicio | **NO validado** | En Debian 13, el módulo `update_etc_hosts` de cloud-init reescribió `/etc/hosts` al arrancar. `manage_etc_hosts: false` no lo impidió. Aplicar y revertir funciona; la persistencia sigue abierta |
+| Instalador standalone en una VM limpia | **PASS** | `install.sh --dry-run` e instalación real; `/api/health` status ok, libvirt ok; smoke test superado (dominio en ejecución) |
+| Rechazo por identidad en movimientos de cargas | **Solo tests unitarios y de API** | `TestMoveHAWorkloadRefusesUnapprovedTargetBeforePCS` registra cada comando y comprueba que ninguno se ejecuta tras el rechazo. No se ejercitó en el clúster de lab |
+| Default de fencing opcional (`stonith-enabled=false`) | **Solo tests unitarios** | Secuencia de comandos fijada por tests. No se ejercitó con un setup sobre un clúster formado |
+| Fencing (fence_pve o SBD) | **NO validado** | Nunca se ha configurado y probado un dispositivo de fencing en un clúster formado. `fence_pve` no está instalado en la máquina de desarrollo, así que sus nombres de argumentos no se contrastaron con `fence_pve -o metadata` |
+| Suite automatizada completa | **PASS** | `go test -race ./...`; golangci-lint 0 issues; suites de frontend unitarias y DOM; comprobaciones de i18n y componentes |
+
+Límites de esta ejecución:
+
+- En el lab no hay segundo host físico, IPMI, PDU ni almacenamiento compartido. Por
+  tanto no fue posible probar la pérdida de un nodo ni una partición de red.
+- El clúster de lab tiene `stonith-enabled=false`, así que no reproduce el default
+  anterior a v0.1.17 (`stonith-enabled=true` con SBD sobre softdog).
+- Quórum de dos nodos sin desempate: no hay modo automático seguro. Solo failover manual.
+- La retirada de nodos evacúa con `pcs node standby`, que evita la guarda de
+  identidad. Es una excepción documentada, a enrutar por la guarda más adelante.
+
+Veredicto para esta versión: **la guarda de colocación por identidad y el default
+de fencing opcional están validados solo con tests unitarios y de API. El fencing
+no está validado. No usar failover automático de HA en producción.**
+
 ## 11. Resolución de problemas
 
 | Síntoma | Causa | Solución |
