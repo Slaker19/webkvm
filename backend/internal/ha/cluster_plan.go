@@ -578,6 +578,10 @@ func (e ClusterEnv) Plan(ctx context.Context, req ClusterRequest) ClusterPlan {
 		plan.ManualSteps = append(plan.ManualSteps,
 			"Remove the cluster_name line from /etc/corosync/corosync.conf on this node before setup. WebKVM does not edit this file for you.")
 	}
+	if e.LookupHost != nil {
+		ok, detail := selfResolutionCheck(ctx, e)
+		b.add(CodeSelfResolution, ok, "critical", detail)
+	}
 
 	sbdOn := req.SBDEnabled()
 	timeout := req.SBDTimeout()
