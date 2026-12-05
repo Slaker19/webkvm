@@ -67,7 +67,7 @@ jobs:
       - name: go test (with race detector + coverage)
         run: |
           set +e
-          go test -race -coverprofile=coverage.out -covermode=atomic ./... > go-test.log 2>&1
+          go test -p 1 -race -coverprofile=coverage.out -covermode=atomic ./... > go-test.log 2>&1
           status=$?
           cat go-test.log
           if [ "$status" -ne 0 ]; then
