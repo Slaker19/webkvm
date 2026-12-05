@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
@@ -99,11 +98,11 @@ func normalizeHostAuthRequest(req HostAuthRequest) ([]HostAuthNode, error) {
 
 		addr := strings.TrimSpace(n.Address)
 		if addr != "" {
-			ip, err := netip.ParseAddr(addr)
-			if err != nil || ip.IsUnspecified() || ip.IsLoopback() || ip.IsMulticast() || ip.Zone() != "" {
+			ip, ok := parseValidNodeIP(addr)
+			if !ok {
 				return nil, newCodedError("invalid_node_address", "host "+host+" needs a valid unicast IP address")
 			}
-			addr = ip.Unmap().String()
+			addr = ip.String()
 		}
 
 		user := strings.TrimSpace(n.Username)
@@ -198,12 +197,12 @@ func HostAuth(ctx context.Context, env ClusterEnv, req HostAuthRequest) (HostAut
 				return HostAuthResult{}, newCodedError(CodePCSDUnverified, fmt.Sprintf(
 					"%s does not resolve to an address; no credentials were sent", n.Host))
 			}
-			ip, perr := netip.ParseAddr(ips[0])
-			if perr != nil {
+			parsed := filterValidNodeIPs(ips)
+			if len(parsed) == 0 {
 				return HostAuthResult{}, newCodedError(CodePCSDUnverified, fmt.Sprintf(
-					"%s resolved to an invalid address; no credentials were sent", n.Host))
+					"%s resolved to no valid unicast address; no credentials were sent", n.Host))
 			}
-			addr = ip.Unmap().String()
+			addr = parsed[0]
 		}
 		p := plans[n.Host]
 		p.addr = addr
@@ -222,7 +221,7 @@ func HostAuth(ctx context.Context, env ClusterEnv, req HostAuthRequest) (HostAut
 	exchange := env.PCSDAuthExchange
 	if exchange == nil {
 		exchange = func(ctx context.Context, _, addr, fp, user, pass string) (string, error) {
-			return pcsdAuthExchange(ctx, net.JoinHostPort(addr, pcsdDialPort), fp, user, pass)
+			return pcsdAuthExchange(ctx, net.JoinHostPort(addr, pcsdDialPort), fp, user, pass, env.pcsdDialContext)
 		}
 	}
 	port, err := strconv.Atoi(pcsdDialPort)

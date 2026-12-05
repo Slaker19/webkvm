@@ -2,6 +2,7 @@ package ha
 
 import (
 	"context"
+	"net"
 	"testing"
 	"time"
 
@@ -26,6 +27,12 @@ func labHostAuthEnv(t *testing.T, port string, webkvmResolve, pcsResolve func(st
 	prev := pcsdDialPort
 	pcsdDialPort = port
 	t.Cleanup(func() { pcsdDialPort = prev })
+	env.pcsdDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr == net.JoinHostPort("10.0.0.3", port) {
+			addr = net.JoinHostPort("127.0.0.1", port)
+		}
+		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, addr)
+	}
 	env.PCSDAuthExchange = nil       // real pinned exchange
 	env.PCSDRegisterKnownHosts = nil // real local registration
 	env.LookupHost = func(_ context.Context, h string) ([]string, error) { return []string{webkvmResolve(h)}, nil }
@@ -47,7 +54,7 @@ func TestHostAuthPasswordNeverReachesPeerResolvedDifferentlyByPCS(t *testing.T) 
 	evil := newLabPeer(t, "127.0.0.2:"+good.port(), func(int) labCert { return impostor })
 
 	env, _ := labHostAuthEnv(t, good.port(),
-		func(string) string { return "127.0.0.1" }, // WebKVM's resolver
+		func(string) string { return "10.0.0.3" },  // WebKVM's resolver
 		func(string) string { return "127.0.0.2" }, // pcs's own resolver (rebinding)
 		genuine.fp)
 

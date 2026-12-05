@@ -896,3 +896,260 @@ func TestPinnedPCSDClientFailsClosed(t *testing.T) {
 		t.Fatalf("matching pin must be accepted, got %d %v", code, err)
 	}
 }
+
+func TestHostAuthRejectsInvalidDNSAddressesAndAllowsValidTargets(t *testing.T) {
+	invalidCases := []struct {
+		name string
+		ips  []string
+	}{
+		{"loopback_ipv4", []string{"127.0.0.1"}},
+		{"loopback_ipv6", []string{"::1"}},
+		{"loopback_mapped_ipv6", []string{"::ffff:127.0.0.1"}},
+		{"unspecified_ipv4", []string{"0.0.0.0"}},
+		{"unspecified_ipv6", []string{"::"}},
+		{"multicast_ipv4", []string{"224.0.0.1"}},
+		{"multicast_ipv6", []string{"ff02::1"}},
+		{"link_local_ipv4", []string{"169.254.10.20"}},
+		{"link_local_metadata_ipv4", []string{"169.254.169.254"}},
+		{"link_local_mapped_ipv6", []string{"::ffff:169.254.169.254"}},
+		{"link_local_ipv6", []string{"fe80::1"}},
+		{"zone_ipv6", []string{"fe80::1%eth0"}},
+	}
+	for _, tc := range invalidCases {
+		t.Run("reject_"+tc.name, func(t *testing.T) {
+			f := newJoinFakeHost()
+			env, _ := testJoinEnv(t, f)
+			env.LookupHost = func(context.Context, string) ([]string, error) {
+				return tc.ips, nil
+			}
+			_, err := HostAuth(context.Background(), env, HostAuthRequest{
+				Host:     "n3",
+				Password: "S3cr3t-Password",
+			})
+			if codedErrorCode(err, "") != CodePCSDUnverified {
+				t.Fatalf("expected %s for %v, got %v", CodePCSDUnverified, tc.ips, err)
+			}
+			if len(f.sent()) != 0 || len(f.registered) != 0 || len(f.exchangeCalls()) != 0 || len(f.pcsCalls()) != 0 {
+				t.Fatalf("credentials, registration or pcs calls ran for invalid DNS IP %v", tc.ips)
+			}
+		})
+	}
+
+	validCases := []struct {
+		name     string
+		ips      []string
+		wantAddr string
+	}{
+		{"private_10", []string{"10.0.0.3"}, "10.0.0.3"},
+		{"private_192", []string{"192.168.50.10"}, "192.168.50.10"},
+		{"mapped_ipv4", []string{"::ffff:10.0.0.3"}, "10.0.0.3"},
+		{"mixed_invalid_then_valid_loopback", []string{"127.0.0.1", "10.0.0.3"}, "10.0.0.3"},
+		{"mixed_invalid_then_valid_multicast", []string{"224.0.0.1", "::ffff:10.0.0.3"}, "10.0.0.3"},
+		{"mixed_valid_then_invalid_loopback", []string{"10.0.0.3", "127.0.0.1"}, "10.0.0.3"},
+		{"mixed_valid_then_invalid_multicast", []string{"10.0.0.3", "ff02::1"}, "10.0.0.3"},
+		{"multiple_valid_preserves_order", []string{"10.0.0.3", "10.0.0.4"}, "10.0.0.3"},
+	}
+	for _, tc := range validCases {
+		t.Run("allow_"+tc.name, func(t *testing.T) {
+			f := newJoinFakeHost()
+			env, _ := testJoinEnv(t, f)
+			env.LookupHost = func(context.Context, string) ([]string, error) {
+				return tc.ips, nil
+			}
+			res, err := HostAuth(context.Background(), env, HostAuthRequest{
+				Host:     "n3",
+				Password: "S3cr3t-Password",
+			})
+			if err != nil || !res.OK {
+				t.Fatalf("expected HostAuth success for %v, got res=%+v err=%v", tc.ips, res, err)
+			}
+			if len(f.registered) != 1 || f.registered[0].Addr != tc.wantAddr {
+				t.Fatalf("expected registered addr %s for %v, got %+v", tc.wantAddr, tc.ips, f.registered)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name     string
+		addr     string
+		wantAddr string
+	}{
+		{"explicit_valid", "10.0.0.4", "10.0.0.4"},
+		{"explicit_mapped_ipv4", "::ffff:10.0.0.4", "10.0.0.4"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newJoinFakeHost()
+			env, _ := testJoinEnv(t, f)
+			env.LookupHost = func(context.Context, string) ([]string, error) {
+				return []string{"10.0.0.3", "10.0.0.4"}, nil
+			}
+			res, err := HostAuth(context.Background(), env, HostAuthRequest{
+				Host:     "n3",
+				Address:  tc.addr,
+				Password: "S3cr3t-Password",
+			})
+			if err != nil || !res.OK {
+				t.Fatalf("expected HostAuth success for explicit %s, got res=%+v err=%v", tc.addr, res, err)
+			}
+			if len(f.registered) != 1 || f.registered[0].Addr != tc.wantAddr {
+				t.Fatalf("expected registered addr %s, got %+v", tc.wantAddr, f.registered)
+			}
+		})
+	}
+
+	for _, tc := range invalidCases {
+		t.Run("reject_explicit_"+tc.name, func(t *testing.T) {
+			f := newJoinFakeHost()
+			env, _ := testJoinEnv(t, f)
+			_, err := HostAuth(context.Background(), env, HostAuthRequest{
+				Host:     "n3",
+				Address:  tc.ips[0],
+				Password: "S3cr3t-Password",
+			})
+			if codedErrorCode(err, "") != "invalid_node_address" {
+				t.Fatalf("expected invalid_node_address for explicit %s, got %v", tc.ips[0], err)
+			}
+			if len(f.sent()) != 0 || len(f.registered) != 0 || len(f.exchangeCalls()) != 0 || len(f.pcsCalls()) != 0 {
+				t.Fatalf("credentials, registration or pcs calls ran for invalid explicit IP %s", tc.ips[0])
+			}
+		})
+	}
+}
+
+func TestJoinClusterNodeRejectsInvalidDNSAddressesAndAllowsValidTargets(t *testing.T) {
+	invalidCases := []struct {
+		name string
+		ips  []string
+	}{
+		{"loopback_ipv4", []string{"127.0.0.1"}},
+		{"loopback_ipv6", []string{"::1"}},
+		{"loopback_mapped_ipv6", []string{"::ffff:127.0.0.1"}},
+		{"unspecified_ipv4", []string{"0.0.0.0"}},
+		{"unspecified_ipv6", []string{"::"}},
+		{"multicast_ipv4", []string{"224.0.0.1"}},
+		{"multicast_ipv6", []string{"ff02::1"}},
+		{"link_local_ipv4", []string{"169.254.10.20"}},
+		{"link_local_metadata_ipv4", []string{"169.254.169.254"}},
+		{"link_local_mapped_ipv6", []string{"::ffff:169.254.169.254"}},
+		{"link_local_ipv6", []string{"fe80::1"}},
+		{"zone_ipv6", []string{"fe80::1%eth0"}},
+	}
+	for _, tc := range invalidCases {
+		t.Run("reject_"+tc.name, func(t *testing.T) {
+			f := newJoinFakeHost()
+			env, _ := testJoinEnv(t, f)
+			probeCalled := false
+			dialCalled := false
+			env.LookupHost = func(context.Context, string) ([]string, error) {
+				return tc.ips, nil
+			}
+			env.LookupAddr = func(context.Context, string) ([]string, error) {
+				return []string{"n3.lab."}, nil
+			}
+			env.ProbeJoiner = func(context.Context, string, string) (JoinerProbeResult, error) {
+				probeCalled = true
+				return JoinerProbeResult{}, nil
+			}
+			env.DialCheck = func(context.Context, string, string) error {
+				dialCalled = true
+				return nil
+			}
+			st, err := JoinClusterNode(context.Background(), env, NodeJoinRequest{Host: "n3"}, fastJoinOpts())
+			if codedErrorCode(err, "") != CodeDNSIncoherent || st.State != SetupFailed || st.FailedStep != "preflight_dns" {
+				t.Fatalf("expected %s at preflight_dns for %v, got st=%+v err=%v", CodeDNSIncoherent, tc.ips, st, err)
+			}
+			if probeCalled || dialCalled {
+				t.Fatalf("network probe/dial ran for invalid DNS IP %v", tc.ips)
+			}
+		})
+	}
+
+	validCases := []struct {
+		name     string
+		ips      []string
+		wantAddr string
+	}{
+		{"private_10", []string{"10.0.0.3"}, "10.0.0.3"},
+		{"private_192", []string{"192.168.50.10"}, "192.168.50.10"},
+		{"mapped_ipv4", []string{"::ffff:10.0.0.3"}, "10.0.0.3"},
+		{"mixed_invalid_then_valid_loopback", []string{"127.0.0.1", "10.0.0.3"}, "10.0.0.3"},
+		{"mixed_invalid_then_valid_multicast", []string{"224.0.0.1", "::ffff:10.0.0.3"}, "10.0.0.3"},
+		{"mixed_valid_then_invalid_loopback", []string{"10.0.0.3", "127.0.0.1"}, "10.0.0.3"},
+		{"mixed_valid_then_invalid_multicast", []string{"10.0.0.3", "ff02::1"}, "10.0.0.3"},
+		{"multiple_valid_preserves_order", []string{"10.0.0.3", "10.0.0.4"}, "10.0.0.3"},
+	}
+	for _, tc := range validCases {
+		t.Run("allow_"+tc.name, func(t *testing.T) {
+			f := newJoinFakeHost()
+			env, _ := testJoinEnv(t, f)
+			var lookedUpAddr string
+			env.LookupHost = func(context.Context, string) ([]string, error) {
+				return tc.ips, nil
+			}
+			env.LookupAddr = func(_ context.Context, addr string) ([]string, error) {
+				lookedUpAddr = addr
+				return []string{"n3.lab."}, nil
+			}
+			st, err := JoinClusterNode(context.Background(), env, NodeJoinRequest{Host: "n3"}, fastJoinOpts())
+			if err != nil || st.State != SetupDone {
+				t.Fatalf("expected JoinClusterNode success for %v, got st=%+v err=%v", tc.ips, st, err)
+			}
+			if lookedUpAddr != tc.wantAddr {
+				t.Fatalf("expected target IP %s for %v, got %s", tc.wantAddr, tc.ips, lookedUpAddr)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name     string
+		addr     string
+		wantAddr string
+	}{
+		{"explicit_valid", "10.0.0.4", "10.0.0.4"},
+		{"explicit_mapped_ipv4", "::ffff:10.0.0.4", "10.0.0.4"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newJoinFakeHost()
+			env, _ := testJoinEnv(t, f)
+			var lookedUpAddr string
+			env.LookupHost = func(context.Context, string) ([]string, error) {
+				return []string{"127.0.0.1", "10.0.0.3", "10.0.0.4"}, nil
+			}
+			env.LookupAddr = func(_ context.Context, addr string) ([]string, error) {
+				lookedUpAddr = addr
+				return []string{"n3.lab."}, nil
+			}
+			st, err := JoinClusterNode(context.Background(), env, NodeJoinRequest{Host: "n3", Address: tc.addr}, fastJoinOpts())
+			if err != nil || st.State != SetupDone {
+				t.Fatalf("expected JoinClusterNode success for explicit %s, got st=%+v err=%v", tc.addr, st, err)
+			}
+			if lookedUpAddr != tc.wantAddr {
+				t.Fatalf("expected explicit target IP %s, got %s", tc.wantAddr, lookedUpAddr)
+			}
+		})
+	}
+
+	for _, tc := range invalidCases {
+		t.Run("reject_explicit_"+tc.name, func(t *testing.T) {
+			f := newJoinFakeHost()
+			env, _ := testJoinEnv(t, f)
+			probeCalled := false
+			dialCalled := false
+			env.ProbeJoiner = func(context.Context, string, string) (JoinerProbeResult, error) {
+				probeCalled = true
+				return JoinerProbeResult{}, nil
+			}
+			env.DialCheck = func(context.Context, string, string) error {
+				dialCalled = true
+				return nil
+			}
+			st, err := JoinClusterNode(context.Background(), env, NodeJoinRequest{Host: "n3", Address: tc.ips[0]}, fastJoinOpts())
+			if codedErrorCode(err, "") != "invalid_node_address" || st.State != SetupFailed {
+				t.Fatalf("expected invalid_node_address for explicit %s, got st=%+v err=%v", tc.ips[0], st, err)
+			}
+			if probeCalled || dialCalled {
+				t.Fatalf("network probe/dial ran for invalid explicit IP %s", tc.ips[0])
+			}
+		})
+	}
+}

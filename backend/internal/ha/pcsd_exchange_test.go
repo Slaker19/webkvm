@@ -3,6 +3,7 @@ package ha
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -68,9 +69,15 @@ func newExchangeLab(t *testing.T, remotePort string) *exchangeLab {
 	prev := pcsdDialPort
 	pcsdDialPort = remotePort
 	t.Cleanup(func() { pcsdDialPort = prev })
+	env.pcsdDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr == net.JoinHostPort("10.0.0.3", remotePort) {
+			addr = net.JoinHostPort("127.0.0.1", remotePort)
+		}
+		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, addr)
+	}
 	env.PCSDAuthExchange = nil       // real pinned exchange
 	env.PCSDRegisterKnownHosts = nil // real local registration
-	env.LookupHost = func(context.Context, string) ([]string, error) { return []string{"127.0.0.1"}, nil }
+	env.LookupHost = func(context.Context, string) ([]string, error) { return []string{"10.0.0.3"}, nil }
 	// pcs must never receive the password any more.
 	record := func(_ context.Context, name string, _ []byte, args ...string) ([]byte, error) {
 		l.ptyMu.Lock()
@@ -133,7 +140,7 @@ func TestHostAuthExchangesPasswordOverPinnedConnectionAndRegistersToken(t *testi
 	}
 	rp, _ := strconv.Atoi(remote.port())
 	got := payload.Add["n3"]
-	if got.Token != issued || len(got.DestList) != 1 || got.DestList[0].Addr != "127.0.0.1" || got.DestList[0].Port != rp {
+	if got.Token != issued || len(got.DestList) != 1 || got.DestList[0].Addr != "10.0.0.3" || got.DestList[0].Port != rp {
 		t.Fatalf("unexpected known_hosts_add: %s", changes[0])
 	}
 	if payload.Remove == nil || len(payload.Remove) != 0 {

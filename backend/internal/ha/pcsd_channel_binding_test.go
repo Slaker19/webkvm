@@ -20,7 +20,7 @@ func TestHostAuthPasswordNeverReachesPeerSubstitutedAfterPrecheck(t *testing.T) 
 		}
 		return impostor // ...the credential-carrying connection does not
 	})
-	resolve := func(string) string { return "127.0.0.1" }
+	resolve := func(string) string { return "10.0.0.3" }
 	env, _ := labHostAuthEnv(t, peer.port(), resolve, resolve, genuine.fp)
 
 	secret := "Lab-Secret-Substitution-42"

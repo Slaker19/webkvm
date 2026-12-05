@@ -114,6 +114,28 @@ type persistedJoins struct {
 	Joins []joinRecord `json:"joins"`
 }
 
+func parseValidNodeIP(raw string) (netip.Addr, bool) {
+	ip, err := netip.ParseAddr(strings.TrimSpace(raw))
+	if err != nil || ip.Zone() != "" {
+		return netip.Addr{}, false
+	}
+	ip = ip.Unmap()
+	if ip.IsUnspecified() || ip.IsLoopback() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+		return netip.Addr{}, false
+	}
+	return ip, true
+}
+
+func filterValidNodeIPs(raw []string) []string {
+	parsed := make([]string, 0, len(raw))
+	for _, r := range raw {
+		if ip, ok := parseValidNodeIP(r); ok {
+			parsed = append(parsed, ip.String())
+		}
+	}
+	return parsed
+}
+
 // NormalizeNodeJoinRequest validates and normalizes a NodeJoinRequest.
 func NormalizeNodeJoinRequest(req NodeJoinRequest) (NodeJoinRequest, error) {
 	host := strings.TrimSpace(req.Host)
@@ -125,11 +147,11 @@ func NormalizeNodeJoinRequest(req NodeJoinRequest) (NodeJoinRequest, error) {
 	}
 	addr := strings.TrimSpace(req.Address)
 	if addr != "" {
-		ip, err := netip.ParseAddr(addr)
-		if err != nil || ip.IsUnspecified() || ip.IsLoopback() || ip.IsMulticast() || ip.Zone() != "" {
+		ip, ok := parseValidNodeIP(addr)
+		if !ok {
 			return NodeJoinRequest{}, newCodedError("invalid_node_address", "address must be a valid unicast IP address")
 		}
-		addr = ip.Unmap().String()
+		addr = ip.String()
 	}
 	return NodeJoinRequest{
 		Host:           host,
@@ -571,14 +593,9 @@ func checkDNSCoherent(ctx context.Context, env ClusterEnv, host, explicitAddr st
 	if err != nil {
 		return "", fmt.Errorf("forward DNS lookup failed for %s: %w", host, err)
 	}
-	parsed := make([]string, 0, len(ips))
-	for _, raw := range ips {
-		if ip, perr := netip.ParseAddr(strings.TrimSpace(raw)); perr == nil {
-			parsed = append(parsed, ip.Unmap().String())
-		}
-	}
+	parsed := filterValidNodeIPs(ips)
 	if len(parsed) == 0 {
-		return "", fmt.Errorf("forward DNS lookup for %s returned no valid IP addresses", host)
+		return "", fmt.Errorf("forward DNS lookup for %s returned no valid unicast IP addresses", host)
 	}
 
 	targetIP := parsed[0]
@@ -775,7 +792,7 @@ func defaultProbeJoiner(ctx context.Context, env ClusterEnv, host, targetIP stri
 		return JoinerProbeResult{}, err
 	}
 
-	client := pinnedPCSDClient(expectedFP)
+	client := pinnedPCSDClientWithDialer(expectedFP, env.pcsdDialContext)
 
 	baseURL := "https://" + net.JoinHostPort(targetIP, pcsdDialPort)
 	status, body, err := doPCSDProbeGET(ctx, client, baseURL+"/remote/check_host", entry.Token, host)
@@ -808,14 +825,22 @@ func defaultProbeJoiner(ctx context.Context, env ClusterEnv, host, targetIP stri
 // does not match, and redirects are refused so the token cookie is never
 // replayed to another URL.
 func pinnedPCSDClient(expectedFP string) *http.Client {
+	return pinnedPCSDClientWithDialer(expectedFP, nil)
+}
+
+func pinnedPCSDClientWithDialer(expectedFP string, dialContext func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Client {
+	tr := &http.Transport{
+		TLSClientConfig: pcsdPinnedTLSConfig(expectedFP),
+	}
+	if dialContext != nil {
+		tr.DialContext = dialContext
+	}
 	return &http.Client{
 		Timeout: 5 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
-		Transport: &http.Transport{
-			TLSClientConfig: pcsdPinnedTLSConfig(expectedFP),
-		},
+		Transport: tr,
 	}
 }
 

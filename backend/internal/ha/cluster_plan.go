@@ -152,6 +152,9 @@ type ClusterEnv struct {
 	// channel itself is tested against localhost TLS peers.
 	PCSDAuthExchange       func(ctx context.Context, host, addr, expectedFP, username, password string) (string, error)
 	PCSDRegisterKnownHosts func(ctx context.Context, hosts []PCSDKnownHost) error
+	// pcsdDialContext is a package-private test hook for routing localhost TLS
+	// lab peers without adding loopback exceptions to DNS validation.
+	pcsdDialContext func(ctx context.Context, network, addr string) (net.Conn, error)
 	// PcsdCertPath is the local pcsd certificate (pcs settings
 	// pcsd_cert_location). Its fingerprint pins the connection that registers
 	// tokens in the local pcsd known-hosts.

@@ -75,7 +75,7 @@ func validPCSDToken(tok string) bool {
 // pcsdAuthExchange sends username/password to /remote/auth on hostport over a
 // connection pinned to expectedFP and returns the issued token. A handshake
 // with another certificate fails before any request byte is written.
-func pcsdAuthExchange(ctx context.Context, hostport, expectedFP, username, password string) (string, error) {
+func pcsdAuthExchange(ctx context.Context, hostport, expectedFP, username, password string, dialContext func(ctx context.Context, network, addr string) (net.Conn, error)) (string, error) {
 	form := url.Values{"username": {username}, "password": {password}}
 	body := form.Encode()
 	defer func() { body = "" }()
@@ -88,7 +88,7 @@ func pcsdAuthExchange(ctx context.Context, hostport, expectedFP, username, passw
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	resp, err := pinnedPCSDClient(expectedFP).Do(req)
+	resp, err := pinnedPCSDClientWithDialer(expectedFP, dialContext).Do(req)
 	if err != nil {
 		var ce *CodedError
 		if errors.As(err, &ce) {
