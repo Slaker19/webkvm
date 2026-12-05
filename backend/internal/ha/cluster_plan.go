@@ -589,6 +589,10 @@ func (e ClusterEnv) Plan(ctx context.Context, req ClusterRequest) ClusterPlan {
 		ok, detail := selfResolutionCheck(ctx, e)
 		b.add(CodeSelfResolution, ok, "critical", detail)
 	}
+	if e.DialCheck != nil && len(req.Nodes) > 0 {
+		ok, detail := peerPCSDPorts(ctx, e, req.Nodes)
+		b.add(CodePeerPCSDPort, ok, "critical", detail)
+	}
 
 	sbdOn := req.SBDEnabled()
 	timeout := req.SBDTimeout()

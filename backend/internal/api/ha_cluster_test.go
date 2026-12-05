@@ -129,6 +129,10 @@ func clusterTestHandler(t *testing.T, f *clusterFake) (*Handler, string) {
 		e.PVECorosync = filepath.Join(hostDir, "pve-corosync.conf")
 		e.LookPath = func(string) (string, error) { return "", exec.ErrNotFound }
 		e.Hostname = func() (string, error) { return "n1", nil }
+		// Deterministic reachability: the plan must not depend on the DNS or
+		// the network of whoever runs the tests.
+		e.LookupHost = func(context.Context, string) ([]string, error) { return []string{"10.0.0.1"}, nil }
+		e.DialCheck = func(context.Context, string, string) error { return nil }
 		return e
 	}
 	return h, hostDir
