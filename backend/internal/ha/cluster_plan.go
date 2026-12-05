@@ -572,6 +572,12 @@ func (e ClusterEnv) Plan(ctx context.Context, req ClusterRequest) ClusterPlan {
 	} else {
 		b.add(CodeClusterExists, true, "critical", "no corosync.conf, CIB or active cluster service")
 	}
+	if corosyncDefaultConfig(e.CorosyncConf) {
+		b.add(CodeCorosyncDefaultConfig, false, "warning",
+			"corosync.conf has a cluster_name but no nodelist (package default): pcsd will not save known-hosts while it is set")
+		plan.ManualSteps = append(plan.ManualSteps,
+			"Remove the cluster_name line from /etc/corosync/corosync.conf on this node before setup. WebKVM does not edit this file for you.")
+	}
 
 	sbdOn := req.SBDEnabled()
 	timeout := req.SBDTimeout()
