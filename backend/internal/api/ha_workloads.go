@@ -40,6 +40,13 @@ type workloadFacts interface {
 // 503 facts_unavailable instead of guessing.
 var newWorkloadFacts func(h *Handler) workloadFacts
 
+// nodeIdentityApproved reports whether a move target may receive a placement.
+// Tests of move mechanics replace it through haTestHandler; the identity
+// refusal itself is tested with the real check (ha_workloads_identity_test.go).
+var nodeIdentityApproved = func(h *Handler, node string, states map[string]string) bool {
+	return states[node] == ha.IdentityApproved
+}
+
 // workloadTuning lets tests shorten the waits.
 var workloadTuning = struct {
 	StartTimeout, StopTimeout, MoveTimeout, Poll time.Duration
@@ -697,12 +704,17 @@ func (h *Handler) MoveHAWorkload(w http.ResponseWriter, r *http.Request) {
 		jsonErrCode(w, http.StatusBadRequest, "invalid_node_name", "node must be a Pacemaker node name")
 		return
 	}
-	// Council P1(b): a new placement onto a node without an approved pcsd
-	// identity is refused in MoveWorkload. The target's identity is read here.
+	// Council P1(b) + C1: a new placement onto a node without an approved pcsd
+	// identity is refused before any pcs or pacemaker command runs.
 	idState := ha.PCSDIdentityStates(h.clusterEnv(), []string{req.Node})
+	if !nodeIdentityApproved(h, req.Node, idState) {
+		h.auditWorkload(r, "ha_workload.move", key, map[string]any{"node": req.Node, "result": "error", "code": ha.CodePCSPinMissing})
+		jsonErrCode(w, http.StatusConflict, ha.CodePCSPinMissing,
+			"node "+req.Node+" has no approved pcsd identity; approve it before placing the workload there")
+		return
+	}
 	wl, err := ha.MoveWorkload(r.Context(), sysutil.DefaultRunner, key, req.Node, ha.MoveOptions{
 		Timeout: workloadTuning.MoveTimeout, PollInterval: workloadTuning.Poll, CPGroup: h.cpGroup(),
-		IdentityBlocked: map[string]bool{req.Node: idState[req.Node] != ha.IdentityApproved},
 	})
 	if err != nil {
 		e := opToAPI(err)

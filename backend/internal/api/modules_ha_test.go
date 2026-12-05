@@ -30,6 +30,9 @@ func haTestHandler(t *testing.T) (*Handler, *configstore.Store, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	prevApproved := nodeIdentityApproved
+	nodeIdentityApproved = func(*Handler, string, map[string]string) bool { return true }
+	t.Cleanup(func() { nodeIdentityApproved = prevApproved })
 	return &Handler{
 		settings:  settings,
 		haInstall: hainstall.New(dir, &sysutil.MockCommandRunner{}),

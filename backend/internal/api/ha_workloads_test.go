@@ -179,6 +179,9 @@ func setupWL(t *testing.T, r *wlRunner, facts workloadFacts, fenced bool) http.H
 
 func setupWLHandler(t *testing.T, r *wlRunner, facts workloadFacts, fenced bool) (*Handler, http.Handler) {
 	t.Helper()
+	prevApproved := nodeIdentityApproved
+	nodeIdentityApproved = func(*Handler, string, map[string]string) bool { return true }
+	t.Cleanup(func() { nodeIdentityApproved = prevApproved })
 	prevRunner, prevFacts, prevTune, prevProbe := sysutil.DefaultRunner, newWorkloadFacts, workloadTuning, incusHealingProbe
 	t.Cleanup(func() {
 		sysutil.DefaultRunner, newWorkloadFacts, workloadTuning, incusHealingProbe = prevRunner, prevFacts, prevTune, prevProbe
