@@ -4,6 +4,8 @@ Estado: borrador local. Nada de esto está publicado. Push y tag requieren autor
 
 ## Qué corrige esta versión
 
+- Fencing opt-in en el setup: por defecto `stonith-enabled=false`. SBD (fencing por watchdog) solo se configura si se pide explícitamente. Los clusters existentes NO cambian.
+
 - Identidad pcsd: un nodo sin identidad aprobada no puede recibir una colocación nueva de carga (API de movimiento, respuesta 409 `pcsd_pin_missing`). La identidad aprobada es la que se confirma con la huella leída en el propio nodo.
 - Alta de nodos: sigue requiriendo identidad aprobada (`pcsd_pin_missing`).
 - Preflight: comprobación de alcance TCP 2224 de cada nodo planificado, autorresolución de nombres y aviso de corosync por defecto.
@@ -12,7 +14,7 @@ Estado: borrador local. Nada de esto está publicado. Push y tag requieren autor
 
 - Las versiones públicas v0.1.15, v0.1.15-fix01, v0.1.16 y v0.1.16-fix01 usan identidad TOFU (confianza en el primer contacto). Esta versión no cambia la configuración de los clusters ya existentes.
 - El fencing NO está validado. Las pruebas del lab (un único host Proxmox, dos nodos de prueba) no reproducen un fallo real de red entre nodos.
-- `stonith-enabled=true` está activo en clusters creados con estas versiones. Sin un agente de fencing validado, un fallo puede dejar recursos sin recuperar o, en el peor caso, arrancar una VM en dos nodos.
+- `stonith-enabled=true` estaba activo en los clusters creados con estas versiones (SBD sobre softdog por defecto). Sin un agente de fencing validado, un fallo puede dejar recursos sin recuperar o, en el peor caso, arrancar una VM en dos nodos.
 - La retirada de nodos (`cluster_remove.go`, evacuación con `pcs node standby`) NO pasa por la comprobación de identidad: Pacemaker elige el destino de cada recurso. Es una excepción documentada. Revisión obligatoria antes de la siguiente versión; la ruta definitiva es enrutarla por la misma guarda, con tests. No debe quedar como excepción permanente.
 
 ## Pasos para operadores de clusters existentes
@@ -31,6 +33,6 @@ No usar HA automática en producción hasta que el fencing se haya probado en ha
 
 ## Pendiente de decisión del dueño
 
-- Valor por defecto de `stonith-enabled` para clusters nuevos (C3).
-- Enrutar o documentar definitivamente la retirada de nodos (C4).
+- Valor por defecto de `stonith-enabled` para clusters nuevos: decidido (fencing opt-in, commit a1f73b2). Pendiente de autorizar: publicación.
+- Enrutar la retirada de nodos por la guarda de identidad (C4): documentado, pendiente.
 - Autorizar push y tag.
