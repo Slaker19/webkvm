@@ -947,6 +947,13 @@ Sustituye el pin aprendido en el primer contacto de 10.6. El protocolo procede
 del código oficial de pcs (ClusterLabs/pcs v0.12.1, commit `89d9bfd`); **aún no
 se ha validado con pcs/pcsd 0.12 reales**.
 
+**Estado de validación (2026-12-05): NO-GO para declarar estable la HA global.**
+Se preparó un laboratorio desechable de dos nodos, pero el operador lo detuvo
+antes de ejecutarlo porque correría en el mismo host Proxmox que acababa de
+reiniciarse. Las pruebas unitarias y de paquete aislado pasan; las comprobaciones
+de laboratorio real al final de esta sección siguen abiertas. No declares la HA
+estable hasta que pasen.
+
 - **Raíz de confianza:** el SHA-256 del certificado de pcsd del nodo, leído en el
   propio nodo (`openssl x509 -in /var/lib/pcsd/pcsd.crt -noout -fingerprint -sha256`
   desde la consola o una sesión SSH ya verificada) e introducido por un

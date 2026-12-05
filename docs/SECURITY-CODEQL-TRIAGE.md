@@ -23,7 +23,7 @@ exploit against WebKVM. They stay visible so a future change re-opens the questi
 
 ## Open gates
 
-- Real `pcsd` 0.12 lab (two disposable VMs with systemd): `/remote/auth`, `known_hosts_change`, token persistence and local node registration. This is also the evidence for the `localPCSD.register` path.
+- Real `pcsd` 0.12 lab (two disposable VMs with systemd): `/remote/auth`, `known_hosts_change`, token persistence and local node registration. This is also the evidence for the `localPCSD.register` path. Not run: the operator stopped the lab on 2026-12-05 (same-host reboot risk); the gate stays open.
 - Multi-A divergence between `HostAuth` and `checkDNSCoherent`: within a join the resolution is single and an explicit address is honored. Requiring the authenticated address across both operations needs the address persisted in the pin store, plus lab evidence of the `known-hosts` semantics.
 
 Revisit this document when any sink changes, when a real lab result is available, or

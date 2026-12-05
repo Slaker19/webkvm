@@ -904,6 +904,12 @@ Replaces the trust-on-first-use pin of 10.6. Protocol taken from the official
 pcs sources (ClusterLabs/pcs v0.12.1, commit `89d9bfd`); **not yet validated
 against a real pcs/pcsd 0.12**.
 
+**Validation status (2026-12-05): NO-GO for global HA stability.** A disposable
+two-node lab was prepared, but the operator stopped it before running it because
+the lab would run on the same Proxmox host that had just rebooted. Unit and
+isolated-package tests pass; the real-lab checks at the end of this section
+remain open. Do not declare HA stable until they pass.
+
 - **Root of trust:** the SHA-256 of the node's pcsd certificate, read on the node
   itself (`openssl x509 -in /var/lib/pcsd/pcsd.crt -noout -fingerprint -sha256`
   from the console or an already verified SSH session) and entered in **Add node**
