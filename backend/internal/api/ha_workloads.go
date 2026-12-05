@@ -697,8 +697,12 @@ func (h *Handler) MoveHAWorkload(w http.ResponseWriter, r *http.Request) {
 		jsonErrCode(w, http.StatusBadRequest, "invalid_node_name", "node must be a Pacemaker node name")
 		return
 	}
+	// Council P1(b): a new placement onto a node without an approved pcsd
+	// identity is refused in MoveWorkload. The target's identity is read here.
+	idState := ha.PCSDIdentityStates(h.clusterEnv(), []string{req.Node})
 	wl, err := ha.MoveWorkload(r.Context(), sysutil.DefaultRunner, key, req.Node, ha.MoveOptions{
 		Timeout: workloadTuning.MoveTimeout, PollInterval: workloadTuning.Poll, CPGroup: h.cpGroup(),
+		IdentityBlocked: map[string]bool{req.Node: idState[req.Node] != ha.IdentityApproved},
 	})
 	if err != nil {
 		e := opToAPI(err)
