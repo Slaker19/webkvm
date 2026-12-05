@@ -21,6 +21,25 @@ func TestCorosyncConfClassification(t *testing.T) {
 	}
 }
 
+func TestCorosyncPlaceholderNodelistIsNotACluster(t *testing.T) {
+	placeholder := []byte("totem {\n\tcluster_name: debian\n}\nnodelist {\n\tnode {\n\t\tname: node1\n\t\tring0_addr: 127.0.0.1\n\t}\n}\n")
+	if corosyncConfIsCluster(placeholder) {
+		t.Fatal("Debian placeholder nodelist (loopback only) must not count as a cluster")
+	}
+	dir := t.TempDir()
+	p := dir + "/placeholder.conf"
+	if err := os.WriteFile(p, placeholder, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !corosyncDefaultConfig(p) {
+		t.Fatal("placeholder with cluster_name must be flagged as default config")
+	}
+	real := []byte("totem {\n\tcluster_name: zzlive\n}\nnodelist {\n\tnode {\n\t\tname: n1\n\t\tring0_addr: 192.168.1.252\n\t}\n}\n")
+	if !corosyncConfIsCluster(real) {
+		t.Fatal("nodelist with a real address must count as a cluster")
+	}
+}
+
 func TestCorosyncDefaultConfigNeedsNameWithoutNodelist(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, body string) string {
