@@ -57,7 +57,7 @@ type OSCommandRunner struct {
 var DefaultRunner CommandRunner = &OSCommandRunner{}
 
 func (r *OSCommandRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
-	// codeql[go/command-injection] All callers pass a hard-coded command
+	// All callers pass a hard-coded command
 	// name and separate argv entries; this wrapper never invokes a shell.
 	cmd := exec.CommandContext(ctx, name, args...)
 	return cmd.CombinedOutput()
@@ -97,7 +97,7 @@ func (r *OSCommandRunner) RunPTY(ctx context.Context, name string, input []byte,
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
 
-	// codeql[go/command-injection] All callers pass a hard-coded command
+	// All callers pass a hard-coded command
 	// name and separate argv entries; this wrapper never invokes a shell.
 	cmd := exec.CommandContext(runCtx, name, args...)
 	ptmx, err := pty.Start(cmd)

@@ -304,7 +304,7 @@ func fetchServerCertificate(ctx context.Context, endpoint string) ([]byte, strin
 	tlsConn := tls.Client(conn, &tls.Config{
 		ServerName: u.Hostname(),
 		MinVersion: tls.VersionTLS12,
-		// codeql[go/disabled-certificate-check] Trust-on-first-use: the
+		// Trust-on-first-use: the
 		// one-time Incus trust token pins this certificate before any
 		// credentials are sent.
 		InsecureSkipVerify: true,
