@@ -913,6 +913,10 @@ func TestHostAuthRejectsInvalidDNSAddressesAndAllowsValidTargets(t *testing.T) {
 		{"link_local_metadata_ipv4", []string{"169.254.169.254"}},
 		{"link_local_mapped_ipv6", []string{"::ffff:169.254.169.254"}},
 		{"link_local_ipv6", []string{"fe80::1"}},
+		{"this_network_ipv4", []string{"0.1.2.3"}},
+		{"this_network_mapped_ipv6", []string{"::ffff:0.1.2.3"}},
+		{"broadcast_ipv4", []string{"255.255.255.255"}},
+		{"broadcast_mapped_ipv6", []string{"::ffff:255.255.255.255"}},
 		{"zone_ipv6", []string{"fe80::1%eth0"}},
 	}
 	for _, tc := range invalidCases {
@@ -1032,6 +1036,10 @@ func TestJoinClusterNodeRejectsInvalidDNSAddressesAndAllowsValidTargets(t *testi
 		{"link_local_metadata_ipv4", []string{"169.254.169.254"}},
 		{"link_local_mapped_ipv6", []string{"::ffff:169.254.169.254"}},
 		{"link_local_ipv6", []string{"fe80::1"}},
+		{"this_network_ipv4", []string{"0.1.2.3"}},
+		{"this_network_mapped_ipv6", []string{"::ffff:0.1.2.3"}},
+		{"broadcast_ipv4", []string{"255.255.255.255"}},
+		{"broadcast_mapped_ipv6", []string{"::ffff:255.255.255.255"}},
 		{"zone_ipv6", []string{"fe80::1%eth0"}},
 	}
 	for _, tc := range invalidCases {

@@ -123,6 +123,13 @@ func parseValidNodeIP(raw string) (netip.Addr, bool) {
 	if ip.IsUnspecified() || ip.IsLoopback() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
 		return netip.Addr{}, false
 	}
+	if ip.Is4() {
+		b := ip.As4()
+		// 0.0.0.0/8 ("this network") and the limited broadcast are not node addresses.
+		if b[0] == 0 || b == [4]byte{255, 255, 255, 255} {
+			return netip.Addr{}, false
+		}
+	}
 	return ip, true
 }
 
