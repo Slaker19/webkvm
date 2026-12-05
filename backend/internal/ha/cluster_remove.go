@@ -288,6 +288,11 @@ func RemoveClusterNode(ctx context.Context, env ClusterEnv, rawTarget string, ra
 	emit(70, "evacuate_node", "verifying target node is evacuated before removal")
 	cur := ProbePacemaker(ctx, env.Runner)
 	if rsc := activeResourceOnNode(cur, host); rsc != "" {
+		// KNOWN EXCEPTION (documented in docs/HA-RELEASE-NOTES-DRAFT.md, review
+		// before the next release): evacuation uses `pcs node standby`, so
+		// Pacemaker picks the destination of each resource itself. This path does
+		// NOT go through the pcsd identity guard in MoveHAWorkload/MoveWorkload.
+		// Council consensus: document now, route through the guard later, with tests.
 		emit(72, "evacuate_node", "$ pcs node standby "+host)
 		if out, serr := env.run(ctx, 30*time.Second, "pcs", "node", "standby", host); serr != nil {
 			detail := fmt.Sprintf("failed to evacuate %s (resource %s): %v", host, rsc, serr)

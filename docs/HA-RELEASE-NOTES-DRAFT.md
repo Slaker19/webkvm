@@ -13,7 +13,7 @@ Estado: borrador local. Nada de esto está publicado. Push y tag requieren autor
 - Las versiones públicas v0.1.15, v0.1.15-fix01, v0.1.16 y v0.1.16-fix01 usan identidad TOFU (confianza en el primer contacto). Esta versión no cambia la configuración de los clusters ya existentes.
 - El fencing NO está validado. Las pruebas del lab (un único host Proxmox, dos nodos de prueba) no reproducen un fallo real de red entre nodos.
 - `stonith-enabled=true` está activo en clusters creados con estas versiones. Sin un agente de fencing validado, un fallo puede dejar recursos sin recuperar o, en el peor caso, arrancar una VM en dos nodos.
-- La retirada de nodos (`cluster_remove.go`) usa `pcs resource move` directamente y NO aplica la comprobación de identidad. Es una excepción documentada, pendiente de enrutar por la misma guarda con tests.
+- La retirada de nodos (`cluster_remove.go`, evacuación con `pcs node standby`) NO pasa por la comprobación de identidad: Pacemaker elige el destino de cada recurso. Es una excepción documentada. Revisión obligatoria antes de la siguiente versión; la ruta definitiva es enrutarla por la misma guarda, con tests. No debe quedar como excepción permanente.
 
 ## Pasos para operadores de clusters existentes
 
