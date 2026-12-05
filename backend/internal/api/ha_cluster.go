@@ -296,6 +296,7 @@ func (h *Handler) probeClusterStateForStatus(ctx context.Context) ha.ClusterStat
 	// Pins live on disk, so the pure derivation cannot see them.
 	if len(view.NodeNames) > 0 {
 		view.PCSDPins = ha.PCSDPinStatus(env, view.NodeNames)
+		view.PCSDIdentity = ha.PCSDIdentityStates(env, view.NodeNames)
 	}
 	return view
 }

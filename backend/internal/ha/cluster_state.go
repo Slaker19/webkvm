@@ -63,6 +63,9 @@ type ClusterStateView struct {
 	// Filled by the API layer (it needs the data dir), never by the pure state
 	// derivation.
 	PCSDPins map[string]bool `json:"pcsd_pins,omitempty"`
+	// PCSDIdentity classifies each node: approved, legacy (re-approval required)
+	// or missing. Membership changes are refused while any node is not approved.
+	PCSDIdentity map[string]string `json:"pcsd_identity,omitempty"`
 }
 
 // ActionAllowed reports whether action is permitted by this derived state.
