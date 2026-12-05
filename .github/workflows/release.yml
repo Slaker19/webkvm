@@ -175,11 +175,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           verify_remote_tag() {
-            # Compare the tag object too, so both tag types are supported.
-            local local_tag remote_tag
-            local_tag=$(git rev-parse --verify "$GITHUB_REF") || return 1
-            remote_tag=$(git ls-remote --exit-code --refs origin "$GITHUB_REF") || return 1
-            [[ "$remote_tag" == "$local_tag"$'\t'"$GITHUB_REF" ]]
+            # Compare the COMMIT the tag points to, on both sides. Comparing tag
+            # object ids failed on annotated tags because the checkout and
+            # ls-remote do not always report the same object id.
+            local local_commit remote_commit
+            local_commit=$(git rev-parse --verify "$GITHUB_REF^{commit}") || return 1
+            remote_commit=$(git ls-remote --exit-code origin \
+              | awk -v r="$GITHUB_REF" '$2==r"^{}"{c=$1} $2==r && p==""{p=$1} END{print (c!="" ? c : p)}') || return 1
+            [[ -n "$remote_commit" && "$remote_commit" == "$local_commit" ]]
           }
           verify_remote_tag || { echo "::error::remote release tag changed or is unavailable"; exit 1; }
           if gh release view "$TAG" >/dev/null 2>&1; then
