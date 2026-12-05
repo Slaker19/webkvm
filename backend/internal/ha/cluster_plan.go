@@ -77,7 +77,7 @@ type ClusterRequest struct {
 }
 
 // SBDEnabled applies the default (true).
-func (r ClusterRequest) SBDEnabled() bool { return r.SBDEnable == nil || *r.SBDEnable }
+func (r ClusterRequest) SBDEnabled() bool { return r.SBDEnable != nil && *r.SBDEnable }
 
 // SBDTimeout applies the default.
 func (r ClusterRequest) SBDTimeout() int {
@@ -750,7 +750,10 @@ func sbdEnableArgs(req ClusterRequest, device string) []string {
 }
 
 func propertyArgs(req ClusterRequest) []string {
-	args := []string{"property", "set", "stonith-enabled=true"}
+	// Council B: fencing is on only when the operator opts into SBD in this
+	// setup. Without it, stonith-enabled=false and automatic failover stays off
+	// (see CodeSBDDisabledWarning). Existing clusters are never changed here.
+	args := []string{"property", "set", "stonith-enabled=" + strconv.FormatBool(req.SBDEnabled())}
 	if req.SBDEnabled() {
 		args = append(args, "stonith-watchdog-timeout="+strconv.Itoa(2*req.SBDTimeout())+"s")
 	}

@@ -122,7 +122,27 @@ func testEnv(t *testing.T, f *fakeHost) ClusterEnv {
 }
 
 func goodReq() ClusterRequest {
-	return ClusterRequest{ClusterName: "webkvm-ha", Nodes: []ClusterNode{{"n1", "10.0.0.1"}, {"n2", "10.0.0.2"}, {"n3", "10.0.0.3"}}}
+	// SBD is opt-in since council B; these tests cover the SBD path explicitly.
+	on := true
+	return ClusterRequest{ClusterName: "webkvm-ha", SBDEnable: &on, Nodes: []ClusterNode{{"n1", "10.0.0.1"}, {"n2", "10.0.0.2"}, {"n3", "10.0.0.3"}}}
+}
+
+// Council B default: without SBD the setup leaves fencing off and never
+// enables automatic failover through stonith.
+func TestSetupDefaultLeavesFencingOff(t *testing.T) {
+	r := ClusterRequest{ClusterName: "webkvm-ha", Nodes: []ClusterNode{{"n1", "10.0.0.1"}, {"n2", "10.0.0.2"}}}
+	if r.SBDEnabled() {
+		t.Fatal("SBD must be opt-in: default request must not enable it")
+	}
+	got := strings.Join(propertyArgs(r), " ")
+	if got != "property set stonith-enabled=false no-quorum-policy=stop" {
+		t.Fatalf("default property command = %q", got)
+	}
+	on := true
+	r.SBDEnable = &on
+	if got := strings.Join(propertyArgs(r), " "); !strings.Contains(got, "stonith-enabled=true") {
+		t.Fatalf("SBD opt-in must enable stonith: %q", got)
+	}
 }
 
 func has(list []string, v string) bool { return containsStr(list, v) }
