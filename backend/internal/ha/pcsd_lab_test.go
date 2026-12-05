@@ -213,6 +213,9 @@ type labPCSD struct {
 	bodies  []string // raw request bodies (to assert where secrets went)
 	cookies []string
 	changes []string // data_json received
+	// khPath, when set, is the known-hosts file this lab pcsd writes to, like
+	// standalone pcsd does on a node without a cluster. Empty: record only.
+	khPath string
 }
 
 func newLabPCSD(t *testing.T, cert labCert, user, password, token, cookie string) *labPCSD {
@@ -282,6 +285,10 @@ func (p *labPCSD) handle(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
 		p.changes = append(p.changes, form.Get("data_json"))
 		p.mu.Unlock()
+		if err := p.persistKnownHosts(form.Get("data_json")); err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}

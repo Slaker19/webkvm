@@ -256,6 +256,13 @@ func HostAuth(ctx context.Context, env ClusterEnv, req HostAuthRequest) (HostAut
 		code := codedErrorCode(err, CodePCSDKnownHostsFailed)
 		return HostAuthResult{}, newCodedError(code, scrubSecrets(scrubSecrets(err.Error(), secrets), tokens))
 	}
+	// pcsd's 200 is not proof: verify the entries reached known-hosts. Only the
+	// real pcsd channel is checked; injected fakes do not write the file.
+	if env.PCSDRegisterKnownHosts == nil {
+		if err := verifyKnownHostsPersisted(env.PcsKnownHosts, entries); err != nil {
+			return HostAuthResult{}, err
+		}
+	}
 
 	// 6. Persist the identities the administrator approved and WebKVM just
 	//    used. Compare-and-swap against the value seen in step 1 so a

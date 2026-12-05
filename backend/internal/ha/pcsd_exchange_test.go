@@ -37,6 +37,7 @@ type exchangeLab struct {
 func setupLocalPCSD(t *testing.T, env *ClusterEnv, localServed labCert, localOnDisk labCert) *labPCSD {
 	t.Helper()
 	local := newLabPCSD(t, localServed, "", "", "", labLocalToken)
+	local.khPath = env.PcsKnownHosts // standalone pcsd persists known_hosts_change here
 	lp, _ := strconv.Atoi(local.port())
 	kh := map[string]any{
 		"format_version": 1,
