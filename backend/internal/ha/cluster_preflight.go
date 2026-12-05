@@ -29,7 +29,9 @@ func selfResolutionCheck(ctx context.Context, env ClusterEnv) (bool, string) {
 			continue
 		}
 		if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() {
-			loop = append(loop, a)
+			if len(loop) == 0 || !containsStr(loop, a) {
+				loop = append(loop, a)
+			}
 			continue
 		}
 		return true, name + " resolves to " + a

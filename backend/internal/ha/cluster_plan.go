@@ -169,6 +169,9 @@ type ClusterEnv struct {
 	// CloudInitDir receives the cloud-init drop-in (/etc/cloud/cloud.cfg.d).
 	// Empty or missing means cloud-init is not installed; nothing is written.
 	CloudInitDir string
+	// DpkgStatus is the dpkg status file read for the installed pcs version
+	// (/var/lib/dpkg/status). Empty skips the check.
+	DpkgStatus string
 }
 
 // DefaultClusterEnv points at the real host files.
@@ -189,6 +192,7 @@ func DefaultClusterEnv(runner sysutil.CommandRunner) ClusterEnv {
 		PVECorosync:   "/etc/pve/corosync.conf",
 		HostsPath:     "/etc/hosts",
 		CloudInitDir:  "/etc/cloud/cloud.cfg.d",
+		DpkgStatus:    "/var/lib/dpkg/status",
 		LookPath:      exec.LookPath,
 		Hostname:      os.Hostname,
 		LocalIPs:      interfaceAddrs,
@@ -592,6 +596,12 @@ func (e ClusterEnv) Plan(ctx context.Context, req ClusterRequest) ClusterPlan {
 	if e.DialCheck != nil && len(req.Nodes) > 0 {
 		ok, detail := peerPCSDPorts(ctx, e, req.Nodes)
 		b.add(CodePeerPCSDPort, ok, "critical", detail)
+	}
+	if e.DpkgStatus != "" {
+		if v, found, err := pcsPackageVersion(e.DpkgStatus); err == nil && found {
+			b.add(CodePCSVersion, validatedPCSVersion(v), "warning",
+				"pcs "+v+" (validated by WebKVM: "+strings.Join(validatedPCSVersions, ", ")+")")
+		}
 	}
 
 	sbdOn := req.SBDEnabled()

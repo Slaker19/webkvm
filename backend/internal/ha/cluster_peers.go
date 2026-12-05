@@ -33,6 +33,11 @@ func peerPCSDPorts(ctx context.Context, env ClusterEnv, nodes []ClusterNode) (bo
 		}
 		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		err := env.DialCheck(cctx, "tcp", net.JoinHostPort(addr, pcsdDialPort))
+		if err != nil {
+			// One retry: a single dropped SYN must not block a plan.
+			time.Sleep(time.Second)
+			err = env.DialCheck(cctx, "tcp", net.JoinHostPort(addr, pcsdDialPort))
+		}
 		cancel()
 		if err != nil {
 			bad = append(bad, fmt.Sprintf("%s (%s:%s)", n.Name, addr, pcsdDialPort))
@@ -44,23 +49,12 @@ func peerPCSDPorts(ctx context.Context, env ClusterEnv, nodes []ClusterNode) (bo
 	return true, fmt.Sprintf("pcsd answers on TCP %s on all %d nodes (corosync UDP 5405 is not verifiable from here)", pcsdDialPort, len(nodes))
 }
 
-// pcsVersion returns the first token printed by `pcs --version`.
-func (e ClusterEnv) pcsVersion(ctx context.Context) (string, error) {
-	out, err := e.run(ctx, 5*time.Second, "pcs", "--version")
-	if err != nil {
-		return "", err
-	}
-	fields := strings.Fields(strings.TrimSpace(string(out)))
-	if len(fields) == 0 {
-		return "", fmt.Errorf("empty pcs --version output")
-	}
-	return fields[0], nil
-}
-
 // validatedPCSVersion reports whether the installed pcs has repository evidence.
+// Debian revisions (0.12.0.2-1) are ignored.
 func validatedPCSVersion(v string) bool {
+	up := upstreamVersion(v)
 	for _, ok := range validatedPCSVersions {
-		if v == ok {
+		if up == ok {
 			return true
 		}
 	}
