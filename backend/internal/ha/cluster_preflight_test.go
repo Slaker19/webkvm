@@ -15,14 +15,14 @@ func selfEnv(name string, addrs []string, err error) ClusterEnv {
 }
 
 func TestSelfResolutionRoutableAddressPasses(t *testing.T) {
-	ok, detail := selfResolutionCheck(context.Background(), selfEnv("n1", []string{"192.168.1.254"}, nil))
-	if !ok || !strings.Contains(detail, "192.168.1.254") {
+	ok, detail := selfResolutionCheck(context.Background(), selfEnv("n1", []string{"192.0.2.254"}, nil))
+	if !ok || !strings.Contains(detail, "192.0.2.254") {
 		t.Fatalf("routable address must pass: ok=%v detail=%q", ok, detail)
 	}
 }
 
 func TestSelfResolutionDebianLoopbackFails(t *testing.T) {
-	ok, detail := selfResolutionCheck(context.Background(), selfEnv("zz-livetest-ha5", []string{"127.0.1.1"}, nil))
+	ok, detail := selfResolutionCheck(context.Background(), selfEnv("node-a", []string{"127.0.1.1"}, nil))
 	if ok {
 		t.Fatal("127.0.1.1 only must fail")
 	}

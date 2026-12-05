@@ -13,7 +13,7 @@ func hostsFixEnv(t *testing.T, cloudDir bool, addrs []netip.Addr) (ClusterEnv, s
 	t.Helper()
 	root := t.TempDir()
 	hosts := filepath.Join(root, "hosts")
-	initial := "127.0.0.1 localhost\n127.0.1.1 zz-livetest-ha5 zz-livetest-ha5\n::1 localhost\n"
+	initial := "127.0.0.1 localhost\n127.0.1.1 node-a node-a\n::1 localhost\n"
 	if err := os.WriteFile(hosts, []byte(initial), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -27,24 +27,24 @@ func hostsFixEnv(t *testing.T, cloudDir bool, addrs []netip.Addr) (ClusterEnv, s
 	env := ClusterEnv{
 		HostsPath:    hosts,
 		CloudInitDir: cdir,
-		Hostname:     func() (string, error) { return "zz-livetest-ha5", nil },
+		Hostname:     func() (string, error) { return "node-a", nil },
 		LocalIPs:     func() []netip.Addr { return addrs },
 	}
 	return env, root, initial
 }
 
 func TestApplyHostsFixWithCloudInitThenRevert(t *testing.T) {
-	env, root, initial := hostsFixEnv(t, true, []netip.Addr{netip.MustParseAddr("192.168.1.254")})
+	env, root, initial := hostsFixEnv(t, true, []netip.Addr{netip.MustParseAddr("192.0.2.254")})
 	backupRoot := filepath.Join(root, "backups")
 	res, err := env.ApplyHostsFix(backupRoot)
 	if err != nil {
 		t.Fatalf("apply: %v", err)
 	}
-	if !res.HostsChanged || !res.DropInWritten || res.RealAddr != "192.168.1.254" {
+	if !res.HostsChanged || !res.DropInWritten || res.RealAddr != "192.0.2.254" {
 		t.Fatalf("unexpected result: %+v", res)
 	}
 	hostsNow, _ := os.ReadFile(env.HostsPath)
-	if strings.Contains(string(hostsNow), "127.0.1.1 zz-livetest-ha5") || !strings.Contains(string(hostsNow), "192.168.1.254 zz-livetest-ha5") {
+	if strings.Contains(string(hostsNow), "127.0.1.1 node-a") || !strings.Contains(string(hostsNow), "192.0.2.254 node-a") {
 		t.Fatalf("hosts not corrected:\n%s", hostsNow)
 	}
 	dropIn, err := os.ReadFile(filepath.Join(env.CloudInitDir, CloudInitHostsDropInName))
@@ -65,7 +65,7 @@ func TestApplyHostsFixWithCloudInitThenRevert(t *testing.T) {
 }
 
 func TestApplyHostsFixWithoutCloudInit(t *testing.T) {
-	env, root, initial := hostsFixEnv(t, false, []netip.Addr{netip.MustParseAddr("192.168.1.254")})
+	env, root, initial := hostsFixEnv(t, false, []netip.Addr{netip.MustParseAddr("192.0.2.254")})
 	res, err := env.ApplyHostsFix(filepath.Join(root, "backups"))
 	if err != nil {
 		t.Fatalf("apply: %v", err)
@@ -82,7 +82,7 @@ func TestApplyHostsFixWithoutCloudInit(t *testing.T) {
 }
 
 func TestRevertRestoresPreviousDropIn(t *testing.T) {
-	env, root, _ := hostsFixEnv(t, true, []netip.Addr{netip.MustParseAddr("192.168.1.254")})
+	env, root, _ := hostsFixEnv(t, true, []netip.Addr{netip.MustParseAddr("192.0.2.254")})
 	prev := []byte("# admin's own drop-in\n")
 	dropIn := filepath.Join(env.CloudInitDir, CloudInitHostsDropInName)
 	if err := os.WriteFile(dropIn, prev, 0o644); err != nil {

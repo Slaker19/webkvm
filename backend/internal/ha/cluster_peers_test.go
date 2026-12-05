@@ -14,12 +14,12 @@ func TestPeerPCSDPortsAllReachable(t *testing.T) {
 		dialed = append(dialed, network+" "+addr)
 		return nil
 	}}
-	nodes := []ClusterNode{{Name: "n1", Address: "192.168.1.252"}, {Name: "n2", Address: "192.168.1.253"}}
+	nodes := []ClusterNode{{Name: "n1", Address: "192.0.2.252"}, {Name: "n2", Address: "192.0.2.253"}}
 	ok, detail := peerPCSDPorts(context.Background(), env, nodes)
 	if !ok {
 		t.Fatalf("all reachable must pass: %s", detail)
 	}
-	want := net.JoinHostPort("192.168.1.253", pcsdDialPort)
+	want := net.JoinHostPort("192.0.2.253", pcsdDialPort)
 	if !containsStr(dialed, "tcp "+want) {
 		t.Fatalf("must dial TCP %s, dialed %v", want, dialed)
 	}
@@ -30,12 +30,12 @@ func TestPeerPCSDPortsAllReachable(t *testing.T) {
 
 func TestPeerPCSDPortsNamesTheUnreachableNode(t *testing.T) {
 	env := ClusterEnv{DialCheck: func(_ context.Context, _, addr string) error {
-		if strings.HasPrefix(addr, "192.168.1.253:") {
+		if strings.HasPrefix(addr, "192.0.2.253:") {
 			return errors.New("connection refused")
 		}
 		return nil
 	}}
-	nodes := []ClusterNode{{Name: "n1", Address: "192.168.1.252"}, {Name: "n2", Address: "192.168.1.253"}}
+	nodes := []ClusterNode{{Name: "n1", Address: "192.0.2.252"}, {Name: "n2", Address: "192.0.2.253"}}
 	ok, detail := peerPCSDPorts(context.Background(), env, nodes)
 	if ok || !strings.Contains(detail, "n2") || strings.Contains(detail, "n1") {
 		t.Fatalf("must fail naming only n2: ok=%v detail=%q", ok, detail)

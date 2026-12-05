@@ -7,7 +7,7 @@ import (
 
 func TestCorosyncConfClassification(t *testing.T) {
 	defaultDebian := []byte("totem {\n	version: 2\n	cluster_name: debian\n}\nlogging {\n	to_stderr: yes\n}\n")
-	realCluster := []byte("totem {\n	cluster_name: zzlive\n}\nnodelist {\n	node {\n		ring0_addr: 10.0.0.1\n		name: n1\n	}\n}\n")
+	realCluster := []byte("totem {\n	cluster_name: example-cluster\n}\nnodelist {\n	node {\n		ring0_addr: 10.0.0.1\n		name: n1\n	}\n}\n")
 	noName := []byte("totem {\n	version: 2\n}\n")
 
 	if corosyncConfIsCluster(defaultDebian) {
@@ -34,7 +34,7 @@ func TestCorosyncPlaceholderNodelistIsNotACluster(t *testing.T) {
 	if !corosyncDefaultConfig(p) {
 		t.Fatal("placeholder with cluster_name must be flagged as default config")
 	}
-	real := []byte("totem {\n\tcluster_name: zzlive\n}\nnodelist {\n\tnode {\n\t\tname: n1\n\t\tring0_addr: 192.168.1.252\n\t}\n}\n")
+	real := []byte("totem {\n\tcluster_name: example-cluster\n}\nnodelist {\n\tnode {\n\t\tname: n1\n\t\tring0_addr: 192.0.2.252\n\t}\n}\n")
 	if !corosyncConfIsCluster(real) {
 		t.Fatal("nodelist with a real address must count as a cluster")
 	}
