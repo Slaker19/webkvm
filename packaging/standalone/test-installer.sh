@@ -11,6 +11,8 @@ bash -n "${ROOT}/scripts/install-webkvm.sh"
 # Missing optional configuration must not prevent systemd from starting.
 grep -Eq '^ReadWritePaths=.* -/etc/webkvm([[:space:]]|$)' "${ROOT}/scripts/webkvm.service"
 grep -Eq '^ReadWritePaths=.* -/etc/webkvm([[:space:]]|$)' "${INSTALL}"
+grep -Eq '^ReadWritePaths=.* -/var/lib/libvirt([[:space:]]|$)' "${ROOT}/scripts/webkvm.service"
+grep -Eq '^ReadWritePaths=.* -/var/lib/libvirt([[:space:]]|$)' "${INSTALL}"
 
 # Legacy invariants that must survive.
 grep -F 'WEBKVM_BINARY_SHA256' "${INSTALL}" >/dev/null

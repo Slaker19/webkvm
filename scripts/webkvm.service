@@ -84,7 +84,7 @@ RestrictNamespaces=false
 # mount units (/etc/systemd/system), mdadm.conf, host netplan bridges and
 # its logs. The "-" prefix tolerates a path that does not exist (otherwise
 # startup fails with 226/NAMESPACE).
-ReadWritePaths=/opt/webkvm /var/lib/libvirt /var/tmp -/etc/webkvm /etc/systemd/system -/etc/mdadm -/etc/netplan -/var/log/webkvm -/var/lib/incus
+ReadWritePaths=/opt/webkvm -/var/lib/libvirt /var/tmp -/etc/webkvm /etc/systemd/system -/etc/mdadm -/etc/netplan -/var/log/webkvm -/var/lib/incus
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_SYS_ADMIN CAP_CHOWN CAP_FOWNER CAP_SETUID CAP_SETGID CAP_KILL CAP_SYS_PTRACE CAP_SYS_RESOURCE CAP_AUDIT_WRITE CAP_MKNOD CAP_SYS_RAWIO
 AmbientCapabilities=
 

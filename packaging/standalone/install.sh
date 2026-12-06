@@ -997,7 +997,7 @@ ProtectClock=true
 RestrictRealtime=true
 LockPersonality=true
 SystemCallArchitectures=native
-ReadWritePaths=${DATA_DIR} /var/lib/libvirt /var/tmp -/etc/webkvm /etc/systemd/system -/etc/mdadm -/etc/netplan -/var/log/webkvm -/var/lib/incus
+ReadWritePaths=${DATA_DIR} -/var/lib/libvirt /var/tmp -/etc/webkvm /etc/systemd/system -/etc/mdadm -/etc/netplan -/var/log/webkvm -/var/lib/incus
 
 [Install]
 WantedBy=multi-user.target
