@@ -273,6 +273,11 @@ For installs managed by `.deb`, `.rpm` or Pacman, upgrade with the package manag
 
 If you installed `v0.1.16-fix01` or an older standalone release, replace the updater **before** asking it to update the server. Use a specific published release that lists `webkvm-update` and `SHA256SUMS` as assets; substitute its exact tag below.
 
+This transition is also required for a `v0.1.17` installation using the older
+updater to receive the `/etc/webkvm` repair: the old script cannot apply the
+repair during its own run. If the service is down, first use the manual recovery
+above, then perform the transition over SSH.
+
 ```bash
 (
   set -euo pipefail

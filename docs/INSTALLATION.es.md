@@ -285,6 +285,11 @@ Si instalaste WebKVM mediante `.deb`, `.rpm` o Pacman, actualízalo con el gesto
 
 Si instalaste `v0.1.16-fix01` o una release standalone anterior, reemplaza el actualizador **antes** de usarlo para actualizar el servidor. Elige una release publicada que incluya `webkvm-update` y `SHA256SUMS` entre sus archivos y escribe su etiqueta exacta abajo.
 
+Esta transición también es necesaria para que una instalación `v0.1.17` con
+el actualizador anterior reciba la reparación de `/etc/webkvm`: el script
+antiguo no la aplica en su propia ejecución. Si el servicio está caído, usa
+primero la recuperación manual indicada arriba y realiza la transición por SSH.
+
 ```bash
 (
   set -euo pipefail
