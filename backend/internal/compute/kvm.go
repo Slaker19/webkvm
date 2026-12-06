@@ -223,6 +223,12 @@ func (b *KVMBackend) AttachSharedFolder(id, hostPath, tag string, readOnly bool)
 func (b *KVMBackend) DetachSharedFolder(id, tag string) error {
 	return b.lv.DetachSharedFolder(id, tag)
 }
+func (b *KVMBackend) AttachProxyDevice(id string, req models.AttachProxyRequest) error {
+	return ErrNotImplemented
+}
+func (b *KVMBackend) DetachProxyDevice(id, name string) error {
+	return ErrNotImplemented
+}
 
 // --- Snapshots ---
 

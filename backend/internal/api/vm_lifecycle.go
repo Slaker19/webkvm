@@ -60,7 +60,7 @@ func isNotFoundError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, compute.ErrNotFound) {
+	if errors.Is(err, compute.ErrNotFound) || errors.Is(err, compute.ErrDeviceNotFound) {
 		return true
 	}
 	s := strings.ToLower(err.Error())

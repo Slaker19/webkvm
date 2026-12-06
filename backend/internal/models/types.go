@@ -118,6 +118,7 @@ type VM struct {
 	USBDevices      []USBDevice    `json:"usb_devices,omitempty"`
 	PCIDevices      []PCIDevice    `json:"pci_devices,omitempty"`
 	SharedFolders   []SharedFolder `json:"shared_folders,omitempty"`
+	ProxyDevices    []ProxyDevice  `json:"proxy_devices,omitempty"`
 }
 
 // MarshalJSON preserves the explicit hardware flags for VMs and omits them
@@ -681,6 +682,23 @@ type AttachNetRequest struct {
 	Network string `json:"network"`
 	Model   string `json:"model,omitempty"`
 	VLANTag *int   `json:"vlan_tag,omitempty"`
+}
+
+// ProxyDevice describes an Incus "proxy" device forwarding connections
+// between the host and an instance.
+type ProxyDevice struct {
+	Name    string `json:"name"`
+	Listen  string `json:"listen"`
+	Connect string `json:"connect"`
+	NAT     bool   `json:"nat"`
+}
+
+// AttachProxyRequest creates a new Incus "proxy" device on an instance.
+type AttachProxyRequest struct {
+	Name    string `json:"name,omitempty"`
+	Listen  string `json:"listen"`
+	Connect string `json:"connect"`
+	NAT     bool   `json:"nat,omitempty"`
 }
 
 type CloneVMRequest struct {

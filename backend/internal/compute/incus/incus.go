@@ -553,6 +553,13 @@ func instanceToVM(i *api.Instance) models.VM {
 					Name:    "PCI " + addr,
 				})
 			}
+		case "proxy":
+			vm.ProxyDevices = append(vm.ProxyDevices, models.ProxyDevice{
+				Name:    name,
+				Listen:  dev["listen"],
+				Connect: dev["connect"],
+				NAT:     isIncusTrue(dev["nat"]),
+			})
 		}
 	}
 	if t := i.Config[metaTagsKey]; t != "" {
@@ -576,6 +583,10 @@ func instanceToVM(i *api.Instance) models.VM {
 		vm.ProvisionMethod = "cloud-init"
 	}
 	return vm
+}
+
+func isIncusTrue(v string) bool {
+	return strings.EqualFold(v, "true") || v == "1" || strings.EqualFold(v, "yes") || strings.EqualFold(v, "on")
 }
 
 func lxdState(status string) models.VMState {

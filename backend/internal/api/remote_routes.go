@@ -52,6 +52,9 @@ func (h *Handler) mountVMRoutes(r chi.Router, mode routeMode) {
 		r.Patch("/networks/{mac}", h.UpdateNetIface)
 		r.Delete("/networks/{mac}", h.DeleteNetIface)
 
+		r.Post("/proxies", h.CreateProxyDevice)
+		r.Delete("/proxies/{name}", h.DeleteProxyDevice)
+
 		r.Put("/meta", h.UpdateVMMeta)
 		r.Post("/cover", h.UploadCover)
 		r.Delete("/cover", h.DeleteCover)
@@ -165,6 +168,7 @@ func (h *Handler) mountVMRoutes(r chi.Router, mode routeMode) {
 	r.Get("/disks", h.ListDisks)
 	r.Get("/disks/{dev}/probe", h.ProbeDisk)
 	r.Get("/networks", h.ListNetIfaces)
+	r.Get("/proxies", h.ListProxyDevices)
 	r.Get("/vlan-support", h.CheckVLANSupport)
 	r.Get("/meta", h.GetVMMeta)
 	r.Get("/metrics", h.GetVMMetrics)
@@ -265,6 +269,9 @@ var vmRouteClasses = map[string]routeClass{
 	"GET /disks":                         classA,
 	"GET /disks/{dev}/probe":             classL,
 	"GET /networks":                      classA,
+	"GET /proxies":                       classL, // Incus instances only
+	"POST /proxies":                      classL,
+	"DELETE /proxies/{name}":             classL,
 	"GET /vlan-support":                  classL,
 	"GET /meta":                          classA,
 	"GET /metrics":                       classL,

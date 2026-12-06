@@ -565,3 +565,86 @@ func (h *Handler) DeleteNetIfaceConfigOnly(w http.ResponseWriter, r *http.Reques
 		"warning": configOnlyDetachWarning,
 	})
 }
+
+// Proxy device handlers (Incus instances)
+
+func (h *Handler) ListProxyDevices(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	op, release, err := h.operatorFor(r.URL.Query().Get("node"))
+	if err != nil {
+		jsonErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	defer release()
+	vm, err := op.GetDomain(id)
+	if err != nil {
+		jsonErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	proxies := vm.ProxyDevices
+	if proxies == nil {
+		proxies = []models.ProxyDevice{}
+	}
+	jsonResp(w, http.StatusOK, proxies)
+}
+
+func (h *Handler) CreateProxyDevice(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var req models.AttachProxyRequest
+	if err := decodeBody(r, &req); err != nil {
+		jsonErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if err := compute.ValidateAttachProxyRequest(&req); err != nil {
+		jsonErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := h.compute.AttachProxyDevice(id, req); err != nil {
+		switch {
+		case errors.Is(err, compute.ErrNotImplemented):
+			jsonErr(w, http.StatusNotImplemented, err.Error())
+		case errors.Is(err, compute.ErrInvalidInput):
+			jsonErr(w, http.StatusBadRequest, err.Error())
+		case isNotFoundError(err):
+			jsonErr(w, http.StatusNotFound, err.Error())
+		case errors.Is(err, compute.ErrDeviceAlreadyExists):
+			jsonErr(w, http.StatusConflict, err.Error())
+		default:
+			jsonErr(w, http.StatusInternalServerError, err.Error())
+		}
+		return
+	}
+	h.audit.Log(auditFor(r, "vm.proxy_attach", id, map[string]interface{}{
+		"name":    req.Name,
+		"listen":  req.Listen,
+		"connect": req.Connect,
+		"nat":     req.NAT,
+	}))
+	jsonResp(w, http.StatusOK, map[string]string{"status": "attached"})
+}
+
+func (h *Handler) DeleteProxyDevice(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	name, err := url.PathUnescape(chi.URLParam(r, "name"))
+	if err != nil {
+		jsonErr(w, http.StatusBadRequest, "invalid device name encoding")
+		return
+	}
+	if strings.TrimSpace(name) == "" {
+		jsonErr(w, http.StatusBadRequest, "proxy device name is required")
+		return
+	}
+	if err := h.compute.DetachProxyDevice(id, name); err != nil {
+		switch {
+		case errors.Is(err, compute.ErrNotImplemented):
+			jsonErr(w, http.StatusNotImplemented, err.Error())
+		case errors.Is(err, compute.ErrInvalidInput):
+			jsonErr(w, http.StatusBadRequest, err.Error())
+		default:
+			writeDetachError(w, err)
+		}
+		return
+	}
+	h.audit.Log(auditFor(r, "vm.proxy_detach", id, map[string]interface{}{"name": name}))
+	jsonResp(w, http.StatusOK, map[string]string{"status": "detached"})
+}

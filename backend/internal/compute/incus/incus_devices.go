@@ -522,3 +522,85 @@ func (b *IncusBackend) DetachSharedFolder(id, tag string) error {
 		Description: inst.Description,
 	}, etag, waitOperation)
 }
+
+func nextProxyName(devices map[string]map[string]string) string {
+	n := 0
+	for name := range devices {
+		if len(name) > 5 && name[:5] == "proxy" {
+			if v, err := strconv.Atoi(name[5:]); err == nil && v >= n {
+				n = v + 1
+			}
+		}
+	}
+	return fmt.Sprintf("proxy%d", n)
+}
+
+func buildIncusProxyDevice(req models.AttachProxyRequest) map[string]string {
+	return map[string]string{
+		"type":    "proxy",
+		"listen":  req.Listen,
+		"connect": req.Connect,
+		"nat":     strconv.FormatBool(req.NAT),
+	}
+}
+
+// AttachProxyDevice adds an Incus "proxy" device to an instance.
+func (b *IncusBackend) AttachProxyDevice(id string, req models.AttachProxyRequest) error {
+	if b.client == nil {
+		return compute.ErrNotImplemented
+	}
+	if err := compute.ValidateAttachProxyRequest(&req); err != nil {
+		return err
+	}
+	inst, etag, err := b.client.GetInstance(id)
+	if err != nil {
+		return mapLXErr(err)
+	}
+	if inst.Type == string(api.InstanceTypeVM) && !req.NAT {
+		return fmt.Errorf("%w: only NAT mode (nat=true) is supported for proxy devices on VM instances", compute.ErrInvalidInput)
+	}
+	if inst.Devices == nil {
+		inst.Devices = make(map[string]map[string]string)
+	}
+
+	devName := req.Name
+	if devName == "" {
+		devName = nextProxyName(inst.Devices)
+	} else if _, exists := inst.Devices[devName]; exists {
+		return fmt.Errorf("%w: device %q already exists on instance", compute.ErrDeviceAlreadyExists, devName)
+	}
+
+	inst.Devices[devName] = buildIncusProxyDevice(req)
+	return b.updateInstance(id, api.InstancePut{
+		Config:      inst.Config,
+		Devices:     inst.Devices,
+		Profiles:    inst.Profiles,
+		Description: inst.Description,
+	}, etag, waitOperation)
+}
+
+// DetachProxyDevice removes an Incus "proxy" device from an instance.
+func (b *IncusBackend) DetachProxyDevice(id, name string) error {
+	if b.client == nil {
+		return compute.ErrNotImplemented
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return fmt.Errorf("%w: proxy device name is required", compute.ErrInvalidInput)
+	}
+	inst, etag, err := b.client.GetInstance(id)
+	if err != nil {
+		return mapLXErr(err)
+	}
+	dev, ok := inst.Devices[name]
+	if !ok || dev["type"] != "proxy" {
+		return fmt.Errorf("%w: proxy device %q not found on instance", compute.ErrDeviceNotFound, name)
+	}
+	delete(inst.Devices, name)
+	return b.updateInstance(id, api.InstancePut{
+		Config:      inst.Config,
+		Devices:     inst.Devices,
+		Profiles:    inst.Profiles,
+		Description: inst.Description,
+	}, etag, waitOperation)
+}

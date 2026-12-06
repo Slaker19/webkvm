@@ -255,6 +255,12 @@ func (c *Combined) AttachSharedFolder(id, hostPath, tag string, readOnly bool) e
 func (c *Combined) DetachSharedFolder(id, tag string) error {
 	return c.route(id).DetachSharedFolder(id, tag)
 }
+func (c *Combined) AttachProxyDevice(id string, req models.AttachProxyRequest) error {
+	return c.route(id).AttachProxyDevice(id, req)
+}
+func (c *Combined) DetachProxyDevice(id, name string) error {
+	return c.route(id).DetachProxyDevice(id, name)
+}
 
 // ListHostPCIDevices is intentionally NOT overridden here: it's a
 // host-level enumeration (not scoped to any one VM/instance), so it
