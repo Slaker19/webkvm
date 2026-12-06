@@ -323,11 +323,11 @@ func (c *Connector) ExportDomain(ctx context.Context, id string, opts ExportBack
 // "<name>-N" (incrementing N from 1) until a free name is found. Used by
 // the import paths so a re-imported VM never collides with the original.
 func (c *Connector) resolveUniqueDomainName(name string) (string, error) {
+	if !nameRE.MatchString(name) {
+		return "", fmt.Errorf("invalid domain name %q", name)
+	}
 	if err := c.ensureConnected(); err != nil {
 		return "", err
-	}
-	if name == "" {
-		return "", fmt.Errorf("empty name")
 	}
 	// Every successful lookup returns a virDomainPtr that holds a
 	// reference in libvirtd until it is freed. Discarding it with `_`
