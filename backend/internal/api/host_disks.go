@@ -854,6 +854,12 @@ func ReconcileGeneratedMountUnits(ctx context.Context) ([]string, error) {
 }
 
 func (h *Handler) executeInitHostDisk(ctx context.Context, req models.InitHostDiskRequest) (*initHostDiskOutput, bool, error) {
+	if !safeDiskNameRE.MatchString(req.VolumeName) {
+		return nil, false, fmt.Errorf("invalid volume name")
+	}
+	if err := validateMountPoint(req.MountPoint); err != nil {
+		return nil, false, err
+	}
 	mode, err := normalizeDiskMode(req.Mode)
 	if err != nil {
 		return nil, false, err
@@ -1733,6 +1739,19 @@ func (h *Handler) CreateHostRAID(w http.ResponseWriter, r *http.Request) {
 	if err := decodeBody(r, &req); err != nil {
 		jsonErr(w, http.StatusBadRequest, "invalid request body")
 		return
+	}
+
+	if req.Format || req.Filesystem != "" {
+		if req.VolumeName != "" && !safeDiskNameRE.MatchString(req.VolumeName) {
+			jsonErr(w, http.StatusBadRequest, "invalid volume name")
+			return
+		}
+		if req.MountPoint != "" {
+			if err := validateMountPoint(req.MountPoint); err != nil {
+				jsonErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
 	}
 
 	if len(req.Devices) == 0 {
