@@ -300,6 +300,7 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 		// UUID in the URL).
 		if path == "/api/auth/login" || path == "/api/auth/login/2fa" ||
 			path == "/api/auth/webauthn/login/begin" || path == "/api/auth/webauthn/login/finish" ||
+			path == "/api/auth/oidc/status" || path == "/api/auth/oidc/login" || path == "/api/auth/oidc/callback" ||
 			path == "/api/health" ||
 			path == "/metrics" || path == "/api/metrics/prometheus" ||
 			path == "/api/metrics/grafana-dashboard" || path == "/api/metrics/alert-rules" ||

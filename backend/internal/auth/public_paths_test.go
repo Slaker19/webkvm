@@ -18,6 +18,9 @@ func TestMiddleware_PublicPaths(t *testing.T) {
 	}{
 		{"/api/health", "load-balancer probe"},
 		{"/api/auth/login", "login itself cannot require a session"},
+		{"/api/auth/oidc/status", "SSO discovery"},
+		{"/api/auth/oidc/login", "SSO initiation"},
+		{"/api/auth/oidc/callback", "SSO callback"},
 		{"/api/media/custom:x.png/raw", "<img src> cannot set headers"},
 		{"/api/covers/abc.png", "legacy cover images"},
 		{"/api/branding", "logo and favicon render on the login screen"},
@@ -51,6 +54,7 @@ func TestMiddleware_NeighbouringPathsStayPrivate(t *testing.T) {
 		"/api/brandingx",
 		"/api/settings",
 		"/api/users",
+		"/api/auth/oidc/private",
 	}
 	for _, p := range private {
 		req := httptest.NewRequest("GET", p, nil)
