@@ -1104,12 +1104,13 @@
     }
     actionLoading = action;
     try {
+      let result;
       if (action === 'forceRebootVM') {
         await api.forceOffVM(vmId, vmNode, vmHvSel);
         await waitForState('shutoff', 30000);
         await api.startVM(vmId, vmNode, vmHvSel);
       } else {
-        await api[action](vmId, vmNode, vmHvSel);
+        result = await api[action](vmId, vmNode, vmHvSel);
       }
       const labels = {
         startVM: t('vmDetail.actionStarted'),
@@ -1120,9 +1121,15 @@
         resumeVM: t('vmDetail.actionResumed'),
         forceOffVM: t('vmDetail.actionForceOff'),
       };
-      toast.success(
-        t('vmDetail.vmActionToast', { label: labels[action] || t('vmDetail.actionUpdated') })
-      );
+      if (action === 'shutdownVM' && result?.confirmed === false) {
+        toast.warning(
+          t('vmDetail.vmActionToast', { label: t('vmDetail.actionNotConfirmed') })
+        );
+      } else {
+        toast.success(
+          t('vmDetail.vmActionToast', { label: labels[action] || t('vmDetail.actionUpdated') })
+        );
+      }
       await load();
     } catch (e) {
       toast.error(e.message, { duration: 0 });

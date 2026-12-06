@@ -446,10 +446,15 @@ apt-get update -y
           await api.startVM(vm.id, vm.node, vmHv(vm));
           toast.success(t('vms.startedName', { name: vm.alias || vm.name }));
           break;
-        case 'shutdown':
-          await api.shutdownVM(vm.id, vm.node, vmHv(vm));
-          toast.success(t('vms.shutdownSent', { name: vm.alias || vm.name }));
+        case 'shutdown': {
+          const res = await api.shutdownVM(vm.id, vm.node, vmHv(vm));
+          if (res?.confirmed === false) {
+            toast.warning(t('vms.shutdownNotConfirmed', { name: vm.alias || vm.name }));
+          } else {
+            toast.success(t('vms.shutdownSent', { name: vm.alias || vm.name }));
+          }
           break;
+        }
         case 'forceoff':
           await api.forceOffVM(vm.id, vm.node, vmHv(vm));
           toast.success(t('vms.forceoffDone', { name: vm.alias || vm.name }));
