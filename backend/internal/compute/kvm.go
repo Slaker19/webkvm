@@ -97,10 +97,16 @@ func (b *KVMBackend) GetDomain(id string) (models.VM, error) {
 }
 func (b *KVMBackend) DomainExists(name string) (bool, error) { return b.lv.DomainExists(name) }
 func (b *KVMBackend) CreateDomain(req models.CreateVMRequest) (models.VM, error) {
+	if strings.TrimSpace(req.RawIDMap) != "" {
+		return models.VM{}, fmt.Errorf("%w: raw.idmap is only supported on Incus containers", ErrInvalidInput)
+	}
 	vm, err := b.lv.CreateDomain(req)
 	return vm, kvmErr(err)
 }
 func (b *KVMBackend) UpdateDomain(id string, req models.UpdateVMRequest) (models.VM, error) {
+	if req.RawIDMap != nil && strings.TrimSpace(*req.RawIDMap) != "" {
+		return models.VM{}, fmt.Errorf("%w: raw.idmap is only supported on Incus containers", ErrInvalidInput)
+	}
 	vm, err := b.lv.UpdateDomain(id, req)
 	if err != nil {
 		return models.VM{}, kvmErr(err)
@@ -158,6 +164,9 @@ func (b *KVMBackend) SetIncusImagesVolume(pool, volume string) error {
 // --- Disks / devices / USB ---
 
 func (b *KVMBackend) AttachDisk(id string, req models.AttachDiskRequest) error {
+	if req.Shift {
+		return fmt.Errorf("%w: shift is only supported for Incus container bind mounts", ErrNotImplemented)
+	}
 	return b.lv.AttachDisk(id, req)
 }
 func (b *KVMBackend) DetachDisk(id, target string) error {
@@ -217,11 +226,20 @@ func (b *KVMBackend) BindHostPCIDeviceVFIO(address string) error {
 func (b *KVMBackend) UnbindHostPCIDeviceVFIO(address string) error {
 	return b.lv.UnbindPCIDeviceVFIO(address)
 }
-func (b *KVMBackend) AttachSharedFolder(id, hostPath, tag string, readOnly bool) error {
+func (b *KVMBackend) AttachSharedFolder(id, hostPath, tag string, readOnly, shift bool) error {
+	if shift {
+		return fmt.Errorf("%w: shift is only supported for Incus container bind mounts", ErrNotImplemented)
+	}
 	return b.lv.AttachSharedFolder(id, hostPath, tag, readOnly)
 }
 func (b *KVMBackend) DetachSharedFolder(id, tag string) error {
 	return b.lv.DetachSharedFolder(id, tag)
+}
+func (b *KVMBackend) AttachProxyDevice(id string, req models.AttachProxyRequest) error {
+	return ErrNotImplemented
+}
+func (b *KVMBackend) DetachProxyDevice(id, name string) error {
+	return ErrNotImplemented
 }
 
 // --- Snapshots ---

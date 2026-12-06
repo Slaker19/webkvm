@@ -959,6 +959,24 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.RawIDMap != "" {
+		rawIDMap, err := compute.ValidateRawIDMap(req.RawIDMap)
+		if err != nil {
+			jsonErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if rawIDMap != "" {
+			if !isContainer {
+				jsonErr(w, http.StatusBadRequest, "raw.idmap is only supported for unprivileged containers")
+				return
+			}
+			if req.Privileged != nil && *req.Privileged {
+				jsonErr(w, http.StatusBadRequest, "raw.idmap cannot be used on privileged containers")
+				return
+			}
+		}
+		req.RawIDMap = rawIDMap
+	}
 
 	req.Scope = h.mediaScope(r)
 	req.OwnerID = owner
@@ -966,6 +984,10 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, compute.ErrExistingDiskInUse) {
 			jsonErrCode(w, http.StatusConflict, "existing_disk_in_use", err.Error())
+			return
+		}
+		if errors.Is(err, compute.ErrInvalidInput) {
+			jsonErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		if errors.Is(err, compute.ErrForbidden) {
@@ -1154,6 +1176,18 @@ func (h *Handler) UpdateVM(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.RawIDMap != nil {
+		rawIDMap, err := compute.ValidateRawIDMap(*req.RawIDMap)
+		if err != nil {
+			jsonErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if rawIDMap != "" && req.Privileged != nil && *req.Privileged {
+			jsonErr(w, http.StatusBadRequest, "raw.idmap cannot be used on privileged containers")
+			return
+		}
+		req.RawIDMap = &rawIDMap
+	}
 
 	req.Scope = h.mediaScope(r)
 	// Best-effort snapshot for the audit detail: without it the row can say
@@ -1161,6 +1195,10 @@ func (h *Handler) UpdateVM(w http.ResponseWriter, r *http.Request) {
 	before, _ := h.compute.GetDomain(id)
 	vm, err := h.compute.UpdateDomain(id, req)
 	if err != nil {
+		if errors.Is(err, compute.ErrInvalidInput) {
+			jsonErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		if errors.Is(err, compute.ErrForbidden) {
 			jsonErr(w, http.StatusForbidden, err.Error())
 			return
@@ -1467,6 +1505,9 @@ func vmUpdateAudit(after, before models.VM, req models.UpdateVMRequest) map[stri
 	}
 	if req.TPMEnabled != nil && *req.TPMEnabled != before.TPMEnabled {
 		add("tpm_enabled", before.TPMEnabled, *req.TPMEnabled)
+	}
+	if req.RawIDMap != nil && *req.RawIDMap != before.RawIDMap {
+		add("raw_idmap", before.RawIDMap, *req.RawIDMap)
 	}
 	if len(changes) > 0 {
 		detail["changes"] = changes

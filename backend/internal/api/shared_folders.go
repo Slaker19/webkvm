@@ -1,19 +1,22 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
 
+	"webkvm/internal/compute"
 	"webkvm/internal/models"
 )
 
-// AttachSharedFolder adds a 9p shared folder to a VM. Admin only (the
-// route group in router.go enforces this) — a shared folder exposes an
-// entire host directory tree recursively, a materially larger blast
-// radius than a single-file disk source, so it doesn't get the
-// assertPoolAllowed non-admin path disk attachment has. The VM must
-// already be shut off; enforced in libvirt.Connector.AttachSharedFolder.
+// AttachSharedFolder adds a 9p shared folder to a VM (or a bind-mount disk
+// device to an Incus container). Admin only (the route group in router.go
+// enforces this) — a shared folder exposes an entire host directory tree
+// recursively, a materially larger blast radius than a single-file disk
+// source, so it doesn't get the assertPoolAllowed non-admin path disk
+// attachment has. The VM must already be shut off; enforced in
+// libvirt.Connector.AttachSharedFolder.
 func (h *Handler) AttachSharedFolder(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var req models.AttachSharedFolderRequest
@@ -29,11 +32,18 @@ func (h *Handler) AttachSharedFolder(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusForbidden, err.Error())
 		return
 	}
-	if err := h.compute.AttachSharedFolder(id, req.HostPath, req.Tag, req.ReadOnly); err != nil {
-		jsonErr(w, http.StatusInternalServerError, err.Error())
+	if err := h.compute.AttachSharedFolder(id, req.HostPath, req.Tag, req.ReadOnly, req.Shift); err != nil {
+		switch {
+		case errors.Is(err, compute.ErrNotImplemented):
+			jsonErr(w, http.StatusNotImplemented, err.Error())
+		case errors.Is(err, compute.ErrInvalidInput):
+			jsonErr(w, http.StatusBadRequest, err.Error())
+		default:
+			jsonErr(w, http.StatusInternalServerError, err.Error())
+		}
 		return
 	}
-	h.audit.Log(auditFor(r, "vm.shared_folder_attach", id, map[string]interface{}{"host_path": req.HostPath, "tag": req.Tag}))
+	h.audit.Log(auditFor(r, "vm.shared_folder_attach", id, map[string]interface{}{"host_path": req.HostPath, "tag": req.Tag, "shift": req.Shift}))
 	jsonResp(w, http.StatusOK, map[string]string{"status": "attached"})
 }
 

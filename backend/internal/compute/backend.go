@@ -147,6 +147,12 @@ var (
 	// ErrSameMember is returned when a move targets the member that
 	// already hosts the instance. Handlers map it to 400/409.
 	ErrSameMember = errors.New("the instance already runs on that cluster member")
+	// ErrInvalidInput is returned when caller-supplied parameters fail validation.
+	ErrInvalidInput = errors.New("invalid input")
+	// ErrDeviceNotFound is returned when a requested device does not exist on the instance.
+	ErrDeviceNotFound = errors.New("device not found")
+	// ErrDeviceAlreadyExists is returned when attaching a named device whose name is already taken.
+	ErrDeviceAlreadyExists = errors.New("device already exists")
 )
 
 // ExportBackupOptions controls a backup export stream.
@@ -408,8 +414,10 @@ type Backend interface {
 	GetHostPCIPreflight() (models.PCIPreflightInfo, error)
 	BindHostPCIDeviceVFIO(address string) error
 	UnbindHostPCIDeviceVFIO(address string) error
-	AttachSharedFolder(id, hostPath, tag string, readOnly bool) error
+	AttachSharedFolder(id, hostPath, tag string, readOnly, shift bool) error
 	DetachSharedFolder(id, tag string) error
+	AttachProxyDevice(id string, req models.AttachProxyRequest) error
+	DetachProxyDevice(id, name string) error
 
 	// --- Snapshots ---
 	ListSnapshots(domainID string) ([]models.Snapshot, error)

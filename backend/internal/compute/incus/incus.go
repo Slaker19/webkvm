@@ -468,6 +468,7 @@ func instanceToVM(i *api.Instance) models.VM {
 		Autostart:  i.Config["boot.autostart"] == "true",
 		Privileged: i.Config["security.privileged"] == "true",
 		Nesting:    i.Config["security.nesting"] == "true",
+		RawIDMap:   i.Config["raw.idmap"],
 		Profiles:   append([]string(nil), i.Profiles...),
 	}
 	if i.Type == string(api.InstanceTypeVM) {
@@ -504,11 +505,13 @@ func instanceToVM(i *api.Instance) models.VM {
 					Tag:      strings.TrimPrefix(name, "shared-"),
 					HostPath: dev["source"],
 					ReadOnly: dev["readonly"] == "true",
+					Shift:    isIncusTrue(dev["shift"]),
 				})
 			} else {
 				d := models.DiskInfo{
 					Device: "disk", Bus: "incus", Target: name, Name: name,
-					Source: dev["source"], Pool: dev["pool"], Type: "disk",
+					Source: dev["source"], Path: dev["path"], Pool: dev["pool"], Type: "disk",
+					Shift: isIncusTrue(dev["shift"]),
 				}
 				if sz := parseDiskGB(dev["size"]); sz > 0 {
 					d.SizeGB = sz
@@ -553,6 +556,13 @@ func instanceToVM(i *api.Instance) models.VM {
 					Name:    "PCI " + addr,
 				})
 			}
+		case "proxy":
+			vm.ProxyDevices = append(vm.ProxyDevices, models.ProxyDevice{
+				Name:    name,
+				Listen:  dev["listen"],
+				Connect: dev["connect"],
+				NAT:     isIncusTrue(dev["nat"]),
+			})
 		}
 	}
 	if t := i.Config[metaTagsKey]; t != "" {
@@ -576,6 +586,10 @@ func instanceToVM(i *api.Instance) models.VM {
 		vm.ProvisionMethod = "cloud-init"
 	}
 	return vm
+}
+
+func isIncusTrue(v string) bool {
+	return strings.EqualFold(v, "true") || v == "1" || strings.EqualFold(v, "yes") || strings.EqualFold(v, "on")
 }
 
 func lxdState(status string) models.VMState {
