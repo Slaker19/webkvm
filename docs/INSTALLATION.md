@@ -253,6 +253,18 @@ failure the working directory under `/var/tmp` is kept and its path printed.
 
 ### 9. Upgrading
 
+If an existing installation fails to start and `systemctl status webkvm`
+reports `226/NAMESPACE` because `/etc/webkvm` is missing, an administrator can
+recover the service without reinstalling or deleting data:
+
+```bash
+sudo mkdir -p -m 0755 /etc/webkvm
+sudo systemctl restart webkvm
+sudo systemctl status webkvm --no-pager
+```
+
+If it still fails, inspect `journalctl -u webkvm -n 50 --no-pager`.
+
 Upgrades can be performed directly through the Web UI or via the CLI. All data under `/opt/webkvm` (configuration, disks, ISOs, users, audit logs) is preserved.
 
 For installs managed by `.deb`, `.rpm` or Pacman, upgrade with the package manager. The standalone updater refuses to replace package-owned files.
@@ -260,6 +272,11 @@ For installs managed by `.deb`, `.rpm` or Pacman, upgrade with the package manag
 #### One-time transition from the legacy standalone updater
 
 If you installed `v0.1.16-fix01` or an older standalone release, replace the updater **before** asking it to update the server. Use a specific published release that lists `webkvm-update` and `SHA256SUMS` as assets; substitute its exact tag below.
+
+This transition is also required for a `v0.1.17` installation using the older
+updater to receive the `/etc/webkvm` repair: the old script cannot apply the
+repair during its own run. If the service is down, first use the manual recovery
+above, then perform the transition over SSH.
 
 ```bash
 (

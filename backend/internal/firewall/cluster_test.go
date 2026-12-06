@@ -15,6 +15,25 @@ func TestDefaultClusterProfileDisabled(t *testing.T) {
 	}
 }
 
+func TestSaveClusterProfileCreatesMissingDirectory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "webkvm", "cluster-firewall.json")
+	want, err := SaveClusterProfile(path, testClusterProfile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadClusterProfileFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SHA256 != want.SHA256 || got.Version != want.Version {
+		t.Fatalf("profile mismatch: got %+v, want %+v", got, want)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("profile mode: info=%v err=%v", info, err)
+	}
+}
+
 func TestRenderClusterRulesetMatrix(t *testing.T) {
 	rs, err := RenderClusterRuleset(testClusterProfile())
 	if err != nil {

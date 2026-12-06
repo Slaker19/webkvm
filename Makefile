@@ -192,6 +192,7 @@ install: build
 	sudo install -d $(BINDIR)
 	sudo install -d $(DATADIR)
 	sudo install -d $(LOGDIR)
+	sudo mkdir -p -m 0755 /etc/webkvm
 	# Put the user in the libvirt group so manual 'virsh' / 'virt-manager'
 	# works after they re-login. The service itself runs as root.
 	@if ! id -nG "$$USER" 2>/dev/null | tr ' ' '\n' | grep -qx libvirt; then \
@@ -212,6 +213,7 @@ install: build
 
 install-systemd: build-backend
 	@echo "Installing webkvm backend (with health-check + auto-rollback)..."
+	sudo mkdir -p -m 0755 /etc/webkvm
 	sudo install -d $(BINDIR)
 	# Move the currently-running binary aside BEFORE we install the
 	# new one. If anything goes wrong (service fails to start,
@@ -249,6 +251,7 @@ install-systemd: build-backend
 # (e.g. the binary binds to a different port for some reason).
 install-systemd-force: build-backend
 	@echo "Installing webkvm backend (FORCE — no health check)..."
+	sudo mkdir -p -m 0755 /etc/webkvm
 	sudo install -d $(BINDIR)
 	if [ -f $(BINDIR)/webkvm ] && [ ! -f $(BINDIR)/webkvm.previous ]; then \
 		sudo cp -a $(BINDIR)/webkvm $(BINDIR)/webkvm.previous; \

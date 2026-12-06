@@ -738,9 +738,7 @@ elif systemctl --no-pager cat virtqemud.service >/dev/null 2>&1; then
 else
   die "libvirt daemon service was not found after installation"
 fi
-# /etc/webkvm must exist: the unit declares it in ReadWritePaths, and a
-# missing ReadWritePaths path aborts startup with 226/NAMESPACE (the .deb
-# postinstall already creates it; the standalone path must too).
+# Create the configuration directory for features that write under /etc.
 install -d -m 0755 "${DATA_DIR}" "${DATA_DIR}/logs" "${DATA_DIR}/source" "${CERT_DIR}" /etc/webkvm
 [[ -f "${CONFIG_PATH}" ]] && CONFIG_EXISTED=1
 
@@ -999,7 +997,7 @@ ProtectClock=true
 RestrictRealtime=true
 LockPersonality=true
 SystemCallArchitectures=native
-ReadWritePaths=${DATA_DIR} /var/lib/libvirt /var/tmp /etc/webkvm /etc/systemd/system -/etc/mdadm -/etc/netplan -/var/log/webkvm -/var/lib/incus
+ReadWritePaths=${DATA_DIR} -/var/lib/libvirt /var/tmp -/etc/webkvm /etc/systemd/system -/etc/mdadm -/etc/netplan -/var/log/webkvm -/var/lib/incus
 
 [Install]
 WantedBy=multi-user.target

@@ -1000,6 +1000,29 @@ Verdict for this release: **the identity placement guard and the opt-in fencing
 default are validated only by unit and API tests. Fencing is not validated. HA
 automatic failover must not be used in production.**
 
+### 10.10 Validation slice for v0.1.17-fix01 (2026-12-07)
+
+Scope: no HA code paths are touched. The hotfix makes `/etc/webkvm` and the
+libvirt directories optional in the systemd unit and recreates the configuration
+directory before a standalone update. Nothing in `backend/internal/ha`, the
+cluster module or the fencing defaults changed.
+
+Environment: one disposable Debian 13 VM (KVM, 2 vCPU, 2 GB) on the lab host,
+with the release binary built from this branch and the real
+`scripts/webkvm.service` unit; libvirt 12.9 from `trixie-backports`.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Patched unit starts with `/etc/webkvm` and `/var/lib/libvirt` absent | **PASS** | Service active and `/api/health` returned 200 with `status: ok` and `libvirt: ok` |
+| Previous unit fails with the configuration directory absent | **PASS** | `ExecMainStatus=226`, `Failed to set up mount namespacing` |
+| Creating the directory recovers the previous unit | **PASS** | Active and healthy after `mkdir -p -m 0755 /etc/webkvm` and a restart |
+| Standalone updater recreates the directory and passes health | **PASS** | Real update against the published release: `update complete`, directory created, health 200 |
+| Forced startup failure triggers recovery | **PASS** | The updater keeps the previous binary, reports the failed restart and the host recovers |
+
+Limitations: one VM; the deb/rpm packages were not rebuilt for this change and
+the SMB and cluster checks are unit tests only. HA behaviour is unchanged and
+automatic failover remains **not validated**; that gate stays open.
+
 ## 11. Troubleshooting
 
 | Symptom | Cause | Fix |

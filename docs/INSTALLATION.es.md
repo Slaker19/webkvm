@@ -265,6 +265,18 @@ bajo `/var/tmp` y se imprime su ruta.
 
 ### 9. Actualización
 
+Si una instalación existente no arranca y `systemctl status webkvm` muestra
+`226/NAMESPACE` por la ausencia de `/etc/webkvm`, un administrador puede
+recuperar el servicio sin reinstalar ni borrar datos:
+
+```bash
+sudo mkdir -p -m 0755 /etc/webkvm
+sudo systemctl restart webkvm
+sudo systemctl status webkvm --no-pager
+```
+
+Si continúa fallando, consulta `journalctl -u webkvm -n 50 --no-pager`.
+
 Las actualizaciones se pueden realizar directamente desde la interfaz web o mediante la línea de comandos. Todos los datos bajo `/opt/webkvm` (configuración, discos, ISOs, usuarios, registros de auditoría) se conservan intactos.
 
 Si instalaste WebKVM mediante `.deb`, `.rpm` o Pacman, actualízalo con el gestor de paquetes. El actualizador standalone rechaza los archivos gestionados por un paquete.
@@ -272,6 +284,11 @@ Si instalaste WebKVM mediante `.deb`, `.rpm` o Pacman, actualízalo con el gesto
 #### Transición desde el actualizador standalone anterior
 
 Si instalaste `v0.1.16-fix01` o una release standalone anterior, reemplaza el actualizador **antes** de usarlo para actualizar el servidor. Elige una release publicada que incluya `webkvm-update` y `SHA256SUMS` entre sus archivos y escribe su etiqueta exacta abajo.
+
+Esta transición también es necesaria para que una instalación `v0.1.17` con
+el actualizador anterior reciba la reparación de `/etc/webkvm`: el script
+antiguo no la aplica en su propia ejecución. Si el servicio está caído, usa
+primero la recuperación manual indicada arriba y realiza la transición por SSH.
 
 ```bash
 (

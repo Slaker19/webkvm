@@ -6,6 +6,10 @@ and [Semantic Versioning](https://semver.org/).
 
 Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
+## [0.1.17-fix01] — 2026-12-07
+
+- Prevent missing `/etc/webkvm` or libvirt directories from blocking service startup, and recreate the configuration directory before standalone updates.
+
 ## [Unreleased]
 
 - Deleting a VM now requires its owner or an administrator, even when another operator has access through a group or tag.
