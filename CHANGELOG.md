@@ -6,9 +6,12 @@ and [Semantic Versioning](https://semver.org/).
 
 Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
-## [Unreleased]
+## [0.1.17-fix01] — 2026-12-07
 
 - Prevent missing `/etc/webkvm` or libvirt directories from blocking service startup, and recreate the configuration directory before standalone updates.
+
+## [Unreleased]
+
 - The task drawer distinguishes unavailable history from an empty result, offers a retry and keeps previously loaded history if a refresh fails.
 - Metric history queries allocate each series once for its actual sample count, reducing temporary memory without changing retention or filling missing samples with zeroes.
 - Backup retention keeps runs shared by retained incremental chains, stops when dependencies cannot be verified, and preserves the chain catalog when deletion only partially succeeds.

@@ -6,9 +6,12 @@ y [Semantic Versioning](https://semver.org/lang/es/).
 
 Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
-## [Sin publicar]
+## [0.1.17-fix01] — 2026-12-07
 
 - Evita que la ausencia de `/etc/webkvm` o de los directorios de libvirt bloquee el arranque y recrea el directorio de configuración antes de actualizar instalaciones standalone.
+
+## [Sin publicar]
+
 - El panel de tareas distingue un historial no disponible de un resultado vacío, permite reintentar y conserva el historial anterior si falla la actualización.
 - Las consultas del histórico de métricas reservan cada serie una sola vez según sus muestras reales, reduciendo memoria temporal sin cambiar la retención ni rellenar las muestras ausentes con ceros.
 - La retención protege las ejecuciones compartidas por cadenas incrementales que se conservan, se detiene si no puede verificar sus dependencias y mantiene el catálogo si un borrado queda a medias.

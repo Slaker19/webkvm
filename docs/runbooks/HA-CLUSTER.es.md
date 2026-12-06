@@ -1045,6 +1045,30 @@ Veredicto para esta versión: **la guarda de colocación por identidad y el defa
 de fencing opcional están validados solo con tests unitarios y de API. El fencing
 no está validado. No usar failover automático de HA en producción.**
 
+### 10.10 Corte de validación para v0.1.17-fix01 (2026-12-07)
+
+Alcance: no se toca ninguna ruta HA. El parche hace opcionales `/etc/webkvm` y
+los directorios de libvirt en la unidad systemd y recrea el directorio de
+configuración antes de una actualización standalone. No cambia nada en
+`backend/internal/ha`, en el módulo de clúster ni en los defaults de fencing.
+
+Entorno: una VM Debian 13 desechable (KVM, 2 vCPU, 2 GB) en el host de
+laboratorio, con el binario de release compilado desde esta rama y la unidad real
+`scripts/webkvm.service`; libvirt 12.9 de `trixie-backports`.
+
+| Comprobación | Resultado | Evidencia |
+|---|---|---|
+| La unidad parcheada arranca sin `/etc/webkvm` ni `/var/lib/libvirt` | **PASS** | Servicio activo y `/api/health` devolvió 200 con `status: ok` y `libvirt: ok` |
+| La unidad anterior falla sin el directorio de configuración | **PASS** | `ExecMainStatus=226`, `Failed to set up mount namespacing` |
+| Crear el directorio recupera la unidad anterior | **PASS** | Activo y con salud tras `mkdir -p -m 0755 /etc/webkvm` y reiniciar |
+| El actualizador standalone recrea el directorio y pasa la salud | **PASS** | Actualización real contra la release publicada: `update complete`, directorio creado, salud 200 |
+| Un fallo de arranque forzado dispara la recuperación | **PASS** | El actualizador conserva el binario anterior, informa del reinicio fallido y el host se recupera |
+
+Límites: una sola VM; no se reconstruyeron los paquetes deb/rpm para este cambio
+y las comprobaciones de SMB y clúster son solo tests unitarios. El comportamiento
+de HA no cambia y el failover automático sigue **sin validar**; esa puerta
+continúa abierta.
+
 ## 11. Resolución de problemas
 
 | Síntoma | Causa | Solución |
