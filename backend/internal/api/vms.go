@@ -1224,6 +1224,11 @@ func (h *Handler) DeleteVM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
+	username, role, _ := audit.FromRequest(r)
+	if role != models.RoleAdmin && (username == "" || h.ownerOf(id) != username) {
+		jsonErr(w, http.StatusForbidden, "only the owner can delete this instance")
+		return
+	}
 	if h.rejectPacemakerManaged(w, r, id) {
 		return
 	}
