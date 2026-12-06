@@ -240,36 +240,66 @@ func (c *Connector) DetachDisk(id, target string) error {
 		return fmt.Errorf("get xml: %w", err)
 	}
 
+	diskXML, err := findDiskBlockByTarget(xmlDesc, target)
+	if err != nil && isRunning {
+		// Fallback to inactive XML if domain is running but disk was only defined in persistent config
+		if inactiveXML, ierr := dom.GetXMLDesc(libvirt.DOMAIN_XML_INACTIVE); ierr == nil {
+			if inactiveDisk, derr := findDiskBlockByTarget(inactiveXML, target); derr == nil {
+				diskXML = inactiveDisk
+				err = nil
+				flags = libvirt.DOMAIN_DEVICE_MODIFY_CONFIG
+			}
+		}
+	}
+	if err != nil {
+		return err
+	}
+	return detachDomainDevice(dom, diskXML, flags, func(x string) bool { return diskTargetPresent(x, target) })
+}
+
+// DetachDiskConfigOnly removes a disk solely from the domain's persistent
+// configuration (DOMAIN_DEVICE_MODIFY_CONFIG on the inactive XML) without
+// touching the live running domain.
+func (c *Connector) DetachDiskConfigOnly(id, target string) error {
+	dom, err := c.lookupDomain(id)
+	if err != nil {
+		return err
+	}
+	defer dom.Free()
+
+	inactiveXML, err := dom.GetXMLDesc(libvirt.DOMAIN_XML_INACTIVE)
+	if err != nil {
+		return fmt.Errorf("get inactive xml: %w", err)
+	}
+	diskXML, err := findDiskBlockByTarget(inactiveXML, target)
+	if err != nil {
+		return err
+	}
+	return detachDomainDevice(dom, diskXML, libvirt.DOMAIN_DEVICE_MODIFY_CONFIG, nil)
+}
+
+func findDiskBlockByTarget(xmlDesc, target string) (string, error) {
 	diskStartRe := regexp.MustCompile(`<disk\b`)
 	targetRe := regexp.MustCompile(`<target\b[^>]*dev=['"]` + regexp.QuoteMeta(target) + `['"][^>]*/>`)
 
 	loc := targetRe.FindStringIndex(xmlDesc)
-	if loc == nil && isRunning {
-		// Fallback to inactive XML if domain is running but disk was only defined in persistent config
-		if inactiveXML, ierr := dom.GetXMLDesc(libvirt.DOMAIN_XML_INACTIVE); ierr == nil {
-			xmlDesc = inactiveXML
-			loc = targetRe.FindStringIndex(xmlDesc)
-			flags = libvirt.DOMAIN_DEVICE_MODIFY_CONFIG
-		}
-	}
 	if loc == nil {
-		return fmt.Errorf("disk with target '%s' not found", target)
+		return "", fmt.Errorf("disk with target '%s' not found", target)
 	}
 
 	allStarts := diskStartRe.FindAllStringIndex(xmlDesc[:loc[0]], -1)
 	if len(allStarts) == 0 {
-		return fmt.Errorf("could not find disk start for target '%s'", target)
+		return "", fmt.Errorf("could not find disk start for target '%s'", target)
 	}
 	start := allStarts[len(allStarts)-1][0]
 
 	end := strings.Index(xmlDesc[loc[1]:], "</disk>")
 	if end == -1 {
-		return fmt.Errorf("could not find disk end for target '%s'", target)
+		return "", fmt.Errorf("could not find disk end for target '%s'", target)
 	}
 	end = loc[1] + end + 7
 
-	diskXML := xmlDesc[start:end]
-	return detachDomainDevice(dom, diskXML, flags, func(x string) bool { return diskTargetPresent(x, target) })
+	return xmlDesc[start:end], nil
 }
 
 // deviceDetacher is the part of *libvirt.Domain that detach needs; it lets the
@@ -278,6 +308,10 @@ type deviceDetacher interface {
 	DetachDeviceFlags(xml string, flags libvirt.DomainDeviceModifyFlags) error
 	GetXMLDesc(flags libvirt.DomainXMLFlags) (string, error)
 }
+
+// ErrDeviceStillAttached is returned when libvirt accepts a live device detach
+// but the device remains present in the running domain's live XML.
+var ErrDeviceStillAttached = errors.New("device is still attached to the running domain; the persistent config was not changed")
 
 // liveDetachTimeout bounds how long a live detach waits for the device to leave
 // the running domain. It is a variable so tests can shorten it.
@@ -316,7 +350,7 @@ func waitDeviceReleased(dom deviceDetacher, present func(xml string) bool) error
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return errors.New("libvirt accepted the live detach but the device is still attached to the running domain; the persistent config was not changed")
+			return fmt.Errorf("libvirt accepted the live detach: %w", ErrDeviceStillAttached)
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
@@ -576,6 +610,27 @@ func (c *Connector) DetachNetworkIface(id, mac string) error {
 	}
 
 	return detachDomainDevice(dom, ifaceXML, flags, func(x string) bool { return findInterfaceBlockByMAC(x, mac) != "" })
+}
+
+// DetachNetworkIfaceConfigOnly removes a network interface solely from the
+// domain's persistent configuration (DOMAIN_DEVICE_MODIFY_CONFIG on the inactive
+// XML) without touching the live running domain.
+func (c *Connector) DetachNetworkIfaceConfigOnly(id, mac string) error {
+	dom, err := c.lookupDomain(id)
+	if err != nil {
+		return err
+	}
+	defer dom.Free()
+
+	inactiveXML, err := dom.GetXMLDesc(libvirt.DOMAIN_XML_INACTIVE)
+	if err != nil {
+		return fmt.Errorf("get inactive xml: %w", err)
+	}
+	ifaceXML := findInterfaceBlockByMAC(inactiveXML, mac)
+	if ifaceXML == "" {
+		return fmt.Errorf("network interface with mac '%s' not found", mac)
+	}
+	return detachDomainDevice(dom, ifaceXML, libvirt.DOMAIN_DEVICE_MODIFY_CONFIG, nil)
 }
 
 // UpdateNetworkIface updates an existing network interface on a domain.

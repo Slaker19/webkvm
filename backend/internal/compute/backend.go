@@ -45,7 +45,12 @@ var (
 	// VM that is still running (libvirt only renames inactive domains).
 	ErrDomainMustBeStoppedToRename = errors.New("the VM must be stopped to rename it")
 	ErrSPICEUnavailable            = errors.New("SPICE is unavailable on the target host; choose VNC or no graphics")
-	ErrExistingDiskInUse           = errors.New("the selected disk is in use by another VM")
+	// ErrExistingDiskInUse is returned when attaching a disk already used by another VM.
+	ErrExistingDiskInUse = errors.New("the selected disk is in use by another VM")
+	// ErrDeviceStillAttached is returned when a live device detach was accepted
+	// by the hypervisor but the device remained in the running domain's live XML,
+	// leaving the persistent configuration unchanged.
+	ErrDeviceStillAttached = errors.New("the device is still attached to the running VM; the persistent configuration was not changed — reboot the VM or retry")
 	// ErrDomainMustBeStoppedToClone is returned when a clone targets a
 	// VM that is still running (its disk can't be safely copied while
 	// QEMU holds the write lock).
@@ -380,6 +385,7 @@ type Backend interface {
 	// --- Disks / devices / USB ---
 	AttachDisk(id string, req models.AttachDiskRequest) error
 	DetachDisk(id, target string) error
+	DetachDiskConfigOnly(id, target string) error
 	ChangeDiskBus(id, target, newBus string) error
 	UpdateDiskSource(id, target, source string) error
 	ResizeDomainDisk(ctx context.Context, id, target string, newSizeGB int64) (int64, error)
@@ -391,6 +397,7 @@ type Backend interface {
 	RunCloudInitReprovision(id string) error
 	AttachNetworkIface(id string, req models.AttachNetRequest) error
 	DetachNetworkIface(id, mac string) error
+	DetachNetworkIfaceConfigOnly(id, mac string) error
 	UpdateNetworkIface(id, oldMAC string, req models.UpdateNetIfaceRequest) error
 	AttachUSBDevice(id, vendorID, productID string) error
 	DetachUSBDevice(id, vendorID, productID string) error

@@ -130,6 +130,13 @@ func (h *Handler) mountVMRoutes(r chi.Router, mode routeMode) {
 		r.Post("/clipboard", h.SetClipboard)
 	})
 
+	// Config-only device detachment: admin only, leaves live VM unchanged.
+	r.Group(func(r chi.Router) {
+		r.Use(auth.RequireRole(modelsRoleAdmin()))
+		r.Post("/disks/{dev}/detach-config-only", h.DeleteDiskConfigOnly)
+		r.Post("/networks/{mac}/detach-config-only", h.DeleteNetIfaceConfigOnly)
+	})
+
 	// USB device passthrough: admin only.
 	r.Group(func(r chi.Router) {
 		r.Use(auth.RequireRole(modelsRoleAdmin()))
@@ -185,26 +192,28 @@ func (h *Handler) mountVMRoutes(r chi.Router, mode routeMode) {
 // and fails TestEveryVMRouteHasARemoteClass: when in doubt, choose L, never
 // silently act on the local host.
 var vmRouteClasses = map[string]routeClass{
-	"GET /":                        classA,
-	"PATCH /":                      classB, // no local path validation
-	"DELETE /":                     classB, // volumes deleted through libvirt
-	"POST /start":                  classA,
-	"POST /shutdown":               classA,
-	"POST /forceoff":               classA,
-	"POST /reboot":                 classA,
-	"POST /suspend":                classA,
-	"POST /resume":                 classA,
-	"POST /migrate":                classB, // client-orchestrated (Pool.MigrateDomain)
-	"POST /move":                   classL, // Incus cluster members only
-	"PUT /managed":                 classA, // local state keyed by (node,hv,id)
-	"POST /disks":                  classB, // pools of the node; no local media/zvol
-	"PUT /disks/{dev}":             classL, // media source swap resolves paths locally
-	"DELETE /disks/{dev}":          classA,
-	"POST /disks/{dev}/resize":     classB, // stopped resize through the pool volume
-	"POST /disks/{dev}/bus":        classA,
-	"POST /networks":               classB, // bridge validated on the node
-	"PATCH /networks/{mac}":        classB,
-	"DELETE /networks/{mac}":       classA,
+	"GET /":                                classA,
+	"PATCH /":                              classB, // no local path validation
+	"DELETE /":                             classB, // volumes deleted through libvirt
+	"POST /start":                          classA,
+	"POST /shutdown":                       classA,
+	"POST /forceoff":                       classA,
+	"POST /reboot":                         classA,
+	"POST /suspend":                        classA,
+	"POST /resume":                         classA,
+	"POST /migrate":                        classB, // client-orchestrated (Pool.MigrateDomain)
+	"POST /move":                           classL, // Incus cluster members only
+	"PUT /managed":                         classA, // local state keyed by (node,hv,id)
+	"POST /disks":                          classB, // pools of the node; no local media/zvol
+	"PUT /disks/{dev}":                     classL, // media source swap resolves paths locally
+	"DELETE /disks/{dev}":                  classA,
+	"POST /disks/{dev}/detach-config-only": classA,
+	"POST /disks/{dev}/resize":             classB, // stopped resize through the pool volume
+	"POST /disks/{dev}/bus":                classA,
+	"POST /networks":                       classB, // bridge validated on the node
+	"PATCH /networks/{mac}":                classB,
+	"DELETE /networks/{mac}":               classA,
+	"POST /networks/{mac}/detach-config-only": classA,
 	"PUT /meta":                    classA,
 	"POST /cover":                  classL, // covers live in the local data dir
 	"DELETE /cover":                classL,

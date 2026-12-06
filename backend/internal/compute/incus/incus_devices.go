@@ -104,6 +104,10 @@ func (b *IncusBackend) DetachDisk(id, target string) error {
 	}, etag, waitOperation)
 }
 
+func (b *IncusBackend) DetachDiskConfigOnly(id, target string) error {
+	return compute.ErrNotImplemented
+}
+
 func (b *IncusBackend) ChangeDiskBus(id, target, newBus string) error {
 	return compute.ErrNotImplemented
 }
@@ -241,6 +245,10 @@ func (b *IncusBackend) DetachNetworkIface(id, mac string) error {
 		_, _ = b.runInGuest(id, []string{"rm", "-f", "/etc/systemd/network/" + devName + ".network"})
 	}
 	return nil
+}
+
+func (b *IncusBackend) DetachNetworkIfaceConfigOnly(id, mac string) error {
+	return compute.ErrNotImplemented
 }
 
 func (b *IncusBackend) UpdateNetworkIface(id, oldMAC string, req models.UpdateNetIfaceRequest) error {

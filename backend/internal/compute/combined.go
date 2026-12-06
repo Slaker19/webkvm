@@ -210,6 +210,9 @@ func (c *Combined) AttachDisk(id string, req models.AttachDiskRequest) error {
 	return c.route(id).AttachDisk(id, req)
 }
 func (c *Combined) DetachDisk(id, target string) error { return c.route(id).DetachDisk(id, target) }
+func (c *Combined) DetachDiskConfigOnly(id, target string) error {
+	return c.route(id).DetachDiskConfigOnly(id, target)
+}
 func (c *Combined) ChangeDiskBus(id, target, newBus string) error {
 	return c.route(id).ChangeDiskBus(id, target, newBus)
 }
@@ -227,6 +230,9 @@ func (c *Combined) AttachNetworkIface(id string, req models.AttachNetRequest) er
 }
 func (c *Combined) DetachNetworkIface(id, mac string) error {
 	return c.route(id).DetachNetworkIface(id, mac)
+}
+func (c *Combined) DetachNetworkIfaceConfigOnly(id, mac string) error {
+	return c.route(id).DetachNetworkIfaceConfigOnly(id, mac)
 }
 func (c *Combined) UpdateNetworkIface(id, oldMAC string, req models.UpdateNetIfaceRequest) error {
 	return c.route(id).UpdateNetworkIface(id, oldMAC, req)

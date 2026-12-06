@@ -82,6 +82,8 @@ func kvmErr(err error) error {
 			libvirt.ErrInsufficientSpace.Error()+": "))
 	case errors.Is(err, libvirt.ErrMemorySnapshotRequiresRunning):
 		return ErrMemorySnapshotRequiresRunning
+	case errors.Is(err, libvirt.ErrDeviceStillAttached):
+		return ErrDeviceStillAttached
 	}
 	return err
 }
@@ -158,7 +160,12 @@ func (b *KVMBackend) SetIncusImagesVolume(pool, volume string) error {
 func (b *KVMBackend) AttachDisk(id string, req models.AttachDiskRequest) error {
 	return b.lv.AttachDisk(id, req)
 }
-func (b *KVMBackend) DetachDisk(id, target string) error { return b.lv.DetachDisk(id, target) }
+func (b *KVMBackend) DetachDisk(id, target string) error {
+	return kvmErr(b.lv.DetachDisk(id, target))
+}
+func (b *KVMBackend) DetachDiskConfigOnly(id, target string) error {
+	return kvmErr(b.lv.DetachDiskConfigOnly(id, target))
+}
 func (b *KVMBackend) ChangeDiskBus(id, target, newBus string) error {
 	return b.lv.ChangeDiskBus(id, target, newBus)
 }
@@ -175,7 +182,10 @@ func (b *KVMBackend) AttachNetworkIface(id string, req models.AttachNetRequest) 
 	return b.lv.AttachNetworkIface(id, req)
 }
 func (b *KVMBackend) DetachNetworkIface(id, mac string) error {
-	return b.lv.DetachNetworkIface(id, mac)
+	return kvmErr(b.lv.DetachNetworkIface(id, mac))
+}
+func (b *KVMBackend) DetachNetworkIfaceConfigOnly(id, mac string) error {
+	return kvmErr(b.lv.DetachNetworkIfaceConfigOnly(id, mac))
 }
 func (b *KVMBackend) UpdateNetworkIface(id, oldMAC string, req models.UpdateNetIfaceRequest) error {
 	return b.lv.UpdateNetworkIface(id, oldMAC, req)

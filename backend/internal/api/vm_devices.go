@@ -262,19 +262,59 @@ func (h *Handler) ProbeDisk(w http.ResponseWriter, r *http.Request) {
 	jsonResp(w, http.StatusOK, res)
 }
 
+func writeDetachError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, compute.ErrNotImplemented):
+		jsonErr(w, http.StatusNotImplemented, err.Error())
+	case isNotFoundError(err):
+		jsonErr(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, compute.ErrDeviceStillAttached):
+		jsonErrCode(w, http.StatusConflict, "device_still_attached", err.Error())
+	default:
+		jsonErr(w, http.StatusInternalServerError, err.Error())
+	}
+}
+
+func decodeConfirmDetach(r *http.Request) bool {
+	var req struct {
+		Confirm bool `json:"confirm"`
+	}
+	return decodeBody(r, &req) == nil && req.Confirm
+}
+
+const configOnlyDetachWarning = "the device was removed from persistent configuration only and may remain attached to the running VM until it is rebooted"
+const configOnlyDetachAuditWarning = "persistent config only; live device may remain attached"
+
 func (h *Handler) DeleteDisk(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	dev := chi.URLParam(r, "dev")
 	if err := h.compute.DetachDisk(id, dev); err != nil {
-		if isNotFoundError(err) {
-			jsonErr(w, http.StatusNotFound, err.Error())
-			return
-		}
-		jsonErr(w, http.StatusInternalServerError, err.Error())
+		writeDetachError(w, err)
 		return
 	}
 	h.audit.Log(auditFor(r, "vm.disk_detach", id, map[string]interface{}{"dev": dev}))
 	jsonResp(w, http.StatusOK, map[string]string{"status": "detached"})
+}
+
+func (h *Handler) DeleteDiskConfigOnly(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	dev := chi.URLParam(r, "dev")
+	if !decodeConfirmDetach(r) {
+		jsonErr(w, http.StatusBadRequest, "confirm=true is required to remove a device from persistent configuration only")
+		return
+	}
+	if err := h.compute.DetachDiskConfigOnly(id, dev); err != nil {
+		writeDetachError(w, err)
+		return
+	}
+	h.audit.Log(auditFor(r, "vm.disk_detach_config_only", id, map[string]interface{}{
+		"dev":     dev,
+		"warning": configOnlyDetachAuditWarning,
+	}))
+	jsonResp(w, http.StatusOK, map[string]string{
+		"status":  "detached_config_only",
+		"warning": configOnlyDetachWarning,
+	})
 }
 
 func (h *Handler) UpdateDisk(w http.ResponseWriter, r *http.Request) {
@@ -494,13 +534,34 @@ func (h *Handler) DeleteNetIface(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.compute.DetachNetworkIface(id, mac); err != nil {
-		if isNotFoundError(err) {
-			jsonErr(w, http.StatusNotFound, err.Error())
-			return
-		}
-		jsonErr(w, http.StatusInternalServerError, err.Error())
+		writeDetachError(w, err)
 		return
 	}
 	h.audit.Log(auditFor(r, "vm.net_detach", id, map[string]interface{}{"mac": mac}))
 	jsonResp(w, http.StatusOK, map[string]string{"status": "detached"})
+}
+
+func (h *Handler) DeleteNetIfaceConfigOnly(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	mac, err := url.PathUnescape(chi.URLParam(r, "mac"))
+	if err != nil {
+		jsonErr(w, http.StatusBadRequest, "invalid mac encoding")
+		return
+	}
+	if !decodeConfirmDetach(r) {
+		jsonErr(w, http.StatusBadRequest, "confirm=true is required to remove a device from persistent configuration only")
+		return
+	}
+	if err := h.compute.DetachNetworkIfaceConfigOnly(id, mac); err != nil {
+		writeDetachError(w, err)
+		return
+	}
+	h.audit.Log(auditFor(r, "vm.nic_detach_config_only", id, map[string]interface{}{
+		"mac":     mac,
+		"warning": configOnlyDetachAuditWarning,
+	}))
+	jsonResp(w, http.StatusOK, map[string]string{
+		"status":  "detached_config_only",
+		"warning": configOnlyDetachWarning,
+	})
 }
