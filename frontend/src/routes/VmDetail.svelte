@@ -1480,11 +1480,15 @@
           toast.success(t('vmDetail.diskRemoved'));
           await load();
         } catch (e) {
-          toast.error(e.message);
+          toast.error(detachErrorMessage(e), { duration: 0 });
           confirmState.loading = false;
         }
       },
     });
+  }
+
+  function detachErrorMessage(e) {
+    return e?.code === 'device_still_attached' ? t('vmDetail.deviceStillAttached') : e.message;
   }
 
   async function addNet() {
@@ -1526,7 +1530,7 @@
           toast.success(t('vmDetail.netRemoved'));
           await load();
         } catch (e) {
-          toast.error(e.message);
+          toast.error(detachErrorMessage(e), { duration: 0 });
           confirmState.loading = false;
         }
       },
