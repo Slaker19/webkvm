@@ -414,7 +414,7 @@ type Backend interface {
 	GetHostPCIPreflight() (models.PCIPreflightInfo, error)
 	BindHostPCIDeviceVFIO(address string) error
 	UnbindHostPCIDeviceVFIO(address string) error
-	AttachSharedFolder(id, hostPath, tag string, readOnly bool) error
+	AttachSharedFolder(id, hostPath, tag string, readOnly, shift bool) error
 	DetachSharedFolder(id, tag string) error
 	AttachProxyDevice(id string, req models.AttachProxyRequest) error
 	DetachProxyDevice(id, name string) error

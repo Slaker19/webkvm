@@ -468,6 +468,7 @@ func instanceToVM(i *api.Instance) models.VM {
 		Autostart:  i.Config["boot.autostart"] == "true",
 		Privileged: i.Config["security.privileged"] == "true",
 		Nesting:    i.Config["security.nesting"] == "true",
+		RawIDMap:   i.Config["raw.idmap"],
 		Profiles:   append([]string(nil), i.Profiles...),
 	}
 	if i.Type == string(api.InstanceTypeVM) {
@@ -504,11 +505,13 @@ func instanceToVM(i *api.Instance) models.VM {
 					Tag:      strings.TrimPrefix(name, "shared-"),
 					HostPath: dev["source"],
 					ReadOnly: dev["readonly"] == "true",
+					Shift:    isIncusTrue(dev["shift"]),
 				})
 			} else {
 				d := models.DiskInfo{
 					Device: "disk", Bus: "incus", Target: name, Name: name,
-					Source: dev["source"], Pool: dev["pool"], Type: "disk",
+					Source: dev["source"], Path: dev["path"], Pool: dev["pool"], Type: "disk",
+					Shift: isIncusTrue(dev["shift"]),
 				}
 				if sz := parseDiskGB(dev["size"]); sz > 0 {
 					d.SizeGB = sz

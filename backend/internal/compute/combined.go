@@ -249,8 +249,8 @@ func (c *Combined) AttachPCIDevice(id string, addresses []string) error {
 func (c *Combined) DetachPCIDevice(id, address string) error {
 	return c.route(id).DetachPCIDevice(id, address)
 }
-func (c *Combined) AttachSharedFolder(id, hostPath, tag string, readOnly bool) error {
-	return c.route(id).AttachSharedFolder(id, hostPath, tag, readOnly)
+func (c *Combined) AttachSharedFolder(id, hostPath, tag string, readOnly, shift bool) error {
+	return c.route(id).AttachSharedFolder(id, hostPath, tag, readOnly, shift)
 }
 func (c *Combined) DetachSharedFolder(id, tag string) error {
 	return c.route(id).DetachSharedFolder(id, tag)

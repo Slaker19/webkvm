@@ -29,9 +29,24 @@ func (b *IncusBackend) AttachDisk(id string, req models.AttachDiskRequest) error
 	if b.client == nil {
 		return compute.ErrNotImplemented
 	}
+	mountPath, err := compute.ValidateContainerMountPath(req.Path)
+	if err != nil {
+		return err
+	}
+	if req.Shift {
+		if req.Pool != "" {
+			return fmt.Errorf("%w: shift cannot be used with custom storage pool volumes (use bind-mount source without pool)", compute.ErrInvalidInput)
+		}
+		if strings.TrimSpace(req.Source) == "" {
+			return fmt.Errorf("%w: shift requires a bind-mount source path", compute.ErrInvalidInput)
+		}
+	}
 	inst, etag, err := b.client.GetInstance(id)
 	if err != nil {
 		return err
+	}
+	if req.Shift && inst.Type == string(api.InstanceTypeVM) {
+		return fmt.Errorf("%w: shift is only supported on container bind mounts, not VMs", compute.ErrInvalidInput)
 	}
 	if inst.Devices == nil {
 		inst.Devices = make(map[string]map[string]string)
@@ -50,10 +65,13 @@ func (b *IncusBackend) AttachDisk(id string, req models.AttachDiskRequest) error
 	if devName == "" {
 		devName = fmt.Sprintf("disk-%d", timeNow().Unix())
 	}
+	if mountPath == "" {
+		mountPath = "/mnt/" + devName
+	}
 
 	dev := map[string]string{
 		"type": "disk",
-		"path": "/mnt/" + devName,
+		"path": mountPath,
 	}
 	if req.Pool != "" {
 		dev["pool"] = req.Pool
@@ -63,6 +81,9 @@ func (b *IncusBackend) AttachDisk(id string, req models.AttachDiskRequest) error
 	}
 	if req.SizeGB > 0 {
 		dev["size"] = fmt.Sprintf("%dGiB", req.SizeGB)
+	}
+	if req.Shift {
+		dev["shift"] = "true"
 	}
 
 	inst.Devices[devName] = dev
@@ -456,13 +477,16 @@ func (b *IncusBackend) UnbindHostPCIDeviceVFIO(address string) error {
 	return compute.ErrNotImplemented
 }
 
-func (b *IncusBackend) AttachSharedFolder(id, hostPath, tag string, readOnly bool) error {
+func (b *IncusBackend) AttachSharedFolder(id, hostPath, tag string, readOnly, shift bool) error {
 	if b.client == nil {
 		return compute.ErrNotImplemented
 	}
 	inst, etag, err := b.client.GetInstance(id)
 	if err != nil {
 		return err
+	}
+	if shift && inst.Type == string(api.InstanceTypeVM) {
+		return fmt.Errorf("%w: shift is only supported on container bind mounts, not VMs", compute.ErrInvalidInput)
 	}
 	if inst.Devices == nil {
 		inst.Devices = make(map[string]map[string]string)
@@ -475,12 +499,16 @@ func (b *IncusBackend) AttachSharedFolder(id, hostPath, tag string, readOnly boo
 	}
 
 	mountPath := "/mnt/" + tag
-	inst.Devices[devName] = map[string]string{
+	dev := map[string]string{
 		"type":     "disk",
 		"source":   hostPath,
 		"path":     mountPath,
 		"readonly": ro,
 	}
+	if shift {
+		dev["shift"] = "true"
+	}
+	inst.Devices[devName] = dev
 
 	return b.updateInstance(id, api.InstancePut{
 		Config:      inst.Config,

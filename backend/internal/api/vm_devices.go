@@ -49,6 +49,27 @@ func normalizeAttachDiskRequest(req *models.AttachDiskRequest) error {
 	if req.Bus != "" && !validDiskBuses[req.Bus] {
 		return fmt.Errorf("invalid bus %q (expected virtio, sata, scsi or ide)", req.Bus)
 	}
+	if req.Path != "" {
+		cleanPath, err := compute.ValidateContainerMountPath(req.Path)
+		if err != nil {
+			return err
+		}
+		req.Path = cleanPath
+	}
+	if req.Shift {
+		if req.ZVol != "" {
+			return errors.New("shift cannot be used with ZFS volumes")
+		}
+		if req.Pool != "" {
+			return errors.New("shift cannot be used with storage pool volumes")
+		}
+		if req.Device == "cdrom" {
+			return errors.New("shift cannot be used with cdrom devices")
+		}
+		if strings.TrimSpace(req.Source) == "" {
+			return errors.New("shift requires a bind-mount source path")
+		}
+	}
 	return nil
 }
 
@@ -135,35 +156,47 @@ func (h *Handler) CreateDisk(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.Source != "" {
-		if err := h.validateDiskSourceForCaller(r, req.Source); err != nil {
-			jsonErr(w, http.StatusForbidden, err.Error())
-			return
-		}
-		// A disk image may be attached to at most one VM at a time.
-		// Sharing one image between two VMs means two independent write
-		// streams into the same qcow2/raw file — silent, inescapable
-		// data corruption. Refuse unless the only existing attachment is
-		// this same VM (idempotent re-attach).
-		if err := h.checkSourceNotAttachedElsewhere(id, req.Source, req.Force); err != nil {
-			jsonErr(w, http.StatusConflict, err.Error())
-			return
-		}
-		// Refuse to attach a disk image that already contains data unless
-		// the operator explicitly forces it. A disk that already holds a
-		// guest OS or another VM's data will not behave like a blank disk
-		// — the resulting VM silently fails to boot, or its filesystem is
-		// clobbered. Only .img/.qcow2 style images are inspected; ISOs
-		// (cdrom) are never blocked.
-		if req.Device == "disk" && !req.Force {
-			if probe, perr := diskprobe.Basic(r.Context(), req.Source); perr == nil && probe.HasData {
-				detail := fmt.Sprintf("disk image %s already contains data (format %s, %d bytes allocated)",
-					filepath.Base(req.Source), probe.Format, probe.Allocated)
-				if probe.BackingFile != "" {
-					detail += fmt.Sprintf(", backed by %s", filepath.Base(probe.BackingFile))
-				}
-				jsonErr(w, http.StatusConflict,
-					detail+"; pass force=true to attach it anyway")
+		if req.Shift {
+			_, role, _ := audit.FromRequest(r)
+			if role != models.RoleAdmin {
+				jsonErr(w, http.StatusForbidden, "container bind mounts with shift are restricted to administrators")
 				return
+			}
+			if err := h.validateSharedFolderPath(req.Source); err != nil {
+				jsonErr(w, http.StatusForbidden, err.Error())
+				return
+			}
+		} else {
+			if err := h.validateDiskSourceForCaller(r, req.Source); err != nil {
+				jsonErr(w, http.StatusForbidden, err.Error())
+				return
+			}
+			// A disk image may be attached to at most one VM at a time.
+			// Sharing one image between two VMs means two independent write
+			// streams into the same qcow2/raw file — silent, inescapable
+			// data corruption. Refuse unless the only existing attachment is
+			// this same VM (idempotent re-attach).
+			if err := h.checkSourceNotAttachedElsewhere(id, req.Source, req.Force); err != nil {
+				jsonErr(w, http.StatusConflict, err.Error())
+				return
+			}
+			// Refuse to attach a disk image that already contains data unless
+			// the operator explicitly forces it. A disk that already holds a
+			// guest OS or another VM's data will not behave like a blank disk
+			// — the resulting VM silently fails to boot, or its filesystem is
+			// clobbered. Only .img/.qcow2 style images are inspected; ISOs
+			// (cdrom) are never blocked.
+			if req.Device == "disk" && !req.Force {
+				if probe, perr := diskprobe.Basic(r.Context(), req.Source); perr == nil && probe.HasData {
+					detail := fmt.Sprintf("disk image %s already contains data (format %s, %d bytes allocated)",
+						filepath.Base(req.Source), probe.Format, probe.Allocated)
+					if probe.BackingFile != "" {
+						detail += fmt.Sprintf(", backed by %s", filepath.Base(probe.BackingFile))
+					}
+					jsonErr(w, http.StatusConflict,
+						detail+"; pass force=true to attach it anyway")
+					return
+				}
 			}
 		}
 	}
@@ -198,6 +231,14 @@ func (h *Handler) CreateDisk(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := h.compute.AttachDisk(id, req); err != nil {
+		if errors.Is(err, compute.ErrNotImplemented) {
+			jsonErr(w, http.StatusNotImplemented, err.Error())
+			return
+		}
+		if errors.Is(err, compute.ErrInvalidInput) {
+			jsonErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		if strings.Contains(err.Error(), "resolve cdrom media") || strings.Contains(err.Error(), "media file") || strings.Contains(err.Error(), "ambiguous media") {
 			jsonErr(w, http.StatusBadRequest, err.Error())
 			return

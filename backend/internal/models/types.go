@@ -91,6 +91,7 @@ type VM struct {
 	BootOrder    string   `json:"boot_order,omitempty"`
 	Privileged   bool     `json:"privileged"`
 	Nesting      bool     `json:"nesting"`
+	RawIDMap     string   `json:"raw_idmap,omitempty"`
 	GPU          bool     `json:"gpu,omitempty"`
 	Profiles     []string `json:"profiles,omitempty"`
 	IP           string   `json:"ip,omitempty"`
@@ -274,6 +275,9 @@ type CreateVMRequest struct {
 	// Nesting enables security.nesting (run Docker/other containers
 	// inside the container).
 	Nesting *bool `json:"nesting,omitempty"`
+	// RawIDMap configures Incus raw.idmap for unprivileged containers
+	// (lines of "both|uid|gid <host> <container>").
+	RawIDMap string `json:"raw_idmap,omitempty"`
 	// Profiles are the Incus profiles applied to a container.
 	// Empty uses the "default" profile.
 	Profiles []string `json:"profiles,omitempty"`
@@ -330,6 +334,7 @@ type UpdateVMRequest struct {
 	Autostart       *bool    `json:"autostart,omitempty"`
 	Privileged      *bool    `json:"privileged,omitempty"`
 	Nesting         *bool    `json:"nesting,omitempty"`
+	RawIDMap        *string  `json:"raw_idmap,omitempty"`
 	GPU             *bool    `json:"gpu,omitempty"`
 	Profiles        []string `json:"profiles,omitempty"`
 }
@@ -339,13 +344,15 @@ type DiskInfo struct {
 	Bus      string `json:"bus"`                 // virtio, sata, scsi, ide
 	Target   string `json:"target"`              // vda, sda, hda, etc.
 	Source   string `json:"source"`              // file path
+	Path     string `json:"path,omitempty"`      // mount path inside container
 	BlockDev string `json:"block_dev,omitempty"` // host block device path (/dev/zvol/...)
 	ZVol     string `json:"zvol,omitempty"`      // ZFS volume identifier ("pool/vol")
 	Name     string `json:"name"`                // display name (root backing file basename)
 	Pool     string `json:"pool,omitempty"`
 	SizeGB   int64  `json:"size_gb,omitempty"`
 	ReadOnly bool   `json:"readonly"`
-	Type     string `json:"type"` // file, block
+	Shift    bool   `json:"shift,omitempty"` // Incus kernel idmapped mount (shift=true)
+	Type     string `json:"type"`            // file, block
 	WWN      string `json:"wwn,omitempty"`
 	Serial   string `json:"serial,omitempty"`
 	Alias    string `json:"alias,omitempty"`
@@ -427,10 +434,12 @@ type AttachDiskRequest struct {
 	Device      string     `json:"device"`                  // disk, cdrom
 	Bus         string     `json:"bus"`                     // virtio, sata, scsi, ide
 	Source      string     `json:"source,omitempty"`        // for cdrom: ISO path
+	Path        string     `json:"path,omitempty"`          // container mount path (default /mnt/<dev>)
 	ZVol        string     `json:"zvol,omitempty"`          // for raw block: existing ZFS volume "pool/name"
 	SizeGB      int64      `json:"size_gb,omitempty"`       // for disk: new size
 	Pool        string     `json:"pool,omitempty"`          // storage pool for new disk
 	Format      string     `json:"format,omitempty"`        // for disk: qcow2, raw
+	Shift       bool       `json:"shift,omitempty"`         // Incus container bind-mount UID/GID shifting (shift=true)
 	DiskCacheIO *bool      `json:"disk_cache_io,omitempty"` // cache='none' io='native'
 	DiskDiscard *bool      `json:"disk_discard,omitempty"`  // discard='unmap'
 	WWN         string     `json:"wwn,omitempty"`           // 16 hex chars
@@ -652,6 +661,7 @@ type SharedFolder struct {
 	HostPath string `json:"host_path"`
 	Tag      string `json:"tag"`
 	ReadOnly bool   `json:"read_only"`
+	Shift    bool   `json:"shift,omitempty"`
 }
 
 // AttachSharedFolderRequest attaches a new 9p shared folder. HostPath must
@@ -661,6 +671,7 @@ type AttachSharedFolderRequest struct {
 	HostPath string `json:"host_path"`
 	Tag      string `json:"tag"`
 	ReadOnly bool   `json:"read_only"`
+	Shift    bool   `json:"shift,omitempty"`
 }
 
 type NetIface struct {

@@ -274,6 +274,17 @@ func (b *IncusBackend) CreateDomain(req models.CreateVMRequest) (models.VM, erro
 	if req.Nesting != nil {
 		config["security.nesting"] = strconv.FormatBool(*req.Nesting)
 	}
+	if rawIDMap, err := compute.ValidateRawIDMap(req.RawIDMap); err != nil {
+		return models.VM{}, err
+	} else if rawIDMap != "" {
+		if strings.EqualFold(req.Type, "vm") {
+			return models.VM{}, fmt.Errorf("%w: raw.idmap is only supported on unprivileged containers", compute.ErrInvalidInput)
+		}
+		if req.Privileged != nil && *req.Privileged {
+			return models.VM{}, fmt.Errorf("%w: raw.idmap cannot be used on privileged containers", compute.ErrInvalidInput)
+		}
+		config["raw.idmap"] = rawIDMap
+	}
 	profiles := req.Profiles
 	if len(profiles) == 0 {
 		profiles = []string{"default"}
@@ -437,17 +448,41 @@ func (b *IncusBackend) UpdateDomain(id string, req models.UpdateVMRequest) (mode
 			return models.VM{}, err
 		}
 	}
-	if req.Privileged != nil || req.Nesting != nil || req.Autostart != nil || req.Profiles != nil || req.GPU != nil {
+	if req.Privileged != nil || req.Nesting != nil || req.RawIDMap != nil || req.Autostart != nil || req.Profiles != nil || req.GPU != nil {
 		inst, etag, err := b.client.GetInstance(id)
 		if err != nil {
 			return models.VM{}, err
 		}
 		cfg := inst.Config
+		if cfg == nil {
+			cfg = make(map[string]string)
+		}
+		effectivePrivileged := cfg["security.privileged"] == "true"
 		if req.Privileged != nil {
 			if inst.StatusCode == api.Running {
 				return models.VM{}, fmt.Errorf("cannot change security.privileged while the container is running — stop it first")
 			}
+			effectivePrivileged = *req.Privileged
 			cfg["security.privileged"] = strconv.FormatBool(*req.Privileged)
+		}
+		if req.RawIDMap != nil {
+			rawIDMap, err := compute.ValidateRawIDMap(*req.RawIDMap)
+			if err != nil {
+				return models.VM{}, err
+			}
+			if rawIDMap != "" {
+				if inst.Type == string(api.InstanceTypeVM) {
+					return models.VM{}, fmt.Errorf("%w: raw.idmap is only supported on unprivileged containers", compute.ErrInvalidInput)
+				}
+				if effectivePrivileged {
+					return models.VM{}, fmt.Errorf("%w: raw.idmap cannot be used on privileged containers (disable security.privileged first)", compute.ErrInvalidInput)
+				}
+				cfg["raw.idmap"] = rawIDMap
+			} else {
+				delete(cfg, "raw.idmap")
+			}
+		} else if effectivePrivileged && cfg["raw.idmap"] != "" {
+			return models.VM{}, fmt.Errorf("%w: cannot enable security.privileged while raw.idmap is configured (clear raw.idmap first)", compute.ErrInvalidInput)
 		}
 		if req.Nesting != nil {
 			cfg["security.nesting"] = strconv.FormatBool(*req.Nesting)
