@@ -48,6 +48,7 @@ type Manager struct {
 	public  string
 	private string
 	subs    []Subscription
+	client  *http.Client
 }
 
 // New loads (or creates) the VAPID keypair and subscription store at
@@ -60,6 +61,7 @@ func New(dataDir string) (*Manager, error) {
 	m := &Manager{
 		path:    filepath.Join(dataDir, "webpush.json"),
 		subject: subject,
+		client:  newPushClient(),
 	}
 	data, err := os.ReadFile(m.path)
 	if err == nil {
@@ -165,6 +167,7 @@ func (m *Manager) Notify(owner, title, body, url string) {
 			Endpoint: sub.Endpoint,
 			Keys:     wplib.Keys{P256dh: sub.Keys.P256dh, Auth: sub.Keys.Auth},
 		}, &wplib.Options{
+			HTTPClient:      m.client,
 			Subscriber:      m.subject,
 			TTL:             3600,
 			VAPIDPublicKey:  pub,
@@ -233,6 +236,7 @@ func (m *Manager) notifyOne(sub Subscription, title, body, url string) {
 		Endpoint: sub.Endpoint,
 		Keys:     wplib.Keys{P256dh: sub.Keys.P256dh, Auth: sub.Keys.Auth},
 	}, &wplib.Options{
+		HTTPClient:      m.client,
 		Subscriber:      m.subject,
 		TTL:             3600,
 		VAPIDPublicKey:  pub,

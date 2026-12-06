@@ -262,6 +262,21 @@ func (h *Handler) ResizeVolume(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	atts, err := h.compute.FindVolumeAttachments(pool, name)
+	if err != nil {
+		if errors.Is(err, compute.ErrVolumeNotFound) {
+			jsonErr(w, http.StatusNotFound, err.Error())
+		} else {
+			jsonErr(w, http.StatusBadGateway, "could not verify volume attachments")
+		}
+		return
+	}
+	for _, att := range atts {
+		if err := h.requireVMAccess(r, att.VMID); err != nil {
+			jsonErr(w, http.StatusForbidden, "access denied: volume is in use by another instance")
+			return
+		}
+	}
 	if err := h.compute.ResizeStorageVolume(pool, name, req.Capacity); err != nil {
 		if errors.Is(err, compute.ErrVolumeNotFound) {
 			jsonErr(w, http.StatusNotFound, err.Error())
