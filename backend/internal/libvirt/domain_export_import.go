@@ -520,16 +520,7 @@ func (c *Connector) ImportDomain(tarPath, newName, poolName string, opts ImportO
 	}
 	opts.report(5, "restore_copying", nil)
 
-	xmlStr := string(xmlBytes)
-	// Strip the original UUID and NVRAM path so libvirt generates
-	// fresh ones for the imported VM. Otherwise DomainDefineXML fails
-	// when the original VM still exists, and the new VM would share
-	// the original's NVRAM file.
-	xmlStr = regexp.MustCompile(`(?s)<uuid>[^<]*</uuid>\n?`).ReplaceAllString(xmlStr, "")
-	xmlStr = regexp.MustCompile(`<nvram\s+([^>]*)>[^<]*</nvram>`).ReplaceAllString(xmlStr, "<nvram $1/>")
-	if newName != "" {
-		xmlStr = regexp.MustCompile(`<mac\s+address=['"][^'"]*['"]\s*/>`).ReplaceAllString(xmlStr, "")
-	}
+	xmlStr := clearImportedDomainIdentity(string(xmlBytes))
 
 	// Determine the effective name: caller-supplied, else <name> in the archive.
 	effectiveName := newName
@@ -854,6 +845,14 @@ func (c *Connector) ImportDomain(tarPath, newName, poolName string, opts ImportO
 	opts.report(100, "done", nil)
 
 	return uuid, resolvedName, warnings, nil
+}
+
+// clearImportedDomainIdentity removes the original UUID, NVRAM path and MACs.
+// MACs are cleared even when the import uses the original name.
+func clearImportedDomainIdentity(xml string) string {
+	xml = regexp.MustCompile(`(?s)<uuid>[^<]*</uuid>\n?`).ReplaceAllString(xml, "")
+	xml = regexp.MustCompile(`<nvram\s+([^>]*)>[^<]*</nvram>`).ReplaceAllString(xml, "<nvram $1/>")
+	return regexp.MustCompile(`<mac(?:\s[^>]*?)?(?:/>|>\s*</mac>)`).ReplaceAllString(xml, "")
 }
 
 // verifyImportedDisks checks every disk this import wrote: qcow2 images must

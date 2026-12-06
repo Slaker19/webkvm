@@ -507,17 +507,11 @@ func (h *Handler) VerifyBackup(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusNotFound, "target not found")
 		return
 	}
-	verifyTgt := t
-	verifyFilename := filename
-	record := h.backupStore.RecordVerification
 	go func() {
 		defer safego.Recover("backup_verify")
-		b, err := backupstore.VerifyBackup(verifyTgt, verifyFilename)
-		if err != nil {
-			_ = record(verifyTgt.ID, verifyFilename, "", false, err.Error())
-			return
+		if err := h.backupStore.VerifyAndRecordBackup(t, filename); err != nil {
+			slog.Warn("backup verification failed", "target", t.ID, "filename", filename, "err", err)
 		}
-		_ = record(verifyTgt.ID, verifyFilename, b.Sha256, true, "")
 	}()
 	jsonResp(w, http.StatusAccepted, map[string]any{"status": "verifying", "filename": filename})
 }
@@ -949,22 +943,21 @@ func (h *Handler) RestoreAsVM(w http.ResponseWriter, r *http.Request) {
 	}
 	sourcePath := filepath.Join(t.Path, req.Filename)
 	cleanup := func() {}
-	if t.Type == backupstore.TargetSFTP {
-		sp, sz, c, serr := backupstore.StageFileForRestore(t, req.Filename, h.cfg.DataDir)
-		if serr != nil {
-			jsonErr(w, http.StatusInternalServerError, "stage remote backup: "+serr.Error())
+	if t.Type == backupstore.TargetSFTP || t.Type == backupstore.TargetS3 {
+		staged, _, remove, err := backupstore.StageFileForRestore(t, req.Filename, h.cfg.DataDir)
+		if err != nil {
+			jsonErr(w, http.StatusInternalServerError, "stage remote backup: "+err.Error())
 			return
 		}
-		if c != nil {
-			cleanup = c
-		}
-		sourcePath = sp
-		_ = sz
+		sourcePath = staged
+		cleanup = remove
 	}
-	// NOTE: cleanup is NOT deferred here — for SFTP targets the staged
-	// file must remain on disk until the import goroutine finishes. The
-	// goroutine defers cleanup() itself and is the sole owner of the file
-	// from the moment the handler returns 202.
+	cleanupInHandler := true
+	defer func() {
+		if cleanupInHandler {
+			cleanup()
+		}
+	}()
 	fi, err := os.Stat(sourcePath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -1052,6 +1045,7 @@ func (h *Handler) RestoreAsVM(w http.ResponseWriter, r *http.Request) {
 		}))
 	}
 
+	cleanupInHandler = false
 	go func() {
 		defer safego.Recover("backup_import")
 		defer cleanup()
@@ -1066,10 +1060,18 @@ func (h *Handler) RestoreAsVM(w http.ResponseWriter, r *http.Request) {
 			j.StageVars = vars
 			_ = h.backupStore.UpdateJob(j)
 		}
-		uuid, resolvedName, warnings, format, ierr := h.importLocalArchive(
-			sourcePath, req.Filename, fi.Size(),
-			strings.TrimSpace(req.Name), req.Pool, false, opts,
-		)
+		var uuid, resolvedName string
+		var warnings []string
+		ierr := h.backupStore.CheckRestoreChecksum(t.ID, req.Filename, sourcePath)
+		if ierr == nil {
+			ierr = backupstore.CheckRestoreArchive(sourcePath, req.Filename)
+		}
+		if ierr == nil {
+			uuid, resolvedName, warnings, _, ierr = h.importLocalArchive(
+				sourcePath, req.Filename, fi.Size(),
+				strings.TrimSpace(req.Name), req.Pool, false, opts,
+			)
+		}
 		if ierr != nil {
 			j.Status = "error"
 			j.Error = ierr.Error()
@@ -1108,7 +1110,6 @@ func (h *Handler) RestoreAsVM(w http.ResponseWriter, r *http.Request) {
 				"warnings": len(warnings),
 			}))
 		}
-		_ = format
 	}()
 
 	jsonResp(w, http.StatusAccepted, map[string]any{

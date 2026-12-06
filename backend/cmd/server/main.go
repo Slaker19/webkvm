@@ -591,6 +591,9 @@ func main() {
 		libvirtbackup.DeleteCheckpoint,
 		logger,
 	)
+	backupRunner.SetGuestFSFreeze(func(id string, freeze bool) (int, error) {
+		return lv.FSFreeze(id, freeze)
+	})
 	go backupRunner.Start(eventCtx)
 	logger.Info("backupstore_loaded", "targets", len(backupStore.ListTargets()), "schedules", len(backupStore.ListSchedules()))
 	// V13-BCK-03: retention janitor — a dedicated 6h goroutine, decoupled

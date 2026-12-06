@@ -122,7 +122,8 @@ type Runner struct {
 	snapSource VMSnapshotSource
 	// exportSource streams the native LXD export for containers.
 	// Optional; nil fails a run that includes a container.
-	exportSource VMExportSource
+	exportSource  VMExportSource
+	guestFSFreeze func(string, bool) (int, error)
 	// beginBackup starts a push-mode libvirt backup (incremental).
 	// Optional; nil disables incremental backups.
 	beginBackup VMBeginBackup
@@ -135,6 +136,34 @@ type Runner struct {
 	// to the notify.Notifier so backup outcomes reach the configured
 	// channels (Telegram, Discord, etc.).
 	alertFunc AlertFunc
+}
+
+// SetGuestFSFreeze wires the guest agent before the runner starts.
+func (r *Runner) SetGuestFSFreeze(freeze func(string, bool) (int, error)) {
+	r.guestFSFreeze = freeze
+}
+
+func (r *Runner) withGuestQuiesced(vm models.VM, write func() error) (err error) {
+	if vm.State != models.VMStateRunning {
+		return write()
+	}
+
+	var freezeErr error
+	if r.guestFSFreeze == nil {
+		freezeErr = errors.New("guest agent unavailable")
+	} else {
+		_, freezeErr = r.guestFSFreeze(vm.ID, true)
+	}
+	if freezeErr != nil {
+		r.logger.Warn("backup_guest_not_quiesced", "vm", vm.ID, "err", freezeErr)
+		return write()
+	}
+	defer func() {
+		if _, thawErr := r.guestFSFreeze(vm.ID, false); thawErr != nil {
+			err = errors.Join(err, fmt.Errorf("thaw guest filesystems: %w", thawErr))
+		}
+	}()
+	return write()
 }
 
 // AlertFunc is called when a backup completes or fails. It receives the
@@ -906,11 +935,16 @@ func (r *Runner) writeBackup(tgt Target, destDir string, onProgress ...func(int,
 				},
 			}
 		}
-		res, werr := ProduceVMArchive(ctx, vmBackup, ProducerOpts{
-			Compression:   compression,
-			ZstdLevel:     tgt.ZstdLevel,
-			DiskSizeLimit: maxSize,
-		}, out)
+		var res ProducerResult
+		werr := r.withGuestQuiesced(vm, func() error {
+			var err error
+			res, err = ProduceVMArchive(ctx, vmBackup, ProducerOpts{
+				Compression:   compression,
+				ZstdLevel:     tgt.ZstdLevel,
+				DiskSizeLimit: maxSize,
+			}, out)
+			return err
+		})
 		cerr := f.Close()
 		if werr != nil || cerr != nil {
 			_ = os.Remove(outPath)
@@ -2603,6 +2637,19 @@ func extractOne(ctx context.Context, tgt Target, f restoreFile, destDir string) 
 // that variant would need a full simulated extraction and are out of
 // scope here; the checks below block the direct, common case.
 func validateTarMembers(src, name string) error {
+	return readRestoreArchive(src, name, true)
+}
+
+// CheckRestoreArchive reads through the tar and compression trailer before
+// passing an archive to the instance importer.
+func CheckRestoreArchive(src, name string) error {
+	if err := readRestoreArchive(src, name, false); err != nil {
+		return fmt.Errorf("backup archive %s is corrupt or incomplete: %w", name, err)
+	}
+	return nil
+}
+
+func readRestoreArchive(src, name string, validatePaths bool) error {
 	f, err := os.Open(src)
 	if err != nil {
 		return fmt.Errorf("open %s for validation: %w", name, err)
@@ -2629,14 +2676,30 @@ func validateTarMembers(src, name string) error {
 		return fmt.Errorf("unsupported archive extension for %s", name)
 	}
 
-	tr := tar.NewReader(r)
+	// archive/tar accepts EOF at a header boundary without an end marker.
+	// Instance backups require the two zero blocks written by the producer.
+	counter := &countingWriter{w: io.Discard}
+	tr := tar.NewReader(io.TeeReader(r, counter))
 	for {
+		before := counter.n
 		hdr, terr := tr.Next()
 		if terr == io.EOF {
-			return nil
+			if !validatePaths && counter.n-before < 2*512 {
+				return fmt.Errorf("missing tar end marker: %w", io.ErrUnexpectedEOF)
+			}
+			_, err := io.Copy(io.Discard, r)
+			return err
 		}
 		if terr != nil {
 			return fmt.Errorf("read tar entry: %w", terr)
+		}
+		if !validatePaths {
+			// Read the body here so the byte count at Next only covers the
+			// previous entry's padding and the next header or end marker.
+			if _, err := io.Copy(io.Discard, tr); err != nil {
+				return fmt.Errorf("read tar body %q: %w", hdr.Name, err)
+			}
+			continue
 		}
 		if err := validateTarMemberName(hdr.Name); err != nil {
 			return err
