@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	libvirt "libvirt.org/go/libvirt"
 	"webkvm/internal/models"
@@ -268,21 +269,62 @@ func (c *Connector) DetachDisk(id, target string) error {
 	end = loc[1] + end + 7
 
 	diskXML := xmlDesc[start:end]
-	return detachDomainDevice(dom, diskXML, flags)
+	return detachDomainDevice(dom, diskXML, flags, func(x string) bool { return diskTargetPresent(x, target) })
 }
 
 // deviceDetacher is the part of *libvirt.Domain that detach needs; it lets the
 // policy be tested without a running hypervisor.
 type deviceDetacher interface {
 	DetachDeviceFlags(xml string, flags libvirt.DomainDeviceModifyFlags) error
+	GetXMLDesc(flags libvirt.DomainXMLFlags) (string, error)
 }
 
-// detachDomainDevice sends one detach request and returns its error unchanged.
-// A failed LIVE|CONFIG detach must not be retried with CONFIG only: that retry
-// removed the device from the persistent config while the running domain kept
-// it attached, and the caller reported success.
-func detachDomainDevice(dom deviceDetacher, deviceXML string, flags libvirt.DomainDeviceModifyFlags) error {
-	return dom.DetachDeviceFlags(deviceXML, flags)
+// liveDetachTimeout bounds how long a live detach waits for the device to leave
+// the running domain. It is a variable so tests can shorten it.
+var liveDetachTimeout = 10 * time.Second
+
+// detachDomainDevice detaches one device. The return value of libvirt is not
+// proof that the running domain released it: libvirt accepted a live detach of
+// a virtio NIC that stayed in the live XML. So for a LIVE detach the device is
+// removed from the running domain first, the live XML must confirm it is gone,
+// and only then is it removed from the persistent config. If the live removal
+// is not confirmed, the config is left untouched and the error is returned.
+// present reports whether a domain XML still contains the device.
+func detachDomainDevice(dom deviceDetacher, deviceXML string, flags libvirt.DomainDeviceModifyFlags, present func(xml string) bool) error {
+	if flags&libvirt.DOMAIN_DEVICE_MODIFY_LIVE == 0 {
+		return dom.DetachDeviceFlags(deviceXML, flags)
+	}
+	if err := dom.DetachDeviceFlags(deviceXML, libvirt.DOMAIN_DEVICE_MODIFY_LIVE); err != nil {
+		return err
+	}
+	if err := waitDeviceReleased(dom, present); err != nil {
+		return err
+	}
+	return dom.DetachDeviceFlags(deviceXML, libvirt.DOMAIN_DEVICE_MODIFY_CONFIG)
+}
+
+// waitDeviceReleased polls the live XML until present reports false or the
+// timeout expires.
+func waitDeviceReleased(dom deviceDetacher, present func(xml string) bool) error {
+	deadline := time.Now().Add(liveDetachTimeout)
+	for {
+		xmlDesc, err := dom.GetXMLDesc(0)
+		if err != nil {
+			return fmt.Errorf("verify live detach: %w", err)
+		}
+		if !present(xmlDesc) {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return errors.New("libvirt accepted the live detach but the device is still attached to the running domain; the persistent config was not changed")
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+// diskTargetPresent reports whether a domain XML still has a disk with the given target dev.
+func diskTargetPresent(xmlDesc, target string) bool {
+	return regexp.MustCompile(`<target\b[^>]*dev=['"]` + regexp.QuoteMeta(target) + `['"]`).MatchString(xmlDesc)
 }
 
 // ChangeDiskBus switches an existing disk or cdrom to a different bus
@@ -533,7 +575,7 @@ func (c *Connector) DetachNetworkIface(id, mac string) error {
 		return fmt.Errorf("network interface with mac '%s' not found", mac)
 	}
 
-	return detachDomainDevice(dom, ifaceXML, flags)
+	return detachDomainDevice(dom, ifaceXML, flags, func(x string) bool { return findInterfaceBlockByMAC(x, mac) != "" })
 }
 
 // UpdateNetworkIface updates an existing network interface on a domain.

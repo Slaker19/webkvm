@@ -159,7 +159,7 @@ func (c *Connector) DetachUSBDevice(id, vendorID, productID string) error {
 			flags |= libvirt.DOMAIN_DEVICE_MODIFY_LIVE
 		}
 	}
-	return detachDomainDevice(dom, usbHostdevXML(vendorID, productID), flags)
+	return detachDomainDevice(dom, usbHostdevXML(vendorID, productID), flags, func(x string) bool { return usbHostdevAttached(x, vendorID, productID) })
 }
 
 // usbHostdevAttached reports whether the domain XML lists the USB hostdev
