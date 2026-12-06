@@ -229,6 +229,9 @@ else
   fi
 fi
 
+# Existing units require this directory even if the new unit makes it optional.
+mkdir -p -m 0755 /etc/webkvm || die "cannot create /etc/webkvm; service left unchanged"
+
 # Stage and back up while the old service still runs.
 BIN_STAGE="$(stage_file "${INSTALL_SRC}" "${BIN}")" || die "staging the new binary failed; service left unchanged"
 PREV="${BIN}.previous"

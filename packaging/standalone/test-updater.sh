@@ -5,15 +5,17 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WORK="$(mktemp -d)"
 trap 'rm -rf -- "$WORK"' EXIT
 
-export REAL_INSTALL REAL_MV
+export REAL_INSTALL REAL_MV REAL_MKDIR
 REAL_INSTALL="$(command -v install)"
 REAL_MV="$(command -v mv)"
+REAL_MKDIR="$(command -v mkdir)"
 mkdir "$WORK/mock"
 export PATH="$WORK/mock:$PATH"
 
 # Keep the root check and global lock out of an unprivileged fixture. The rest
 # of the script runs through its normal entry point with temporary files.
 sed -e 's/\[\[ \$EUID -eq 0 \]\]/true/' -e "s|/run/webkvm-update.lock|$WORK/update.lock|g" \
+  -e 's|/etc/webkvm|${FIXTURE}/etc/webkvm|g' \
   "$ROOT/packaging/standalone/update.sh" > "$WORK/update"
 
 cat > "$WORK/mock/command" <<'MOCK'
@@ -26,6 +28,9 @@ case "${0##*/}" in
       show) printf 'DATA_DIR=%s PORT=9090\n' "$FIXTURE" ;;
       stop|daemon-reload|start|restart)
         printf '%s\n' "$1" >> "$FIXTURE/service"
+        if [[ "$1" == start || "$1" == restart ]]; then
+          [[ -d "$FIXTURE/etc/webkvm" ]] || exit 1
+        fi
         [[ "$1" != "$FAIL" && ! ( "$1" == restart && "$FAIL" == restart-fails ) ]]
         ;;
       *) exit 99 ;;
@@ -68,6 +73,10 @@ case "${0##*/}" in
     esac
     exec "$REAL_MV" "$@"
     ;;
+  mkdir)
+    if [[ "$FAIL" == mkdir-fails && "${*: -1}" == "$FIXTURE/etc/webkvm" ]]; then exit 1; fi
+    exec "$REAL_MKDIR" "$@"
+    ;;
   dpkg-query) [[ "$FAIL" == deb && "${*: -1}" == "$WEBKVM_BIN" ]] ;;
   rpm) [[ "$FAIL" == rpm && "${*: -1}" == "${WEBKVM_BIN%/*}/webkvm-update" ]] ;;
   pacman) [[ "$FAIL" == pacman && "${*: -1}" == "$WEBKVM_BIN" ]] ;;
@@ -97,7 +106,7 @@ case "${0##*/}" in
 esac
 MOCK
 chmod +x "$WORK/mock/command"
-for cmd in systemctl curl install mv dpkg-query rpm pacman git npm go sleep; do
+for cmd in systemctl curl install mv mkdir dpkg-query rpm pacman git npm go sleep; do
   ln -s command "$WORK/mock/$cmd"
 done
 
@@ -136,6 +145,16 @@ for fail in daemon-reload start health stop binary-move updater-move; do
   cmp "$WORK/update" "$UPDATER"
   [[ "$("$WEBKVM_BIN.previous" version)" == fix01 ]]
 done
+
+setup mkdir-fails
+run_update 1 fix01 'cannot create' "$UPDATER"
+[[ ! -e "$FIXTURE/service" ]]
+
+setup existing-dir
+mkdir -p "$FIXTURE/etc/webkvm"
+chmod 0700 "$FIXTURE/etc/webkvm"
+run_update 0 next 'update complete: fix01 -> next' "$UPDATER"
+[[ "$(stat -c %a "$FIXTURE/etc/webkvm")" == 700 ]]
 
 setup stage
 run_update 1 fix01 'staging the new binary failed; service left unchanged' "$UPDATER"

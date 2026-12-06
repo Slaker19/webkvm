@@ -104,6 +104,7 @@ Ficheros grandes (orientación, no editar monolitos sin descomponer):
 
 Para el historial detallado de cambios, releases y fases de desarrollo, consulta [CHANGELOG.md](CHANGELOG.md) y [CHANGELOG.es.md](CHANGELOG.es.md).
 
+- **Arranque systemd (2026-12-06)**: las unidades nuevas toleran la ausencia de `/etc/webkvm`; el actualizador standalone lo crea antes de detener el servicio para unidades antiguas. Falta validar instalación y recuperación en una VM desechable.
 - **Lote council (2026-12-04)**: el panel de tareas distingue carga, fallo y vacío; permite reintentar y conserva datos anteriores tras un fallo. El histórico de métricas reserva las series por muestras presentes, con regresión de asignaciones y de series dispersas. Baseline local reproducible: `cd backend && go test -mod=readonly ./internal/metrics -run '^$' -bench '^BenchmarkHistory' -benchmem -count=3`. Mide operaciones sintéticas y asignaciones, no RSS total ni RAM de las VMs.
 - **HA #8 pendiente de cierre**: la identidad aprobada se verifica antes de `pcs host auth`, pero en una conexión distinta; los mocks verdes no prueban que la conexión de `pcs` esté vinculada a esa identidad. No dar por resuelto el hallazgo ni CodeQL sin cerrar esa separación y validar interoperabilidad.
 - **Retención de copias (2026-12-04)**: una ejecución puede pertenecer a varias cadenas incrementales. Si falta información para verificar las dependencias, la retención del destino se detiene. Un borrado parcial conserva el catálogo para el reintento.
