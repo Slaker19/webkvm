@@ -268,16 +268,21 @@ func (c *Connector) DetachDisk(id, target string) error {
 	end = loc[1] + end + 7
 
 	diskXML := xmlDesc[start:end]
-	if err := dom.DetachDeviceFlags(diskXML, flags); err != nil {
-		// If detaching with LIVE|CONFIG failed because device wasn't live, retry CONFIG only
-		if (flags & libvirt.DOMAIN_DEVICE_MODIFY_LIVE) != 0 {
-			if cerr := dom.DetachDeviceFlags(diskXML, libvirt.DOMAIN_DEVICE_MODIFY_CONFIG); cerr == nil {
-				return nil
-			}
-		}
-		return err
-	}
-	return nil
+	return detachDomainDevice(dom, diskXML, flags)
+}
+
+// deviceDetacher is the part of *libvirt.Domain that detach needs; it lets the
+// policy be tested without a running hypervisor.
+type deviceDetacher interface {
+	DetachDeviceFlags(xml string, flags libvirt.DomainDeviceModifyFlags) error
+}
+
+// detachDomainDevice sends one detach request and returns its error unchanged.
+// A failed LIVE|CONFIG detach must not be retried with CONFIG only: that retry
+// removed the device from the persistent config while the running domain kept
+// it attached, and the caller reported success.
+func detachDomainDevice(dom deviceDetacher, deviceXML string, flags libvirt.DomainDeviceModifyFlags) error {
+	return dom.DetachDeviceFlags(deviceXML, flags)
 }
 
 // ChangeDiskBus switches an existing disk or cdrom to a different bus
@@ -528,15 +533,7 @@ func (c *Connector) DetachNetworkIface(id, mac string) error {
 		return fmt.Errorf("network interface with mac '%s' not found", mac)
 	}
 
-	if err := dom.DetachDeviceFlags(ifaceXML, flags); err != nil {
-		if (flags & libvirt.DOMAIN_DEVICE_MODIFY_LIVE) != 0 {
-			if cerr := dom.DetachDeviceFlags(ifaceXML, libvirt.DOMAIN_DEVICE_MODIFY_CONFIG); cerr == nil {
-				return nil
-			}
-		}
-		return err
-	}
-	return nil
+	return detachDomainDevice(dom, ifaceXML, flags)
 }
 
 // UpdateNetworkIface updates an existing network interface on a domain.

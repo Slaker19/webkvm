@@ -141,11 +141,45 @@ func (c *Connector) DetachUSBDevice(id, vendorID, productID string) error {
 	// Unlike AttachDisk/DetachDisk's CURRENT|CONFIG (CURRENT==0, so
 	// that combination is really just CONFIG — takes effect on next
 	// boot only), USB passthrough's whole point is being usable
-	// against a running VM, so this explicitly requests LIVE too.
-	flags := libvirt.DOMAIN_DEVICE_MODIFY_CONFIG
+	// against a running VM. LIVE is requested only when the device is
+	// attached to the live domain; a device defined only in the persistent
+	// config is detached with CONFIG alone, like disks and NICs do. A state
+	// or XML read error is returned, not hidden.
 	state, _, err := dom.GetState()
-	if err == nil && state == libvirt.DOMAIN_RUNNING {
-		flags |= libvirt.DOMAIN_DEVICE_MODIFY_LIVE
+	if err != nil {
+		return fmt.Errorf("get state: %w", err)
 	}
-	return dom.DetachDeviceFlags(usbHostdevXML(vendorID, productID), flags)
+	flags := libvirt.DOMAIN_DEVICE_MODIFY_CONFIG
+	if state == libvirt.DOMAIN_RUNNING || state == libvirt.DOMAIN_PAUSED {
+		liveXML, err := dom.GetXMLDesc(0)
+		if err != nil {
+			return fmt.Errorf("get xml: %w", err)
+		}
+		if usbHostdevAttached(liveXML, vendorID, productID) {
+			flags |= libvirt.DOMAIN_DEVICE_MODIFY_LIVE
+		}
+	}
+	return detachDomainDevice(dom, usbHostdevXML(vendorID, productID), flags)
+}
+
+// usbHostdevAttached reports whether the domain XML lists the USB hostdev
+// with the given vendor and product IDs.
+func usbHostdevAttached(xmlDesc, vendorID, productID string) bool {
+	wantV, wantP := normalizeUSBID(vendorID), normalizeUSBID(productID)
+	for _, d := range parseUSBHostdevs(xmlDesc) {
+		if normalizeUSBID(d.VendorID) == wantV && normalizeUSBID(d.ProductID) == wantP {
+			return true
+		}
+	}
+	return false
+}
+
+// normalizeUSBID returns a USB vendor or product ID in the libvirt form:
+// lowercase hex with a 0x prefix ("046d" and "0X046D" become "0x046d").
+func normalizeUSBID(id string) string {
+	id = strings.ToLower(strings.TrimSpace(id))
+	if !strings.HasPrefix(id, "0x") {
+		id = "0x" + id
+	}
+	return id
 }
