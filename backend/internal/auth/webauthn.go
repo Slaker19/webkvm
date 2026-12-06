@@ -73,20 +73,36 @@ type WebAuthnSession struct {
 	CreatedAt   time.Time
 }
 
+const maxWebAuthnSessions = 1024
+
 // WebAuthnManager coordinates WebAuthn registration and authentication ceremonies.
 type WebAuthnManager struct {
-	cfg       *config.Config
-	mu        sync.RWMutex
-	instances map[string]*webauthn.WebAuthn
-	sessions  map[string]*WebAuthnSession
+	cfg      *config.Config
+	mu       sync.Mutex
+	sessions map[string]*WebAuthnSession
 }
 
 func NewWebAuthnManager(cfg *config.Config) *WebAuthnManager {
 	return &WebAuthnManager{
-		cfg:       cfg,
-		instances: make(map[string]*webauthn.WebAuthn),
-		sessions:  make(map[string]*WebAuthnSession),
+		cfg:      cfg,
+		sessions: make(map[string]*WebAuthnSession),
 	}
+}
+
+func (m *WebAuthnManager) storeSession(session *WebAuthnSession) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.reapStaleSessions()
+	if len(m.sessions) >= maxWebAuthnSessions {
+		var oldest *WebAuthnSession
+		for _, s := range m.sessions {
+			if oldest == nil || s.CreatedAt.Before(oldest.CreatedAt) {
+				oldest = s
+			}
+		}
+		delete(m.sessions, oldest.ID)
+	}
+	m.sessions[session.ID] = session
 }
 
 // reapStaleSessions removes expired sessions. Caller must hold m.mu Lock.
@@ -102,11 +118,10 @@ func (m *WebAuthnManager) reapStaleSessions() {
 // ResolveRPIDAndOrigin determines the Relying Party ID and Origins from config or request.
 func (m *WebAuthnManager) ResolveRPIDAndOrigin(r *http.Request) (string, []string, error) {
 	if m.cfg.WebAuthnRPID != "" {
-		origins := m.cfg.WebAuthnRPOrigins
-		if len(origins) == 0 {
-			origins = []string{originFromReq(r)}
+		if len(m.cfg.WebAuthnRPOrigins) == 0 {
+			return "", nil, fmt.Errorf("WEBAUTHN_RP_ORIGIN is required when WEBAUTHN_RP_ID is configured")
 		}
-		return m.cfg.WebAuthnRPID, origins, nil
+		return m.cfg.WebAuthnRPID, m.cfg.WebAuthnRPOrigins, nil
 	}
 
 	host := r.Host
@@ -124,8 +139,11 @@ func (m *WebAuthnManager) ResolveRPIDAndOrigin(r *http.Request) (string, []strin
 		}
 	}
 
-	reqOrigin := originFromReq(r)
-	origins := []string{reqOrigin}
+	scheme := "https"
+	if r.TLS == nil && r.Header.Get("X-Forwarded-Proto") != "https" {
+		scheme = "http"
+	}
+	origins := []string{fmt.Sprintf("%s://%s", scheme, r.Host)}
 	if host == "localhost" {
 		origins = append(origins, "http://localhost:8080", "https://localhost:8080", "https://localhost:8081", "http://localhost:8081", "http://localhost:5173", "https://localhost:5173")
 	}
@@ -133,36 +151,11 @@ func (m *WebAuthnManager) ResolveRPIDAndOrigin(r *http.Request) (string, []strin
 	return host, origins, nil
 }
 
-func originFromReq(r *http.Request) string {
-	if orig := r.Header.Get("Origin"); orig != "" {
-		return strings.TrimRight(orig, "/")
-	}
-	scheme := "https"
-	if r.TLS == nil && r.Header.Get("X-Forwarded-Proto") != "https" {
-		scheme = "http"
-	}
-	return fmt.Sprintf("%s://%s", scheme, r.Host)
-}
-
-// GetWebAuthn returns or creates a WebAuthn relying party instance for the request.
+// GetWebAuthn creates a WebAuthn relying party instance for the request.
 func (m *WebAuthnManager) GetWebAuthn(r *http.Request) (*webauthn.WebAuthn, error) {
 	rpid, origins, err := m.ResolveRPIDAndOrigin(r)
 	if err != nil {
 		return nil, err
-	}
-
-	key := fmt.Sprintf("%s|%s", rpid, strings.Join(origins, ","))
-	m.mu.RLock()
-	inst, ok := m.instances[key]
-	m.mu.RUnlock()
-	if ok {
-		return inst, nil
-	}
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if inst, ok = m.instances[key]; ok {
-		return inst, nil
 	}
 
 	wa, err := webauthn.New(&webauthn.Config{
@@ -174,7 +167,6 @@ func (m *WebAuthnManager) GetWebAuthn(r *http.Request) (*webauthn.WebAuthn, erro
 		return nil, fmt.Errorf("initialize webauthn: %w", err)
 	}
 
-	m.instances[key] = wa
 	return wa, nil
 }
 
@@ -192,15 +184,12 @@ func (m *WebAuthnManager) BeginRegistration(u *models.User, r *http.Request) (*p
 	}
 
 	sessionID := uuid.NewString()
-	m.mu.Lock()
-	m.reapStaleSessions()
-	m.sessions[sessionID] = &WebAuthnSession{
+	m.storeSession(&WebAuthnSession{
 		ID:          sessionID,
 		Username:    u.Username,
 		SessionData: sessionData,
 		CreatedAt:   time.Now(),
-	}
-	m.mu.Unlock()
+	})
 
 	return creation, sessionID, nil
 }
@@ -286,15 +275,12 @@ func (m *WebAuthnManager) BeginLogin(u *models.User, r *http.Request) (*protocol
 		username = u.Username
 	}
 
-	m.mu.Lock()
-	m.reapStaleSessions()
-	m.sessions[sessionID] = &WebAuthnSession{
+	m.storeSession(&WebAuthnSession{
 		ID:          sessionID,
 		Username:    username,
 		SessionData: sessionData,
 		CreatedAt:   time.Now(),
-	}
-	m.mu.Unlock()
+	})
 
 	return assertion, sessionID, nil
 }

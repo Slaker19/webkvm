@@ -214,33 +214,7 @@ func (h *Handler) WebAuthnLoginBegin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req struct {
-		Username string `json:"username"`
-	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
-
-	if req.Username != "" && h.loginLimiter != nil {
-		if ok, retry := h.loginLimiter.Allow(r, req.Username); !ok {
-			auth.WriteRateLimited(w, retry)
-			return
-		}
-	}
-
-	var u *models.User
-	if req.Username != "" {
-		var err error
-		u, err = h.userStore.Get(req.Username)
-		if err != nil || !u.Active {
-			jsonErr(w, http.StatusNotFound, "user not found or inactive")
-			return
-		}
-		if len(u.WebAuthnCredentials) == 0 {
-			jsonErr(w, http.StatusBadRequest, "no passkeys registered for this user")
-			return
-		}
-	}
-
-	assertion, sessionID, err := h.webauthn.BeginLogin(u, r)
+	assertion, sessionID, err := h.webauthn.BeginLogin(nil, r)
 	if err != nil {
 		jsonErr(w, http.StatusBadRequest, err.Error())
 		return

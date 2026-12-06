@@ -110,12 +110,14 @@ func TestWebAuthnLoginBegin(t *testing.T) {
 		t.Fatal("expected session_id in login begin")
 	}
 
-	// 2. Targeted login begin (alice with credential)
-	_ = us.AddWebAuthnCredential("alice", models.WebAuthnCredential{
+	// A supplied username still starts a discoverable login.
+	if err := us.AddWebAuthnCredential("alice", models.WebAuthnCredential{
 		ID:        "alice-passkey-1",
 		Name:      "Alice Key",
 		CreatedAt: time.Now().UTC(),
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	body, _ := json.Marshal(map[string]string{"username": "alice"})
 	req2 := httptest.NewRequest(http.MethodPost, "/api/auth/webauthn/login/begin", bytes.NewReader(body))
 	req2.Host = "localhost:8080"
@@ -124,6 +126,53 @@ func TestWebAuthnLoginBegin(t *testing.T) {
 
 	if rec2.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec2.Code, rec2.Body.String())
+	}
+	var response struct {
+		PublicKey struct {
+			AllowCredentials []json.RawMessage `json:"allowCredentials"`
+		} `json:"publicKey"`
+	}
+	if err := json.NewDecoder(rec2.Body).Decode(&response); err != nil || len(response.PublicKey.AllowCredentials) != 0 {
+		t.Fatalf("expected discoverable login, got %+v: %v", response, err)
+	}
+}
+
+func TestWebAuthnLoginBeginUniform(t *testing.T) {
+	h, us := setupTestWebAuthnHandler(t)
+	if _, err := us.Create(models.CreateUserRequest{Username: "bob", Role: models.RoleAdmin, Password: "StrongPassword123!"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := us.AddWebAuthnCredential("alice", models.WebAuthnCredential{ID: "alice-passkey-1", Name: "Alice Key", CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	for _, username := range append([]string{"nobody", "bob", "alice"}, make([]string, 50)...) {
+		if username == "" {
+			username = "nobody"
+		}
+		body, err := json.Marshal(map[string]string{"username": username})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/webauthn/login/begin", bytes.NewReader(body))
+		rec := httptest.NewRecorder()
+		h.WebAuthnLoginBegin(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", username, rec.Code, rec.Body.String())
+		}
+		var response map[string]json.RawMessage
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		if len(response) != 2 || len(response["publicKey"]) == 0 || len(response["session_id"]) == 0 {
+			t.Fatalf("%s: unexpected response keys: %s", username, rec.Body.String())
+		}
+		var publicKey map[string]json.RawMessage
+		if err := json.Unmarshal(response["publicKey"], &publicKey); err != nil {
+			t.Fatal(err)
+		}
+		if allow, ok := publicKey["allowCredentials"]; ok && string(allow) != "[]" && string(allow) != "null" {
+			t.Fatalf("%s: unexpected allowCredentials: %s", username, allow)
+		}
 	}
 }
 
