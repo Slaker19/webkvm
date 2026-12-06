@@ -8,6 +8,7 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Sin publicar]
 
+- Los usuarios con cuota de disco global o del pool ya no pueden crear volúmenes sueltos en ese pool hasta que se pueda contabilizar su propiedad y consumo; un administrador puede gestionarlos.
 - El acceso con passkey usa credenciales discoverable sin revelar si existe un usuario. Los orígenes WebAuthn proceden del host o la configuración del servidor; `WEBAUTHN_RP_ORIGIN` es obligatorio con `WEBAUTHN_RP_ID`. Las ceremonias pendientes tienen un límite.
 - El panel de tareas distingue un historial no disponible de un resultado vacío, permite reintentar y conserva el historial anterior si falla la actualización.
 - Las consultas del histórico de métricas reservan cada serie una sola vez según sus muestras reales, reduciendo memoria temporal sin cambiar la retención ni rellenar las muestras ausentes con ceros.

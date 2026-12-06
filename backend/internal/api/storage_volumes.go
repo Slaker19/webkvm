@@ -180,6 +180,10 @@ func (h *Handler) CreateVolume(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, http.StatusForbidden, err.Error())
 			return
 		}
+		if u.Quota.MaxDiskGB > 0 || u.Quota.PoolQuotas[req.Pool] > 0 {
+			jsonErr(w, http.StatusForbidden, "standalone volume creation is unavailable when disk quota applies; contact an administrator")
+			return
+		}
 		if err := h.checkDiskQuota(owner, map[string]int64{req.Pool: req.Capacity}); err != nil {
 			jsonErr(w, http.StatusConflict, err.Error())
 			return
