@@ -160,22 +160,21 @@ type ProducerResult struct {
 // (Runner.writeBackup removes the half-written file on
 // failure; ExportDomain relies on the response stream
 // being closed by the client.)
-func ProduceVMArchive(ctx context.Context, vm VMBackup, opts ProducerOpts, w io.Writer) (ProducerResult, error) {
-	// Wrap w in the compressor. The compressor is the
-	// outermost layer; the tar writer goes inside it.
-	cw, cclose, err := newCompressor(w, opts.Compression, opts.ZstdLevel)
+func ProduceVMArchive(ctx context.Context, vm VMBackup, opts ProducerOpts, w io.Writer) (res ProducerResult, err error) {
+	counter := &countingWriter{w: w}
+	cw, closeCompressor, err := newCompressor(counter, opts.Compression, opts.ZstdLevel)
 	if err != nil {
 		return ProducerResult{}, err
 	}
-	// Track bytes written for the result. We count the
-	// post-tar stream (what the caller will see on disk /
-	// on the wire) so the caller doesn't have to stat
-	// the file separately.
-	counter := &countingWriter{w: cw}
-	tw := tar.NewWriter(counter)
+	tw := tar.NewWriter(cw)
 	defer func() {
-		_ = tw.Close()
-		_ = cclose()
+		if closeErr := tw.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("finish backup tar: %w", closeErr))
+		}
+		if closeErr := closeCompressor(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("finish backup compression: %w", closeErr))
+		}
+		res.TotalBytes = counter.n
 	}()
 
 	if err := writeTarEntry(tw, "domain.xml", []byte(vm.DomainXML), 0o600); err != nil {
@@ -198,7 +197,6 @@ func ProduceVMArchive(ctx context.Context, vm VMBackup, opts ProducerOpts, w io.
 	//
 	// A synthetic snapshot named "_base" carries the root
 	// base disk of the backing chain (no XML, just the volume).
-	res := ProducerResult{}
 	for _, snap := range vm.Snapshots {
 		if snap.Name == "" {
 			continue
@@ -275,7 +273,6 @@ func ProduceVMArchive(ctx context.Context, vm VMBackup, opts ProducerOpts, w io.
 	if err := writeTarEntry(tw, "manifest.txt", []byte(manifest.String()), 0o600); err != nil {
 		return res, fmt.Errorf("write manifest.txt: %w", err)
 	}
-	res.TotalBytes = counter.n
 	return res, nil
 }
 

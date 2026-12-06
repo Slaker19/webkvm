@@ -684,40 +684,71 @@ func (s *Store) loadVerified() error {
 	return nil
 }
 
-func (s *Store) saveVerified() error {
-	// Snapshot the map, not the reference: json.Marshal runs outside
-	// the lock, so handing it the live map let a concurrent
-	// RecordVerification write while the encoder was ranging over it.
-	// That is `fatal error: concurrent map read and map write`, which
-	// no recover() can catch — the whole backend dies, aborting any
-	// backup in flight. AttachVerified below already copies properly.
-	s.verifiedMu.RLock()
-	snapshot := make(map[string]verifiedInfo, len(s.verified))
-	for k, v := range s.verified {
-		snapshot[k] = v
-	}
-	s.verifiedMu.RUnlock()
+// RecordVerification persists the result without replacing the last known
+// good checksum on failure.
+func (s *Store) RecordVerification(targetID, filename, sha string, ok bool, errMsg string) error {
+	return s.recordVerification(targetID, filename, sha, ok, errMsg, false)
+}
 
+func (s *Store) recordVerification(targetID, filename, sha string, ok bool, errMsg string, compare bool) error {
+	s.verifiedMu.Lock()
+	defer s.verifiedMu.Unlock()
+	key := s.verifiedKey(targetID, filename)
+	previous := s.verified[key]
+	var mismatch error
+	if compare && ok && previous.Sha256 != "" && previous.Sha256 != sha {
+		mismatch = fmt.Errorf("checksum mismatch for %s", filename)
+		ok = false
+		errMsg = mismatch.Error()
+	}
+	if !ok {
+		sha = previous.Sha256
+	}
+	s.verified[key] = verifiedInfo{At: time.Now().UTC(), Sha256: sha, Ok: ok, Error: errMsg}
 	file := struct {
 		Version  int                     `json:"version"`
 		Verified map[string]verifiedInfo `json:"verified"`
-	}{Version: 1, Verified: snapshot}
-	return saveJSON(s.verifiedPath(), file)
+	}{Version: 1, Verified: s.verified}
+	if err := saveJSON(s.verifiedPath(), file); err != nil {
+		if previous == (verifiedInfo{}) {
+			delete(s.verified, key)
+		} else {
+			s.verified[key] = previous
+		}
+		return errors.Join(mismatch, err)
+	}
+	return mismatch
 }
 
-// RecordVerification persists the outcome of a sha256 verification of
-// one archive. ok=true stores the hash and clears the error; ok=false
-// stores the failure reason so the Files tab can show it.
-func (s *Store) RecordVerification(targetID, filename, sha string, ok bool, errMsg string) error {
-	s.verifiedMu.Lock()
-	s.verified[s.verifiedKey(targetID, filename)] = verifiedInfo{
-		At:     time.Now().UTC(),
-		Sha256: sha,
-		Ok:     ok,
-		Error:  errMsg,
+// VerifyAndRecordBackup compares a fresh digest with the saved baseline,
+// or records the first digest when the archive has no baseline yet.
+func (s *Store) VerifyAndRecordBackup(tgt Target, filename string) error {
+	file, err := VerifyBackup(tgt, filename)
+	if err != nil {
+		return errors.Join(err, s.RecordVerification(tgt.ID, filename, "", false, err.Error()))
 	}
-	s.verifiedMu.Unlock()
-	return s.saveVerified()
+	// This alias deliberately points at a different archive after each run.
+	compare := filepath.Clean(filename) != configGlobalRel && filename != filepath.Base(configGlobalRel)
+	return s.recordVerification(tgt.ID, filename, file.Sha256, true, "", compare)
+}
+
+// CheckRestoreChecksum checks the actual file that will be imported, which
+// may be a staged copy. Older unverified archives have no saved baseline.
+func (s *Store) CheckRestoreChecksum(targetID, filename, localPath string) error {
+	s.verifiedMu.RLock()
+	expected := s.verified[s.verifiedKey(targetID, filename)].Sha256
+	s.verifiedMu.RUnlock()
+	if expected == "" {
+		return nil
+	}
+	actual, err := sha256LocalFile(localPath)
+	if err != nil {
+		return fmt.Errorf("read checksum for %s: %w", filename, err)
+	}
+	if actual != expected {
+		return fmt.Errorf("checksum mismatch for %s", filename)
+	}
+	return nil
 }
 
 // AttachVerified copies each archive's most recent verification
