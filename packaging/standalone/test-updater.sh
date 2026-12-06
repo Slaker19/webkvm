@@ -199,7 +199,9 @@ run_update 0 fix01 'service left unchanged' bash "$FIXTURE/assets/webkvm-update"
 cmp "$FIXTURE/assets/webkvm-update" "$UPDATER"
 run_update 0 fix01 'updater already installed' bash "$FIXTURE/assets/webkvm-update" --install-updater
 [[ "$("$UPDATER.previous")" == 'legacy updater' && ! -e "$FIXTURE/service" ]]
+[[ ! -e "$FIXTURE/etc/webkvm" ]]
 run_update 0 next 'next updater' "$UPDATER"
+[[ -d "$FIXTURE/etc/webkvm" ]]
 
 setup success
 run_update 0 next 'update complete: fix01 -> next' "$UPDATER"
