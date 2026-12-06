@@ -1,9 +1,11 @@
 package api
 
 import (
+	"encoding/csv"
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"webkvm/internal/audit"
 )
@@ -57,10 +59,19 @@ func (h *Handler) ExportAudit(w http.ResponseWriter, r *http.Request) {
 	if format == "csv" {
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		w.Header().Set("Content-Disposition", "attachment; filename=\"audit-log.csv\"")
-		w.Write([]byte("Time,User,Role,Action,Resource,IP,Error\n"))
+		writer := csv.NewWriter(w)
+		_ = writer.Write([]string{"Time", "User", "Role", "Action", "Resource", "IP", "Error"})
 		for _, e := range entries {
-			w.Write([]byte(e.Time + "," + e.User + "," + e.Role + "," + e.Action + "," + e.Resource + "," + e.IP + "," + e.Error + "\n"))
+			fields := []string{e.Time, e.User, e.Role, e.Action, e.Resource, e.IP, e.Error}
+			for i, field := range fields {
+				trimmed := strings.TrimLeft(field, " ")
+				if len(trimmed) > 0 && strings.ContainsRune("=+-@\t\r\n", rune(trimmed[0])) {
+					fields[i] = "'" + field
+				}
+			}
+			_ = writer.Write(fields)
 		}
+		writer.Flush()
 		return
 	}
 
