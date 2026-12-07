@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -207,6 +209,70 @@ func TestCreateDiskRejectsForeignSource(t *testing.T) {
 
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want 403: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestQuotaUsageReportsStandaloneAndUnassigned(t *testing.T) {
+	h, _ := newCreateContainerHarness(t, models.Quota{MaxDiskGB: 20},
+		models.VM{ID: "u1", OwnerID: "", VCPUs: 2, RAMMB: 1024, DiskGB: 4},
+	)
+	h.volumeOwners = volumeStore(t, map[string]volumes.Owner{
+		"webkvm-disks/up.qcow2": {Owner: "carol", Capacity: 8 << 30},
+	})
+
+	resp, err := h.buildQuotaUsage("carol")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.DiskGB.Used != 8 {
+		t.Fatalf("disk used = %d, want 8 (standalone volume)", resp.DiskGB.Used)
+	}
+	if len(resp.Pools) != 1 || resp.Pools[0].Pool != "webkvm-disks" || resp.Pools[0].Used != 8 {
+		t.Fatalf("pools = %+v, want webkvm-disks=8", resp.Pools)
+	}
+	if resp.Unassigned.VMs != 1 || resp.Unassigned.Disk != 4 {
+		t.Fatalf("unassigned = %+v, want 1 VM / 4 GB", resp.Unassigned)
+	}
+}
+
+func TestReserveDiskQuotaIsEnforcedAndReleased(t *testing.T) {
+	h, _ := newCreateContainerHarness(t, models.Quota{MaxDiskGB: 10})
+	h.reservations = newQuotaReservations()
+
+	release, err := h.reserveDiskQuota("carol", map[string]int64{"webkvm-disks": 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.checkDiskQuota("carol", map[string]int64{"webkvm-disks": 4}); err == nil {
+		t.Fatal("8 GB reserved + 4 GB new must exceed a 10 GB quota")
+	}
+	release()
+	if err := h.checkDiskQuota("carol", map[string]int64{"webkvm-disks": 4}); err != nil {
+		t.Fatalf("after release the check must pass: %v", err)
+	}
+}
+
+func TestReserveDiskQuotaConcurrent(t *testing.T) {
+	h, _ := newCreateContainerHarness(t, models.Quota{MaxDiskGB: 10})
+	h.reservations = newQuotaReservations()
+
+	var wg sync.WaitGroup
+	var ok int32
+	start := make(chan struct{})
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if _, err := h.reserveDiskQuota("carol", map[string]int64{"webkvm-disks": 8}); err == nil {
+				atomic.AddInt32(&ok, 1)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if ok != 1 {
+		t.Fatalf("successful reservations = %d, want exactly 1", ok)
 	}
 }
 

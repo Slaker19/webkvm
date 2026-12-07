@@ -47,6 +47,9 @@ type Handler struct {
 	jail         *netguard.Jail
 	userStore    *user.Store
 	volumeOwners *volumes.Store
+	// reservations holds in-flight disk reservations so two concurrent
+	// creations cannot both pass the quota check against the same usage.
+	reservations *quotaReservations
 	cfg          *config.Config
 	hub          *events.Hub
 	gs           *groupsStore

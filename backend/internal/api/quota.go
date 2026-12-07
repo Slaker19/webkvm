@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"webkvm/internal/compute"
 	"webkvm/internal/config"
@@ -99,6 +100,30 @@ func (h *Handler) usageOf(username string) (quotaUsage, error) {
 	}
 	for _, vm := range vms {
 		if vm.OwnerID != username {
+			continue
+		}
+		u.VMs++
+		u.VCPUs += int64(vm.VCPUs)
+		u.RAMMB += vm.RAMMB
+		u.Disk += vmTotalDiskGB(vm)
+	}
+	return u, nil
+}
+
+// unassignedUsage sums the resources of VMs that have no recorded owner.
+// They consume the host but belong to nobody's quota, so an administrator
+// needs to see them instead of meeting them later as unexplained capacity.
+func (h *Handler) unassignedUsage() (quotaUsage, error) {
+	var u quotaUsage
+	if h.compute == nil {
+		return u, nil
+	}
+	vms, err := h.compute.ListDomains()
+	if err != nil {
+		return u, err
+	}
+	for _, vm := range vms {
+		if vm.OwnerID != "" {
 			continue
 		}
 		u.VMs++
@@ -242,6 +267,17 @@ func enforceDiskQuota(username string, q models.Quota, cur, add map[string]int64
 // "current usage" check, used when powering on a VM whose disk footprint
 // does not change.
 func (h *Handler) checkDiskQuota(username string, addByPool map[string]int64) error {
+	var reserved map[string]int64
+	if addByPool != nil && h.reservations != nil {
+		reserved = h.reservations.Usage(username)
+	}
+	return h.checkDiskQuotaExtra(username, addByPool, reserved)
+}
+
+// checkDiskQuotaExtra is checkDiskQuota with an explicit reservation map.
+// The ledger runs its own check inside its critical section by calling this
+// with the reservations it already holds, so they are counted exactly once.
+func (h *Handler) checkDiskQuotaExtra(username string, addByPool, reserved map[string]int64) error {
 	if h.userStore == nil || username == "" {
 		return nil
 	}
@@ -266,7 +302,27 @@ func (h *Handler) checkDiskQuota(username string, addByPool map[string]int64) er
 	if addByPool != nil {
 		h.addStandaloneUsage(username, cur)
 	}
+	for pool, gb := range reserved {
+		cur[pool] += gb
+	}
 	return enforceDiskQuota(username, q, cur, addByPool)
+}
+
+// reserveDiskQuota reserves byPool for username and returns a release
+// function that is always safe to call. The check runs inside the ledger's
+// critical section, so two concurrent creations cannot both pass against the
+// same usage and overrun the quota (the check-then-create TOCTOU).
+func (h *Handler) reserveDiskQuota(username string, byPool map[string]int64) (func(), error) {
+	if h.reservations == nil || len(byPool) == 0 {
+		return func() {}, nil
+	}
+	id, err := h.reservations.Reserve(username, byPool, func(existing map[string]int64) error {
+		return h.checkDiskQuotaExtra(username, byPool, existing)
+	}, 5*time.Minute)
+	if err != nil {
+		return func() {}, err
+	}
+	return func() { h.reservations.Release(id) }, nil
 }
 
 // attachedVolumeKeys returns the set of "pool/name" volumes that appear in
@@ -299,8 +355,18 @@ func (h *Handler) attachedVolumeKeys() map[string]bool {
 // disks forever. Only called for checks with a positive delta — powering on
 // or starting an existing VM must not be blocked by a standalone volume.
 func (h *Handler) addStandaloneUsage(username string, cur map[string]int64) {
+	for pool, gb := range h.standaloneUsageByPool(username) {
+		cur[pool] += gb
+	}
+}
+
+// standaloneUsageByPool sums the size of the caller's volumes that no domain
+// references. A registered volume that is attached is already billed from the
+// domain XML, so it is skipped to avoid double billing.
+func (h *Handler) standaloneUsageByPool(username string) map[string]int64 {
+	out := map[string]int64{}
 	if h.volumeOwners == nil {
-		return
+		return out
 	}
 	attached := h.attachedVolumeKeys()
 	for key, o := range h.volumeOwners.List() {
@@ -311,8 +377,9 @@ func (h *Handler) addStandaloneUsage(username string, cur map[string]int64) {
 		if len(parts) != 2 {
 			continue
 		}
-		cur[parts[0]] += bytesToGB(o.Capacity)
+		out[parts[0]] += bytesToGB(o.Capacity)
 	}
+	return out
 }
 
 // realVolumeDiskGB returns the REAL on-disk size of a volume in GB

@@ -962,6 +962,14 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 				jsonErr(w, http.StatusConflict, err.Error())
 				return
 			}
+			// Hold the disk for the duration of the creation so a
+			// concurrent request cannot pass the same check.
+			release, rerr := h.reserveDiskQuota(owner, map[string]int64{pool: req.DiskGB})
+			if rerr != nil {
+				jsonErr(w, http.StatusConflict, rerr.Error())
+				return
+			}
+			defer release()
 		}
 		// Network ACL: a restricted user can only land the VM's NIC on
 		// an allowed bridge. An empty req.Network falls back to the

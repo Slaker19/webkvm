@@ -136,6 +136,7 @@ func NewRouter(
 		jail:          jail,
 		userStore:     us,
 		volumeOwners:  volumeOwners,
+		reservations:  newQuotaReservations(),
 		cfg:           cfg,
 		hub:           hub,
 		gs:            newGroupsStore(cfg.GroupsFile()),
