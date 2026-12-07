@@ -842,8 +842,9 @@ EOF\n`;
               <span>•</span>
               <span>{app.disk_gb} GB</span>
               {#if app.base_image}
-                <span class="ml-auto text-[10px] text-muted-foreground/80 truncate max-w-[90px]"
-                  >{app.base_image}</span
+                <span
+                  class="ml-auto text-[10px] text-muted-foreground/80 truncate max-w-[90px]"
+                  title={app.base_image}>{app.base_image}</span
                 >
               {/if}
             </div>

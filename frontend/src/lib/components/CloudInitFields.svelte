@@ -236,7 +236,7 @@
                 <Icon name={isSelected ? 'check' : 'plus'} size={12} />
                 <span>{sn.name}</span>
                 {#if sn.is_preset}
-                  <span class="text-[9px] px-1 py-0.2 rounded bg-black/20 font-mono">PRESET</span>
+                  <span class="text-[10px] px-1 py-0.2 rounded bg-black/20 font-mono">PRESET</span>
                 {/if}
               </button>
             {/each}

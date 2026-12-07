@@ -2468,7 +2468,7 @@ apt-get update -y
                           {/if}
                           {#if haManaged(vm)}
                             <span
-                              class="shrink-0 rounded border border-warning/40 bg-warning-subtle px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-warning"
+                              class="shrink-0 rounded border border-warning/40 bg-warning-subtle px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-warning"
                               title={t('vms.pacemakerManaged')}
                             >
                               {t('vms.pacemakerBadge')}
@@ -2487,7 +2487,7 @@ apt-get update -y
                           {/if}
                           {#if vm.template}
                             <span
-                              class="px-1 py-0.2 rounded text-[9px] font-semibold uppercase tracking-wider bg-warning-subtle text-warning border border-warning/30"
+                              class="px-1 py-0.2 rounded text-[10px] font-semibold uppercase tracking-wider bg-warning-subtle text-warning border border-warning/30"
                             >
                               {t('vms.templateBadge')}
                             </span>
@@ -2891,7 +2891,7 @@ apt-get update -y
                   </div>
                   {#if haManaged(vm)}
                     <span
-                      class="shrink-0 rounded border border-warning/40 bg-warning-subtle px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-warning"
+                      class="shrink-0 rounded border border-warning/40 bg-warning-subtle px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-warning"
                       title={t('vms.pacemakerManaged')}
                     >
                       {t('vms.pacemakerBadge')}
@@ -2908,7 +2908,7 @@ apt-get update -y
                   {#if vm.template}
                     <span
                       title={t('vms.templateBadgeTitle')}
-                      class="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase tracking-wider border border-warning/40 bg-warning-subtle text-warning"
+                      class="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wider border border-warning/40 bg-warning-subtle text-warning"
                     >
                       <Icon name="layers" size={9} />
                       {t('vms.templateBadge')}

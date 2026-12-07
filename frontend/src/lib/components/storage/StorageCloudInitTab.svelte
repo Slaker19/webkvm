@@ -274,13 +274,13 @@
               </div>
               {#if sn.is_preset}
                 <span
-                  class="px-1.5 py-0.5 rounded-full bg-accent/15 text-accent font-mono text-[9px] font-bold border border-accent/30 shrink-0"
+                  class="px-1.5 py-0.5 rounded-full bg-accent/15 text-accent font-mono text-[10px] font-bold border border-accent/30 shrink-0"
                 >
                   {t('storage.presetBadge')}
                 </span>
               {:else}
                 <span
-                  class="px-1.5 py-0.5 rounded-full bg-success/15 text-success font-mono text-[9px] font-bold border border-success/30 shrink-0"
+                  class="px-1.5 py-0.5 rounded-full bg-success/15 text-success font-mono text-[10px] font-bold border border-success/30 shrink-0"
                 >
                   {t('storage.customBadge')}
                 </span>

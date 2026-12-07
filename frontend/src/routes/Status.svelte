@@ -495,7 +495,8 @@
               <div class="flex items-center justify-between gap-1">
                 <span class="font-medium truncate">{inc.alertname || inc.summary}</span>
                 <span
-                  class="text-[9px] px-1 py-0.2 rounded font-mono uppercase {inc.status === 'firing'
+                  class="text-[10px] px-1 py-0.2 rounded font-mono uppercase {inc.status ===
+                  'firing'
                     ? 'bg-destructive/20 text-destructive'
                     : 'bg-muted text-muted-foreground'}"
                 >

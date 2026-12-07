@@ -114,7 +114,7 @@
               </div>
 
               <span
-                class="text-[9px] font-mono px-2 py-0.5 rounded-full font-bold uppercase shrink-0 {isISO
+                class="text-[10px] font-mono px-2 py-0.5 rounded-full font-bold uppercase shrink-0 {isISO
                   ? 'bg-warning/10 text-warning border border-warning/20'
                   : isLXC
                     ? 'bg-success/10 text-success border border-success/20'

@@ -678,10 +678,18 @@
                       {img.os ? img.os.slice(0, 3).toUpperCase() : 'LXC'}
                     </div>
                     <div class="min-w-0">
-                      <h4 class="font-bold text-sm text-foreground truncate" title={img.name}>
+                      <h4
+                        class="font-bold text-sm text-foreground truncate"
+                        title={img.name || img.ref}
+                      >
                         {img.name || img.ref}
                       </h4>
-                      <p class="text-[11px] text-muted-foreground font-mono truncate">{img.ref}</p>
+                      <p
+                        class="text-[11px] text-muted-foreground font-mono truncate"
+                        title={img.ref}
+                      >
+                        {img.ref}
+                      </p>
                     </div>
                   </div>
 
@@ -840,7 +848,12 @@
                     <h4 class="font-bold text-sm text-foreground truncate" title={b.name}>
                       {b.name}
                     </h4>
-                    <p class="text-[11px] text-muted-foreground font-mono truncate">{b.id}.qcow2</p>
+                    <p
+                      class="text-[11px] text-muted-foreground font-mono truncate"
+                      title={`${b.id}.qcow2`}
+                    >
+                      {b.id}.qcow2
+                    </p>
                   </div>
 
                   {#if b.is_cached}

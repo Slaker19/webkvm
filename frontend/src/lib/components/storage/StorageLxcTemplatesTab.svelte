@@ -168,7 +168,7 @@
 
               {#if img.is_local}
                 <span
-                  class="px-2 py-0.5 rounded-full bg-success/15 text-success font-mono text-[9px] font-bold border border-success/30 shrink-0 inline-flex items-center gap-1"
+                  class="px-2 py-0.5 rounded-full bg-success/15 text-success font-mono text-[10px] font-bold border border-success/30 shrink-0 inline-flex items-center gap-1"
                 >
                   <Icon name="check" size={10} />
                   <span>{t('storage.cached')}</span>

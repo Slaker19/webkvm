@@ -2985,7 +2985,7 @@
                             <span>{p}</span>
                             {#if p === 'default'}
                               <span
-                                class="text-[9px] bg-accent/20 text-accent px-1 rounded uppercase tracking-wider font-semibold"
+                                class="text-[10px] bg-accent/20 text-accent px-1 rounded uppercase tracking-wider font-semibold"
                                 >{t('vmCreate.profileActiveBadge')}</span
                               >
                             {:else if isSelected}

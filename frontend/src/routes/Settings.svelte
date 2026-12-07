@@ -343,7 +343,7 @@
       >
         {#each tabs as tab (tab.name)}
           <button
-            class="flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-lg text-left transition-all whitespace-nowrap {activeTab ===
+            class="flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-lg text-left transition-all whitespace-nowrap shrink-0 {activeTab ===
             tab.name
               ? 'bg-accent/15 text-accent font-semibold border-l-2 md:border-l-2 border-accent'
               : 'text-muted-foreground hover:bg-muted/30 hover:text-foreground'}"

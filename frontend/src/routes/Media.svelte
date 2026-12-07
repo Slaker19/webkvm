@@ -406,8 +406,9 @@
             </p>
           </div>
 
-          <!-- Actions -->
-          <div class="border-t border-border/60 p-1.5 flex items-center gap-1">
+          <!-- Actions. flex-wrap: five 44 px touch targets do not fit in a
+               phone-width card and used to spill into the next card. -->
+          <div class="border-t border-border/60 p-1.5 flex flex-wrap items-center gap-1">
             <button
               type="button"
               title={t('media.setAvatar')}

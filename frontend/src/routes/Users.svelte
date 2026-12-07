@@ -398,10 +398,10 @@
       <div class="flex items-center gap-1 flex-wrap pt-0.5">
         {#if granted.length}
           {#each granted as cap (cap)}
-            <span class="text-[9px] px-1 rounded bg-muted text-muted-foreground">{cap}</span>
+            <span class="text-[10px] px-1 rounded bg-muted text-muted-foreground">{cap}</span>
           {/each}
         {:else}
-          <span class="text-[9px] text-muted-foreground">{t('users.noCapabilities')}</span>
+          <span class="text-[10px] text-muted-foreground">{t('users.noCapabilities')}</span>
         {/if}
       </div>
     {/if}

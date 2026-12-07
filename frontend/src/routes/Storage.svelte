@@ -27,6 +27,27 @@
   // Active Tab: 'pools' | 'host-disks' | 'zfs' | 'vm-disks' | 'lxc-disks' | 'isos' | 'lxc-templates' | 'cloud-init'
   let activeTab = $state('pools');
 
+  // Tab strip overflow: the edge mask only appears on a side that still
+  // has tabs past it, so a row that fits shows no fade.
+  let tabsEl = $state();
+  let tabOverflow = $state({ left: false, right: false });
+
+  function syncTabOverflow() {
+    if (!tabsEl) return;
+    tabOverflow = {
+      left: tabsEl.scrollLeft > 1,
+      right: tabsEl.scrollLeft + tabsEl.clientWidth < tabsEl.scrollWidth - 1,
+    };
+  }
+
+  $effect(() => {
+    if (!tabsEl) return;
+    syncTabOverflow();
+    const observer = new ResizeObserver(syncTabOverflow);
+    observer.observe(tabsEl);
+    return () => observer.disconnect();
+  });
+
   let pools = $state([]);
   let breakdownByPool = $state({});
   let loading = $state(true);
@@ -292,117 +313,126 @@
 
   <!-- FLAGSHIP HORIZONTAL TAB NAVIGATION BAR -->
   <div class="border border-border rounded-xl bg-card overflow-hidden shadow-sm">
-    <div
-      class="flex items-center gap-1 sm:gap-2 px-3 sm:px-4 border-b border-border bg-muted/15 overflow-x-auto text-xs sm:text-sm font-medium"
-    >
-      <button
-        onclick={() => switchTab('pools')}
-        class="flex items-center gap-2 px-3.5 py-3 border-b-2 transition-all whitespace-nowrap {activeTab ===
-        'pools'
-          ? 'border-accent text-accent font-bold'
-          : 'border-transparent text-muted-foreground hover:text-foreground'}"
+    <!-- Border and background live on the wrapper: the mask that hints
+         "there is more" must not fade the strip's bottom edge. -->
+    <div class="border-b border-border bg-muted/15">
+      <div
+        bind:this={tabsEl}
+        onscroll={syncTabOverflow}
+        style:--fade-left={tabOverflow.left ? '28px' : '0px'}
+        style:--fade-right={tabOverflow.right ? '28px' : '0px'}
+        class="scroll-fade flex items-center gap-1 sm:gap-2 px-3 sm:px-4 overflow-x-auto text-xs sm:text-sm font-medium"
       >
-        <Icon name="hardDrive" size={15} />
-        <span>{t('storage.storagePools')}</span>
-        <span class="px-1.5 py-0.2 rounded-full text-[10px] bg-muted font-mono">{pools.length}</span
+        <button
+          onclick={() => switchTab('pools')}
+          class="flex items-center gap-2 px-3.5 py-3 border-b-2 transition-all whitespace-nowrap shrink-0 {activeTab ===
+          'pools'
+            ? 'border-accent text-accent font-bold'
+            : 'border-transparent text-muted-foreground hover:text-foreground'}"
         >
-      </button>
+          <Icon name="hardDrive" size={15} />
+          <span>{t('storage.storagePools')}</span>
+          <span class="px-1.5 py-0.2 rounded-full text-[10px] bg-muted font-mono"
+            >{pools.length}</span
+          >
+        </button>
 
-      <button
-        onclick={() => switchTab('host-disks')}
-        class="flex items-center gap-2 px-3.5 py-3 border-b-2 transition-all whitespace-nowrap {activeTab ===
-        'host-disks'
-          ? 'border-accent text-accent font-bold'
-          : 'border-transparent text-muted-foreground hover:text-foreground'}"
-      >
-        <Icon name="server" size={15} />
-        <span>{t('storage.tabHostDisks')}</span>
-        {#if hostDisks.length > 0}
-          <span class="px-1.5 py-0.2 rounded-full text-[10px] bg-accent/15 text-accent font-mono">
-            {hostDisks.length}
+        <button
+          onclick={() => switchTab('host-disks')}
+          class="flex items-center gap-2 px-3.5 py-3 border-b-2 transition-all whitespace-nowrap shrink-0 {activeTab ===
+          'host-disks'
+            ? 'border-accent text-accent font-bold'
+            : 'border-transparent text-muted-foreground hover:text-foreground'}"
+        >
+          <Icon name="server" size={15} />
+          <span>{t('storage.tabHostDisks')}</span>
+          {#if hostDisks.length > 0}
+            <span class="px-1.5 py-0.2 rounded-full text-[10px] bg-accent/15 text-accent font-mono">
+              {hostDisks.length}
+            </span>
+          {/if}
+        </button>
+
+        <button
+          onclick={() => switchTab('zfs')}
+          class="flex items-center gap-2 px-3.5 py-3 border-b-2 transition-all whitespace-nowrap shrink-0 {activeTab ===
+          'zfs'
+            ? 'border-accent text-accent font-bold'
+            : 'border-transparent text-muted-foreground hover:text-foreground'}"
+        >
+          <Icon name="layers" size={15} />
+          <span>{t('storage.tabZfs')}</span>
+          {#if zpools.length > 0}
+            <span class="px-1.5 py-0.2 rounded-full text-[10px] bg-accent/15 text-accent font-mono">
+              {zpools.length}
+            </span>
+          {/if}
+        </button>
+
+        <button
+          onclick={() => switchTab('vm-disks')}
+          class="flex items-center gap-2 px-3.5 py-3 border-b-2 transition-all whitespace-nowrap shrink-0 {activeTab ===
+          'vm-disks'
+            ? 'border-accent text-accent font-bold'
+            : 'border-transparent text-muted-foreground hover:text-foreground'}"
+        >
+          <Icon name="computer" size={15} />
+          <span>{t('storage.tabVmDisks')}</span>
+        </button>
+
+        <button
+          onclick={() => switchTab('lxc-disks')}
+          class="flex items-center gap-2 px-3.5 py-3 border-b-2 transition-all whitespace-nowrap shrink-0 {activeTab ===
+          'lxc-disks'
+            ? 'border-accent text-accent font-bold'
+            : 'border-transparent text-muted-foreground hover:text-foreground'}"
+        >
+          <Icon name="cpu" size={15} />
+          <span>{t('storage.tabLxcDisks')}</span>
+        </button>
+
+        <button
+          onclick={() => switchTab('isos')}
+          class="flex items-center gap-2 px-3.5 py-3 border-b-2 transition-all whitespace-nowrap shrink-0 {activeTab ===
+          'isos'
+            ? 'border-accent text-accent font-bold'
+            : 'border-transparent text-muted-foreground hover:text-foreground'}"
+        >
+          <Icon name="disc" size={15} />
+          <span>{t('storage.tabIsos')}</span>
+          <span class="px-1.5 py-0.2 rounded-full text-[10px] bg-warning/15 text-warning font-mono"
+            >{pools.length > 0 ? '' : '0'}</span
+          >
+        </button>
+
+        <button
+          onclick={() => switchTab('lxc-templates')}
+          class="flex items-center gap-2 px-3.5 py-3 border-b-2 transition-all whitespace-nowrap shrink-0 {activeTab ===
+          'lxc-templates'
+            ? 'border-accent text-accent font-bold'
+            : 'border-transparent text-muted-foreground hover:text-foreground'}"
+        >
+          <Icon name="boxes" size={15} />
+          <span>{t('storage.tabLxcTemplates')}</span>
+          <span class="px-1.5 py-0.2 rounded-full text-[10px] bg-success/15 text-success font-mono">
+            {lxcImages.filter((i) => i.is_local).length}
           </span>
-        {/if}
-      </button>
+        </button>
 
-      <button
-        onclick={() => switchTab('zfs')}
-        class="flex items-center gap-2 px-3.5 py-3 border-b-2 transition-all whitespace-nowrap {activeTab ===
-        'zfs'
-          ? 'border-accent text-accent font-bold'
-          : 'border-transparent text-muted-foreground hover:text-foreground'}"
-      >
-        <Icon name="layers" size={15} />
-        <span>{t('storage.tabZfs')}</span>
-        {#if zpools.length > 0}
-          <span class="px-1.5 py-0.2 rounded-full text-[10px] bg-accent/15 text-accent font-mono">
-            {zpools.length}
-          </span>
-        {/if}
-      </button>
-
-      <button
-        onclick={() => switchTab('vm-disks')}
-        class="flex items-center gap-2 px-3.5 py-3 border-b-2 transition-all whitespace-nowrap {activeTab ===
-        'vm-disks'
-          ? 'border-accent text-accent font-bold'
-          : 'border-transparent text-muted-foreground hover:text-foreground'}"
-      >
-        <Icon name="computer" size={15} />
-        <span>{t('storage.tabVmDisks')}</span>
-      </button>
-
-      <button
-        onclick={() => switchTab('lxc-disks')}
-        class="flex items-center gap-2 px-3.5 py-3 border-b-2 transition-all whitespace-nowrap {activeTab ===
-        'lxc-disks'
-          ? 'border-accent text-accent font-bold'
-          : 'border-transparent text-muted-foreground hover:text-foreground'}"
-      >
-        <Icon name="cpu" size={15} />
-        <span>{t('storage.tabLxcDisks')}</span>
-      </button>
-
-      <button
-        onclick={() => switchTab('isos')}
-        class="flex items-center gap-2 px-3.5 py-3 border-b-2 transition-all whitespace-nowrap {activeTab ===
-        'isos'
-          ? 'border-accent text-accent font-bold'
-          : 'border-transparent text-muted-foreground hover:text-foreground'}"
-      >
-        <Icon name="disc" size={15} />
-        <span>{t('storage.tabIsos')}</span>
-        <span class="px-1.5 py-0.2 rounded-full text-[10px] bg-warning/15 text-warning font-mono"
-          >{pools.length > 0 ? '' : '0'}</span
+        <button
+          onclick={() => switchTab('cloud-init')}
+          class="flex items-center gap-2 px-3.5 py-3 border-b-2 transition-all whitespace-nowrap shrink-0 {activeTab ===
+          'cloud-init'
+            ? 'border-accent text-accent font-bold'
+            : 'border-transparent text-muted-foreground hover:text-foreground'}"
         >
-      </button>
-
-      <button
-        onclick={() => switchTab('lxc-templates')}
-        class="flex items-center gap-2 px-3.5 py-3 border-b-2 transition-all whitespace-nowrap {activeTab ===
-        'lxc-templates'
-          ? 'border-accent text-accent font-bold'
-          : 'border-transparent text-muted-foreground hover:text-foreground'}"
-      >
-        <Icon name="boxes" size={15} />
-        <span>{t('storage.tabLxcTemplates')}</span>
-        <span class="px-1.5 py-0.2 rounded-full text-[10px] bg-success/15 text-success font-mono">
-          {lxcImages.filter((i) => i.is_local).length}
-        </span>
-      </button>
-
-      <button
-        onclick={() => switchTab('cloud-init')}
-        class="flex items-center gap-2 px-3.5 py-3 border-b-2 transition-all whitespace-nowrap {activeTab ===
-        'cloud-init'
-          ? 'border-accent text-accent font-bold'
-          : 'border-transparent text-muted-foreground hover:text-foreground'}"
-      >
-        <Icon name="fileText" size={15} />
-        <span>{t('storage.tabCloudInit')}</span>
-        <span class="px-1.5 py-0.2 rounded-full text-[10px] bg-muted font-mono"
-          >{cloudInitSnippets.length}</span
-        >
-      </button>
+          <Icon name="fileText" size={15} />
+          <span>{t('storage.tabCloudInit')}</span>
+          <span class="px-1.5 py-0.2 rounded-full text-[10px] bg-muted font-mono"
+            >{cloudInitSnippets.length}</span
+          >
+        </button>
+      </div>
     </div>
 
     <!-- TAB 1: STORAGE POOLS -->

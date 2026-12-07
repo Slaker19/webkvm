@@ -1936,7 +1936,7 @@
       <Icon name="network" size={16} />
     </div>
     <div class="min-w-0">
-      <div class="font-medium truncate flex items-center gap-2">
+      <div class="font-medium truncate flex items-center gap-2" title={row.name}>
         {row.name}
         {#if row.protected}
           <span class="shrink-0" title={t('networks.managedTooltip')}>

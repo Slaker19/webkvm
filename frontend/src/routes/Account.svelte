@@ -562,7 +562,7 @@
       <button
         type="button"
         onclick={() => (activeTab = 'security')}
-        class="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition-all whitespace-nowrap {activeTab ===
+        class="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition-all whitespace-nowrap shrink-0 {activeTab ===
         'security'
           ? 'border-accent text-accent font-semibold'
           : 'border-transparent text-muted-foreground hover:text-foreground'}"
@@ -574,7 +574,7 @@
       <button
         type="button"
         onclick={() => (activeTab = 'appearance')}
-        class="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition-all whitespace-nowrap {activeTab ===
+        class="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition-all whitespace-nowrap shrink-0 {activeTab ===
         'appearance'
           ? 'border-accent text-accent font-semibold'
           : 'border-transparent text-muted-foreground hover:text-foreground'}"
@@ -586,7 +586,7 @@
       <button
         type="button"
         onclick={() => (activeTab = 'tokens')}
-        class="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition-all whitespace-nowrap {activeTab ===
+        class="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition-all whitespace-nowrap shrink-0 {activeTab ===
         'tokens'
           ? 'border-accent text-accent font-semibold'
           : 'border-transparent text-muted-foreground hover:text-foreground'}"
@@ -1324,7 +1324,7 @@
                             stroke-linecap="round"
                           />
                         </svg>
-                        <span class="absolute text-[9px] font-mono font-bold">60%</span>
+                        <span class="absolute text-[10px] font-mono font-bold">60%</span>
                       </div>
                       <div class="relative w-10 h-10 flex items-center justify-center">
                         <svg class="w-10 h-10 -rotate-90" viewBox="0 0 36 36">
@@ -1348,7 +1348,7 @@
                             stroke-linecap="round"
                           />
                         </svg>
-                        <span class="absolute text-[9px] font-mono font-bold">42%</span>
+                        <span class="absolute text-[10px] font-mono font-bold">42%</span>
                       </div>
                     </div>
                   {:else}

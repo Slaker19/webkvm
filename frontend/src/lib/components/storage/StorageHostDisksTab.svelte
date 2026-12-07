@@ -411,7 +411,7 @@
                   {#if disk.smart}
                     <div class="mt-1 flex items-center gap-1.5 flex-wrap">
                       <span
-                        class="px-1.5 py-0.2 rounded text-[9px] font-mono font-bold uppercase border {disk
+                        class="px-1.5 py-0.2 rounded text-[10px] font-mono font-bold uppercase border {disk
                           .smart.status === 'PASSED'
                           ? 'bg-success/15 text-success border-success/30'
                           : disk.smart.status === 'WARNING'

@@ -693,7 +693,13 @@ a:focus-visible {
    and every disabled one must say it is not. */
 @layer base {
   button:not(:disabled),
+  input[type='checkbox']:not(:disabled),
+  input[type='radio']:not(:disabled),
+  label:has(input[type='checkbox']),
+  label:has(input[type='radio']),
   [role='button']:not([aria-disabled='true']),
+  [role='tab'],
+  [role='switch'],
   select:not(:disabled),
   summary {
     cursor: pointer;
@@ -705,4 +711,48 @@ a:focus-visible {
   textarea:disabled {
     cursor: not-allowed;
   }
+}
+
+/* R-03: touch target. 44 px is the smallest a thumb hits reliably; the
+   query keys off the pointer, not the width, so a tablet at 1024 px
+   gets it too. Inline links ignore min-width/min-height, so text links
+   inside paragraphs are untouched. */
+@media (pointer: coarse) {
+  a[href],
+  button,
+  select,
+  summary,
+  textarea,
+  input:not([type='checkbox']):not([type='radio']):not([type='hidden']),
+  [role='button'],
+  [role='tab'],
+  [role='switch'],
+  label:has(input[type='checkbox']),
+  label:has(input[type='radio']) {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
+/* R-03: scroll affordance. Fades the edge of a horizontal strip that
+   still has content past it, so a clipped tab row says it scrolls.
+   The component sets --fade-left / --fade-right to 0px or the fade
+   size. */
+.scroll-fade {
+  --fade-left: 0px;
+  --fade-right: 0px;
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 var(--fade-left),
+    #000 calc(100% - var(--fade-right)),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 var(--fade-left),
+    #000 calc(100% - var(--fade-right)),
+    transparent 100%
+  );
 }
