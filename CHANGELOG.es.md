@@ -12,6 +12,7 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Sin publicar]
 
+- El alta de VM comprueba los discos existentes frente a las cuotas global y por pool, y la inspección de discos usa la ruta canónica validada.
 - Redimensionar o mover un volumen exige que esté montado en una VM a la que el solicitante tenga acceso, y rechaza cualquier volumen que aún tenga clones apoyados en él. Los volúmenes sueltos quedan en manos del administrador hasta que un volumen lleve dueño.
 - Para eliminar una VM ahora se exige ser su propietario o administrador, aunque otro operador tenga acceso por grupo o etiqueta.
 - Los usuarios con cuota de disco global o del pool ya no pueden crear volúmenes sueltos en ese pool hasta que se pueda contabilizar su propiedad y consumo; un administrador puede gestionarlos.

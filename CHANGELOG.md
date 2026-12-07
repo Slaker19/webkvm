@@ -12,6 +12,7 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 ## [Unreleased]
 
+- VM creation checks existing disks against global and pool quotas, and disk inspection uses the validated canonical path.
 - Resizing or moving a storage volume now requires the volume to be attached to a VM the caller can access, and refuses any volume that still has clones backing onto it. Detached volumes are admin-only until volumes carry an owner.
 - Deleting a VM now requires its owner or an administrator, even when another operator has access through a group or tag.
 - Users with a global or applicable pool disk quota cannot create standalone volumes until ownership and usage can be tracked; an administrator can manage them.

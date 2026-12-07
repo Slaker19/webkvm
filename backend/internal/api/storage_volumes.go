@@ -140,12 +140,12 @@ func (h *Handler) ProbeStorageDisk(w http.ResponseWriter, r *http.Request) {
 		job := submitJob(jobOwner(r), "disk-probe", func() (any, error) {
 			cctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 			defer cancel()
-			return diskprobe.Deep(cctx, req.Path, inspector), nil
+			return diskprobe.Deep(cctx, safePath, inspector), nil
 		})
 		jsonResp(w, http.StatusAccepted, job)
 		return
 	}
-	res, err := diskprobe.Basic(r.Context(), req.Path)
+	res, err := diskprobe.Basic(r.Context(), safePath)
 	if err != nil {
 		jsonErr(w, http.StatusBadRequest, err.Error())
 		return

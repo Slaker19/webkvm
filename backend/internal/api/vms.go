@@ -876,20 +876,64 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, http.StatusUnauthorized, "user not found")
 			return
 		}
-		if err := h.checkQuota(owner, 1, int64(req.VCPUs), req.RAMMB, req.DiskGB); err != nil {
+		diskGB := req.DiskGB
+		if req.ExistingDiskPool != "" && req.ExistingDiskName != "" {
+			diskGB = 0
+		}
+		if err := h.checkQuota(owner, 1, int64(req.VCPUs), req.RAMMB, diskGB); err != nil {
 			jsonErr(w, http.StatusConflict, err.Error())
 			return
 		}
-		// Per-pool disk cap (a new blank disk lands on req.StoragePool
-		// or the default pool — a container's pool was already resolved
-		// into req.StoragePool above; an existing disk is pre-allocated so it
-		// does not consume new disk quota). Pool ACL, however, must be
-		// checked in both cases: without this, a user restricted to a
-		// subset of pools could land a VM on a disallowed pool simply
-		// by pointing at an existing disk on it.
 		if req.ExistingDiskPool != "" && req.ExistingDiskName != "" {
 			if err := assertPoolAllowed(u, req.ExistingDiskPool); err != nil {
 				jsonErr(w, http.StatusForbidden, err.Error())
+				return
+			}
+			gb, err := h.realVolumeDiskGB(req.ExistingDiskPool, req.ExistingDiskName)
+			if err != nil {
+				jsonErr(w, http.StatusConflict, "cannot verify existing disk size: "+err.Error())
+				return
+			}
+			atts, err := h.compute.FindVolumeAttachments(req.ExistingDiskPool, req.ExistingDiskName)
+			if err != nil {
+				jsonErr(w, http.StatusConflict, "cannot verify existing disk attachments: "+err.Error())
+				return
+			}
+			if len(atts) > 0 {
+				vms, err := h.compute.ListDomains()
+				if err != nil {
+					jsonErr(w, http.StatusConflict, "cannot verify existing disk usage: "+err.Error())
+					return
+				}
+				for _, att := range atts {
+					found := false
+					for _, vm := range vms {
+						if vm.ID != att.VMID {
+							continue
+						}
+						found = vm.OwnerID != ""
+						if vm.OwnerID == owner {
+							found = false
+							for _, d := range vm.Disks {
+								if d.Pool == req.ExistingDiskPool && filepath.Base(d.Source) == req.ExistingDiskName && countsAgainstQuota(d) {
+									gb -= d.SizeGB
+									found = true
+								}
+							}
+						}
+						break
+					}
+					if !found {
+						jsonErr(w, http.StatusConflict, "cannot verify existing disk attachment ownership or quota usage")
+						return
+					}
+				}
+			}
+			if gb < 0 {
+				gb = 0
+			}
+			if err := h.checkDiskQuota(owner, map[string]int64{req.ExistingDiskPool: gb}); err != nil {
+				jsonErr(w, http.StatusConflict, err.Error())
 				return
 			}
 		} else {
