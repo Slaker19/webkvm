@@ -314,11 +314,20 @@ func (h *Handler) checkDiskQuotaExtra(username string, addByPool, reserved map[s
 // same usage and overrun the quota (the check-then-create TOCTOU).
 func (h *Handler) reserveDiskQuota(username string, byPool map[string]int64) (func(), error) {
 	if h.reservations == nil || len(byPool) == 0 {
+		// No ledger: still enforce the quota. A backend built without
+		// reservations must fail closed, not skip the check.
+		if err := h.checkDiskQuota(username, byPool); err != nil {
+			return func() {}, err
+		}
 		return func() {}, nil
 	}
+	// The TTL only bounds a leaked reservation: the ledger lives in memory,
+	// so a restart clears it anyway. It is longer than any real creation
+	// (clone or upload included), which must not lose its reservation and
+	// reopen the race this method closes.
 	id, err := h.reservations.Reserve(username, byPool, func(existing map[string]int64) error {
 		return h.checkDiskQuotaExtra(username, byPool, existing)
-	}, 5*time.Minute)
+	}, 30*time.Minute)
 	if err != nil {
 		return func() {}, err
 	}

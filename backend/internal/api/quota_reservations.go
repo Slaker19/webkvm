@@ -32,6 +32,10 @@ func (q *quotaReservations) Reserve(
 	check func(existing map[string]int64) error,
 	ttl time.Duration,
 ) (string, error) {
+	// The lock is held across check on purpose: that is what makes the
+	// check plus reserve atomic, so two creations cannot both pass against
+	// the same usage. check queries libvirt, so creations serialize; at the
+	// scale this panel targets that is the price of a correct quota.
 	q.mu.Lock()
 	defer q.mu.Unlock()
 

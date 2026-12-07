@@ -945,10 +945,15 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 			if gb < 0 {
 				gb = 0
 			}
-			if err := h.checkDiskQuota(owner, map[string]int64{req.ExistingDiskPool: gb}); err != nil {
-				jsonErr(w, http.StatusConflict, err.Error())
+			// Hold the disk for the duration of the creation so a
+			// concurrent request cannot pass the same check. The
+			// reservation ledger performs the quota check itself.
+			release, rerr := h.reserveDiskQuota(owner, map[string]int64{req.ExistingDiskPool: gb})
+			if rerr != nil {
+				jsonErr(w, http.StatusConflict, rerr.Error())
 				return
 			}
+			defer release()
 		} else {
 			pool := req.StoragePool
 			if pool == "" {
@@ -958,12 +963,6 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 				jsonErr(w, http.StatusForbidden, err.Error())
 				return
 			}
-			if err := h.checkDiskQuota(owner, map[string]int64{pool: req.DiskGB}); err != nil {
-				jsonErr(w, http.StatusConflict, err.Error())
-				return
-			}
-			// Hold the disk for the duration of the creation so a
-			// concurrent request cannot pass the same check.
 			release, rerr := h.reserveDiskQuota(owner, map[string]int64{pool: req.DiskGB})
 			if rerr != nil {
 				jsonErr(w, http.StatusConflict, rerr.Error())
