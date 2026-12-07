@@ -7,9 +7,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"webkvm/internal/models"
+	"webkvm/internal/volumes"
 )
 
 type resizeACLBackend struct {
@@ -58,6 +60,12 @@ func TestResizeVolumeAttachmentAccess(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b.err, b.resized = tc.lookupErr, false
+			entries := map[string]volumes.Owner{}
+			if tc.lookupErr == nil {
+				entries["poolA/alice.qcow2"] = volumes.Owner{Owner: "alice", Groups: []string{"team"}, CreatedAt: time.Unix(12345, 0), Capacity: 20 << 30}
+			}
+			h.volumeOwners = volumeStore(t, entries)
+			before, existed := h.volumeOwners.Get("poolA", "alice.qcow2")
 			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"capacity":10}`))
 			req.Header.Set("X-User", tc.user)
 			req.Header.Set("X-Role", tc.role)
@@ -69,6 +77,14 @@ func TestResizeVolumeAttachmentAccess(t *testing.T) {
 			h.ResizeVolume(rec, req)
 			if rec.Code != tc.want || b.resized != (tc.want == http.StatusOK) {
 				t.Fatalf("status=%d resized=%v body=%s", rec.Code, b.resized, rec.Body.String())
+			}
+			after, ok := h.volumeOwners.Get("poolA", "alice.qcow2")
+			wantCapacity := before.Capacity
+			if tc.want == http.StatusOK {
+				wantCapacity = 10 << 30
+			}
+			if ok != existed || after.Capacity != wantCapacity || after.Owner != before.Owner || !after.CreatedAt.Equal(before.CreatedAt) || strings.Join(after.Groups, ",") != strings.Join(before.Groups, ",") {
+				t.Fatalf("ownership before=%+v/%v after=%+v/%v", before, existed, after, ok)
 			}
 		})
 	}

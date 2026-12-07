@@ -300,5 +300,11 @@ func (h *Handler) ResizeVolume(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if h.volumeOwners != nil {
+		if rec, ok := h.volumeOwners.Get(pool, name); ok {
+			rec.Capacity = req.Capacity << 30
+			_ = h.volumeOwners.Set(pool, name, rec)
+		}
+	}
 	jsonResp(w, http.StatusOK, map[string]string{"status": "resized"})
 }
