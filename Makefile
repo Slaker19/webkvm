@@ -151,11 +151,13 @@ dist: binary
 
 # ---- Native packages (.deb/.rpm via nfpm) ----
 # Version mapping (git tag stays v0.0.1):
-#   deb: 0.0.1           (no prerelease suffix, no tilde needed)
+#   deb: 0.0.1, 0.1.17.fix01 (hyphens become dots, the same mapping the
+#        release workflow uses; nfpm would otherwise turn "-fix01" into
+#        "~fix01", which sorts BEFORE 0.1.18 and blocks the upgrade)
 #   rpm: 0.0.1 + release 1 (dash is illegal in rpm Version)
 NFPM ?= nfpm
 # Strip a leading "v" (git describe tags): package versions never carry it.
-DEB_VER ?= $(shell echo "$(VERSION)" | sed 's/^v//; s/-beta$$/~beta/')
+DEB_VER ?= $(shell echo "$(VERSION)" | sed 's/^v//; s/-/./g')
 RPM_VER ?= $(shell echo "$(VERSION)" | sed 's/^v//; s/-.*//')
 RPM_REL ?= $(shell if echo "$(VERSION)" | grep -q -- '-'; then echo "$(VERSION)" | sed 's/^[^-]*-/0./'; else echo 1; fi)
 
