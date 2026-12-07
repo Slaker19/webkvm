@@ -29,6 +29,7 @@ import (
 	"webkvm/internal/tokens"
 	"webkvm/internal/user"
 	"webkvm/internal/vmsched"
+	"webkvm/internal/volumes"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -118,6 +119,7 @@ func NewRouter(
 	))
 
 	snippetsStore, _ := cloudinit.NewSnippetStore(cfg.DataDir)
+	volumeOwners, _ := volumes.New(cfg.DataDir)
 
 	var clusterFW *firewall.ClusterManager
 	if fwStore != nil {
@@ -133,6 +135,7 @@ func NewRouter(
 		loginLimiter:  loginLimiter,
 		jail:          jail,
 		userStore:     us,
+		volumeOwners:  volumeOwners,
 		cfg:           cfg,
 		hub:           hub,
 		gs:            newGroupsStore(cfg.GroupsFile()),
@@ -421,6 +424,7 @@ func NewRouter(
 			// names off the server's own filesystem.
 			r.Post("/browse-local", h.BrowseLocal)
 			r.Delete("/volumes/{pool}/{name}", h.DeleteVolume)
+			r.Put("/volumes/{pool}/{name}/owner", h.SetVolumeOwner)
 			r.Delete("/isos/{pool}/{name}", h.DeleteISO)
 			r.Patch("/isos/{pool}/{name}", h.RenameISO)
 		})

@@ -32,6 +32,7 @@ import (
 	"webkvm/internal/tokens"
 	"webkvm/internal/user"
 	"webkvm/internal/vmsched"
+	"webkvm/internal/volumes"
 )
 
 type Handler struct {
@@ -45,6 +46,7 @@ type Handler struct {
 	loginLimiter *auth.LoginRateLimiter
 	jail         *netguard.Jail
 	userStore    *user.Store
+	volumeOwners *volumes.Store
 	cfg          *config.Config
 	hub          *events.Hub
 	gs           *groupsStore
