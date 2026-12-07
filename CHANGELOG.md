@@ -12,6 +12,12 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 ## [Unreleased]
 
+## [0.1.18-fix01] — 2026-12-07
+
+- An Incus dir pool no longer shows the host filesystem's used space as its own. The pool card and the LXC tab say "usage not reported" and the metrics skip the pool, while the capacity stays; a real usage needs a filesystem walk and is not claimed here.
+- A running libvirt pool that points to a directory belonging to another instance is no longer redefined at this server's data directory. The conflict is logged and the pool is left serving its owner; a stopped or orphaned pool is still recreated.
+- Creating a storage pool that fails now logs the pool name, type, purpose, path and cause, so a 500 leaves a server-side trail.
+
 ## [0.1.18] — 2026-12-07
 
 - Deleting a team now retires its name: access it used to grant through the legacy group list stays revoked, and a restart does not recreate the team. Creating a team with that name again clears the retirement.

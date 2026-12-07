@@ -1094,6 +1094,33 @@ Límites: golangci-lint no pudo ejecutarse sin red en este host; CI lo ejecuta a
 publicar. El comportamiento de HA no cambia y el failover automático sigue
 **sin validar**; esa puerta continúa abierta.
 
+### 10.12 Alcance de v0.1.18-fix01 (2026-12-07)
+
+Alcance: no se toca ninguna ruta HA. El parche evita que un pool `dir` de Incus
+muestre el espacio usado del sistema de ficheros del host como propio (la
+tarjeta y la pestaña LXC dicen "uso no reportado" y las métricas omiten el
+pool), deja intacto un pool de libvirt en marcha que pertenece a otra instancia
+en vez de redefinirlo en el directorio de datos de este servidor, y registra
+por qué falló un alta de pool. No cambia nada en `backend/internal/ha`, en el
+módulo de clúster, en los defaults de fencing ni en los agentes OCF.
+
+Entorno: host de desarrollo (Debian 13, Go 1.26.9, Node 22) y el host de
+laboratorio para el despliegue.
+
+| Comprobación | Resultado | Evidencia |
+|---|---|---|
+| Tests de backend de los paquetes afectados | **PASS** | `incus`, `libvirt`, `metrics` y `api` ok; `poolAllocation` y `poolPathConflict` cubiertos |
+| Tests unitarios y DOM del frontend | **PASS** | 404 unitarios, 440 DOM; Prettier, ESLint, i18n y componentes indefinidos limpios |
+| Tarjeta de pool y pestaña LXC en el host de laboratorio | **PASS** | Playwright: tres tarjetas con capacidad, Incus muestra "Uso no reportado", sin errores de consola tras el login |
+| Segunda instancia con otro `DATA_DIR` | **PASS** | `pool_path_conflict` registrado para los dos pools; `virsh pool-dumpxml` sigue apuntando a `/opt` y ambos siguen activos |
+| Un alta de pool fallida deja rastro | **PASS** | 500 más `pool_create_failed` con nombre, tipo, propósito, ruta y causa |
+| Puerta de release HA | **PASS** | `check-ha-evidence.sh 0.1.18-fix01` encuentra esta sección en los dos runbooks |
+
+Límites: el uso real de un pool `dir` de Incus exige recorrer el sistema de
+ficheros y no está implementado; la tarjeta dice "uso no reportado" en vez de
+inventarlo. El comportamiento de HA no cambia y el failover automático sigue
+**sin validar**.
+
 ## 11. Resolución de problemas
 
 | Síntoma | Causa | Solución |

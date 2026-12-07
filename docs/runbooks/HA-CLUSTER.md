@@ -1047,6 +1047,32 @@ Limitations: golangci-lint could not run offline on this host; CI runs it on
 push. HA behaviour is unchanged and automatic failover remains **not
 validated**; that gate stays open.
 
+### 10.12 Scope of v0.1.18-fix01 (2026-12-07)
+
+Scope: no HA code paths are touched. The patch stops an Incus dir pool from
+reporting the host filesystem's used space as its own (the card and the LXC tab
+say "usage not reported" and the metrics skip the pool), keeps a running
+libvirt pool that belongs to another instance instead of redefining it at this
+server's data directory, and logs why a storage pool creation failed. Nothing
+in `backend/internal/ha`, the cluster module, the fencing defaults or the OCF
+agents changed.
+
+Environment: development host (Debian 13, Go 1.26.9, Node 22) and the lab host
+for the deployment.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Backend tests for the affected packages | **PASS** | `incus`, `libvirt`, `metrics` and `api` ok; `poolAllocation` and `poolPathConflict` covered |
+| Frontend unit and DOM tests | **PASS** | 404 unit, 440 DOM; Prettier, ESLint, i18n and undefined components clean |
+| Pool card and LXC tab on the lab host | **PASS** | Playwright: three cards with capacity, Incus shows "Usage not reported", no console errors after login |
+| Second instance with a different `DATA_DIR` | **PASS** | `pool_path_conflict` logged for both pools; `virsh pool-dumpxml` still points at `/opt` and both stay active |
+| Failed pool creation leaves a server-side trail | **PASS** | 500 plus `pool_create_failed` with name, type, purpose, path and cause |
+| HA release gate | **PASS** | `check-ha-evidence.sh 0.1.18-fix01` finds this section in both runbooks |
+
+Limitations: a real Incus dir usage needs a filesystem walk and is not
+implemented; the card says "usage not reported" instead of guessing. HA
+behaviour is unchanged and automatic failover remains **not validated**.
+
 ## 11. Troubleshooting
 
 | Symptom | Cause | Fix |

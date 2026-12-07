@@ -12,6 +12,12 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Sin publicar]
 
+## [0.1.18-fix01] — 2026-12-07
+
+- Un pool `dir` de Incus ya no muestra el espacio usado del sistema de ficheros del host como si fuera suyo. La tarjeta del pool y la pestaña LXC dicen "uso no reportado" y las métricas omiten el pool, con la capacidad intacta; el uso real exige recorrer el sistema de ficheros y aquí no se inventa.
+- Un pool de libvirt en marcha que apunta a un directorio de otra instancia ya no se redefine en el directorio de datos de este servidor. El conflicto queda en el log y el pool sigue sirviendo a su dueño; un pool parado o huérfano se sigue recreando.
+- Crear un pool de almacenamiento que falla ahora registra nombre, tipo, propósito, ruta y causa, así que un 500 deja rastro en el servidor.
+
 ## [0.1.18] — 2026-12-07
 
 - Borrar un equipo retira su nombre: el acceso que daba la lista de grupos heredada sigue revocado y un reinicio no recrea el equipo. Volver a crear un equipo con ese nombre levanta la retirada.
