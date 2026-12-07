@@ -12,6 +12,7 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 ## [Unreleased]
 
+- On touch screens every button, link, field and switch meets the 44 px target, badges are no smaller than 10 px, and a truncated label carries its full text in a tooltip. The storage tab strip keeps its width and fades the edge that still has tabs.
 - VM creation checks existing disks against global and pool quotas, and disk inspection uses the validated canonical path.
 - Storage volumes now carry an owner. Resizing, moving, attaching an existing disk and a VM's disk sweep require the volume to belong to the caller or to one of their groups; a sweep keeps and reports volumes owned by somebody else. Volumes with no recorded owner (created outside WebKVM, or not attributable during migration) stay admin-only.
 - The role used for authorization is re-read from the user record on every request: demoting an administrator, deactivating an account or deleting it takes effect on the next request instead of waiting for the session token to expire. Console tickets resolve the role the same way.

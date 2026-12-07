@@ -12,6 +12,7 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Sin publicar]
 
+- En pantallas táctiles cada botón, enlace, campo y conmutador cumple el objetivo de 44 px, ningún badge baja de 10 px y una etiqueta recortada muestra su texto completo al pasar por encima. La barra de pestañas de Almacenamiento conserva su ancho y difumina el borde que aún tiene pestañas.
 - El alta de VM comprueba los discos existentes frente a las cuotas global y por pool, y la inspección de discos usa la ruta canónica validada.
 - Los volúmenes de almacenamiento llevan dueño. Redimensionar, mover, montar un disco existente y el barrido de discos al borrar una VM exigen que el volumen pertenezca al solicitante o a uno de sus grupos; el barrido conserva y avisa de los volúmenes de otro usuario. Los volúmenes sin dueño registrado (creados fuera de WebKVM o no atribuibles en la migración) siguen en manos del administrador.
 - El rol que decide la autorización se relee del registro del usuario en cada petición: degradar a un administrador, desactivar una cuenta o borrarla surte efecto en la siguiente petición en vez de esperar a que caduque el token de sesión. Los tickets de consola resuelven el rol igual.
