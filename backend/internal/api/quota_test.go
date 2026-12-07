@@ -9,9 +9,9 @@ func TestBytesToGB(t *testing.T) {
 	}{
 		{0, 0},
 		{100, 1},           // < 1GB rounds up to 1
-		{1 << 30, 2},       // exactly 1GB → 2 (rounded up, defensive)
-		{5 * (1 << 30), 6}, // 5GB → 6
-		{1 << 40, 1025},    // 1TB → 1025
+		{1 << 30, 1},       // exactly 1GiB → 1
+		{5 * (1 << 30), 5}, // 5GiB → 5
+		{1 << 40, 1024},    // 1TiB → 1024
 		{10*(1<<30) + 100, 11},
 	}
 	for _, c := range cases {

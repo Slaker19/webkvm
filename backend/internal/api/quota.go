@@ -30,23 +30,18 @@ func (h *Handler) ownerOf(vmID string) string {
 }
 
 // vmTotalDiskGB returns the VM's total disk usage in GB, summing every
-// disk reported by libvirt. This is accurate for multi-disk VMs spread
-// across several storage pools. The legacy vm.DiskGB field only reads the
-// first <capacity> tag in the domain XML, so it undercounts such VMs;
-// prefer the per-disk breakdown and fall back to vm.DiskGB only when the
-// per-disk list is empty.
+// disk that counts against quota. When no quota-counted disk is present
+// and no excluded block/ZVol disk was reported, it falls back to vm.DiskGB.
 func vmTotalDiskGB(vm models.VM) int64 {
 	var total int64
-	for _, d := range vm.Disks {
-		if !countsAgainstQuota(d) {
-			continue
-		}
-		total += d.SizeGB
-	}
-	if total == 0 {
-		return vm.DiskGB
+	for _, gb := range vmTotalDiskByPool(vm) {
+		total += gb
 	}
 	return total
+}
+
+func isExcludedBlockDisk(d models.DiskInfo) bool {
+	return d.Type == "block" || d.BlockDev != "" || d.ZVol != ""
 }
 
 // countsAgainstQuota reports whether a disk entry consumes the owner's
@@ -59,28 +54,33 @@ func vmTotalDiskGB(vm models.VM) int64 {
 // the user's to begin with. Block disks and ZFS zvols are also excluded as
 // they are admin-managed raw block devices outside pool storage quotas.
 func countsAgainstQuota(d models.DiskInfo) bool {
-	return d.Device != "cdrom" && !d.ReadOnly && d.Type != "block" && d.BlockDev == "" && d.ZVol == ""
+	return d.Device != "cdrom" && !d.ReadOnly && !isExcludedBlockDisk(d)
 }
 
 // vmTotalDiskByPool groups a VM's disk usage by storage pool.
+// When no quota-counted disk is present, it falls back to vm.DiskGB under
+// the unattributed key "" only if no excluded block/ZVol disk was reported,
+// so block/ZVol disks cannot be billed via vm.DiskGB.
 func vmTotalDiskByPool(vm models.VM) map[string]int64 {
 	m := map[string]int64{}
-	if len(vm.Disks) > 0 {
-		var seen bool
-		for _, d := range vm.Disks {
-			if !countsAgainstQuota(d) {
-				continue
-			}
-			m[d.Pool] += d.SizeGB
-			seen = true
+	var seen bool
+	var hasBlock bool
+	for _, d := range vm.Disks {
+		if isExcludedBlockDisk(d) {
+			hasBlock = true
 		}
-		if seen {
-			return m
+		if !countsAgainstQuota(d) {
+			continue
 		}
-		// Every entry was install media: fall through to the legacy
-		// field rather than reporting no usage at all.
+		m[d.Pool] += d.SizeGB
+		seen = true
 	}
-	m[""] = vm.DiskGB // fallback when disk details are unavailable
+	if seen || hasBlock {
+		return m
+	}
+	if vm.DiskGB > 0 {
+		m[""] = vm.DiskGB // fallback when disk details are unavailable
+	}
 	return m
 }
 
@@ -216,13 +216,20 @@ func enforceDiskQuota(username string, q models.Quota, cur, add map[string]int64
 			return fmt.Errorf("quota exceeded: %s uses %d/%d GB disk (global)", username, curTotal+addTotal, q.MaxDiskGB)
 		}
 	}
-	// Per-pool disk caps.
+	// Per-pool disk caps. Unattributed usage (key "") cannot be tied to a
+	// real pool, so it still counts toward MaxDiskGB and is also charged
+	// conservatively against every capped pool so it cannot grant free
+	// pool headroom.
+	unattributed := cur[""] + add[""]
+	if unattributed < 0 {
+		unattributed = 0
+	}
 	for pool, limit := range q.PoolQuotas {
 		if limit <= 0 {
 			continue
 		}
-		if cur[pool]+add[pool] > int64(limit) {
-			return fmt.Errorf("quota exceeded: %s uses %d/%d GB disk on pool %q", username, cur[pool]+add[pool], limit, pool)
+		if cur[pool]+add[pool]+unattributed > int64(limit) {
+			return fmt.Errorf("quota exceeded: %s uses %d/%d GB disk on pool %q", username, cur[pool]+add[pool]+unattributed, limit, pool)
 		}
 	}
 	return nil
@@ -416,7 +423,7 @@ func bytesToGB(n int64) int64 {
 	if n <= 0 {
 		return 0
 	}
-	return n/(1<<30) + 1
+	return (n + (1 << 30) - 1) / (1 << 30)
 }
 
 // checkQuota verifies that adding the given resources for username will
