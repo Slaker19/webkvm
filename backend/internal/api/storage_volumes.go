@@ -16,6 +16,7 @@ import (
 	"webkvm/internal/config"
 	"webkvm/internal/diskprobe"
 	"webkvm/internal/models"
+	"webkvm/internal/volumes"
 )
 
 func (h *Handler) ListVolumes(w http.ResponseWriter, r *http.Request) {
@@ -193,6 +194,12 @@ func (h *Handler) CreateVolume(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if h.volumeOwners != nil {
+		// req.Capacity is in GB (the libvirt XML uses unit='G').
+		_ = h.volumeOwners.Set(req.Pool, vol.Name, volumes.Owner{
+			Owner: owner, CreatedAt: time.Now().UTC(), Capacity: req.Capacity << 30,
+		})
 	}
 	jsonResp(w, http.StatusCreated, vol)
 }

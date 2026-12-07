@@ -18,6 +18,7 @@ import (
 	"webkvm/internal/config"
 	"webkvm/internal/imgsafe"
 	"webkvm/internal/models"
+	"webkvm/internal/volumes"
 )
 
 func (h *Handler) UploadISO(w http.ResponseWriter, r *http.Request) {
@@ -405,6 +406,11 @@ func (h *Handler) UploadDisk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.volumeOwners != nil && poolName != "" && name != "" {
+		_ = h.volumeOwners.Set(poolName, name, volumes.Owner{
+			Owner: owner, CreatedAt: time.Now().UTC(), Capacity: written,
+		})
+	}
 	jsonResp(w, http.StatusCreated, map[string]any{
 		"name": name,
 		"path": destPath,

@@ -171,6 +171,24 @@ func (h *Handler) CreateDisk(w http.ResponseWriter, r *http.Request) {
 				jsonErr(w, http.StatusForbidden, err.Error())
 				return
 			}
+			// The pool ACL is not ownership: attaching another user's pool
+			// image would expose their data through this VM (F9). ISOs are
+			// shared read-only media and stay outside volume ownership.
+			if req.Device != "cdrom" {
+				if safePath, perr := h.validateDiskSourcePath(req.Source); perr == nil {
+					if pool, ok := h.poolNameOfPath(safePath); ok {
+						allowed, aerr := h.requireVolumeAccess(r, pool, filepath.Base(safePath))
+						if aerr != nil {
+							jsonErr(w, http.StatusBadGateway, "could not verify disk ownership")
+							return
+						}
+						if !allowed {
+							jsonErr(w, http.StatusForbidden, "access denied: this disk belongs to another user")
+							return
+						}
+					}
+				}
+			}
 			// A disk image may be attached to at most one VM at a time.
 			// Sharing one image between two VMs means two independent write
 			// streams into the same qcow2/raw file — silent, inescapable

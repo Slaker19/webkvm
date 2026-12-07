@@ -12,8 +12,19 @@ y cómo un operador debe auditar el sistema. Complementa a
 
 - **Sesiones**: JWT firmado (`JWT_SECRET`). Roles: `admin`, `operator`,
   `viewer`. Middleware `RequireRole`/`RequireAtLeast` en `internal/api`.
+- **Rol vivo**: el middleware relee el rol del usuario del almacén en cada
+  petición (y en los tickets de consola), así que degradar a un
+  administrador, desactivar o borrar una cuenta surte efecto en la
+  siguiente petición en vez de esperar a que caduque el token. `X-User` y
+  `X-Role` solo los pone ese middleware; se descarta lo que envíe el
+  cliente. Un rol que no se puede resolver se rechaza con 401.
 - **Admin exento** de cuotas y ACLs de pool (diseño explícito).
 - **API tokens** largos (Bearer) para scripting; se revocan de inmediato.
+  Su rol es el rol vivo del dueño, no el del momento de crearlos; si falla
+  la búsqueda del usuario, la petición se deniega.
+- **Fallo cerrado**: la visibilidad de pools y la propiedad de volúmenes
+  deniegan cuando no se pueden leer el almacén de usuarios, el registro del
+  usuario o la entrada del volumen.
 - **Blacklist de tokens persistente** (`revoked.json`, 0600): una
   revocación sobrevive reinicios. Escritura atómica (tmp→fsync→rename) y
   *fail-open* ante corrupción (renombra a `.corrupt-<ts>`).
@@ -36,6 +47,15 @@ y cómo un operador debe auditar el sistema. Complementa a
   **usuario que la instancia** (C-07).
 - **ACL de pool por usuario** (`AllowedPools`): 403 para pools no
   permitidos; los admin siempre exentos.
+- **Propiedad de volúmenes**: `DATA_DIR/volumes.json` registra el dueño y
+  los grupos de cada volumen `pool/nombre`. Redimensionar, mover, montar
+  un disco existente y el barrido de discos al borrar una VM exigen que el
+  solicitante sea el dueño del volumen o comparta uno de sus grupos. Los
+  volúmenes sin registrar usan la regla de montaje; uno suelto y sin
+  registrar queda en manos del administrador. El administrador asigna
+  dueños con `PUT /api/storage/volumes/{pool}/{name}/owner`. El primer
+  arranque migra la propiedad desde los montajes de VM y registra cuántos
+  volúmenes no pudo atribuir.
 - **Pools de almacenamiento**: creación/edición solo `admin`.
 - **Deploys de appliance**:
   - La red destino se valida contra `ListNetworks` → 400 antes de crear

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"webkvm/internal/models"
+	"webkvm/internal/volumes"
 )
 
 type existingDiskQuotaBackend struct {
@@ -52,6 +53,16 @@ func TestExistingDiskQuota(t *testing.T) {
 				b.attachments = []models.VolumeAttachment{{VMID: "old"}}
 				b.vms = []models.VM{{ID: "old", OwnerID: "carol", Disks: []models.DiskInfo{{Device: "disk", Pool: "webkvm-disks", Source: "/pool/disk.qcow2", SizeGB: 8}}}}
 			}
+			// The disk belongs to carol: ownership is now a precondition for
+			// using an existing volume, and this test is about quota.
+			store, err := volumes.New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Set("webkvm-disks", "disk.qcow2", volumes.Owner{Owner: "carol"}); err != nil {
+				t.Fatal(err)
+			}
+			h.volumeOwners = store
 			h.compute = b
 			rec := postCreateVM(t, h, models.CreateVMRequest{Name: "newvm", DiskGB: 1, ExistingDiskPool: "webkvm-disks", ExistingDiskName: "disk.qcow2"}, "carol", models.RoleOperator)
 			if rec.Code != tc.want {

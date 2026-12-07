@@ -3,6 +3,7 @@ package volumes
 import (
 	"errors"
 	"sort"
+	"strings"
 	"time"
 	"webkvm/internal/models"
 )
@@ -25,10 +26,12 @@ func (s *Store) Migrate(poolVols map[string][]string, attachments func(string, s
 	defer s.mu.Unlock()
 	report := Report{}
 	inventory := make(map[string]bool)
+	knownPools := make(map[string]bool)
 	for pool, names := range poolVols {
 		if !valid(pool) {
 			return report, errors.New("invalid pool")
 		}
+		knownPools[pool] = true
 		for _, name := range names {
 			if !valid(name) {
 				return report, errors.New("invalid volume name")
@@ -41,10 +44,22 @@ func (s *Store) Migrate(poolVols map[string][]string, attachments func(string, s
 		previous[k] = v
 	}
 	for key := range s.vols {
-		if !inventory[key] {
-			delete(s.vols, key)
-			report.Removed++
+		if inventory[key] {
+			continue
 		}
+		// Only drop entries for pools this process can see. In an HA
+		// cluster the registry is shared, but each node may see a
+		// different subset of pools; deleting the other node's entries
+		// would silently lose their ownership.
+		pool := key
+		if i := strings.Index(key, "/"); i >= 0 {
+			pool = key[:i]
+		}
+		if !knownPools[pool] {
+			continue
+		}
+		delete(s.vols, key)
+		report.Removed++
 	}
 	for pool, names := range poolVols {
 		for _, name := range names {

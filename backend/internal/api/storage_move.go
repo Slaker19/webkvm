@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"webkvm/internal/audit"
 	"webkvm/internal/compute"
 	"webkvm/internal/models"
+	"webkvm/internal/volumes"
 )
 
 // Moving storage between pools.
@@ -278,6 +280,27 @@ func (h *Handler) MoveVolume(w http.ResponseWriter, r *http.Request) {
 			})
 			if err != nil {
 				return nil, err
+			}
+			if h.volumeOwners != nil {
+				destName := volName
+				if req.NewName != "" {
+					destName = req.NewName
+				}
+				next := volumes.Owner{CreatedAt: time.Now().UTC()}
+				if req.Copy {
+					// A copy is a new volume made by the caller, even when
+					// the source was reachable through a group.
+					next.Owner = user
+				} else if prev, ok := h.volumeOwners.Get(srcPool, volName); ok {
+					next.Owner, next.Groups = prev.Owner, prev.Groups
+				}
+				if v, verr := h.compute.GetStorageVolume(destPool, destName); verr == nil {
+					next.Capacity = v.Capacity
+				}
+				_ = h.volumeOwners.Set(destPool, destName, next)
+				if !req.Copy {
+					_ = h.volumeOwners.Delete(srcPool, volName)
+				}
 			}
 			return map[string]any{"volume": volName, "pool": destPool, "copied": req.Copy}, nil
 		})

@@ -45,6 +45,13 @@ func (h *Handler) SetVolumeOwner(w http.ResponseWriter, r *http.Request) {
 	}
 	o.Owner = req.Owner
 	o.Groups = req.Groups
+	if o.Capacity == 0 && h.compute != nil {
+		// Record the size so quota accounting can charge this volume
+		// without a libvirt call on every check.
+		if v, err := h.compute.GetStorageVolume(pool, name); err == nil {
+			o.Capacity = v.Capacity
+		}
+	}
 	if err := h.volumeOwners.Set(pool, name, o); err != nil {
 		http.Error(w, "failed to save volume owner", http.StatusInternalServerError)
 		return

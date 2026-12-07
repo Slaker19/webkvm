@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"webkvm/internal/compute"
@@ -262,7 +263,56 @@ func (h *Handler) checkDiskQuota(username string, addByPool map[string]int64) er
 	if err != nil {
 		return err
 	}
+	if addByPool != nil {
+		h.addStandaloneUsage(username, cur)
+	}
 	return enforceDiskQuota(username, q, cur, addByPool)
+}
+
+// attachedVolumeKeys returns the set of "pool/name" volumes that appear in
+// any domain. A registered volume that is attached is already billed from
+// the domain XML, so the standalone pass must skip it to avoid double
+// billing the same bytes.
+func (h *Handler) attachedVolumeKeys() map[string]bool {
+	out := map[string]bool{}
+	if h.compute == nil {
+		return out
+	}
+	vms, err := h.compute.ListDomains()
+	if err != nil {
+		return out
+	}
+	for _, vm := range vms {
+		for _, d := range vm.Disks {
+			if d.Pool == "" || d.Source == "" {
+				continue
+			}
+			out[d.Pool+"/"+filepath.Base(d.Source)] = true
+		}
+	}
+	return out
+}
+
+// addStandaloneUsage charges owned volumes that are attached to no VM. They
+// were invisible to quota before: uploads were checked at upload time but the
+// file never appeared in any later usage sum, so a user could keep adding
+// disks forever. Only called for checks with a positive delta — powering on
+// or starting an existing VM must not be blocked by a standalone volume.
+func (h *Handler) addStandaloneUsage(username string, cur map[string]int64) {
+	if h.volumeOwners == nil {
+		return
+	}
+	attached := h.attachedVolumeKeys()
+	for key, o := range h.volumeOwners.List() {
+		if o.Owner != username || o.Capacity <= 0 || attached[key] {
+			continue
+		}
+		parts := strings.SplitN(key, "/", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		cur[parts[0]] += bytesToGB(o.Capacity)
+	}
 }
 
 // realVolumeDiskGB returns the REAL on-disk size of a volume in GB

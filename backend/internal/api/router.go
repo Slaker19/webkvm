@@ -175,6 +175,11 @@ func NewRouter(
 	}
 
 	h.EnsureMediaDirs()
+	// Record volume ownership from the evidence libvirt already has. It
+	// runs in the background: until it finishes, requireVolumeAccess keeps
+	// using the attachment rule, so nobody is blocked while the pools are
+	// scanned.
+	go h.migrateVolumeOwnership()
 
 	r.Get("/console/{id}", h.ConsolePage)
 	r.Mount("/static", staticRouter())

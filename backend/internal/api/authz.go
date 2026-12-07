@@ -42,20 +42,46 @@ func (h *Handler) requireVMAccess(r *http.Request, vmID string) error {
 }
 
 // requireVolumeAccess reports whether the caller may mutate this storage
-// volume, and returns the lookup error if one happened. A volume carries no
-// owner metadata, so ownership is proven through the VMs it is attached to:
-// every attachment must name a VM the caller may access, and at least one must
-// exist. Admins are exempt.
+// volume, and returns the lookup error if one happened. Access is granted
+// when the registered owner is the caller or one of the caller's allowed
+// groups matches the volume's groups. Admins are exempt.
 //
-// ok=false with a nil error is a denial, not a failure: a detached volume has
-// no evidence to check, and treating "no attachment" as permission is what let
-// any operator resize or move another user's disk, or the base image every
-// clone backs onto (WK-02 containment). Keeping the two cases apart means a
-// broken backend is reported as such, never as "forbidden".
+// A volume with no registration (created outside WebKVM, or before the
+// ownership migration finished) falls back to the evidence the backend
+// already has: it must be attached to a VM the caller may access. That is
+// the pre-ownership rule, and it is safe because it refuses detached
+// volumes while the registry catches up.
+//
+// ok=false with a nil error is a denial, not a failure: a registered
+// volume owned by somebody else is denied outright instead of falling
+// through, and treating "no evidence" as permission is what let any
+// operator resize or move another user's disk (WK-02 containment).
 func (h *Handler) requireVolumeAccess(r *http.Request, pool, name string) (bool, error) {
-	_, role, _ := audit.FromRequest(r)
+	username, role, _ := audit.FromRequest(r)
 	if role == models.RoleAdmin {
 		return true, nil
+	}
+	if h.userStore == nil {
+		return false, nil
+	}
+	u, err := h.userStore.Get(username)
+	if err != nil || !u.Active {
+		return false, nil
+	}
+	if h.volumeOwners != nil {
+		if o, ok := h.volumeOwners.Get(pool, name); ok {
+			if o.Owner != "" && o.Owner == username {
+				return true, nil
+			}
+			for _, g := range o.Groups {
+				for _, allowed := range u.AllowedGroups {
+					if g == allowed {
+						return true, nil
+					}
+				}
+			}
+			return false, nil
+		}
 	}
 	if h.compute == nil {
 		return false, nil

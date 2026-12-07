@@ -889,6 +889,19 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 				jsonErr(w, http.StatusForbidden, err.Error())
 				return
 			}
+			// The pool ACL says which pools the caller may use; it says
+			// nothing about whose disk this is. Without this check any
+			// operator could boot another user's disk as their own root
+			// filesystem and read or write its data (F7).
+			allowed, aerr := h.requireVolumeAccess(r, req.ExistingDiskPool, req.ExistingDiskName)
+			if aerr != nil {
+				jsonErr(w, http.StatusBadGateway, "could not verify existing disk ownership")
+				return
+			}
+			if !allowed {
+				jsonErr(w, http.StatusForbidden, "access denied: this disk belongs to another user")
+				return
+			}
 			gb, err := h.realVolumeDiskGB(req.ExistingDiskPool, req.ExistingDiskName)
 			if err != nil {
 				jsonErr(w, http.StatusConflict, "cannot verify existing disk size: "+err.Error())
@@ -1065,6 +1078,12 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 	// Incus stores the owner with the create request.
 	if owner != "" && vm.Hypervisor != "incus" {
 		_, _ = h.compute.UpdateVMMeta(vm.ID, models.VMMetaUpdate{OwnerID: &owner})
+	}
+	// Only a freshly created root disk belongs to the caller. An existing
+	// disk already has (or lacks) an owner, and claiming it here would let a
+	// group member take over a shared volume.
+	if req.ExistingDiskPool == "" && req.ExistingDiskName == "" {
+		h.recordVMDiskOwners(vm, owner)
 	}
 	resp := map[string]any{"id": vm.ID, "name": vm.Name}
 	if vm.CreateWarning != "" {
@@ -1311,9 +1330,16 @@ func (h *Handler) DeleteVM(w http.ResponseWriter, r *http.Request) {
 				if name == "/" || name == "." || name == "" {
 					continue
 				}
+				if allowed, _ := h.requireVolumeAccess(r, disk.Pool, name); !allowed {
+					kept = append(kept, disk.Source)
+					continue
+				}
 				if err := op.DeleteStorageVolume(disk.Pool, name); err != nil {
 					kept = append(kept, disk.Source)
 					continue
+				}
+				if h.volumeOwners != nil {
+					_ = h.volumeOwners.Delete(disk.Pool, name)
 				}
 				deleted = append(deleted, disk.Source)
 			}
@@ -1359,13 +1385,34 @@ func (h *Handler) DeleteVM(w http.ResponseWriter, r *http.Request) {
 		// convention: after a rename the disk keeps its original filename
 		// (<oldname>.qcow2), so a name-only sweep would orphan it.
 		var diskNames []string
+		var keptByOwnership []string
+		type volRef struct{ pool, name string }
+		var removedRefs []volRef
 		for _, d := range vm.Disks {
-			if d.Device == "disk" && d.Name != "" {
-				diskNames = append(diskNames, d.Name)
+			if d.Device != "disk" || d.Name == "" {
+				continue
 			}
+			pool, volName := d.Pool, filepath.Base(d.Source)
+			if pool != "" && volName != "" {
+				// Ownership, not just attachment: a volume registered to
+				// another user must survive even when it is mounted on this
+				// VM (F7/F9 let it be mounted in the first place).
+				if allowed, _ := h.requireVolumeAccess(r, pool, volName); !allowed {
+					keptByOwnership = append(keptByOwnership, d.Source)
+					continue
+				}
+				removedRefs = append(removedRefs, volRef{pool, volName})
+			}
+			diskNames = append(diskNames, d.Name)
 		}
 		var derr error
 		disksDeleted, disksKept, derr = h.compute.DeleteVMDiskFiles(vm.Name, diskNames...)
+		disksKept = append(disksKept, keptByOwnership...)
+		if h.volumeOwners != nil {
+			for _, ref := range removedRefs {
+				_ = h.volumeOwners.Delete(ref.pool, ref.name)
+			}
+		}
 		if derr != nil {
 			h.logError("vm_disk_cleanup_failed", derr, vm.Name)
 		} else if len(disksKept) > 0 {

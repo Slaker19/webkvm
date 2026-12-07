@@ -9,8 +9,10 @@ Purpose: Document the security architecture of WebKVM, where operational activit
 ## 1. Authentication and Authorization
 
 - **Sessions**: Signed JWT (`JWT_SECRET`). Roles: `admin`, `operator`, `viewer`. Protected by `RequireRole`/`RequireAtLeast` middleware in `internal/api`.
+- **Live role**: the JWT middleware re-reads the caller's role from the user store on every request (and for console tickets), so demoting an administrator, deactivating an account or deleting it applies to the next request instead of waiting for the token to expire. `X-User`/`X-Role` are set only by that middleware; client-supplied values are dropped. A role that cannot be resolved is rejected with 401.
 - **Administrators**: Exempt from resource quotas and storage pool ACLs by design.
-- **API Tokens**: Long-lived Bearer tokens for automation; revocable instantly.
+- **API Tokens**: Long-lived Bearer tokens for automation; revocable instantly. Their role is the owner's live role, not the role at mint time; a failed user lookup denies the request.
+- **Fail closed**: pool visibility and volume ownership deny when the user store, the user record or the volume registry entry cannot be read.
 - **Persistent Token Blacklist** (`revoked.json`, 0600 permissions): Revocations persist across daemon restarts. Uses atomic writes (tmp -> fsync -> rename) and fails open on corruption (renaming to `.corrupt-<ts>`).
 - **Login Rate Limiting**: Enforced by IP; trusted CIDRs configurable via `WEBKVM_TRUSTED_RATELIMIT_CIDRS`.
 
@@ -24,6 +26,7 @@ Purpose: Document the security architecture of WebKVM, where operational activit
 
 - **Resource Quotas**: vCPU/RAM applied to **running** VMs and containers; disk is checked **globally** across all pools. Instantiating a template charges the quota to the **instantiating user**.
 - **Storage Pool ACLs** (`AllowedPools`): Users receive 403 Forbidden on unassigned pools; administrators are exempt.
+- **Volume Ownership**: `DATA_DIR/volumes.json` records the owner and groups of each `pool/name` volume. Resizing, moving, attaching an existing disk and the delete-time disk sweep require the caller to own the volume or share one of its groups. Unregistered volumes fall back to the attachment rule; an unregistered detached volume is admin-only. Administrators assign owners with `PUT /api/storage/volumes/{pool}/{name}/owner`. The first start migrates ownership from VM attachments and logs how many volumes it could not attribute.
 - **Storage Pools**: Creation and deletion restricted to `admin`.
 - **Appliance Deployments**:
   - Target network is pre-validated against available bridges and networks before creating background jobs.

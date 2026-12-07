@@ -16,6 +16,10 @@ type Owner struct {
 	Owner     string    `json:"owner,omitempty"`
 	Groups    []string  `json:"groups,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
+	// Capacity is the volume size in bytes, recorded when WebKVM creates
+	// or uploads it. Quota accounting uses it so a standalone volume counts
+	// without an extra libvirt call per check. Zero means unknown.
+	Capacity int64 `json:"capacity,omitempty"`
 }
 
 type Store struct {

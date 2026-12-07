@@ -13,7 +13,11 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 ## [Unreleased]
 
 - VM creation checks existing disks against global and pool quotas, and disk inspection uses the validated canonical path.
-- Resizing or moving a storage volume now requires the volume to be attached to a VM the caller can access, and refuses any volume that still has clones backing onto it. Detached volumes are admin-only until volumes carry an owner.
+- Storage volumes now carry an owner. Resizing, moving, attaching an existing disk and a VM's disk sweep require the volume to belong to the caller or to one of their groups; a sweep keeps and reports volumes owned by somebody else. Volumes with no recorded owner (created outside WebKVM, or not attributable during migration) stay admin-only.
+- The role used for authorization is re-read from the user record on every request: demoting an administrator, deactivating an account or deleting it takes effect on the next request instead of waiting for the session token to expire. Console tickets resolve the role the same way.
+- Pool visibility fails closed when the user store or the user record is missing, and the server refuses to start without a user store.
+- A regression test fails when a mutating API route is registered without a role or capability guard.
+- Uploaded standalone disks count against disk quota from then on, so repeated uploads can no longer accumulate outside the quota; powering on an existing VM is not blocked by them.
 - Deleting a VM now requires its owner or an administrator, even when another operator has access through a group or tag.
 - Users with a global or applicable pool disk quota cannot create standalone volumes until ownership and usage can be tracked; an administrator can manage them.
 - Passkey login uses discoverable credentials without revealing whether a user exists. WebAuthn origins come from the server host or configuration; `WEBAUTHN_RP_ORIGIN` is required with `WEBAUTHN_RP_ID`. Pending ceremonies are capped.
