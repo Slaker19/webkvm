@@ -43,7 +43,10 @@ func (h *Handler) userAllowedGroups(username string) map[string]bool {
 		// list would otherwise keep granting access after an administrator
 		// removes the member (and the migration would restore it).
 		if h.teams != nil {
-			if _, ok := h.teams.Get(g); ok {
+			// A name that exists as a team, or that an administrator
+			// deleted, is governed by the team store: the legacy list
+			// must not grant access or bring the team back.
+			if _, ok := h.teams.Get(g); ok || h.teams.IsRetired(g) {
 				continue
 			}
 		}

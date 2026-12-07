@@ -41,6 +41,58 @@ func TestStoreRoundTrip(t *testing.T) {
 	}
 }
 
+// A legacy teams.json without the retired field must keep loading, so an
+// upgrade does not fail and a rollback to an older binary is safe.
+func TestLegacyFileWithoutRetiredField(t *testing.T) {
+	dir := t.TempDir()
+	legacy := `{"version":1,"teams":{"dev":{"name":"dev","members":["alice"]}}}`
+	if err := os.WriteFile(filepath.Join(dir, "teams.json"), []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Get("dev"); !ok {
+		t.Fatal("legacy team not loaded")
+	}
+	if s.IsRetired("dev") {
+		t.Fatal("legacy team read as retired")
+	}
+}
+
+// Deleting a team retires its name so the legacy group list cannot grant
+// access again, and recreating the team clears the retirement.
+func TestRetiredNameSurvivesRestart(t *testing.T) {
+	dir := t.TempDir()
+	s, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Set(Team{Name: "dev", Members: []string{"alice"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete("dev"); err != nil {
+		t.Fatal(err)
+	}
+	s, err = New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.IsRetired("dev") {
+		t.Fatal("retired name did not survive the restart")
+	}
+	if _, ok := s.Get("dev"); ok {
+		t.Fatal("deleted team came back")
+	}
+	if err := s.Set(Team{Name: "dev", Members: []string{"alice"}}); err != nil {
+		t.Fatal(err)
+	}
+	if s.IsRetired("dev") {
+		t.Fatal("recreating the team did not clear the retirement")
+	}
+}
+
 func TestCorruptAndInvalidNames(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "teams.json"), []byte("{"), 0600); err != nil {

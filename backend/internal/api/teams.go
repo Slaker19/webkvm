@@ -27,6 +27,11 @@ func (h *Handler) migrateTeams() {
 	}
 	created := 0
 	for name, members := range wanted {
+		// A retired name was deleted on purpose: recreating it here would
+		// undo the admin's decision on every restart.
+		if h.teams.IsRetired(name) {
+			continue
+		}
 		if _, exists := h.teams.Get(name); exists {
 			continue
 		}
