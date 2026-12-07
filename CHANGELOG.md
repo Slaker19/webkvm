@@ -20,6 +20,7 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 - Uploaded standalone disks count against disk quota from then on, so repeated uploads can no longer accumulate outside the quota; powering on an existing VM is not blocked by them.
 - Disk quota is reserved for the duration of a VM creation, so two concurrent creations can no longer both pass the check against the same usage and overrun the quota.
 - The quota report exposes a read-only `unassigned` bucket: instances and disks that belong to no account (VMs with no recorded owner), so an administrator can see capacity sitting outside every quota.
+- Groups are now first-class teams with membership managed by administrators (`/api/teams`). Existing free-form group lists are migrated on the first start. A name that exists as a team is governed by the team, so removing a member revokes access even if the user's legacy group list still names it, and a restart does not restore the membership. Teams govern VM access only, not quotas.
 - Deleting a VM now requires its owner or an administrator, even when another operator has access through a group or tag.
 - Users with a global or applicable pool disk quota cannot create standalone volumes until ownership and usage can be tracked; an administrator can manage them.
 - Passkey login uses discoverable credentials without revealing whether a user exists. WebAuthn origins come from the server host or configuration; `WEBAUTHN_RP_ORIGIN` is required with `WEBAUTHN_RP_ID`. Pending ceremonies are capped.

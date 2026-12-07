@@ -25,6 +25,12 @@ y cómo un operador debe auditar el sistema. Complementa a
 - **Fallo cerrado**: la visibilidad de pools y la propiedad de volúmenes
   deniegan cuando no se pueden leer el almacén de usuarios, el registro del
   usuario o la entrada del volumen.
+- **Equipos**: los grupos se guardan en `DATA_DIR/teams.json` y los
+  gestiona el administrador (`/api/teams`). El acceso por grupo resuelve
+  una membresía real; las listas heredadas `AllowedGroups` se migran una
+  vez en el primer arranque. Para un nombre que existe como equipo, manda
+  el equipo (quitar a un miembro revoca el acceso y un reinicio no lo
+  restaura). Los equipos no llevan cuota.
 - **Blacklist de tokens persistente** (`revoked.json`, 0600): una
   revocación sobrevive reinicios. Escritura atómica (tmp→fsync→rename) y
   *fail-open* ante corrupción (renombra a `.corrupt-<ts>`).

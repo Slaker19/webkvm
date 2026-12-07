@@ -13,6 +13,7 @@ Purpose: Document the security architecture of WebKVM, where operational activit
 - **Administrators**: Exempt from resource quotas and storage pool ACLs by design.
 - **API Tokens**: Long-lived Bearer tokens for automation; revocable instantly. Their role is the owner's live role, not the role at mint time; a failed user lookup denies the request.
 - **Fail closed**: pool visibility and volume ownership deny when the user store, the user record or the volume registry entry cannot be read.
+- **Teams**: groups are stored in `DATA_DIR/teams.json` and managed by administrators (`/api/teams`). VM access by group resolves a real membership; the legacy free-form `AllowedGroups` lists are migrated once on first start. For a name that exists as a team, the team is authoritative (removing a member revokes access, and a restart does not restore it). Teams do not carry quotas.
 - **Persistent Token Blacklist** (`revoked.json`, 0600 permissions): Revocations persist across daemon restarts. Uses atomic writes (tmp -> fsync -> rename) and fails open on corruption (renaming to `.corrupt-<ts>`).
 - **Login Rate Limiting**: Enforced by IP; trusted CIDRs configurable via `WEBKVM_TRUSTED_RATELIMIT_CIDRS`.
 
