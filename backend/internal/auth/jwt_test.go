@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -495,5 +496,152 @@ func TestManager_GenerateToken_UsesLiveTTL(t *testing.T) {
 	_, exp2, _ := m.GenerateToken("bob", "admin")
 	if exp2-time.Now().Unix() < 24*3600-30 {
 		t.Errorf("second token expiry = %d, want ~24h ahead", exp2-time.Now().Unix())
+	}
+}
+
+func TestMiddleware_LiveRole_JWT(t *testing.T) {
+	m := newTestManager(t)
+	tok, _, err := m.GenerateToken("alice", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Demoted from admin to operator after JWT was issued.
+	liveRole := "operator"
+	var lookupErr error
+	m.SetRoleLookup(func(username string) (string, error) {
+		if username != "alice" {
+			return "", errors.New("unexpected user")
+		}
+		return liveRole, lookupErr
+	})
+
+	var gotRole string
+	h := m.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotRole = r.Header.Get("X-Role")
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	req := httptest.NewRequest(http.MethodGet, "/api/vms", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK || gotRole != "operator" {
+		t.Fatalf("demoted JWT: status=%d role=%q, want 200 operator", rr.Code, gotRole)
+	}
+
+	// Lookup error -> 401.
+	lookupErr = errors.New("user missing")
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusUnauthorized || !strings.Contains(rr.Body.String(), "session role could not be verified") {
+		t.Fatalf("lookup error: status=%d body=%q, want 401 session role could not be verified", rr.Code, rr.Body.String())
+	}
+
+	// Empty role -> 401.
+	lookupErr = nil
+	liveRole = ""
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusUnauthorized || !strings.Contains(rr.Body.String(), "session role could not be verified") {
+		t.Fatalf("empty role: status=%d body=%q, want 401 session role could not be verified", rr.Code, rr.Body.String())
+	}
+}
+
+func TestMiddleware_LiveRole_Tickets(t *testing.T) {
+	m := newTestManager(t)
+	liveRole := "operator"
+	var lookupErr error
+	m.SetRoleLookup(func(username string) (string, error) {
+		return liveRole, lookupErr
+	})
+
+	var gotRole string
+	h := m.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotRole = r.Header.Get("X-Role")
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// 30s ticket issued when user was admin, now demoted to operator.
+	tkSerial, err := IssueTicket("alice", "admin", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/vms/vm-1/serial?ticket="+tkSerial, nil))
+	if rr.Code != http.StatusOK || gotRole != "operator" {
+		t.Fatalf("serial ticket: status=%d role=%q, want 200 operator", rr.Code, gotRole)
+	}
+
+	// Host terminal must reject a demoted admin even if ticket carried admin.
+	tkHost, err := IssueTicket("alice", "admin", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/host/terminal?ticket="+tkHost, nil))
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("host terminal ticket for demoted admin: status=%d, want 403", rr.Code)
+	}
+
+	// 30s ticket when lookup fails -> 401.
+	lookupErr = errors.New("not found")
+	tkFail, _ := IssueTicket("alice", "admin", 1)
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/events?ticket="+tkFail, nil))
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("ticket lookup error: status=%d, want 401", rr.Code)
+	}
+
+	// VNC ticket: live role overrides ticket role; failure -> 401.
+	lookupErr = nil
+	liveRole = "viewer"
+	vt, err := IssueVNCTicket("alice", "admin", "vm-1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/vms/vm-1/vnc?vt="+vt, nil))
+	if rr.Code != http.StatusOK || gotRole != "viewer" {
+		t.Fatalf("vnc ticket: status=%d role=%q, want 200 viewer", rr.Code, gotRole)
+	}
+
+	lookupErr = errors.New("not found")
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/vms/vm-1/vnc?vt="+vt, nil))
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("vnc ticket lookup error: status=%d, want 401", rr.Code)
+	}
+}
+
+func TestMiddleware_LiveRole_APITokenNotDuplicated(t *testing.T) {
+	m := newTestManager(t)
+	roleLookupCalls := 0
+	m.SetRoleLookup(func(username string) (string, error) {
+		roleLookupCalls++
+		return "viewer", nil
+	})
+	m.SetTokenValidator(func(tok string) (string, string, int, error) {
+		if tok == "api-tok" {
+			return "alice", "operator", 2, nil
+		}
+		return "", "", 0, errors.New("bad token")
+	})
+
+	var gotRole string
+	h := m.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotRole = r.Header.Get("X-Role")
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	req := httptest.NewRequest(http.MethodGet, "/api/vms", nil)
+	req.Header.Set("Authorization", "Bearer api-tok")
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK || gotRole != "operator" {
+		t.Fatalf("api token: status=%d role=%q, want 200 operator", rr.Code, gotRole)
+	}
+	if roleLookupCalls != 0 {
+		t.Fatalf("api token called roleLookup %d times, want 0", roleLookupCalls)
 	}
 }

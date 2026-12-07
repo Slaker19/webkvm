@@ -35,6 +35,9 @@ type Manager struct {
 	// validation fails. It returns (username, role, sessionEpoch, error)
 	// and is implemented by the API-tokens store (see internal/tokens).
 	tokenValidator TokenValidator
+	// roleLookup, if set, resolves a user's live role on every request so a
+	// demoted admin does not retain powers until their JWT or ticket expires.
+	roleLookup func(string) (string, error)
 	// secureCookies (V13-SEC-01) controls the Secure flag on the
 	// session/CSRF cookies. Default false for zero-value safety; main.go
 	// sets it from config (default true).
@@ -55,6 +58,12 @@ type TokenValidator func(token string) (username, role string, sessionEpoch int,
 // SetTokenValidator wires a fallback validator into the middleware.
 func (m *Manager) SetTokenValidator(v TokenValidator) {
 	m.tokenValidator = v
+}
+
+// SetRoleLookup wires a live role lookup used by Middleware to re-resolve the
+// caller's role on every session JWT or ticket request.
+func (m *Manager) SetRoleLookup(fn func(string) (string, error)) {
+	m.roleLookup = fn
 }
 
 // SetSecureCookies sets the Secure flag used when writing session/CSRF
@@ -344,6 +353,14 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 				http.Error(w, `{"error":"invalid or expired ticket"}`, http.StatusUnauthorized)
 				return
 			}
+			if m.roleLookup != nil {
+				liveRole, err := m.roleLookup(user)
+				if err != nil || liveRole == "" {
+					http.Error(w, `{"error":"session role could not be verified"}`, http.StatusUnauthorized)
+					return
+				}
+				role = liveRole
+			}
 			if path == "/api/host/terminal" && role != string(models.RoleAdmin) {
 				http.Error(w, `{"error":"forbidden"}`, http.StatusForbidden)
 				return
@@ -378,6 +395,14 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 			if !ok {
 				http.Error(w, `{"error":"invalid or expired ticket"}`, http.StatusUnauthorized)
 				return
+			}
+			if m.roleLookup != nil {
+				liveRole, err := m.roleLookup(user)
+				if err != nil || liveRole == "" {
+					http.Error(w, `{"error":"session role could not be verified"}`, http.StatusUnauthorized)
+					return
+				}
+				role = liveRole
 			}
 			r.Header.Set("X-User", user)
 			r.Header.Set("X-Role", role)
@@ -456,8 +481,19 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 			http.Error(w, `{"error":"invalid or expired token"}`, http.StatusUnauthorized)
 			return
 		}
+		// Resolve the role live rather than trusting claims.Role: a demoted
+		// admin must not retain powers until their JWT expires.
+		role := claims.Role
+		if m.roleLookup != nil {
+			liveRole, err := m.roleLookup(claims.Username)
+			if err != nil || liveRole == "" {
+				http.Error(w, `{"error":"session role could not be verified"}`, http.StatusUnauthorized)
+				return
+			}
+			role = liveRole
+		}
 		r.Header.Set("X-User", claims.Username)
-		r.Header.Set("X-Role", claims.Role)
+		r.Header.Set("X-Role", role)
 		r.Header.Set(HeaderTokenEpoch, strconv.Itoa(claims.SessionEpoch))
 		// V13-SEC-01 CSRF: a session authenticated via cookie must prove it
 		// initiated state-changing requests by echoing the CSRF cookie back

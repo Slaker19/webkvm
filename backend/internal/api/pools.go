@@ -28,15 +28,19 @@ func poolAllowSet(u *models.User) (map[string]bool, bool) {
 
 // poolVisibleTo reports whether pool should be shown to the caller.
 // Admins and unrestricted users see everything; a restricted user sees
-// only their allowlisted pools.
+// only their allowlisted pools. Missing store, empty user, unknown user,
+// or inactive user fail closed.
 func (h *Handler) poolVisibleTo(r *http.Request, pool string) bool {
-	user, role, _ := audit.FromRequest(r)
-	if role == models.RoleAdmin || user == "" || h.userStore == nil {
-		return true
+	user, _, _ := audit.FromRequest(r)
+	if user == "" || h.userStore == nil {
+		return false
 	}
 	u, err := h.userStore.Get(user)
-	if err != nil {
+	if err != nil || !u.Active {
 		return false
+	}
+	if u.Role == models.RoleAdmin {
+		return true
 	}
 	return assertPoolAllowed(u, pool) == nil
 }

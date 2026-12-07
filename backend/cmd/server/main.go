@@ -393,6 +393,17 @@ func main() {
 		logger.Error("user_store_init_failed", "err", err)
 		os.Exit(1)
 	}
+	if userStore == nil {
+		logger.Error("user_store_nil")
+		os.Exit(1)
+	}
+	authMgr.SetRoleLookup(func(username string) (string, error) {
+		u, err := userStore.Get(username)
+		if err != nil {
+			return "", err
+		}
+		return u.Role, nil
+	})
 
 	// API tokens: long-lived Bearer tokens for scripting. The store
 	// is consulted by the auth middleware as a fallback after JWT
@@ -408,16 +419,15 @@ func main() {
 		if err != nil {
 			return "", "", 0, err
 		}
-		// The role is read live from the user store, not from the token:
-		// a token minted while its owner was an admin must not keep admin
-		// powers after a demotion. Falling back to the stored role keeps
-		// tokens working if the account lookup fails for an unrelated
-		// reason (SessionEnforcer rejects a truly missing account anyway).
-		role := t.Role
-		if u, uErr := userStore.Get(t.Username); uErr == nil {
-			role = u.Role
+		// The live role from the user store is mandatory: a token minted
+		// while its owner was an admin must not keep admin powers after a
+		// demotion, and lookup failures must fail closed rather than falling
+		// back to the stored role.
+		u, uErr := userStore.Get(t.Username)
+		if uErr != nil {
+			return "", "", 0, uErr
 		}
-		return t.Username, role, t.SessionEpoch, nil
+		return t.Username, u.Role, t.SessionEpoch, nil
 	})
 	// Sweep expired tokens every hour. Best-effort.
 	go func() {

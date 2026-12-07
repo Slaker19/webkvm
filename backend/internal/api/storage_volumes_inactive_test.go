@@ -10,6 +10,7 @@ import (
 
 	"webkvm/internal/compute"
 	"webkvm/internal/models"
+	"webkvm/internal/user"
 )
 
 // volBackend mimics a node with one active pool and a stale inactive one
@@ -47,14 +48,27 @@ func (b *volBackend) ListStorageVolumes(pool string) ([]models.StorageVolume, er
 func listVolumes(t *testing.T, h *Handler, query string) (*httptest.ResponseRecorder, string) {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, "/api/storage/volumes"+query, nil)
+	req.Header.Set("X-User", "admin")
 	req.Header.Set("X-Role", models.RoleAdmin)
 	rec := httptest.NewRecorder()
 	h.ListVolumes(rec, req)
 	return rec, rec.Body.String()
 }
 
+// volumeHandler builds a Handler with a real user store: poolVisibleTo now
+// fails closed when the store or the user is missing, so an admin header
+// alone is not enough.
+func volumeHandler(t *testing.T, b *volBackend) *Handler {
+	t.Helper()
+	us, err := user.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("user store: %v", err)
+	}
+	return &Handler{compute: b, userStore: us}
+}
+
 func TestListVolumesWithoutPoolSkipsInactivePools(t *testing.T) {
-	h := &Handler{compute: &volBackend{}}
+	h := volumeHandler(t, &volBackend{})
 	rec, body := listVolumes(t, h, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("one inactive pool must not fail the listing: %d %s", rec.Code, body)
@@ -72,7 +86,7 @@ func TestListVolumesWithoutPoolSkipsInactivePools(t *testing.T) {
 }
 
 func TestListVolumesNamedPoolErrorsAreTyped(t *testing.T) {
-	h := &Handler{compute: &volBackend{}}
+	h := volumeHandler(t, &volBackend{})
 	for _, tc := range []struct {
 		pool, code string
 		status     int
@@ -94,7 +108,7 @@ func TestListVolumesNamedPoolErrorsAreTyped(t *testing.T) {
 	if rec, _ := listVolumes(t, h, "?pool=md-1-vdi"); rec.Code != http.StatusOK {
 		t.Fatalf("active pool: %d", rec.Code)
 	}
-	h = &Handler{compute: &volBackend{listPoolsErr: errors.New("virError(Code=1, Message='internal')")}}
+	h = volumeHandler(t, &volBackend{listPoolsErr: errors.New("virError(Code=1, Message='internal')")})
 	rec, body := listVolumes(t, h, "")
 	if rec.Code != http.StatusBadGateway || !strings.Contains(body, "volumes_unavailable") || strings.Contains(body, "virError") {
 		t.Fatalf("pool list failure: %d %s", rec.Code, body)
