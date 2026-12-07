@@ -341,6 +341,8 @@ func detachDomainDevice(dom deviceDetacher, deviceXML string, flags libvirt.Doma
 // timeout expires.
 func waitDeviceReleased(dom deviceDetacher, present func(xml string) bool) error {
 	deadline := time.Now().Add(liveDetachTimeout)
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
 	for {
 		xmlDesc, err := dom.GetXMLDesc(0)
 		if err != nil {
@@ -349,10 +351,15 @@ func waitDeviceReleased(dom deviceDetacher, present func(xml string) bool) error
 		if !present(xmlDesc) {
 			return nil
 		}
-		if time.Now().After(deadline) {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
 			return fmt.Errorf("libvirt accepted the live detach: %w", ErrDeviceStillAttached)
 		}
-		time.Sleep(250 * time.Millisecond)
+		select {
+		case <-ticker.C:
+		case <-time.After(remaining):
+			return fmt.Errorf("libvirt accepted the live detach: %w", ErrDeviceStillAttached)
+		}
 	}
 }
 
