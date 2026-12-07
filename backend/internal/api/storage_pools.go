@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
 	"path/filepath"
 	"regexp"
@@ -269,6 +270,12 @@ func (h *Handler) CreatePool(w http.ResponseWriter, r *http.Request) {
 	}
 	pool, err := h.compute.CreateStoragePool(r.Context(), req)
 	if err != nil {
+		// The client gets the message, but the request log only records the
+		// status. Without this line a 500 from the pool form leaves no clue
+		// about which pool, which backend and which path failed.
+		slog.Error("pool_create_failed",
+			"name", req.Name, "type", req.Type, "purpose", req.Purpose,
+			"path", req.Path, "err", err)
 		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
