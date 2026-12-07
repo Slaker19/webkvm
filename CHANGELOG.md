@@ -12,6 +12,11 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 ## [Unreleased]
 
+- Deleting a team now retires its name: access it used to grant through the legacy group list stays revoked, and a restart does not recreate the team. Creating a team with that name again clears the retirement.
+- Deleting a VM with its disks keeps the ownership record of every disk the sweep has to preserve (locked, in use, or the base of a linked clone), so it stays with its owner and keeps counting against the quota.
+- Resizing a volume records its new size, so a grown standalone volume is billed against the quota with its real capacity.
+- VM creation holds its disk reservation on both paths, new disk and existing disk, so two concurrent creations cannot overrun the quota; the reservation lasts 30 minutes instead of 5.
+- The mutating-route test fails when a route group is assigned to a variable it cannot follow, and the live device detach waits on a deadline instead of a fixed sleep.
 - On touch screens every button, link, field and switch meets the 44 px target, badges are no smaller than 10 px, and a truncated label carries its full text in a tooltip. The storage tab strip keeps its width and fades the edge that still has tabs.
 - VM creation checks existing disks against global and pool quotas, and disk inspection uses the validated canonical path.
 - Storage volumes now carry an owner. Resizing, moving, attaching an existing disk and a VM's disk sweep require the volume to belong to the caller or to one of their groups; a sweep keeps and reports volumes owned by somebody else. Volumes with no recorded owner (created outside WebKVM, or not attributable during migration) stay admin-only.

@@ -12,6 +12,11 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Sin publicar]
 
+- Borrar un equipo retira su nombre: el acceso que daba la lista de grupos heredada sigue revocado y un reinicio no recrea el equipo. Volver a crear un equipo con ese nombre levanta la retirada.
+- Borrar una VM con sus discos conserva el registro de propiedad de todo disco que el barrido deba mantener (bloqueado, en uso o base de un clon enlazado), así que sigue con su dueño y sigue contando en la cuota.
+- Redimensionar un volumen registra su tamaño nuevo, así que un volumen suelto ampliado se cobra en la cuota con su capacidad real.
+- El alta de VM mantiene la reserva de disco en los dos caminos, disco nuevo y disco existente, así que dos altas simultáneas no pueden superar la cuota; la reserva dura 30 minutos en vez de 5.
+- La prueba de rutas mutantes falla si un grupo de rutas se asigna a una variable que no puede seguir, y el desacople de un dispositivo espera con un plazo en vez de dormir un tiempo fijo.
 - En pantallas táctiles cada botón, enlace, campo y conmutador cumple el objetivo de 44 px, ningún badge baja de 10 px y una etiqueta recortada muestra su texto completo al pasar por encima. La barra de pestañas de Almacenamiento conserva su ancho y difumina el borde que aún tiene pestañas.
 - El alta de VM comprueba los discos existentes frente a las cuotas global y por pool, y la inspección de discos usa la ruta canónica validada.
 - Los volúmenes de almacenamiento llevan dueño. Redimensionar, mover, montar un disco existente y el barrido de discos al borrar una VM exigen que el volumen pertenezca al solicitante o a uno de sus grupos; el barrido conserva y avisa de los volúmenes de otro usuario. Los volúmenes sin dueño registrado (creados fuera de WebKVM o no atribuibles en la migración) siguen en manos del administrador.
