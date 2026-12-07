@@ -1122,9 +1122,7 @@
         forceOffVM: t('vmDetail.actionForceOff'),
       };
       if (action === 'shutdownVM' && result?.confirmed === false) {
-        toast.warning(
-          t('vmDetail.vmActionToast', { label: t('vmDetail.actionNotConfirmed') })
-        );
+        toast.warning(t('vmDetail.vmActionToast', { label: t('vmDetail.actionNotConfirmed') }));
       } else {
         toast.success(
           t('vmDetail.vmActionToast', { label: labels[action] || t('vmDetail.actionUpdated') })

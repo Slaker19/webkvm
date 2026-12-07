@@ -1616,7 +1616,8 @@ export const messages = {
       actionStarted: 'started',
       actionShutDown: 'shut down',
       actionNotConfirmed: 'shutdown requested, not confirmed',
-      deviceStillAttached: 'The device is still attached to the running VM. Nothing was changed. Restart the VM or try again.',
+      deviceStillAttached:
+        'The device is still attached to the running VM. Nothing was changed. Restart the VM or try again.',
       actionRebooted: 'rebooted',
       actionForceRebooted: 'force-rebooted',
       actionSuspended: 'suspended',
@@ -7088,7 +7089,8 @@ export const messages = {
       stopping: 'Deteniendo…',
       startedName: 'VM "{name}" iniciada',
       shutdownSent: 'Apagado enviado a "{name}"',
-      shutdownNotConfirmed: 'Apagado solicitado para "{name}"; aún no se ha confirmado que esté apagada',
+      shutdownNotConfirmed:
+        'Apagado solicitado para "{name}"; aún no se ha confirmado que esté apagada',
       forceoffDone: 'VM "{name}" forzada a apagar',
       cloned: 'Clonada como "{name}"',
       madeTemplate: '"{name}" ahora es una plantilla',
@@ -8088,7 +8090,8 @@ export const messages = {
       setAutostartFailed: 'Falló al fijar el autoarranque: {error}',
       actionStarted: 'encendida',
       actionShutDown: 'apagada',
-      deviceStillAttached: 'El dispositivo sigue conectado a la VM en marcha. No se ha cambiado nada. Reinicia la VM o inténtalo de nuevo.',
+      deviceStillAttached:
+        'El dispositivo sigue conectado a la VM en marcha. No se ha cambiado nada. Reinicia la VM o inténtalo de nuevo.',
       actionNotConfirmed: 'apagado solicitado, no confirmado',
       actionRebooted: 'reiniciada',
       actionForceRebooted: 'reinicio forzado',
@@ -13639,7 +13642,8 @@ export const messages = {
       stopping: 'Aturant…',
       startedName: 'VM "{name}" iniciada',
       shutdownSent: 'Apagada enviada a "{name}"',
-      shutdownNotConfirmed: 'Apagada sol·licitada per a "{name}"; encara no s\'ha confirmat que estigui apagada',
+      shutdownNotConfirmed:
+        'Apagada sol·licitada per a "{name}"; encara no s\'ha confirmat que estigui apagada',
       forceoffDone: 'VM "{name}" forçada a apagar-se',
       cloned: 'Clonada com "{name}"',
       madeTemplate: '"{name}" ara és una plantilla',
@@ -14637,7 +14641,8 @@ export const messages = {
       autostartDisabled: 'Autoarrencada desactivada',
       setAutostartFailed: "Ha fallat en fixar l'autoarrencada: {error}",
       actionStarted: 'engegada',
-      deviceStillAttached: 'El dispositiu continua connectat a la VM en marxa. No s\'ha canviat res. Reinicia la VM o torna-ho a provar.',
+      deviceStillAttached:
+        "El dispositiu continua connectat a la VM en marxa. No s'ha canviat res. Reinicia la VM o torna-ho a provar.",
       actionShutDown: 'apagada',
       actionNotConfirmed: 'apagada sol·licitada, no confirmada',
       actionRebooted: 'reiniciada',
