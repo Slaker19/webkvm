@@ -278,7 +278,7 @@
         <button
           type="button"
           onclick={() => (tab = tb.id)}
-          class="flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition-colors -mb-px whitespace-nowrap {tab ===
+          class="flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition-colors -mb-px whitespace-nowrap outline-none focus-visible:bg-muted/70 {tab ===
           tb.id
             ? 'border-accent text-accent'
             : 'border-transparent text-muted-foreground hover:text-foreground'}"
@@ -590,7 +590,7 @@
                   type="number"
                   min="0"
                   bind:value={row.gb}
-                  class="input !py-1 !text-xs tnum w-24"
+                  class="input !py-1 !text-xs tnum !w-24 shrink-0"
                   aria-label={t('users.poolQuotaGB')}
                 />
                 <button

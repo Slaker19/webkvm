@@ -418,44 +418,46 @@
    yet. Every <input> in the app uses the real shadcn Input component
    (lib/components/ui/input) — this class only backs the two element
    types that don't have one. */
-:where(.input) {
-  width: 100%;
-  min-width: 0;
-  padding: 0.5rem 0.75rem;
-  background: var(--background);
-  border: 1px solid var(--input);
-  border-radius: var(--radius);
-  color: var(--text-primary);
-  font-size: 0.875rem;
-  transition:
-    border-color 0.15s ease,
-    box-shadow 0.15s ease;
-  outline: none;
-  box-sizing: border-box;
-}
-.input:focus {
-  border-color: var(--ring);
-  box-shadow: 0 0 0 3px var(--accent-subtle);
-}
-.input::placeholder {
-  color: var(--text-muted);
-}
+@layer components {
+  :where(.input) {
+    width: 100%;
+    min-width: 0;
+    padding: 0.5rem 0.75rem;
+    background: var(--background);
+    border: 1px solid var(--input);
+    border-radius: var(--radius);
+    color: var(--text-primary);
+    font-size: 0.875rem;
+    transition:
+      border-color 0.15s ease,
+      box-shadow 0.15s ease;
+    outline: none;
+    box-sizing: border-box;
+  }
+  .input:focus {
+    border-color: var(--ring);
+    box-shadow: 0 0 0 3px var(--accent-subtle);
+  }
+  .input::placeholder {
+    color: var(--text-muted);
+  }
 
-select.input {
-  appearance: none;
-  -webkit-appearance: none;
-  -moz-appearance: none;
-  background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3e%3cpath fill='none' stroke='%23a1a1aa' stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='M2 5l6 6 6-6'/%3e%3c/svg%3e");
-  background-repeat: no-repeat;
-  background-position: right 0.5rem center;
-  background-size: 12px;
-  padding-right: 2rem;
-  cursor: pointer;
-}
-select.input option {
-  background: var(--popover);
-  color: var(--text-primary);
-  padding: 0.5rem;
+  select.input {
+    appearance: none;
+    -webkit-appearance: none;
+    -moz-appearance: none;
+    background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3e%3cpath fill='none' stroke='%23a1a1aa' stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='M2 5l6 6 6-6'/%3e%3c/svg%3e");
+    background-repeat: no-repeat;
+    background-position: right 0.5rem center;
+    background-size: 12px;
+    padding-right: 2rem;
+    cursor: pointer;
+  }
+  select.input option {
+    background: var(--popover);
+    color: var(--text-primary);
+    padding: 0.5rem;
+  }
 }
 
 @keyframes fadeIn {
