@@ -18,6 +18,8 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 - La visibilidad de pools falla cerrado si falta el almacén de usuarios o el registro del usuario, y el servidor no arranca sin almacén de usuarios.
 - Una prueba de regresión falla si se registra una ruta mutante de la API sin guardia de rol o capacidad.
 - Los discos sueltos subidos cuentan desde entonces en la cuota de disco, así que ya no se pueden acumular subidas fuera de la cuota; encender una VM existente no queda bloqueado por ellos.
+- La cuota de disco queda reservada mientras dura el alta de una VM, así que dos altas simultáneas ya no pueden pasar la misma comprobación y sobrepasar la cuota.
+- El informe de cuota muestra un cubo de solo lectura `unassigned`: instancias y discos que no pertenecen a ninguna cuenta (VMs sin dueño registrado), para que el administrador vea la capacidad que queda fuera de toda cuota.
 - Para eliminar una VM ahora se exige ser su propietario o administrador, aunque otro operador tenga acceso por grupo o etiqueta.
 - Los usuarios con cuota de disco global o del pool ya no pueden crear volúmenes sueltos en ese pool hasta que se pueda contabilizar su propiedad y consumo; un administrador puede gestionarlos.
 - El acceso con passkey usa credenciales discoverable sin revelar si existe un usuario. Los orígenes WebAuthn proceden del host o la configuración del servidor; `WEBAUTHN_RP_ORIGIN` es obligatorio con `WEBAUTHN_RP_ID`. Las ceremonias pendientes tienen un límite.

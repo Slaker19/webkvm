@@ -44,7 +44,11 @@ y cómo un operador debe auditar el sistema. Complementa a
 
 - **Cuotas**: vCPU/RAM sobre VMs **en ejecución**; disco **global** por
   usuario (todos los pools). Un template instancia carga la cuota al
-  **usuario que la instancia** (C-07).
+  **usuario que la instancia** (C-07). El disco queda reservado en proceso
+  mientras dura el alta de una VM, así que dos altas simultáneas no pueden
+  pasar la misma comprobación; el informe de cuota expone además un cubo de
+  solo lectura `unassigned` con las instancias y discos que no pertenecen a
+  ninguna cuenta.
 - **ACL de pool por usuario** (`AllowedPools`): 403 para pools no
   permitidos; los admin siempre exentos.
 - **Propiedad de volúmenes**: `DATA_DIR/volumes.json` registra el dueño y

@@ -39,7 +39,20 @@ func (h *Handler) userAllowedGroups(username string) map[string]bool {
 	}
 	out := make(map[string]bool, len(u.AllowedGroups))
 	for _, g := range u.AllowedGroups {
+		// A name that exists as a team is governed by the team: the legacy
+		// list would otherwise keep granting access after an administrator
+		// removes the member (and the migration would restore it).
+		if h.teams != nil {
+			if _, ok := h.teams.Get(g); ok {
+				continue
+			}
+		}
 		out[g] = true
+	}
+	if h.teams != nil {
+		for _, g := range h.teams.MembersOf(username) {
+			out[g] = true
+		}
 	}
 	return out
 }

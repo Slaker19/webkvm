@@ -24,7 +24,7 @@ Purpose: Document the security architecture of WebKVM, where operational activit
 
 ## 3. Virtual Machine and Container Controls
 
-- **Resource Quotas**: vCPU/RAM applied to **running** VMs and containers; disk is checked **globally** across all pools. Instantiating a template charges the quota to the **instantiating user**.
+- **Resource Quotas**: vCPU/RAM applied to **running** VMs and containers; disk is checked **globally** across all pools. Instantiating a template charges the quota to the **instantiating user**. Disk is reserved in-process for the duration of a VM creation, so concurrent creations cannot both pass the same check; the quota report also exposes a read-only `unassigned` bucket for instances and disks that belong to no account.
 - **Storage Pool ACLs** (`AllowedPools`): Users receive 403 Forbidden on unassigned pools; administrators are exempt.
 - **Volume Ownership**: `DATA_DIR/volumes.json` records the owner and groups of each `pool/name` volume. Resizing, moving, attaching an existing disk and the delete-time disk sweep require the caller to own the volume or share one of its groups. Unregistered volumes fall back to the attachment rule; an unregistered detached volume is admin-only. Administrators assign owners with `PUT /api/storage/volumes/{pool}/{name}/owner`. The first start migrates ownership from VM attachments and logs how many volumes it could not attribute.
 - **Storage Pools**: Creation and deletion restricted to `admin`.

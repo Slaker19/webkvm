@@ -1,6 +1,7 @@
 package api
 
 import (
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -26,6 +27,7 @@ import (
 	"webkvm/internal/nodes"
 	"webkvm/internal/notify"
 	"webkvm/internal/sysutil"
+	"webkvm/internal/teams"
 	"webkvm/internal/tokens"
 	"webkvm/internal/user"
 	"webkvm/internal/vmsched"
@@ -120,6 +122,10 @@ func NewRouter(
 
 	snippetsStore, _ := cloudinit.NewSnippetStore(cfg.DataDir)
 	volumeOwners, _ := volumes.New(cfg.DataDir)
+	teamStore, teamErr := teams.New(cfg.DataDir)
+	if teamErr != nil {
+		slog.Error("loading teams", "error", teamErr)
+	}
 
 	var clusterFW *firewall.ClusterManager
 	if fwStore != nil {
@@ -135,6 +141,7 @@ func NewRouter(
 		loginLimiter:  loginLimiter,
 		jail:          jail,
 		userStore:     us,
+		teams:         teamStore,
 		volumeOwners:  volumeOwners,
 		reservations:  newQuotaReservations(),
 		cfg:           cfg,
@@ -181,6 +188,7 @@ func NewRouter(
 	// using the attachment rule, so nobody is blocked while the pools are
 	// scanned.
 	go h.migrateVolumeOwnership()
+	go h.migrateTeams()
 
 	r.Get("/console/{id}", h.ConsolePage)
 	r.Mount("/static", staticRouter())
@@ -209,6 +217,9 @@ func NewRouter(
 	r.Get("/api/alerts/incidents", h.ListIncidents)
 	r.With(auth.RequireRole(modelsRoleAdmin())).Delete("/api/alerts/incidents/resolved", h.ClearResolvedIncidents)
 	r.Get("/api/tags", h.ListAllTags)
+	r.Get("/api/teams", h.ListTeams)
+	r.With(auth.RequireRole(modelsRoleAdmin())).Put("/api/teams/{name}", h.PutTeam)
+	r.With(auth.RequireRole(modelsRoleAdmin())).Delete("/api/teams/{name}", h.DeleteTeam)
 	r.Get("/api/events", h.EventsSSE)
 	r.Post("/api/events/ticket", h.EventsTicket)
 

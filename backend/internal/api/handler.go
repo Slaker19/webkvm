@@ -29,6 +29,7 @@ import (
 	"webkvm/internal/netguard"
 	"webkvm/internal/nodes"
 	"webkvm/internal/notify"
+	"webkvm/internal/teams"
 	"webkvm/internal/tokens"
 	"webkvm/internal/user"
 	"webkvm/internal/vmsched"
@@ -46,6 +47,7 @@ type Handler struct {
 	loginLimiter *auth.LoginRateLimiter
 	jail         *netguard.Jail
 	userStore    *user.Store
+	teams        *teams.Store
 	volumeOwners *volumes.Store
 	// reservations holds in-flight disk reservations so two concurrent
 	// creations cannot both pass the quota check against the same usage.
