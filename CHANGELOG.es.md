@@ -12,6 +12,7 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Sin publicar]
 
+- Redimensionar o mover un volumen exige que esté montado en una VM a la que el solicitante tenga acceso, y rechaza cualquier volumen que aún tenga clones apoyados en él. Los volúmenes sueltos quedan en manos del administrador hasta que un volumen lleve dueño.
 - Para eliminar una VM ahora se exige ser su propietario o administrador, aunque otro operador tenga acceso por grupo o etiqueta.
 - Los usuarios con cuota de disco global o del pool ya no pueden crear volúmenes sueltos en ese pool hasta que se pueda contabilizar su propiedad y consumo; un administrador puede gestionarlos.
 - El acceso con passkey usa credenciales discoverable sin revelar si existe un usuario. Los orígenes WebAuthn proceden del host o la configuración del servidor; `WEBAUTHN_RP_ORIGIN` es obligatorio con `WEBAUTHN_RP_ID`. Las ceremonias pendientes tienen un límite.

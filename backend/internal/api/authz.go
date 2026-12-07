@@ -41,6 +41,40 @@ func (h *Handler) requireVMAccess(r *http.Request, vmID string) error {
 	return errors.New("forbidden: you do not have permission to access this VM")
 }
 
+// requireVolumeAccess reports whether the caller may mutate this storage
+// volume, and returns the lookup error if one happened. A volume carries no
+// owner metadata, so ownership is proven through the VMs it is attached to:
+// every attachment must name a VM the caller may access, and at least one must
+// exist. Admins are exempt.
+//
+// ok=false with a nil error is a denial, not a failure: a detached volume has
+// no evidence to check, and treating "no attachment" as permission is what let
+// any operator resize or move another user's disk, or the base image every
+// clone backs onto (WK-02 containment). Keeping the two cases apart means a
+// broken backend is reported as such, never as "forbidden".
+func (h *Handler) requireVolumeAccess(r *http.Request, pool, name string) (bool, error) {
+	_, role, _ := audit.FromRequest(r)
+	if role == models.RoleAdmin {
+		return true, nil
+	}
+	if h.compute == nil {
+		return false, nil
+	}
+	atts, err := h.compute.FindVolumeAttachments(pool, name)
+	if err != nil {
+		return false, err
+	}
+	if len(atts) == 0 {
+		return false, nil
+	}
+	for _, att := range atts {
+		if err := h.requireVMAccess(r, att.VMID); err != nil {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // requirePermission checks whether the calling user holds the requested capability.
 // Admins are always authorized.
 func (h *Handler) requirePermission(r *http.Request, perm string) error {

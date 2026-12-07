@@ -32,6 +32,12 @@ func (b *resizeACLBackend) ResizeStorageVolume(pool, name string, capacity int64
 	return nil
 }
 
+// BackingDependents answers the guard that refuses to resize a base image
+// some clone still backs onto.
+func (b *resizeACLBackend) BackingDependents(pool, name string) ([]string, error) {
+	return nil, nil
+}
+
 func TestResizeVolumeAttachmentAccess(t *testing.T) {
 	h, _, _ := setupProbeTest(t)
 	b := &resizeACLBackend{probeMockBackend: h.compute.(*probeMockBackend)}

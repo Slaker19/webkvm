@@ -43,6 +43,10 @@ func (m *moveBackend) GetVMMeta(id string) (models.VMMeta, error) {
 
 func (m *moveBackend) ListStoragePools() ([]models.StoragePool, error) { return m.pools, nil }
 
+// BackingDependents answers the guard that stops a move from pulling a base
+// image out from under the clones that back onto it.
+func (m *moveBackend) BackingDependents(pool, name string) ([]string, error) { return nil, nil }
+
 func (m *moveBackend) GetDomain(id string) (models.VM, error) {
 	vm, ok := m.vms[id]
 	if !ok {

@@ -12,6 +12,7 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 ## [Unreleased]
 
+- Resizing or moving a storage volume now requires the volume to be attached to a VM the caller can access, and refuses any volume that still has clones backing onto it. Detached volumes are admin-only until volumes carry an owner.
 - Deleting a VM now requires its owner or an administrator, even when another operator has access through a group or tag.
 - Users with a global or applicable pool disk quota cannot create standalone volumes until ownership and usage can be tracked; an administrator can manage them.
 - Passkey login uses discoverable credentials without revealing whether a user exists. WebAuthn origins come from the server host or configuration; `WEBAUTHN_RP_ORIGIN` is required with `WEBAUTHN_RP_ID`. Pending ceremonies are capped.

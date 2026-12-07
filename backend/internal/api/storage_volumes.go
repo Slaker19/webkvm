@@ -266,7 +266,7 @@ func (h *Handler) ResizeVolume(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	atts, err := h.compute.FindVolumeAttachments(pool, name)
+	ok, err := h.requireVolumeAccess(r, pool, name)
 	if err != nil {
 		if errors.Is(err, compute.ErrVolumeNotFound) {
 			jsonErr(w, http.StatusNotFound, err.Error())
@@ -275,11 +275,12 @@ func (h *Handler) ResizeVolume(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	for _, att := range atts {
-		if err := h.requireVMAccess(r, att.VMID); err != nil {
-			jsonErr(w, http.StatusForbidden, "access denied: volume is in use by another instance")
-			return
-		}
+	if !ok {
+		jsonErr(w, http.StatusForbidden, "access denied: volume is not attached to a VM you can access")
+		return
+	}
+	if h.assertNoBackingDependents(w, fmt.Sprintf("volume %s/%s", pool, name), pool, name) {
+		return
 	}
 	if err := h.compute.ResizeStorageVolume(pool, name, req.Capacity); err != nil {
 		if errors.Is(err, compute.ErrVolumeNotFound) {
