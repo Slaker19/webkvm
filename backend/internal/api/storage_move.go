@@ -216,7 +216,7 @@ func (h *Handler) MoveVolume(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !ok {
-			jsonErr(w, http.StatusForbidden, "access denied: volume is not attached to a VM you can access")
+			jsonErr(w, http.StatusForbidden, "access denied: the volume belongs to another user, or it is not attached to a VM you can access")
 			return
 		}
 		if !req.Copy && h.assertNoBackingDependents(w, fmt.Sprintf("volume %s/%s", srcPool, volName), srcPool, volName) {

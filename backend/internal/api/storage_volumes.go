@@ -231,6 +231,9 @@ func (h *Handler) DeleteVolume(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if h.volumeOwners != nil {
+		_ = h.volumeOwners.Delete(pool, name)
+	}
 	jsonResp(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
@@ -283,7 +286,7 @@ func (h *Handler) ResizeVolume(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
-		jsonErr(w, http.StatusForbidden, "access denied: volume is not attached to a VM you can access")
+		jsonErr(w, http.StatusForbidden, "access denied: the volume belongs to another user, or it is not attached to a VM you can access")
 		return
 	}
 	if h.assertNoBackingDependents(w, fmt.Sprintf("volume %s/%s", pool, name), pool, name) {

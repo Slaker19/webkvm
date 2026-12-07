@@ -33,6 +33,10 @@ type volOwnerBackend struct {
 func (b *volOwnerBackend) GetDomain(string) (models.VM, error)     { return b.vm, nil }
 func (b *volOwnerBackend) GetVMMeta(string) (models.VMMeta, error) { return b.meta, nil }
 func (b *volOwnerBackend) DeleteDomain(string) error               { return nil }
+func (b *volOwnerBackend) DeleteStorageVolume(_, _ string) error   { return nil }
+func (b *volOwnerBackend) BackingDependents(_, _ string) ([]string, error) {
+	return nil, nil
+}
 func (b *volOwnerBackend) DeleteVMDiskFiles(_ string, names ...string) ([]string, []string, error) {
 	b.sweep = append([]string(nil), names...)
 	return names, nil, nil
@@ -273,6 +277,31 @@ func TestReserveDiskQuotaConcurrent(t *testing.T) {
 	wg.Wait()
 	if ok != 1 {
 		t.Fatalf("successful reservations = %d, want exactly 1", ok)
+	}
+}
+
+func TestDeleteVolumeRemovesOwnershipEntry(t *testing.T) {
+	h, base := newCreateContainerHarness(t, models.Quota{})
+	h.compute = &volOwnerBackend{createContainerBackend: base}
+	h.volumeOwners = volumeStore(t, map[string]volumes.Owner{
+		"pool/del.qcow2": {Owner: "dave"},
+	})
+
+	req := httptest.NewRequest(http.MethodDelete, "/api/storage/volumes/pool/del.qcow2", nil)
+	req.Header.Set("X-User", "admin")
+	req.Header.Set("X-Role", models.RoleAdmin)
+	ctx := chi.NewRouteContext()
+	ctx.URLParams.Add("pool", "pool")
+	ctx.URLParams.Add("name", "del.qcow2")
+	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, ctx))
+	rec := httptest.NewRecorder()
+	h.DeleteVolume(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if _, ok := h.volumeOwners.Get("pool", "del.qcow2"); ok {
+		t.Fatal("ownership entry survived the volume deletion")
 	}
 }
 
