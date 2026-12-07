@@ -1417,8 +1417,14 @@ func (h *Handler) DeleteVM(w http.ResponseWriter, r *http.Request) {
 		disksDeleted, disksKept, derr = h.compute.DeleteVMDiskFiles(vm.Name, diskNames...)
 		disksKept = append(disksKept, keptByOwnership...)
 		if h.volumeOwners != nil {
+			deleted := make(map[string]bool, len(disksDeleted))
+			for _, path := range disksDeleted {
+				deleted[filepath.Base(path)] = true
+			}
 			for _, ref := range removedRefs {
-				_ = h.volumeOwners.Delete(ref.pool, ref.name)
+				if deleted[ref.name] {
+					_ = h.volumeOwners.Delete(ref.pool, ref.name)
+				}
 			}
 		}
 		if derr != nil {

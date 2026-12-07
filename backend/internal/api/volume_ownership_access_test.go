@@ -23,11 +23,13 @@ import (
 // missing method panics loudly instead of silently doing nothing.
 type volOwnerBackend struct {
 	*createContainerBackend
-	vm     models.VM
-	meta   models.VMMeta
-	atts   []models.VolumeAttachment
-	attErr error
-	sweep  []string
+	vm      models.VM
+	meta    models.VMMeta
+	atts    []models.VolumeAttachment
+	attErr  error
+	sweep   []string
+	deleted []string
+	kept    []string
 }
 
 func (b *volOwnerBackend) GetDomain(string) (models.VM, error)     { return b.vm, nil }
@@ -39,6 +41,9 @@ func (b *volOwnerBackend) BackingDependents(_, _ string) ([]string, error) {
 }
 func (b *volOwnerBackend) DeleteVMDiskFiles(_ string, names ...string) ([]string, []string, error) {
 	b.sweep = append([]string(nil), names...)
+	if b.deleted != nil || b.kept != nil {
+		return b.deleted, b.kept, nil
+	}
 	return names, nil, nil
 }
 func (b *volOwnerBackend) FindVolumeAttachments(_, _ string) ([]models.VolumeAttachment, error) {
@@ -188,6 +193,42 @@ func TestDeleteVMSweepKeepsForeignVolume(t *testing.T) {
 	}
 	if _, ok := h.volumeOwners.Get("pool", "mine.qcow2"); ok {
 		t.Fatal("ownership entry for the deleted volume was not removed")
+	}
+}
+
+func TestDeleteVMKeepsOwnershipOfSweptDisk(t *testing.T) {
+	h, base := newCreateContainerHarness(t, models.Quota{})
+	h.compute = &volOwnerBackend{
+		createContainerBackend: base,
+		vm: models.VM{ID: "vm1", Name: "vm1", OwnerID: "carol", State: models.VMStateShutoff,
+			Disks: []models.DiskInfo{
+				{Device: "disk", Name: "alice.qcow2", Pool: "pool", Source: "/p/alice.qcow2"},
+				{Device: "disk", Name: "dave.qcow2", Pool: "pool", Source: "/p/dave.qcow2"},
+			}},
+		meta:    models.VMMeta{OwnerID: "carol"},
+		deleted: []string{"/p/alice.qcow2"},
+		kept:    []string{"/p/dave.qcow2"},
+	}
+	h.volumeOwners = volumeStore(t, map[string]volumes.Owner{
+		"pool/alice.qcow2": {Owner: "alice"},
+		"pool/dave.qcow2":  {Owner: "dave", Groups: []string{"team"}, Capacity: 5 << 30},
+	})
+	req := httptest.NewRequest(http.MethodDelete, "/api/vms/vm1?disks=true", nil)
+	req.Header.Set("X-User", "admin")
+	req.Header.Set("X-Role", models.RoleAdmin)
+	ctx := chi.NewRouteContext()
+	ctx.URLParams.Add("id", "vm1")
+	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, ctx))
+	rec := httptest.NewRecorder()
+	h.DeleteVM(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if o, ok := h.volumeOwners.Get("pool", "dave.qcow2"); !ok || o.Owner != "dave" || len(o.Groups) != 1 || o.Groups[0] != "team" || o.Capacity != 5<<30 {
+		t.Fatalf("kept ownership = %+v, exists = %v", o, ok)
+	}
+	if _, ok := h.volumeOwners.Get("pool", "alice.qcow2"); ok {
+		t.Fatal("ownership entry for deleted disk survived")
 	}
 }
 
