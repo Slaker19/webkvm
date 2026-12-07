@@ -12,6 +12,8 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Sin publicar]
 
+## [0.1.18] — 2026-12-07
+
 - Borrar un equipo retira su nombre: el acceso que daba la lista de grupos heredada sigue revocado y un reinicio no recrea el equipo. Volver a crear un equipo con ese nombre levanta la retirada.
 - Borrar una VM con sus discos conserva el registro de propiedad de todo disco que el barrido deba mantener (bloqueado, en uso o base de un clon enlazado), así que sigue con su dueño y sigue contando en la cuota.
 - Redimensionar un volumen registra su tamaño nuevo, así que un volumen suelto ampliado se cobra en la cuota con su capacidad real.

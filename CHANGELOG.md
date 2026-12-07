@@ -12,6 +12,8 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 ## [Unreleased]
 
+## [0.1.18] — 2026-12-07
+
 - Deleting a team now retires its name: access it used to grant through the legacy group list stays revoked, and a restart does not recreate the team. Creating a team with that name again clears the retirement.
 - Deleting a VM with its disks keeps the ownership record of every disk the sweep has to preserve (locked, in use, or the base of a linked clone), so it stays with its owner and keeps counting against the quota.
 - Resizing a volume records its new size, so a grown standalone volume is billed against the quota with its real capacity.

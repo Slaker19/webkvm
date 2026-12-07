@@ -1069,6 +1069,31 @@ y las comprobaciones de SMB y clúster son solo tests unitarios. El comportamien
 de HA no cambia y el failover automático sigue **sin validar**; esa puerta
 continúa abierta.
 
+### 10.11 Alcance de v0.1.18 (2026-12-07)
+
+Alcance: no se toca ninguna ruta HA. La release cambia qué ocurre cuando un
+administrador borra un equipo (su nombre queda retirado y la lista de grupos
+heredada ya no da acceso), conserva el registro de propiedad de todo disco que
+un borrado de VM mantiene, guarda la capacidad nueva al redimensionar un
+volumen y toma la reserva de cuota de disco en los dos caminos de alta de VM.
+También incluye la auditoría de objetivos táctiles y dos arreglos de tests y
+esperas. No cambia nada en `backend/internal/ha`, en el módulo de clúster, en
+los defaults de fencing ni en los agentes OCF.
+
+Entorno: host de desarrollo, Debian 13, Go 1.26.9 y Node 22.
+
+| Comprobación | Resultado | Evidencia |
+|---|---|---|
+| Tests unitarios y race del backend | **PASS** | `go test -race ./...`: 49 paquetes ok, salida 0 |
+| Tests unitarios y DOM del frontend | **PASS** | 404 unitarios y 440 DOM |
+| Vet, lint, formato y build | **PASS** | `go vet ./...` limpio, ESLint limpio, Prettier limpio, build Vite ok |
+| i18n y componentes indefinidos | **PASS** | 5532 claves en en/es/ca, ningún componente indefinido |
+| Puerta de release HA | **PASS** | `scripts/check-ha-evidence.sh 0.1.18` encuentra esta sección en los dos runbooks |
+
+Límites: golangci-lint no pudo ejecutarse sin red en este host; CI lo ejecuta al
+publicar. El comportamiento de HA no cambia y el failover automático sigue
+**sin validar**; esa puerta continúa abierta.
+
 ## 11. Resolución de problemas
 
 | Síntoma | Causa | Solución |

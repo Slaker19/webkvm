@@ -1023,6 +1023,30 @@ Limitations: one VM; the deb/rpm packages were not rebuilt for this change and
 the SMB and cluster checks are unit tests only. HA behaviour is unchanged and
 automatic failover remains **not validated**; that gate stays open.
 
+### 10.11 Scope of v0.1.18 (2026-12-07)
+
+Scope: no HA code paths are touched. The release changes what happens when an
+administrator deletes a team (its name is retired and the legacy group list can
+no longer grant access), keeps the ownership record of every disk a VM deletion
+preserves, stores the new capacity when a volume is resized, and takes the disk
+quota reservation on both VM creation paths. It also carries the UI touch
+target audit and two test and wait-time fixes. Nothing in `backend/internal/ha`,
+the cluster module, the fencing defaults or the OCF agents changed.
+
+Environment: development host, Debian 13, Go 1.26.9 and Node 22.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Backend unit and race tests | **PASS** | `go test -race ./...`: 49 packages ok, exit 0 |
+| Frontend unit and DOM tests | **PASS** | 404 unit passed, 440 DOM passed |
+| Vet, lint, format and build | **PASS** | `go vet ./...` clean, ESLint clean, Prettier clean, Vite build ok |
+| i18n and undefined components | **PASS** | 5532 keys in en/es/ca, no undefined component |
+| HA release gate | **PASS** | `scripts/check-ha-evidence.sh 0.1.18` finds this section in both runbooks |
+
+Limitations: golangci-lint could not run offline on this host; CI runs it on
+push. HA behaviour is unchanged and automatic failover remains **not
+validated**; that gate stays open.
+
 ## 11. Troubleshooting
 
 | Symptom | Cause | Fix |
