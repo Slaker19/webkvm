@@ -126,6 +126,23 @@ func TestWaitForPools_SuccessWithTestDriver(t *testing.T) {
 	}
 }
 
+// A running pool whose directory still exists belongs to the instance
+// serving it; redefining it from another DATA_DIR would move that storage.
+func TestPoolPathConflict(t *testing.T) {
+	for _, tc := range []struct {
+		running, exists, want bool
+	}{
+		{true, true, true},
+		{true, false, false},
+		{false, true, false},
+		{false, false, false},
+	} {
+		if got := poolPathConflict(tc.running, tc.exists); got != tc.want {
+			t.Errorf("running=%v exists=%v: got %v, want %v", tc.running, tc.exists, got, tc.want)
+		}
+	}
+}
+
 func TestClose_IsSafeToCallTwice(t *testing.T) {
 	c := NewConnector(testConnURI, nil)
 	if err := c.Open(); err != nil {

@@ -247,8 +247,18 @@ func (c *Connector) ensureAppPool(name, path string) {
 	xmlDesc, _ := pool.GetXMLDesc(0)
 	currentPath := extractPoolPath(xmlDesc)
 	if currentPath != "" && filepath.Clean(currentPath) != cleanPath {
-		slog.Info("pool_path_changed_recreating", "pool", name, "old_path", currentPath, "new_path", cleanPath)
 		info, _ := pool.GetInfo()
+		// A running pool whose directory still exists belongs to the
+		// instance serving it. Repointing it from here would move another
+		// instance's storage to this DATA_DIR: a rollback run did exactly
+		// that and left the live host's pools on a deleted directory.
+		if poolPathConflict(info.State == libvirt.STORAGE_POOL_RUNNING, pathExists(currentPath)) {
+			slog.Warn("pool_path_conflict",
+				"pool", name, "running_path", currentPath, "configured_path", cleanPath,
+				"hint", "another WebKVM instance owns this pool; destroy the pool before changing DATA_DIR")
+			return
+		}
+		slog.Info("pool_path_changed_recreating", "pool", name, "old_path", currentPath, "new_path", cleanPath)
 		if info.State == libvirt.STORAGE_POOL_RUNNING {
 			if err := pool.Destroy(); err != nil {
 				slog.Warn("pool_stop_failed", "pool", name, "err", err)
@@ -271,6 +281,17 @@ func (c *Connector) ensureAppPool(name, path string) {
 		}
 		slog.Info("pool_started", "pool", name)
 	}
+}
+
+// poolPathConflict reports whether a pool belongs to another instance: it is
+// running and its directory still exists on disk.
+func poolPathConflict(running, pathExists bool) bool {
+	return running && pathExists
+}
+
+func pathExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 func (c *Connector) defineAndStartAppPool(name, cleanPath string) {
