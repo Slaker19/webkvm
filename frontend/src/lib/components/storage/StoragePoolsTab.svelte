@@ -106,8 +106,9 @@
                   >
                     {p.name}
                   </h4>
-                  <span class="text-[10px] font-mono text-muted-foreground truncate block"
-                    >{p.path || '-'}</span
+                  <span
+                    class="text-[10px] font-mono text-muted-foreground truncate block"
+                    title={p.path || '-'}>{p.path || '-'}</span
                   >
                 </div>
               </div>
@@ -136,14 +137,14 @@
                   />
                 {/if}
                 <div
-                  class="flex items-center justify-between text-[11px] text-muted-foreground font-mono"
+                  class="flex flex-wrap items-center justify-between gap-x-3 text-[11px] text-muted-foreground font-mono"
                 >
-                  <span>
+                  <span class="whitespace-nowrap">
                     {p.type === 'dir'
                       ? t('storage.poolContentsSize', { size: formatBytes(p.allocated) })
                       : `${formatBytes(p.allocated)} ${t('storage.usedSpace')}`}
                   </span>
-                  <span>{formatBytes(p.capacity)}</span>
+                  <span class="whitespace-nowrap ml-auto">{formatBytes(p.capacity)}</span>
                 </div>
               </div>
             {/if}

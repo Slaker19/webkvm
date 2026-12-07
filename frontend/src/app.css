@@ -687,3 +687,22 @@ a:focus-visible {
     outline-offset: 2px;
   }
 }
+
+/* R-39: interactive affordance. Tailwind v4 resets buttons to
+   cursor: default, so every enabled control must say it is clickable
+   and every disabled one must say it is not. */
+@layer base {
+  button:not(:disabled),
+  [role='button']:not([aria-disabled='true']),
+  select:not(:disabled),
+  summary {
+    cursor: pointer;
+  }
+  button:disabled,
+  [aria-disabled='true'],
+  input:disabled,
+  select:disabled,
+  textarea:disabled {
+    cursor: not-allowed;
+  }
+}

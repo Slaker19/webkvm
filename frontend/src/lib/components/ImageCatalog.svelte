@@ -161,7 +161,7 @@
               {#if isSelected}
                 <Icon name="check" size={12} class="{accentText} shrink-0" />
               {/if}
-              <span class="truncate">{getItemName(item)}</span>
+              <span class="truncate" title={getItemName(item)}>{getItemName(item)}</span>
             </span>
 
             <div class="flex items-center gap-1 shrink-0">

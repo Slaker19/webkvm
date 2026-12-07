@@ -1427,8 +1427,9 @@
                       ? 'bg-success'
                       : 'bg-muted-foreground/40'}"
                   ></span>
-                  <span class="font-mono font-semibold text-sm text-foreground truncate"
-                    >{iface.name}</span
+                  <span
+                    class="font-mono font-semibold text-sm text-foreground truncate"
+                    title={iface.name}>{iface.name}</span
                   >
                 </div>
                 <div class="flex items-center gap-1.5 shrink-0">

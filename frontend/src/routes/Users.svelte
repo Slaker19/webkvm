@@ -356,9 +356,9 @@
       </div>
     {/if}
     <div class="min-w-0">
-      <div class="font-medium truncate">{row.username}</div>
+      <div class="font-medium truncate" title={row.username}>{row.username}</div>
       {#if row.email}
-        <div class="text-xs text-muted-foreground truncate">{row.email}</div>
+        <div class="text-xs text-muted-foreground truncate" title={row.email}>{row.email}</div>
       {/if}
     </div>
   </div>

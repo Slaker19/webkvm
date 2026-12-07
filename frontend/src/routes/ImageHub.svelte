@@ -709,7 +709,9 @@
                   <span>{img.size > 0 ? formatBytes(img.size) : '~130 MB'}</span>
                   {#if img.fingerprint}
                     <span>•</span>
-                    <span class="text-[10px] truncate max-w-[70px]">fp:{img.fingerprint}</span>
+                    <span class="text-[10px] truncate max-w-[70px]" title={`fp:${img.fingerprint}`}
+                      >fp:{img.fingerprint}</span
+                    >
                   {/if}
                 </div>
               </div>
