@@ -98,6 +98,25 @@ func walkRouterStmt(st ast.Stmt, scope *routeScope, offenders *[]string) {
 		walkRouterCall(s.Call, scope, offenders)
 	case *ast.DeferStmt:
 		walkRouterCall(s.Call, scope, offenders)
+	case *ast.AssignStmt:
+		for _, rhs := range s.Rhs {
+			ast.Inspect(rhs, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				if id, ok := sel.X.(*ast.Ident); ok && id.Name == "r" && (sel.Sel.Name == "Group" || sel.Sel.Name == "Route") {
+					walkRouterCall(call, scope, offenders)
+					*offenders = append(*offenders, sel.Sel.Name+" "+scope.prefix+"assigned to a variable: register the routes inline so this test can see them")
+					return false
+				}
+				return true
+			})
+		}
 	}
 }
 
