@@ -52,13 +52,26 @@ func (b *IncusBackend) ListStoragePools() ([]models.StoragePool, error) {
 		}
 		if res, err := b.client.GetStoragePoolResources(p.Name); err == nil && res != nil {
 			sp.Capacity = int64(res.Space.Total)
-			sp.Allocated = int64(res.Space.Used)
 			sp.Available = int64(res.Space.Total - res.Space.Used)
+			sp.Allocated, sp.UsageUnknown = poolAllocation(p.Driver, int64(res.Space.Used))
+		} else if p.Driver == "dir" {
+			sp.UsageUnknown = true
 		}
 		sp.DeviceID = b.localDeviceID(sp.Path)
 		result = append(result, sp)
 	}
 	return result, nil
+}
+
+// poolAllocation returns a pool's used bytes and whether the backend can
+// know them. Incus reports a dir pool's "used" as the host filesystem's and
+// returns a null usage per volume, so a dir pool's allocation is unknown; the
+// libvirt side sums the volumes instead.
+func poolAllocation(driver string, spaceUsed int64) (int64, bool) {
+	if driver == "dir" {
+		return 0, true
+	}
+	return spaceUsed, false
 }
 func (b *IncusBackend) CreateStoragePool(ctx context.Context, req models.CreatePoolRequest) (models.StoragePool, error) {
 	if b.client == nil {
@@ -123,8 +136,10 @@ func (b *IncusBackend) CreateStoragePool(ctx context.Context, req models.CreateP
 	}
 	if res, err := b.client.GetStoragePoolResources(pool.Name); err == nil && res != nil {
 		sp.Capacity = int64(res.Space.Total)
-		sp.Allocated = int64(res.Space.Used)
 		sp.Available = int64(res.Space.Total - res.Space.Used)
+		sp.Allocated, sp.UsageUnknown = poolAllocation(pool.Driver, int64(res.Space.Used))
+	} else if pool.Driver == "dir" {
+		sp.UsageUnknown = true
 	}
 	sp.DeviceID = b.localDeviceID(sp.Path)
 	return sp, nil

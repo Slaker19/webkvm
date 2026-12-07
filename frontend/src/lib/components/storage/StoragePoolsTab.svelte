@@ -124,25 +124,31 @@
               </span>
             </div>
 
-            {#if p.capacity > 0 && !(isLXC && (p.type === 'dir' || p.type === 'incus-dir'))}
+            {#if p.capacity > 0}
               {@const bd = breakdownByPool[p.name]}
               <div class="space-y-1 my-3">
-                {#if bd}
-                  <StorageBreakdownBar breakdown={bd} />
-                {:else}
-                  <ProgressBar
-                    value={(p.allocated / p.capacity) * 100}
-                    size="sm"
-                    variant={isISO ? 'warning' : isLXC ? 'success' : 'default'}
-                  />
+                {#if !p.usage_unknown}
+                  {#if bd}
+                    <StorageBreakdownBar breakdown={bd} />
+                  {:else}
+                    <ProgressBar
+                      value={(p.allocated / p.capacity) * 100}
+                      size="sm"
+                      variant={isISO ? 'warning' : isLXC ? 'success' : 'default'}
+                    />
+                  {/if}
                 {/if}
                 <div
                   class="flex flex-wrap items-center justify-between gap-x-3 text-[11px] text-muted-foreground font-mono"
                 >
                   <span class="whitespace-nowrap">
-                    {p.type === 'dir'
-                      ? t('storage.poolContentsSize', { size: formatBytes(p.allocated) })
-                      : `${formatBytes(p.allocated)} ${t('storage.usedSpace')}`}
+                    {#if p.usage_unknown}
+                      {t('storage.usageNotReported')}
+                    {:else if p.type === 'dir'}
+                      {t('storage.poolContentsSize', { size: formatBytes(p.allocated) })}
+                    {:else}
+                      {formatBytes(p.allocated)} {t('storage.usedSpace')}
+                    {/if}
                   </span>
                   <span class="whitespace-nowrap ml-auto">{formatBytes(p.capacity)}</span>
                 </div>

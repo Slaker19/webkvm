@@ -272,6 +272,11 @@ func RenderPrometheus(d PrometheusData) []byte {
 
 		exp.WriteHeader("webkvm_storage_pool_allocation_bytes", "Storage pool allocated space in bytes", "gauge")
 		for _, p := range d.Pools {
+			// A pool whose backend cannot report usage (Incus dir) is skipped
+			// instead of exporting a zero or the host's filesystem usage.
+			if p.UsageUnknown {
+				continue
+			}
 			exp.WriteSample("webkvm_storage_pool_allocation_bytes", map[string]string{
 				"pool": p.Name,
 				"type": p.Type,

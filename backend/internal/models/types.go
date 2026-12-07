@@ -752,15 +752,20 @@ type CreateSnapshotRequest struct {
 }
 
 type StoragePool struct {
-	Name         string `json:"name"`
-	Type         string `json:"type"`
-	Path         string `json:"path"`
-	Purpose      string `json:"purpose"`
-	Capacity     int64  `json:"capacity"`
-	Allocated    int64  `json:"allocated"`
-	Available    int64  `json:"available"`
-	State        string `json:"state"`
-	Autostart    bool   `json:"autostart"`
+	Name      string `json:"name"`
+	Type      string `json:"type"`
+	Path      string `json:"path"`
+	Purpose   string `json:"purpose"`
+	Capacity  int64  `json:"capacity"`
+	Allocated int64  `json:"allocated"`
+	Available int64  `json:"available"`
+	State     string `json:"state"`
+	Autostart bool   `json:"autostart"`
+	// UsageUnknown marks a pool whose backend cannot report how much it
+	// holds. Incus returns a null per-volume usage for dir pools and a
+	// filesystem-wide "used" for the pool, so showing that number would put
+	// the host's usage on the pool card (and on the metrics).
+	UsageUnknown bool   `json:"usage_unknown,omitempty"`
 	SourceHost   string `json:"source_host,omitempty"`
 	SourcePort   int    `json:"source_port,omitempty"`
 	SourceDevice string `json:"source_device,omitempty"`

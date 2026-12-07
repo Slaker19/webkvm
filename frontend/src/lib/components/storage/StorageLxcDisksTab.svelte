@@ -108,7 +108,11 @@
       {#if currentPool && !loadingVolumes && !volumeError}
         <span class="text-xs text-muted-foreground">
           {t('storage.lxcVolumeUsage', {
-            size: volumeUsage === null ? '-' : formatBytes(volumeUsage),
+            size: currentPool?.usage_unknown
+              ? t('storage.usageNotReported')
+              : volumeUsage === null
+                ? '-'
+                : formatBytes(volumeUsage),
           })}
         </span>
       {/if}
