@@ -305,11 +305,16 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 	if token == "" {
 		token = auth.SessionToken(r)
 	}
-	if token != "" {
-		_ = h.auth.Revoke(token)
-	}
+	// Sign out this browser even if server-side revocation cannot be
+	// persisted. Report the failure before logging or acknowledging logout.
 	auth.ClearSessionCookie(w, h.auth.SecureCookies())
 	auth.ClearCSRFCookie(w, h.auth.SecureCookies())
+	if token != "" {
+		if err := h.auth.Revoke(token); err != nil {
+			jsonErr(w, http.StatusInternalServerError, "failed to persist session revocation")
+			return
+		}
+	}
 	if u, role, ip := audit.FromRequest(r); u != "" {
 		h.audit.Log(audit.Entry{
 			User: u, Role: role, IP: ip, Action: "auth.logout", Resource: u,
@@ -320,7 +325,7 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 
 // Refresh accepts the current (still-valid) token — via Authorization
 // header or session cookie — and returns a freshly-rotated one. The old
-// token is revoked atomically and a new session cookie is set.
+// token revocation is persisted before a new session cookie is set.
 func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 	oldToken := extractBearer(r)
 	if oldToken == "" {
@@ -362,7 +367,10 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusInternalServerError, "failed to issue token")
 		return
 	}
-	_ = h.auth.Revoke(oldToken)
+	if err := h.auth.Revoke(oldToken); err != nil {
+		jsonErr(w, http.StatusInternalServerError, "failed to persist session revocation")
+		return
+	}
 
 	csrf := auth.CSRFValue(r)
 	if csrf == "" {

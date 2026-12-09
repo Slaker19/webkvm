@@ -288,8 +288,7 @@ func (m *Manager) Revoke(tokenStr string) error {
 	if claims.ExpiresAt != nil {
 		exp = claims.ExpiresAt.Time
 	}
-	m.blacklist.Revoke(claims.JTI, tokenStr, exp)
-	return nil
+	return m.blacklist.Revoke(claims.JTI, tokenStr, exp)
 }
 
 func (m *Manager) Middleware(next http.Handler) http.Handler {

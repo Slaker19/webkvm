@@ -18,7 +18,8 @@ import (
 //
 // Persistence guarantees:
 //   - Atomic writes: every mutation is written to `revoked.json.tmp`
-//     (0600), fsync'ed, then renamed over the target. A crash or kernel
+//     (0600), fsync'ed, then renamed over the target and the directory
+//     fsync'ed before success is returned. A crash or kernel
 //     panic can therefore only ever leave either the previous valid file
 //     or the new one; the JSON is never half-written.
 //   - Fail-open with evidence: if the file is unreadable or corrupt, we
@@ -122,7 +123,7 @@ func (b *TokenBlacklist) loadLocked() error {
 }
 
 // saveLocked persists the in-memory state atomically:
-// tmp(0600) -> fsync -> rename -> (best effort) fsync directory.
+// tmp(0600) -> fsync -> rename -> fsync directory.
 // The directory fsync seals the rename itself against a kernel panic,
 // which is what "swap the file" means at the POSIX durability level.
 func (b *TokenBlacklist) saveLocked() error {
@@ -147,10 +148,10 @@ func (b *TokenBlacklist) saveLocked() error {
 		os.Remove(tmp)
 		return err
 	}
-	// Durability steps, each best-effort on the failure path so one bad
-	// syscall never wedges the mutex held by the caller.
 	if err = f.Sync(); err != nil {
-		slog.Warn("revoked_json_fsync_failed", "path", tmp, "err", err)
+		f.Close()
+		os.Remove(tmp)
+		return err
 	}
 	if err = f.Close(); err != nil {
 		os.Remove(tmp)
@@ -160,34 +161,35 @@ func (b *TokenBlacklist) saveLocked() error {
 		os.Remove(tmp)
 		return err
 	}
-	if dir, derr := os.Open(filepath.Dir(b.path)); derr == nil {
-		_ = dir.Sync()
-		dir.Close()
+	dir, err := os.Open(filepath.Dir(b.path))
+	if err != nil {
+		return err
 	}
-	return nil
+	defer dir.Close()
+	return dir.Sync()
 }
 
 // Revoke adds a token (by jti, falling back to a hash of the token
 // string when no jti is set) to the denylist until `expiresAt`. The
 // on-disk copy is refreshed on every revocation: revocations are rare
 // (logout / refresh / admin action) and losing one on a crash is what
-// this feature exists to prevent.
-func (b *TokenBlacklist) Revoke(jti, tokenStr string, expiresAt time.Time) {
+// this feature exists to prevent. On a write failure the entry remains
+// revoked in memory and pending for a later save.
+func (b *TokenBlacklist) Revoke(jti, tokenStr string, expiresAt time.Time) error {
 	key := jti
 	if key == "" {
 		key = hashToken(tokenStr)
 	}
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.entries[key] = expiresAt
 	b.dirty = true
-	serr := b.saveLocked()
-	if serr != nil {
-		b.dirty = true // retry on the next GC cycle
-		slog.Warn("revoked_json_save_failed", "path", b.path, "err", serr)
-	} else {
-		b.dirty = false
+	if err := b.saveLocked(); err != nil {
+		slog.Warn("revoked_json_save_failed", "path", b.path, "err", err)
+		return err
 	}
-	b.mu.Unlock()
+	b.dirty = false
+	return nil
 }
 
 // IsRevoked returns true if the token (or jti) is in the denylist
