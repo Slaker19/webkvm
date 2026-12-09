@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -950,6 +951,7 @@ func (s *Store) FindUserByWebAuthnCredentialID(credID string) (*models.User, *mo
 		for i, c := range u.WebAuthnCredentials {
 			if strings.TrimRight(c.ID, "=") == targetID {
 				userCopy := *u
+				userCopy.WebAuthnCredentials = slices.Clone(u.WebAuthnCredentials)
 				credCopy := u.WebAuthnCredentials[i]
 				return &userCopy, &credCopy, nil
 			}
@@ -958,24 +960,34 @@ func (s *Store) FindUserByWebAuthnCredentialID(credID string) (*models.User, *mo
 	return nil, nil, fmt.Errorf("user with credential not found")
 }
 
-// RecordWebAuthnUsage updates the last used timestamp and sign count of a passkey.
-func (s *Store) RecordWebAuthnUsage(username, credID string, signCount uint32) error {
+// RecordWebAuthnUsage records a verified passkey assertion if its counter is
+// still current. Checking and saving under the same lock prevents overlapping
+// logins from accepting the same counter. Two zeroes mean counters are unused.
+func (s *Store) RecordWebAuthnUsage(username, credID string, signCount uint32) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	u, ok := s.users[username]
-	if !ok {
-		return fmt.Errorf("user not found")
+	if !ok || !u.Active {
+		return false, nil
 	}
-	now := time.Now().UTC()
 	targetID := strings.TrimRight(credID, "=")
 	for i := range u.WebAuthnCredentials {
-		if strings.TrimRight(u.WebAuthnCredentials[i].ID, "=") == targetID {
-			u.WebAuthnCredentials[i].LastUsedAt = &now
-			if signCount > u.WebAuthnCredentials[i].SignCount {
-				u.WebAuthnCredentials[i].SignCount = signCount
-			}
-			return s.save()
+		cred := &u.WebAuthnCredentials[i]
+		if strings.TrimRight(cred.ID, "=") != targetID {
+			continue
 		}
+		if signCount <= cred.SignCount && (signCount != 0 || cred.SignCount != 0) {
+			return false, nil
+		}
+		prev := *cred
+		now := time.Now().UTC()
+		cred.LastUsedAt = &now
+		cred.SignCount = signCount
+		if err := s.save(); err != nil {
+			*cred = prev
+			return false, err
+		}
+		return true, nil
 	}
-	return nil
+	return false, nil
 }

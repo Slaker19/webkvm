@@ -47,6 +47,8 @@ func (u *WebAuthnUser) WebAuthnCredentials() []webauthn.Credential {
 		if c.RawJSON != "" {
 			var wc webauthn.Credential
 			if err := json.Unmarshal([]byte(c.RawJSON), &wc); err == nil {
+				// Login updates the stored counter separately from registration JSON.
+				wc.Authenticator.SignCount = c.SignCount
 				creds = append(creds, wc)
 				continue
 			}
@@ -348,14 +350,11 @@ func (m *WebAuthnManager) FinishLogin(sessionID string, findUser func(rawID, use
 // did not advance although the authenticator uses counters) means the
 // passkey may have been copied; refuse the login.
 func credentialAfterLogin(stored *models.WebAuthnCredential, lib *webauthn.Credential) (*models.WebAuthnCredential, error) {
-	if lib == nil {
-		return stored, nil
+	if stored == nil || lib == nil {
+		return nil, fmt.Errorf("verified passkey not found")
 	}
 	if lib.Authenticator.CloneWarning {
 		return nil, fmt.Errorf("passkey sign counter did not advance: possible cloned authenticator")
-	}
-	if stored == nil {
-		return nil, nil
 	}
 	c := *stored
 	c.SignCount = lib.Authenticator.SignCount

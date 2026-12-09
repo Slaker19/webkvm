@@ -283,6 +283,16 @@ func (h *Handler) WebAuthnLoginFinish(w http.ResponseWriter, r *http.Request) {
 	}
 
 	u, cred, err := h.webauthn.FinishLogin(sessionID, findUser, credBytes, r)
+	if err == nil && u.Active {
+		recorded, saveErr := h.userStore.RecordWebAuthnUsage(u.Username, cred.ID, cred.SignCount)
+		if saveErr != nil {
+			jsonErr(w, http.StatusInternalServerError, "failed to record passkey usage")
+			return
+		}
+		if !recorded {
+			err = errors.New("passkey no longer valid or sign counter did not advance")
+		}
+	}
 	if err != nil {
 		ip, fromHeader := logging.ClientIPInfo(r)
 		if h.loginLimiter != nil {
@@ -308,10 +318,6 @@ func (h *Handler) WebAuthnLoginFinish(w http.ResponseWriter, r *http.Request) {
 	if !u.Active {
 		jsonErr(w, http.StatusForbidden, "user not active")
 		return
-	}
-
-	if cred != nil {
-		_ = h.userStore.RecordWebAuthnUsage(u.Username, cred.ID, cred.SignCount)
 	}
 
 	if h.loginLimiter != nil {
