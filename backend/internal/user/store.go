@@ -848,7 +848,7 @@ func (s *Store) ConsumeTOTP(username, code string) (bool, error) {
 	return true, nil
 }
 
-// ConsumeBackupCode checks if a backup code is valid, and if so, consumes (removes) it.
+// ConsumeBackupCode reports success only after persisting removal of a matching code.
 func (s *Store) ConsumeBackupCode(username, code string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -859,9 +859,13 @@ func (s *Store) ConsumeBackupCode(username, code string) (bool, error) {
 	code = strings.TrimSpace(strings.ToLower(code))
 	for i, bc := range u.TOTPBackupCodes {
 		if subtle.ConstantTimeCompare([]byte(strings.ToLower(bc)), []byte(code)) == 1 {
-			// Remove consumed code
-			u.TOTPBackupCodes = append(u.TOTPBackupCodes[:i], u.TOTPBackupCodes[i+1:]...)
-			_ = s.save()
+			prev := u.TOTPBackupCodes
+			// Limit capacity so append cannot overwrite codes needed for rollback.
+			u.TOTPBackupCodes = append(prev[:i:i], prev[i+1:]...)
+			if err := s.save(); err != nil {
+				u.TOTPBackupCodes = prev
+				return false, err
+			}
 			return true, nil
 		}
 	}

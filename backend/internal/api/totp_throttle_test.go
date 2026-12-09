@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,6 +17,70 @@ import (
 	"webkvm/internal/models"
 	"webkvm/internal/user"
 )
+
+func TestLogin2FA_BackupCodeRequiresPersistence(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("WEBKVM_ADMIN_PASSWORD", "Str0ng-Pass#2026")
+	us, err := user.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codes := []string{"backup-1", "backup-2", "backup-3"}
+	secret, err := auth.GenerateTOTPSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := us.EnableTOTP("admin", secret, codes); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := auth.NewManager("test-secret-backup-code", nil)
+	t.Cleanup(mgr.Close)
+	h := &Handler{auth: mgr, userStore: us, loginLimiter: auth.NewLoginRateLimiter()}
+	mfa, err := mgr.GenerateMFAToken("admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	submit := func() *httptest.ResponseRecorder {
+		body := `{"mfa_token":` + strconv.Quote(mfa) + `,"code":"backup-2"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/login/2fa", strings.NewReader(body))
+		rr := httptest.NewRecorder()
+		h.Login2FA(rr, req)
+		return rr
+	}
+
+	// Occupy the temp file path with a directory so the write fails even as root.
+	tmpPath := filepath.Join(dir, "users.json.tmp")
+	if err := os.Mkdir(tmpPath, 0700); err != nil {
+		t.Fatal(err)
+	}
+	rr := submit()
+	if rr.Code != http.StatusInternalServerError || len(rr.Result().Cookies()) != 0 {
+		t.Fatalf("failed write: status = %d, want 500 with no cookies", rr.Code)
+	}
+	if err := os.Remove(tmpPath); err != nil {
+		t.Fatal(err)
+	}
+
+	rr = submit()
+	if rr.Code != http.StatusOK {
+		t.Fatalf("retry after storage recovers: status = %d, want 200", rr.Code)
+	}
+	if !strings.Contains(rr.Header().Get("Set-Cookie"), auth.SessionCookieName+"=") {
+		t.Fatal("successful retry did not issue a session cookie")
+	}
+	reloaded, err := user.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := reloaded.Get("admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(u.TOTPBackupCodes, []string{"backup-1", "backup-3"}) {
+		t.Fatal("reloaded store did not preserve exactly the unused backup codes")
+	}
+}
 
 // TestLogin2FA_ThrottlesPerAccount: wrong TOTP codes count against the
 // login limiter like wrong passwords do (5 fails -> 429), so a 6-digit

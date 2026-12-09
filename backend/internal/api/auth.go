@@ -1,6 +1,7 @@
 package api
 
 import (
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -143,20 +144,24 @@ func (h *Handler) Login2FA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	validCode, _ := h.userStore.ConsumeTOTP(username, req.Code)
+	validCode, err := h.userStore.ConsumeTOTP(username, req.Code)
+	if err == nil && !validCode {
+		validCode, err = h.userStore.ConsumeBackupCode(username, req.Code)
+	}
+	if err != nil {
+		slog.Error("mfa_code_consumption_failed", "err", err)
+		jsonErr(w, http.StatusInternalServerError, "failed to complete 2FA verification")
+		return
+	}
 	if !validCode {
-		// Try consuming backup code
-		usedBackup, _ := h.userStore.ConsumeBackupCode(username, req.Code)
-		if !usedBackup {
-			h.loginLimiter.RecordFailure(r, username)
-			_, _, ip := audit.FromRequest(r)
-			h.audit.Log(audit.Entry{
-				User: username, Action: "auth.2fa_failed", Resource: username, IP: ip,
-				Error: "invalid 2fa verification code",
-			})
-			jsonErrCode(w, http.StatusUnauthorized, "invalid_2fa_code", "invalid 2FA verification code")
-			return
-		}
+		h.loginLimiter.RecordFailure(r, username)
+		_, _, ip := audit.FromRequest(r)
+		h.audit.Log(audit.Entry{
+			User: username, Action: "auth.2fa_failed", Resource: username, IP: ip,
+			Error: "invalid 2fa verification code",
+		})
+		jsonErrCode(w, http.StatusUnauthorized, "invalid_2fa_code", "invalid 2FA verification code")
+		return
 	}
 
 	h.loginLimiter.RecordSuccess(r, u.Username)
