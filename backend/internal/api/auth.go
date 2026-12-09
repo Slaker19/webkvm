@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"strings"
+	"time"
 
 	"webkvm/internal/audit"
 	"webkvm/internal/auth"
@@ -252,12 +253,13 @@ func (h *Handler) Enable2FA(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !auth.ValidateTOTP(req.Secret, req.Code) {
+	step, ok := auth.MatchTOTP(req.Secret, req.Code, time.Now())
+	if !ok {
 		jsonErrCode(w, http.StatusBadRequest, "invalid_totp_code", "invalid verification code; make sure your device clock is synchronized")
 		return
 	}
 
-	if err := h.userStore.EnableTOTP(username, req.Secret, req.BackupCodes); err != nil {
+	if err := h.userStore.EnableTOTP(username, req.Secret, req.BackupCodes, step); err != nil {
 		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}

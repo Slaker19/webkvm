@@ -15,11 +15,12 @@ func TestConsumeTOTP_RejectsReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.EnableTOTP("carol", secret, nil); err != nil {
+	now := time.Now()
+	if err := s.EnableTOTP("carol", secret, nil, auth.CurrentTOTPStep(now.Add(-30*time.Second))); err != nil {
 		t.Fatal(err)
 	}
-	// EnableTOTP burns the current step; the next step's code is fresh.
-	next, _ := auth.TOTPCodeAt(secret, time.Now().Add(30*time.Second))
+	// The current code is fresh after enrollment with the previous step.
+	next, _ := auth.TOTPCodeAt(secret, now)
 	ok, err := s.ConsumeTOTP("carol", next)
 	if err != nil || !ok {
 		t.Fatalf("first use: ok=%v err=%v", ok, err)
@@ -27,7 +28,7 @@ func TestConsumeTOTP_RejectsReplay(t *testing.T) {
 	if ok, _ := s.ConsumeTOTP("carol", next); ok {
 		t.Fatal("replay of the same code must be rejected")
 	}
-	older, _ := auth.TOTPCodeAt(secret, time.Now())
+	older, _ := auth.TOTPCodeAt(secret, now.Add(-30*time.Second))
 	if ok, _ := s.ConsumeTOTP("carol", older); ok {
 		t.Fatal("an older step must be rejected after a newer one was used")
 	}

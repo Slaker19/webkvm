@@ -791,8 +791,8 @@ func checkDenylist(pw string) error {
 	return nil
 }
 
-// EnableTOTP activates 2FA for the user with secret and backup codes.
-func (s *Store) EnableTOTP(username, secret string, backupCodes []string) error {
+// EnableTOTP activates 2FA and consumes the step verified during setup.
+func (s *Store) EnableTOTP(username, secret string, backupCodes []string, verifiedStep int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	u, ok := s.users[username]
@@ -804,7 +804,7 @@ func (s *Store) EnableTOTP(username, secret string, backupCodes []string) error 
 	u.TOTPBackupCodes = backupCodes
 	// The code that proved the secret during setup must not be replayable
 	// at login.
-	u.TOTPLastStep = auth.CurrentTOTPStep(time.Now())
+	u.TOTPLastStep = verifiedStep
 	return s.save()
 }
 

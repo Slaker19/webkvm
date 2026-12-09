@@ -32,7 +32,7 @@ func TestLogin2FA_ThrottlesPerAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := us.EnableTOTP("tfa", secret, []string{"backup-1"}); err != nil {
+	if err := us.EnableTOTP("tfa", secret, []string{"backup-1"}, auth.CurrentTOTPStep(time.Now())); err != nil {
 		t.Fatal(err)
 	}
 
@@ -83,7 +83,7 @@ func TestEnable2FA_RequiresPasswordIfAlreadyEnabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := us.EnableTOTP("tfa2", secret, []string{"backup-1"}); err != nil {
+	if err := us.EnableTOTP("tfa2", secret, []string{"backup-1"}, auth.CurrentTOTPStep(time.Now())); err != nil {
 		t.Fatal(err)
 	}
 
