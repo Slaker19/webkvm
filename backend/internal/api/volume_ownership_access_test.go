@@ -16,6 +16,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"webkvm/internal/models"
+	"webkvm/internal/teams"
 	"webkvm/internal/volumes"
 )
 
@@ -125,6 +126,57 @@ func TestRequireVolumeAccessUsesRegistry(t *testing.T) {
 	if ok, _ := h.requireVolumeAccess(req("carol", models.RoleOperator), "pool", "unregistered.qcow2"); ok {
 		t.Fatal("a volume attached to another user's VM must be denied")
 	}
+}
+
+func TestRegisteredVolumeAccessTracksTeamMembership(t *testing.T) {
+	h, _ := newCreateContainerHarness(t, models.Quota{})
+	dir := t.TempDir()
+	var err error
+	h.teams, err = teams.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev := []string{"dev"}
+	if _, err := h.userStore.Update("carol", models.UpdateUserRequest{AllowedGroups: &dev}); err != nil {
+		t.Fatal(err)
+	}
+	h.migrateTeams()
+	h.volumeOwners = volumeStore(t, map[string]volumes.Owner{
+		"pool/shared.qcow2": {Owner: "dave", Groups: dev},
+	})
+	r := httptest.NewRequest(http.MethodPost, "/", nil)
+	r.Header.Set("X-User", "carol")
+	r.Header.Set("X-Role", models.RoleOperator)
+	check := func(name string, want bool) {
+		t.Run(name, func(t *testing.T) {
+			if ok, err := h.requireVolumeAccess(r, "pool", "shared.qcow2"); err != nil || ok != want {
+				t.Fatalf("volume access = %v, err = %v; want %v, nil", ok, err, want)
+			}
+		})
+	}
+	check("migrated member", true)
+	if err := h.teams.Set(teams.Team{Name: "dev"}); err != nil {
+		t.Fatal(err)
+	}
+	check("removed member", false)
+	if err := h.teams.Delete("dev"); err != nil {
+		t.Fatal(err)
+	}
+	check("retired team", false)
+	h.teams, err = teams.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.migrateTeams()
+	check("retired team after reload and migration", false)
+	if err := h.teams.Set(teams.Team{Name: "dev", Members: []string{"carol"}}); err != nil {
+		t.Fatal(err)
+	}
+	empty := []string{}
+	if _, err := h.userStore.Update("carol", models.UpdateUserRequest{AllowedGroups: &empty}); err != nil {
+		t.Fatal(err)
+	}
+	check("current membership alone", true)
 }
 
 func TestCreateVMRejectsForeignExistingDisk(t *testing.T) {

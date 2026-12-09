@@ -29,7 +29,7 @@ func (h *Handler) requireVMAccess(r *http.Request, vmID string) error {
 	if owner != "" && owner == username {
 		return nil
 	}
-	// Fall back to group-based access: the caller's AllowedGroups vs the VM's groups.
+	// Fall back to group-based access using the caller's effective groups.
 	if h.userCanAccessGroup(username, vmID) {
 		return nil
 	}
@@ -43,7 +43,7 @@ func (h *Handler) requireVMAccess(r *http.Request, vmID string) error {
 
 // requireVolumeAccess reports whether the caller may mutate this storage
 // volume, and returns the lookup error if one happened. Access is granted
-// when the registered owner is the caller or one of the caller's allowed
+// when the registered owner is the caller or one of the caller's effective
 // groups matches the volume's groups. Admins are exempt.
 //
 // A volume with no registration (created outside WebKVM, or before the
@@ -73,11 +73,10 @@ func (h *Handler) requireVolumeAccess(r *http.Request, pool, name string) (bool,
 			if o.Owner != "" && o.Owner == username {
 				return true, nil
 			}
+			allowed := h.effectiveGroups(u)
 			for _, g := range o.Groups {
-				for _, allowed := range u.AllowedGroups {
-					if g == allowed {
-						return true, nil
-					}
+				if allowed[g] {
+					return true, nil
 				}
 			}
 			return false, nil

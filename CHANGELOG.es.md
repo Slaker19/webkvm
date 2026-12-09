@@ -10,8 +10,15 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 - Evita que la ausencia de `/etc/webkvm` o de los directorios de libvirt bloquee el arranque y recrea el directorio de configuración antes de actualizar instalaciones standalone.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:4f1f658fa5c64b3959b690c7c21166bebdc499b2cb861dae0012c3f70754b4fb -->
+
 ## [Sin publicar]
 
+- Los volúmenes registrados aplican las mismas reglas de membresía de equipos que las máquinas virtuales. Quitar a un miembro o eliminar un equipo revoca el acceso a volúmenes que concedía ese equipo.
+
+<!-- /coderabbit-ai-generated:v1 -->
 ## [0.1.18-fix01] — 2026-12-07
 
 - Un pool `dir` de Incus ya no muestra el espacio usado del sistema de ficheros del host como si fuera suyo. La tarjeta del pool y la pestaña LXC dicen "uso no reportado" y las métricas omiten el pool, con la capacidad intacta; el uso real exige recorrer el sistema de ficheros y aquí no se inventa.

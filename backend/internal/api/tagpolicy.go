@@ -37,6 +37,10 @@ func (h *Handler) userAllowedGroups(username string) map[string]bool {
 	if err != nil {
 		return nil
 	}
+	return h.effectiveGroups(u)
+}
+
+func (h *Handler) effectiveGroups(u *models.User) map[string]bool {
 	out := make(map[string]bool, len(u.AllowedGroups))
 	for _, g := range u.AllowedGroups {
 		// A name that exists as a team is governed by the team: the legacy
@@ -53,7 +57,7 @@ func (h *Handler) userAllowedGroups(username string) map[string]bool {
 		out[g] = true
 	}
 	if h.teams != nil {
-		for _, g := range h.teams.MembersOf(username) {
+		for _, g := range h.teams.MembersOf(u.Username) {
 			out[g] = true
 		}
 	}

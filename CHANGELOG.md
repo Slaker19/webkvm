@@ -10,8 +10,15 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 - Prevent missing `/etc/webkvm` or libvirt directories from blocking service startup, and recreate the configuration directory before standalone updates.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:4be3ea0b8edc883a6ba8cc1dbee4d7728369d63db72bb27f73f3f0e074fad2b9 -->
+
 ## [Unreleased]
 
+- Registered volumes now use the same team membership rules as VMs. Removing a team member or deleting a team revokes the volume access that team granted.
+
+<!-- /coderabbit-ai-generated:v1 -->
 ## [0.1.18-fix01] — 2026-12-07
 
 - An Incus dir pool no longer shows the host filesystem's used space as its own. The pool card and the LXC tab say "usage not reported" and the metrics skip the pool, while the capacity stays; a real usage needs a filesystem walk and is not claimed here.
