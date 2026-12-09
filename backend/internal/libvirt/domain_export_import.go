@@ -261,7 +261,7 @@ func autostartEnabledOrFalse(dom *libvirt.Domain) bool {
 type ExportBackupOptions struct {
 	Compress    string // "gzip" (legacy) or "zstd" (default for new exports)
 	ZstdLevel   int    // 1..22, default 19
-	RepackDisks bool   // if true, run qemu-img convert -c on each disk first
+	RepackDisks bool   // if true, compress qcow2 disks; keep raw disks unchanged
 }
 
 // ExportDomain streams a backup of the domain (XML + disk files) to w.
@@ -269,21 +269,11 @@ type ExportBackupOptions struct {
 // gzip); pass opts.Compress="gzip" for backward compatibility with
 // archives produced by older versions of WebKVM.
 //
-// The output is a tar containing domain.xml, optional re-packed
-// qcow2 files in disks/, and a manifest.txt. When opts.RepackDisks
-// is true, each disk is re-packed with `qemu-img convert -c -O qcow2`
-// (cluster packing) which usually shrinks the backup by 20-50%.
-// qemu-img writes to stdout and the bytes are piped straight into the
-// tar — no temporary file is ever created on disk.
+// The output is a tar containing domain.xml, disks/, and manifest.txt.
+// When opts.RepackDisks is true, the producer compresses and flattens
+// qcow2 disks into standalone images. Raw disks retain their original format.
 //
-// Phase II: this function is now a thin shim over the shared
-// producer in internal/backupstore. The bytes it produces are
-// byte-for-byte identical to what the backup runner stores
-// for a per-VM tar (the runner and the browser export use the
-// same ProduceVMArchive). The libvirt-specific glue — domain
-// lookup, XML fetch, disk validation, repack-via-qemu-img —
-// stays here; only the tar+compress step moved.
-//
+// Export and scheduled backup share the archive producer.
 // The VM must be shut off before exporting.
 func (c *Connector) ExportDomain(ctx context.Context, id string, opts ExportBackupOptions, w io.Writer) (backupstore.ProducerResult, error) {
 	if err := c.ensureConnected(); err != nil {
@@ -295,7 +285,20 @@ func (c *Connector) ExportDomain(ctx context.Context, id string, opts ExportBack
 	}
 	defer dom.Free()
 
-	xmlDesc, err := dom.GetXMLDesc(0)
+	var xmlFlags libvirt.DomainXMLFlags
+	if opts.RepackDisks {
+		state, _, err := dom.GetState()
+		if err != nil {
+			return backupstore.ProducerResult{}, fmt.Errorf("get VM state: %w", err)
+		}
+		if state != libvirt.DOMAIN_SHUTOFF {
+			return backupstore.ProducerResult{}, errors.New("VM must be shut off before repacking disks")
+		}
+		// Use the configured disk graph, not backing paths discovered by a
+		// running QEMU process.
+		xmlFlags = libvirt.DOMAIN_XML_INACTIVE
+	}
+	xmlDesc, err := dom.GetXMLDesc(xmlFlags)
 	if err != nil {
 		return backupstore.ProducerResult{}, fmt.Errorf("get xml: %w", err)
 	}

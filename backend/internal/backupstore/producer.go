@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +19,8 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
+	"webkvm/internal/fsutil"
+	"webkvm/internal/imgsafe"
 	"webkvm/internal/models"
 )
 
@@ -114,12 +118,9 @@ type ProducerOpts struct {
 	// 0 means "use the default" (19). Out-of-range values
 	// are clamped, not rejected.
 	ZstdLevel int
-	// RepackDisks, when true, runs `qemu-img convert -c -O
-	// qcow2` on each disk and streams the result into the
-	// tar instead of the raw file. This is the "shrink by
-	// 20-50%" path the export UI exposes. The runner
-	// doesn't repack by default — the size cap is the
-	// usual cost control.
+	// RepackDisks compresses qcow2 disks after validating their backing
+	// chains against DomainXML. Raw disks keep their original bytes so
+	// they still match the driver type in the archive.
 	RepackDisks bool
 	// DiskSizeLimit is a soft cap in bytes. Disks larger
 	// than this are skipped (with a log line and a manifest
@@ -161,6 +162,13 @@ type ProducerResult struct {
 // failure; ExportDomain relies on the response stream
 // being closed by the client.)
 func ProduceVMArchive(ctx context.Context, vm VMBackup, opts ProducerOpts, w io.Writer) (res ProducerResult, err error) {
+	var repackSources map[string]repackSource
+	if opts.RepackDisks {
+		repackSources, err = parseRepackSources(vm.DomainXML)
+		if err != nil {
+			return res, fmt.Errorf("read disk formats for repack: %w", err)
+		}
+	}
 	counter := &countingWriter{w: w}
 	cw, closeCompressor, err := newCompressor(counter, opts.Compression, opts.ZstdLevel)
 	if err != nil {
@@ -259,14 +267,22 @@ func ProduceVMArchive(ctx context.Context, vm VMBackup, opts ProducerOpts, w io.
 		manifest.WriteString(fmt.Sprintf("disk%d=%s\n", i, d.Source))
 		base := filepath.Base(d.Source)
 		arcPath := "disks/" + base
-		if opts.RepackDisks {
-			if err := streamRepackedDisk(ctx, tw, d.Source, arcPath); err != nil {
-				return res, fmt.Errorf("repack disk %s: %w", d.Source, err)
-			}
-		} else {
+		src := repackSources[d.Source]
+		switch {
+		case !opts.RepackDisks || src.Driver.Type == "raw":
 			if err := writeDiskToTar(tw, d.Source, arcPath); err != nil {
 				return res, fmt.Errorf("write disk %s: %w", d.Source, err)
 			}
+		case src.Driver.Type == "qcow2":
+			input, err := src.convertInput(ctx)
+			if err != nil {
+				return res, fmt.Errorf("validate disk %s for repack: %w", d.Source, err)
+			}
+			if err := streamRepackedDisk(ctx, tw, input, arcPath); err != nil {
+				return res, fmt.Errorf("repack disk %s: %w", d.Source, err)
+			}
+		default:
+			return res, fmt.Errorf("cannot repack disk %s with driver format %q; export without repacking", d.Source, src.Driver.Type)
 		}
 		res.DisksIncluded++
 	}
@@ -484,19 +500,101 @@ func writeTarFileSparse(tw *tar.Writer, srcPath, arcName string, sparse bool) er
 	return nil
 }
 
-// streamRepackedDisk runs `qemu-img convert -c -O qcow2` on
-// srcPath and pipes the stdout (the re-packed qcow2 bytes)
-// directly into the tar as arcName. The disk file is never
-// reified on the host's filesystem; it streams end-to-end
-// from qemu-img through Go to the tar writer. This is the
-// "shrink the backup by 20-50%" path the export UI exposes
-// via `?compress=1`.
-//
-// If qemu-img is not on PATH, the helper returns an error;
-// the producer surfaces it to the caller (the runner
-// ignores the failure and the operator sees it in the
-// backup job).
-func streamRepackedDisk(ctx context.Context, tw *tar.Writer, srcPath, arcName string) error {
+type repackSource struct {
+	Driver struct {
+		Type string `xml:"type,attr"`
+	} `xml:"driver"`
+	Source struct {
+		File string `xml:"file,attr"`
+	} `xml:"source"`
+	Format struct {
+		Type string `xml:"type,attr"`
+	} `xml:"format"`
+	Backing *repackSource `xml:"backingStore"`
+}
+
+func parseRepackSources(desc string) (map[string]repackSource, error) {
+	var domain struct {
+		Disks []struct {
+			Device string `xml:"device,attr"`
+			repackSource
+		} `xml:"devices>disk"`
+	}
+	if err := xml.Unmarshal([]byte(desc), &domain); err != nil {
+		return nil, err
+	}
+	sources := make(map[string]repackSource)
+	for _, disk := range domain.Disks {
+		if disk.Device == "cdrom" || disk.Source.File == "" {
+			continue
+		}
+		if prior, ok := sources[disk.Source.File]; ok && prior.Driver.Type != disk.Driver.Type {
+			return nil, fmt.Errorf("conflicting driver formats for %s", disk.Source.File)
+		}
+		sources[disk.Source.File] = disk.repackSource
+	}
+	return sources, nil
+}
+
+func (s repackSource) convertInput(ctx context.Context) (string, error) {
+	graph, err := s.blockGraph(ctx, s.Driver.Type, 0)
+	if err != nil {
+		return "", err
+	}
+	options, err := json.Marshal(graph)
+	if err != nil {
+		return "", err
+	}
+	return "json:" + string(options), nil
+}
+
+// blockGraph pins the format and file of every layer, including the end of
+// the chain. Never let QEMU implicitly open or probe an image header's backing
+// path, even after checking that the path agrees with libvirt's description.
+func (s repackSource) blockGraph(ctx context.Context, format string, depth int) (map[string]any, error) {
+	if depth >= 64 || !filepath.IsAbs(s.Source.File) {
+		return nil, fmt.Errorf("invalid repack source %q", s.Source.File)
+	}
+	real, err := fsutil.ResolveRegular(s.Source.File)
+	if err != nil {
+		return nil, err
+	}
+	graph := map[string]any{
+		"driver": format,
+		"file":   map[string]string{"driver": "file", "filename": real},
+	}
+	switch format {
+	case "raw":
+		return graph, nil
+	case "qcow2":
+		backing, err := imgsafe.QCOW2Backing(ctx, real)
+		if err != nil {
+			return nil, err
+		}
+		graph["backing"] = nil
+		if s.Backing == nil || (s.Backing.Source.File == "" && s.Backing.Format.Type == "" && s.Backing.Backing == nil) {
+			if backing != "" {
+				return nil, fmt.Errorf("disk %s has a backing file absent from the domain XML", real)
+			}
+			return graph, nil
+		}
+		if backing == "" || filepath.Clean(backing) != filepath.Clean(s.Backing.Source.File) {
+			return nil, fmt.Errorf("backing file for %s does not match the domain XML", real)
+		}
+		child, err := s.Backing.blockGraph(ctx, s.Backing.Format.Type, depth+1)
+		if err != nil {
+			return nil, err
+		}
+		graph["backing"] = child
+		return graph, nil
+	default:
+		return nil, fmt.Errorf("unsupported backing format %q", format)
+	}
+}
+
+// streamRepackedDisk converts an explicitly configured qcow2 block graph to
+// a temporary standalone qcow2 file, then copies it into the tar.
+func streamRepackedDisk(ctx context.Context, tw *tar.Writer, input, arcName string) error {
 	qemuImg, err := exec.LookPath("qemu-img")
 	if err != nil {
 		return fmt.Errorf("qemu-img not on PATH (required for RepackDisks): %w", err)
@@ -526,7 +624,7 @@ func streamRepackedDisk(ctx context.Context, tw *tar.Writer, srcPath, arcName st
 	tmp.Close()
 	defer os.Remove(tmpPath)
 
-	cmd := exec.CommandContext(ctx, qemuImg, "convert", "-c", "-O", "qcow2", srcPath, tmpPath)
+	cmd := exec.CommandContext(ctx, qemuImg, "convert", "-f", "qcow2", "-c", "-O", "qcow2", "--", input, tmpPath)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -543,7 +641,7 @@ func streamRepackedDisk(ctx context.Context, tw *tar.Writer, srcPath, arcName st
 		return fmt.Errorf("stat repacked disk: %w", err)
 	}
 	if fi.Size() == 0 {
-		return fmt.Errorf("qemu-img produced an empty image for %s", srcPath)
+		return errors.New("qemu-img produced an empty image")
 	}
 	hdr := &tar.Header{
 		Name:     arcName,

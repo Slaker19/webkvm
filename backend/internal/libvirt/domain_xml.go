@@ -520,7 +520,7 @@ func rootDiskName(path string) string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "qemu-img", "info", "--output=json", "--backing-chain", path).Output()
+	out, err := exec.CommandContext(ctx, "qemu-img", "info", "--output=json", "--backing-chain", "-f", "qcow2", "--", path).Output()
 	if err != nil {
 		return filepath.Base(path)
 	}
@@ -581,10 +581,14 @@ func (c *Connector) parseDisksFiltered(xmlDesc string, disksOnly bool) []models.
 		readOnly := strings.Contains(d, "<readonly/>") || strings.Contains(d, "<readonly>")
 		pool, sizeGB := c.volPoolAndSize(source)
 		displaySource := source
-		if ds := deepestSourcePath(d); ds != "" {
-			displaySource = ds
-		} else if source != "" {
-			displaySource = rootDiskName(source)
+		if source != "" {
+			if fm := diskDriverRe.FindStringSubmatch(d); len(fm) > 1 && fm[1] == "qcow2" {
+				if ds := deepestSourcePath(d); ds != "" {
+					displaySource = ds
+				} else if !disksOnly {
+					displaySource = rootDiskName(source)
+				}
+			}
 		} else if zvolName != "" {
 			displaySource = zvolName
 		} else if blockDev != "" {

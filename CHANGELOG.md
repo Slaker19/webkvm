@@ -10,7 +10,16 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 - Prevent missing `/etc/webkvm` or libvirt directories from blocking service startup, and recreate the configuration directory before standalone updates.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:0409aa5ddc166a2ccd2db9e08e12f383fdb539d743348b13380427ef1389a3d8 -->
+
 ## [Unreleased]
+
+- Repacked VM backups preserve raw disks as raw and only flatten qcow2 backing files declared by the VM. If a disk uses a format that cannot be safely repacked, export without disk repacking.
+
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## [0.1.18-fix01] — 2026-12-07
 
