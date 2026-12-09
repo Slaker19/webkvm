@@ -335,11 +335,18 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 			isVNCConsolePath(path) || isRDPConsolePath(path) || isSPICEConsolePath(path) ||
 			strings.HasSuffix(path, "/serial") || path == "/api/host/terminal"
 
+		query := r.URL.Query()
+		tickets, vncTickets := query["ticket"], query["vt"]
+		if len(tickets) > 1 || len(vncTickets) > 1 || (len(tickets) > 0 && len(vncTickets) > 0) {
+			http.Error(w, `{"error":"ambiguous ticket parameters"}`, http.StatusBadRequest)
+			return
+		}
+
 		// Embedded terminals (VM serial / host PTY) authenticate with
 		// short-lived single-use tickets minted by an authenticated API
 		// call — no long-lived credentials travel in URLs. The host PTY
 		// re-checks the role the ticket was issued with.
-		if tk := r.URL.Query().Get("ticket"); tk != "" {
+		if tk := query.Get("ticket"); tk != "" {
 			// A terminal ticket is scoped to terminal endpoints only. Without
 			// this check it authenticated ANY /api/* route for its 30s
 			// lifetime, turning a console ticket into a general-purpose
@@ -374,7 +381,7 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 			r.Header.Set("X-User", user)
 			r.Header.Set("X-Role", role)
 			r.Header.Set(HeaderTokenEpoch, strconv.Itoa(epoch))
-			next.ServeHTTP(w, r)
+			next.ServeHTTP(w, withAuthenticatedTicket(r, tk))
 			return
 		}
 
@@ -385,7 +392,7 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 		// ticket can't cover it. Scoped to one VM ID and a short endpoint
 		// allowlist (see vncTicketAllowedPath) — never a stand-in for the
 		// full session JWT.
-		if vt := r.URL.Query().Get("vt"); vt != "" {
+		if vt := query.Get("vt"); vt != "" {
 			vmID, allowed := vncTicketAllowedPath(path)
 			if !allowed {
 				http.Error(w, `{"error":"ticket not valid for this endpoint"}`, http.StatusForbidden)
@@ -407,7 +414,7 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 			r.Header.Set("X-User", user)
 			r.Header.Set("X-Role", role)
 			r.Header.Set(HeaderTokenEpoch, strconv.Itoa(epoch))
-			next.ServeHTTP(w, r)
+			next.ServeHTTP(w, withAuthenticatedTicket(r, vt))
 			return
 		}
 

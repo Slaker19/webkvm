@@ -1551,6 +1551,9 @@ full-screen=0
 
 func (h *Handler) SetClipboard(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	if !h.checkConsoleTicket(w, r, id) {
+		return
+	}
 	var req struct {
 		Text string `json:"text"`
 	}
