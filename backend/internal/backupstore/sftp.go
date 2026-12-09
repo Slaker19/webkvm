@@ -12,43 +12,11 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
-
-// lastPresentedHostKey records the host key fingerprint presented by
-// the most recent SFTP dial so the ad-hoc "Test connection" path can
-// surface it for the operator to copy into the target's known-host
-// allowlist (V13-BCK-05). Not a pin — a record of what a dial saw.
-var (
-	lastPresentedKeyMu sync.Mutex
-	lastPresentedKey   string
-)
-
-// hostKeyFingerprint formats a presented host key the way ssh-keyscan
-// prints it, e.g. "ssh-ed25519 SHA256:ABC123...".
-func hostKeyFingerprint(key ssh.PublicKey) string {
-	return key.Type() + " " + ssh.FingerprintSHA256(key)
-}
-
-func recordLastPresentedKey(fp string) {
-	lastPresentedKeyMu.Lock()
-	lastPresentedKey = fp
-	lastPresentedKeyMu.Unlock()
-}
-
-// LastPresentedHostKey returns the fingerprint of the host key most
-// recently presented by a TestSFTP dial ("" if none yet). TestSFTP
-// appends it to its success message so the operator can copy it into
-// the target's known_hosts without a separate ssh-keyscan.
-func LastPresentedHostKey() string {
-	lastPresentedKeyMu.Lock()
-	defer lastPresentedKeyMu.Unlock()
-	return lastPresentedKey
-}
 
 // configuredFingerprints extracts the SHA256 host-key fingerprints an
 // operator has pinned for a target. Entries may be bare "SHA256:..."
@@ -67,34 +35,17 @@ func configuredFingerprints(known []string) map[string]bool {
 	return out
 }
 
-// hostKeyCallbackFor returns a STRICT host key validator for a target.
-// The blind trust-on-first-use pinning is gone (V13-BCK-05): a
-// configured target with no known-host fingerprints is REFUSED, and
-// every presented key is matched against the operator-pinned allowlist.
-//
-// When a dial fails because the host is unknown or the key changed, the
-// callback returns an error that embeds the server's PRESENTED
-// fingerprint (e.g. "ssh-ed25519 SHA256:…"), so the operator can copy
-// it into the target's "known host fingerprints" field to authorize the
-// host explicitly — no silent first-use trust, no insecure ignore.
-//
-// The ad-hoc "Test connection" dial (tgt.ID == "") has no target to pin
-// against yet, so it is allowed through but always records the
-// presented fingerprint so TestSFTP can report it.
+// hostKeyCallbackFor enforces the same pins for saved and unsaved targets.
+// Rejection surfaces the key seen on this connection for independent verification.
 func hostKeyCallbackFor(tgt Target) ssh.HostKeyCallback {
 	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 		presented := ssh.FingerprintSHA256(key)
-		full := hostKeyFingerprint(key)
-		recordLastPresentedKey(full)
-		if tgt.ID == "" {
-			// Ad-hoc test dial; nothing pinned yet.
-			return nil
-		}
+		full := key.Type() + " " + presented
 		if len(tgt.KnownHosts) == 0 {
 			return fmt.Errorf(
 				"ssh host key of %q is not trusted: this target has no known host fingerprints configured. "+
-					"Presented key: %s. Copy that fingerprint into the target's \"known host fingerprints\" "+
-					"field to authorize this host explicitly", hostname, full)
+					"Presented key: %s. Verify this fingerprint independently before adding it to the "+
+					"target's known host fingerprints", hostname, full)
 		}
 		if configuredFingerprints(tgt.KnownHosts)[presented] {
 			return nil
@@ -106,22 +57,17 @@ func hostKeyCallbackFor(tgt Target) ssh.HostKeyCallback {
 	}
 }
 
-// TestSFTP dials a candidate SFTP destination (before it is saved)
-// and returns a human message. Used by the "Test" button in the Add
-// Target dialog. The host key fingerprint presented by the server is
-// appended to the success message so the operator can copy it into
-// the target's known-host allowlist (V13-BCK-05).
-func TestSFTP(host string, port int, username, password, keyPath, remoteDir string) (string, error) {
-	if port == 0 {
-		port = 22
-	}
+// TestSFTP tests a candidate destination without saving it. A test without
+// pins reports the presented fingerprint and stops before authentication.
+func TestSFTP(host string, port int, username, password, keyPath, remoteDir string, knownHosts []string) (string, error) {
 	tgt := Target{
-		Type:     TargetSFTP,
-		Host:     host,
-		Port:     port,
-		Username: username,
-		Path:     remoteDir,
-		Secret:   TargetSecret{Password: password, SSHKeyPath: keyPath},
+		Type:       TargetSFTP,
+		Host:       host,
+		Port:       port,
+		Username:   username,
+		Path:       remoteDir,
+		KnownHosts: knownHosts,
+		Secret:     TargetSecret{Password: password, SSHKeyPath: keyPath},
 	}
 	client, conn, err := dialSFTP(tgt)
 	if err != nil {
@@ -129,17 +75,13 @@ func TestSFTP(host string, port int, username, password, keyPath, remoteDir stri
 	}
 	defer client.Close()
 	defer conn.Close()
-	fpSuffix := ""
-	if fp := LastPresentedHostKey(); fp != "" {
-		fpSuffix = " · host key: " + fp
-	}
 	if remoteDir != "" {
 		if err := client.MkdirAll(remoteDir); err != nil {
 			return "", fmt.Errorf("remote directory %s not usable: %w", remoteDir, err)
 		}
-		return "connected; remote directory ready" + fpSuffix, nil
+		return "connected; remote directory ready", nil
 	}
-	return "connected" + fpSuffix, nil
+	return "connected", nil
 }
 
 // dialSFTP opens an SSH connection to the remote target and returns
@@ -157,9 +99,15 @@ func dialSFTP(tgt Target) (*sftp.Client, *ssh.Client, error) {
 	if port == 0 {
 		port = 22
 	}
-	authMethods, err := sftpAuthMethods(tgt.Secret)
-	if err != nil {
-		return nil, nil, err
+	var authMethods []ssh.AuthMethod
+	// With no pins this is a fingerprint probe: the callback always
+	// rejects, so the probe needs no credentials or private key file.
+	if len(tgt.KnownHosts) != 0 {
+		var err error
+		authMethods, err = sftpAuthMethods(tgt.Secret)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	cfg := &ssh.ClientConfig{
 		User: tgt.Username,

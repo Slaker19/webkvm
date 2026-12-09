@@ -3467,7 +3467,7 @@ export const messages = {
       knownHostsHint:
         'Allowed server host keys, one per line (ssh-ed25519 SHA256:…). Empty = connections are refused until a fingerprint is added — no blind trust-on-first-use.',
       knownHostsTestHint:
-        'Tip: click "Test connection" first — the server fingerprint is shown in the result. Paste it here to authorize the host.',
+        'With no pins, "Test connection" shows the server fingerprint without signing in. Verify it independently, add it here, then test again.',
       endpoint: 'Endpoint',
       region: 'Region',
       bucket: 'Bucket',
@@ -9969,7 +9969,7 @@ export const messages = {
       knownHostsHint:
         'Claves de host permitidas del servidor, una por línea (ssh-ed25519 SHA256:…). Vacío = se rechaza la conexión hasta añadir una huella; sin trust-on-first-use ciego.',
       knownHostsTestHint:
-        'Consejo: pulsa primero "Probar conexión"; la huella del servidor aparece en el resultado. Pégala aquí para autorizar el host.',
+        'Sin huellas configuradas, "Probar conexión" muestra la huella del servidor sin autenticarse. Verifícala por separado, añádela aquí y vuelve a probar.',
       endpoint: 'Endpoint',
       region: 'Región',
       bucket: 'Bucket',
@@ -16526,7 +16526,7 @@ export const messages = {
       knownHostsHint:
         'Claus de host permeses del servidor, una per línia (ssh-ed25519 SHA256:…). Buit = es rebutja la connexió fins a afegir una empremta; sense trust-on-first-use cec.',
       knownHostsTestHint:
-        'Consell: prem primer "Prova la connexió"; l\'empremta del servidor surt al resultat. Enganxa-la aquí per autoritzar el host.',
+        'Sense empremtes configurades, "Prova la connexió" mostra l\'empremta del servidor sense autenticar-se. Verifica-la per separat, afegeix-la aquí i torna-ho a provar.',
       endpoint: 'Endpoint',
       region: 'Regió',
       bucket: 'Bucket',

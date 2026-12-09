@@ -96,20 +96,6 @@ func fullAOf(key ssh.PublicKey, t *testing.T) string {
 	return key.Type() + " " + ssh.FingerprintSHA256(key)
 }
 
-// V13-BCK-05: the ad-hoc "Test connection" dial (empty target ID) has
-// nothing to pin against yet — it is allowed through, but the presented
-// key is recorded so TestSFTP can surface it.
-func TestHostKeyCallback_AdHocTestAllowedAndRecorded(t *testing.T) {
-	pub, full := testHostKey(t)
-	tgt := Target{Type: TargetSFTP} // no ID
-	if err := invokeHostKeyCallback(t, hostKeyCallbackFor(tgt), pub); err != nil {
-		t.Fatalf("ad-hoc test dial should be allowed: %v", err)
-	}
-	if got := LastPresentedHostKey(); got != full {
-		t.Fatalf("LastPresentedHostKey = %q, want %q", got, full)
-	}
-}
-
 // V13-BCK-05: configuredFingerprints tolerates bare SHA256 tokens,
 // full ssh-keyscan lines and whitespace/newline-separated lists.
 func TestConfiguredFingerprints(t *testing.T) {

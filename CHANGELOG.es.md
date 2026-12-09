@@ -10,7 +10,15 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 - Evita que la ausencia de `/etc/webkvm` o de los directorios de libvirt bloquee el arranque y recrea el directorio de configuración antes de actualizar instalaciones standalone.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:fb693632a61ca65b1543528482b8080e103ef1aedeeaa8fa7271ac482c4aeb6e -->
+
 ## [Sin publicar]
+
+- Las pruebas de conexión SFTP exigen que la huella del servidor coincida antes de autenticar. Sin huellas configuradas, muestran la huella presentada para verificarla por separado y se detienen sin autenticar.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## [0.1.18-fix01] — 2026-12-07
 

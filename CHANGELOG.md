@@ -10,7 +10,15 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 - Prevent missing `/etc/webkvm` or libvirt directories from blocking service startup, and recreate the configuration directory before standalone updates.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:7662d94cb4f059f7c782d5c35d46a35667dc7100884a9aae8512158c5ca5da2a -->
+
 ## [Unreleased]
+
+- SFTP connection tests require a matching server fingerprint before authentication. A test without pins displays the presented fingerprint for independent verification and stops without signing in.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## [0.1.18-fix01] — 2026-12-07
 

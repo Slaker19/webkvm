@@ -1145,7 +1145,7 @@ func (h *Handler) TestBackupTarget(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, http.StatusBadRequest, "username is required")
 			return
 		}
-		msg, err := backupstore.TestSFTP(req.Host, req.Port, req.Username, req.Password, req.SSHKeyPath, req.Path)
+		msg, err := backupstore.TestSFTP(req.Host, req.Port, req.Username, req.Password, req.SSHKeyPath, req.Path, req.KnownHosts)
 		if err != nil {
 			jsonResp(w, http.StatusOK, map[string]any{"ok": false, "message": err.Error()})
 			return
