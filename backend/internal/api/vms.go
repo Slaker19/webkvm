@@ -1044,7 +1044,34 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 
 	req.Scope = h.mediaScope(r)
 	req.OwnerID = owner
-	vm, err := h.compute.CreateDomain(req)
+	usingExistingDisk := req.ExistingDiskPool != "" && req.ExistingDiskName != ""
+	freshKVMDisk := !isContainer && !usingExistingDisk &&
+		(req.DiskGB > 0 || req.BaseImageName != "")
+	vm, err := func() (models.VM, error) {
+		if freshKVMDisk && h.volumeOwners != nil {
+			state := h.deployState()
+			state.storageMoveMu.Lock()
+			defer state.storageMoveMu.Unlock()
+			req.BeforeCreateDisk = h.volumeOwners.Delete
+		}
+		vm, err := h.compute.CreateDomain(req)
+		if err != nil {
+			return vm, err
+		}
+		// Only a freshly created root disk belongs to the caller. An existing
+		// disk already has (or lacks) an owner, and claiming it here would let a
+		// group member take over a shared volume.
+		if freshKVMDisk {
+			if err := h.recordVMDiskOwners(vm, owner); err != nil {
+				slog.Error("vm_disk_ownership_registration_failed", "vm", vm.ID, "err", err)
+				if vm.CreateWarning != "" {
+					vm.CreateWarning += ". "
+				}
+				vm.CreateWarning += "VM created, but disk ownership could not be saved"
+			}
+		}
+		return vm, nil
+	}()
 	if err != nil {
 		if errors.Is(err, compute.ErrExistingDiskInUse) {
 			jsonErrCode(w, http.StatusConflict, "existing_disk_in_use", err.Error())
@@ -1085,12 +1112,6 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 	// Incus stores the owner with the create request.
 	if owner != "" && vm.Hypervisor != "incus" {
 		_, _ = h.compute.UpdateVMMeta(vm.ID, models.VMMetaUpdate{OwnerID: &owner})
-	}
-	// Only a freshly created root disk belongs to the caller. An existing
-	// disk already has (or lacks) an owner, and claiming it here would let a
-	// group member take over a shared volume.
-	if req.ExistingDiskPool == "" && req.ExistingDiskName == "" {
-		h.recordVMDiskOwners(vm, owner)
 	}
 	resp := map[string]any{"id": vm.ID, "name": vm.Name}
 	if vm.CreateWarning != "" {

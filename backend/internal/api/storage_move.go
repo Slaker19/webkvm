@@ -140,7 +140,14 @@ func (h *Handler) MoveVMStorage(w http.ResponseWriter, r *http.Request) {
 
 	user, role, ip := audit.FromRequest(r)
 	job := submitJobWithPool(jobOwner(r), fmt.Sprintf("move %s → %s", id, destPool), destPool, func(progress func(float64, string)) (any, error) {
-		if err := h.compute.MoveDomainStorage(id, destPool, progress); err != nil {
+		var commit func([]models.VolumeRelocation) error
+		if h.volumeOwners != nil && h.remote == nil && !isContainerVM(vm) {
+			state := h.deployState()
+			state.storageMoveMu.Lock()
+			defer state.storageMoveMu.Unlock()
+			commit = h.volumeOwners.Relocate
+		}
+		if err := h.compute.MoveDomainStorage(id, destPool, progress, commit); err != nil {
 			return nil, err
 		}
 		return map[string]any{"vm": id, "pool": destPool}, nil
@@ -201,10 +208,8 @@ func (h *Handler) MoveVolume(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A disk carries no owner metadata: only a VM attachment can prove the
-	// caller may move it, so a detached disk or the shared base image is
-	// admin-only (WK-02 containment). Copying leaves the source in place, so
-	// only a real move has to prove nothing still backs onto it.
+	// Copying leaves the source in place, so only a real move has to
+	// prove nothing still backs onto it.
 	if kind == "disk" {
 		ok, err := h.requireVolumeAccess(r, srcPool, volName)
 		if err != nil {
@@ -271,6 +276,18 @@ func (h *Handler) MoveVolume(w http.ResponseWriter, r *http.Request) {
 				imageID := strings.TrimSuffix(strings.TrimPrefix(volName, "base-"), ".qcow2")
 				release := h.acquireDeployLock("base-image:" + imageID)
 				defer release()
+			}
+			if kind == "disk" {
+				state := h.deployState()
+				state.storageMoveMu.RLock()
+				defer state.storageMoveMu.RUnlock()
+				ok, err := h.requireVolumeAccess(r, srcPool, volName)
+				if err != nil {
+					return nil, fmt.Errorf("recheck source volume access: %w", err)
+				}
+				if !ok {
+					return nil, errors.New("access to the source volume is no longer allowed")
+				}
 			}
 			err := h.compute.MoveVolume(srcPool, volName, destPool, compute.MoveVolumeOpts{
 				Kind:       kind,

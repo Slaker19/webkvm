@@ -186,7 +186,7 @@ func copySparse(dst *os.File, src *os.File, size int64) error {
 }
 
 // MoveDomainStorage relocates every writable disk of a VM into destPool.
-func (c *Connector) MoveDomainStorage(id, destPool string, onProgress func(pct float64, stage string)) error {
+func (c *Connector) MoveDomainStorage(id, destPool string, onProgress func(pct float64, stage string), commit func([]models.VolumeRelocation) error) error {
 	report := func(pct float64, stage string) {
 		if onProgress != nil {
 			onProgress(pct, stage)
@@ -292,6 +292,7 @@ func (c *Connector) MoveDomainStorage(id, destPool string, onProgress func(pct f
 			if err := c.UpdateDiskSource(id, m.target, m.from); err != nil {
 				slog.Error("move_rollback_repoint_failed",
 					"vm", id, "target", m.target, "path", m.from, "err", err.Error())
+				continue
 			}
 			_ = os.Remove(m.to)
 		}
@@ -332,6 +333,17 @@ func (c *Connector) MoveDomainStorage(id, destPool string, onProgress func(pct f
 		done = append(done, movedDisk{from: d.path, to: newPath, target: d.target})
 	}
 
+	if commit != nil {
+		keys, err := c.relocationKeys(done, destPool)
+		if err == nil {
+			err = commit(keys)
+		}
+		if err != nil {
+			rollback()
+			return fmt.Errorf("commit moved disk ownership: %w", err)
+		}
+	}
+
 	// Past this point the domain no longer references the originals, so
 	// removing them cannot break it. A failure here costs disk space,
 	// not correctness — hence a warning rather than a rollback that
@@ -347,6 +359,53 @@ func (c *Connector) MoveDomainStorage(id, destPool string, onProgress func(pct f
 	c.refreshPoolsFor(append(collectDirs(done), destPath))
 	report(100, "move_done")
 	return nil
+}
+
+// relocationKeys pairs the original pool with the actual destination name
+// chosen by VMDiskPath, which may differ when a name was already taken.
+func (c *Connector) relocationKeys(done []movedDisk, destPool string) ([]models.VolumeRelocation, error) {
+	// Ownership needs the full pool inventory. The display-oriented
+	// ListStoragePools can omit a pool when its usage lookup fails.
+	pools, err := c.conn.ListAllStoragePools(libvirt.CONNECT_LIST_STORAGE_POOLS_ACTIVE | libvirt.CONNECT_LIST_STORAGE_POOLS_INACTIVE)
+	if err != nil {
+		return nil, err
+	}
+	for i := range pools {
+		defer pools[i].Free()
+	}
+	byPath := make(map[string][]string)
+	for i := range pools {
+		xmlDesc, err := pools[i].GetXMLDesc(0)
+		if err != nil {
+			return nil, err
+		}
+		path := extractPoolPath(xmlDesc)
+		if path == "" {
+			continue
+		}
+		name, err := pools[i].GetName()
+		if err != nil {
+			return nil, err
+		}
+		dir := filepath.Clean(path)
+		byPath[dir] = append(byPath[dir], name)
+	}
+	var keys []models.VolumeRelocation
+	for _, m := range done {
+		key := models.VolumeRelocation{
+			SourceName: filepath.Base(m.from),
+			DestPool:   destPool, DestName: filepath.Base(m.to),
+		}
+		switch sources := byPath[filepath.Dir(m.from)]; len(sources) {
+		case 0: // A disk outside libvirt pools has no pool ownership key.
+		case 1:
+			key.SourcePool = sources[0]
+		default:
+			return nil, fmt.Errorf("ambiguous storage pool for disk %q", m.from)
+		}
+		keys = append(keys, key)
+	}
+	return keys, nil
 }
 
 // otherDomainAttachments filters out the attachments that belong to the

@@ -458,12 +458,13 @@ type Backend interface {
 	DeleteISO(name, poolName string) error
 	// MoveDomainStorage relocates an instance's storage to another pool
 	// of the SAME backend, reporting coarse progress through onProgress
-	// (which may be nil).
+	// (which may be nil). KVM calls commit after repointing the disks,
+	// while all original files remain available for rollback.
 	//
 	// Cross-backend moves are deliberately absent: a libvirt VM and an
 	// Incus container are not the same kind of object, and "moving" one
 	// into the other's pool would be a conversion, not a move.
-	MoveDomainStorage(id, destPool string, onProgress func(pct float64, stage string)) error
+	MoveDomainStorage(id, destPool string, onProgress func(pct float64, stage string), commit func([]models.VolumeRelocation) error) error
 	// MoveVolume relocates a single volume (a VM disk image or an ISO)
 	// between two pools of the same backend.
 	MoveVolume(srcPool, volName, destPool string, opts MoveVolumeOpts) error

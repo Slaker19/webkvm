@@ -455,6 +455,18 @@ func (c *Connector) CreateDomain(req models.CreateVMRequest) (models.VM, error) 
 
 	// Prepare the root disk before defining the VM so a provisioning failure
 	// can only leave request-owned storage to clean up.
+	// Clear grants for the previous disk before publishing a new one.
+	// An existing file must keep its ownership, even if creation collides.
+	if req.BeforeCreateDisk != nil && (usingBaseImage || (!usingExistingDisk && req.DiskGB > 0)) {
+		if _, err := os.Lstat(diskFullPath); err == nil {
+			return models.VM{}, fmt.Errorf("disk %q already exists", diskName)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return models.VM{}, fmt.Errorf("check new disk path: %w", err)
+		}
+		if err := req.BeforeCreateDisk(poolName, diskName); err != nil {
+			return models.VM{}, fmt.Errorf("clear previous disk ownership: %w", err)
+		}
+	}
 	var rollbackDisk func() error
 	if usingBaseImage {
 		baseRoot, err := c.cachedBaseRoot(req)

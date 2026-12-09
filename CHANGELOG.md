@@ -12,6 +12,8 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 ## [Unreleased]
 
+- Moving KVM VM storage now preserves disk ownership and retires grants at the old filenames before those names can be reused.
+
 ## [0.1.18-fix01] — 2026-12-07
 
 - An Incus dir pool no longer shows the host filesystem's used space as its own. The pool card and the LXC tab say "usage not reported" and the metrics skip the pool, while the capacity stays; a real usage needs a filesystem walk and is not claimed here.

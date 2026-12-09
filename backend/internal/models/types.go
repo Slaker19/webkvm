@@ -166,7 +166,16 @@ type CreateHAOptions struct {
 	MigrationThreshold int      `json:"migration_threshold,omitempty"`
 }
 
+// VolumeRelocation identifies the actual storage keys used by a disk move.
+type VolumeRelocation struct {
+	SourcePool, SourceName string
+	DestPool, DestName     string
+}
+
 type CreateVMRequest struct {
+	// BeforeCreateDisk clears ownership left by a previous disk at this
+	// name. Only local KVM provisioning calls it, for a fresh root disk.
+	BeforeCreateDisk func(pool, name string) error `json:"-"`
 	// Scope is set by the handler (never from the request body).
 	Scope MediaScope `json:"-"`
 	// OwnerID is assigned by the API to make new Incus instances visible to their owner.

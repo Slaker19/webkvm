@@ -370,7 +370,7 @@ func (b *IncusBackend) DeleteISO(name, poolName string) error { return compute.E
 // here — unlike a libvirt VM, whose disk file cannot be copied while
 // QEMU holds it — but Incus does require it to be stopped for a local
 // pool move, so the caller is told plainly when it is not.
-func (b *IncusBackend) MoveDomainStorage(id, destPool string, onProgress func(pct float64, stage string)) error {
+func (b *IncusBackend) MoveDomainStorage(id, destPool string, onProgress func(pct float64, stage string), _ func([]models.VolumeRelocation) error) error {
 	if b.client == nil {
 		return errors.New("incus client not initialized")
 	}

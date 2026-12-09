@@ -12,6 +12,8 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Sin publicar]
 
+- Al mover el almacenamiento de una VM KVM se conserva la propiedad de sus discos y se retiran los permisos de los nombres originales antes de reutilizarlos.
+
 ## [0.1.18-fix01] — 2026-12-07
 
 - Un pool `dir` de Incus ya no muestra el espacio usado del sistema de ficheros del host como si fuera suyo. La tarjeta del pool y la pestaña LXC dicen "uso no reportado" y las métricas omiten el pool, con la capacidad intacta; el uso real exige recorrer el sistema de ficheros y aquí no se inventa.

@@ -586,12 +586,12 @@ func (c *Combined) poolLivesIn(b Backend, name string) bool {
 // libvirt disk pool; without the check the backend would be handed a
 // pool name it has never heard of and would fail deep inside the move,
 // possibly after copying gigabytes.
-func (c *Combined) MoveDomainStorage(id, destPool string, onProgress func(pct float64, stage string)) error {
+func (c *Combined) MoveDomainStorage(id, destPool string, onProgress func(pct float64, stage string), commit func([]models.VolumeRelocation) error) error {
 	owner := c.route(id)
 	if !c.poolLivesIn(owner, destPool) {
 		return fmt.Errorf("%w: pool %q belongs to a different hypervisor", ErrCrossBackendMove, destPool)
 	}
-	return owner.MoveDomainStorage(id, destPool, onProgress)
+	return owner.MoveDomainStorage(id, destPool, onProgress, commit)
 }
 
 // MoveVolume routes by pool, requiring BOTH pools to live in the same

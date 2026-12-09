@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"time"
@@ -9,13 +10,11 @@ import (
 	"webkvm/internal/volumes"
 )
 
-// recordVMDiskOwners registers the disks an instance was just created with
-// as owned by `owner`. It only claims volumes that have no entry yet, so a
-// disk that already belongs to somebody (an existing disk reused by an
-// admin) keeps its owner instead of being silently reassigned.
-func (h *Handler) recordVMDiskOwners(vm models.VM, owner string) {
+// recordVMDiskOwners sets the ownership of newly created disks. Callers
+// must exclude requests that attach an existing volume.
+func (h *Handler) recordVMDiskOwners(vm models.VM, owner string) error {
 	if h.volumeOwners == nil || owner == "" || vm.Hypervisor == "incus" {
-		return
+		return nil
 	}
 	for _, d := range vm.Disks {
 		if d.Device != "disk" || d.Pool == "" || d.Source == "" {
@@ -25,13 +24,13 @@ func (h *Handler) recordVMDiskOwners(vm models.VM, owner string) {
 		if name == "" || name == "/" || name == "." {
 			continue
 		}
-		if _, ok := h.volumeOwners.Get(d.Pool, name); ok {
-			continue
-		}
-		_ = h.volumeOwners.Set(d.Pool, name, volumes.Owner{
+		if err := h.volumeOwners.Set(d.Pool, name, volumes.Owner{
 			Owner: owner, CreatedAt: time.Now().UTC(), Capacity: d.SizeGB << 30,
-		})
+		}); err != nil {
+			return fmt.Errorf("register disk %s/%s: %w", d.Pool, name, err)
+		}
 	}
+	return nil
 }
 
 // migrateVolumeOwnership fills the volume registry from the evidence the
