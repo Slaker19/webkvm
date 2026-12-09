@@ -77,17 +77,11 @@ type Config struct {
 	// restore the old allow-all behaviour. Override with CORS_ORIGIN.
 	CORSOrigin string
 
-	// SecureCookies (V13-SEC-01) marks the session/CSRF cookies with the
-	// Secure flag. Defaults true — the right choice for every HTTPS
-	// deployment (native TLS or behind a TLS proxy). Operators running
-	// plain HTTP on a trusted LAN (no TLS at all) can set
-	// WEBKVM_COOKIE_SECURE=0 or the browsers will refuse to store the
-	// session cookie.
-	// SecureCookies forces Set-Cookie to add the Secure flag. It is
-	// ONLY safe to enable when serving over HTTPS (native TLS or a
-	// reverse proxy). The installed systemd unit sets it to 0 because
-	// it serves plain HTTP behind a reverse proxy on localhost.
+	// SecureCookies defaults to true. With native TLS off, startup uses
+	// the plain HTTP fallback unless WEBKVM_COOKIE_SECURE was supplied.
 	SecureCookies bool
+	// SecureCookiesSet reports a nonempty process environment or .env setting.
+	SecureCookiesSet bool
 
 	// DisableAppArmor drops the AppArmor security label for domains
 	// defined by WebKVM. libvirt's generated profile marks external
@@ -139,6 +133,7 @@ type Config struct {
 // running the same binary in two shells.
 func Load() (*Config, error) {
 	dotenv, _ := godotenv.Read(".env") // best-effort; missing file is fine
+	const cookieSecureKey = "WEBKVM_COOKIE_SECURE"
 
 	dataDir := envStrFrom("DATA_DIR", defaultDataDir(), dotenv)
 	if err := os.MkdirAll(dataDir, 0755); err != nil {
@@ -183,7 +178,8 @@ func Load() (*Config, error) {
 		CORSOrigin:           envStrFrom("CORS_ORIGIN", "", dotenv),
 		LogFile:              envStrFrom("WEBKVM_LOG_FILE", "", dotenv),
 		LibvirtStartDelaySec: envIntFrom("LIBVIRT_START_DELAY_SEC", envIntFrom("WEBKVM_LIBVIRT_START_DELAY_SEC", 0, dotenv), dotenv),
-		SecureCookies:        envBoolFrom("WEBKVM_COOKIE_SECURE", true, dotenv),
+		SecureCookies:        envBoolFrom(cookieSecureKey, true, dotenv),
+		SecureCookiesSet:     envStrFrom(cookieSecureKey, "", dotenv) != "",
 		DisableAppArmor:      envBoolFrom("WEBKVM_DISABLE_APPARMOR", true, dotenv),
 		IncusEnabled:         envBoolFrom("WEBKVM_INCUS_ENABLED", false, dotenv),
 		IncusSocket:          envStrFrom("INCUS_SOCKET", "", dotenv),

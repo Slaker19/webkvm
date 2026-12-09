@@ -12,6 +12,14 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Sin publicar]
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:876bf1fa45174147da4b14f35c57be053cc14961ae03ea6fa87c05c5e90be7e1 -->
+
+- Respeta `WEBKVM_COOKIE_SECURE` de `.env` cuando el backend usa HTTP, incluido detrás de un proxy HTTPS.
+
+<!-- /coderabbit-ai-generated:v1 -->
+
 ## [0.1.18-fix01] — 2026-12-07
 
 - Un pool `dir` de Incus ya no muestra el espacio usado del sistema de ficheros del host como si fuera suyo. La tarjeta del pool y la pestaña LXC dicen "uso no reportado" y las métricas omiten el pool, con la capacidad intacta; el uso real exige recorrer el sistema de ficheros y aquí no se inventa.

@@ -162,6 +162,17 @@ Browsers warn about self-signed certificates. Download yours from
 auth. In that case install with `WEBKVM_HTTPS=no` and point your vhost at
 `http://127.0.0.1:8080`.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:316694b04ba743c1c2cfc85b4995f570b270f7efe419f9205b488358cdac9022 -->
+
+When the proxy serves WebKVM over HTTPS, set `WEBKVM_COOKIE_SECURE=true` in
+the service environment or the `.env` in its working directory, then restart
+WebKVM. This keeps session and CSRF cookies restricted to HTTPS even though
+the connection from the proxy to WebKVM uses HTTP.
+
+<!-- /coderabbit-ai-generated:v1 -->
+
 ### 6. VM networking
 
 WebKVM uses **one model: real OS-level Linux bridges** (Proxmox-style).

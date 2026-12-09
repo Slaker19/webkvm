@@ -366,11 +366,11 @@ func main() {
 	// Cookie security: without TLS the Secure flag makes browsers drop the
 	// session cookie on plain HTTP and logins bounce straight back to the
 	// login page (GitHub issue #5) — see cookiesSecure.
-	effectiveSecureCookies := cookiesSecure(cfg.SecureCookies, tlsMode, os.Getenv("WEBKVM_COOKIE_SECURE") != "")
+	effectiveSecureCookies := cookiesSecure(cfg.SecureCookies, tlsMode, cfg.SecureCookiesSet)
 	if !effectiveSecureCookies && cfg.SecureCookies {
 		logger.Info("plain_http_cookies",
 			"secure", false,
-			"msg", "TLS is off; cookies written without the Secure flag so LAN HTTP login works (set WEBKVM_COOKIE_SECURE=true to force it back)")
+			"msg", "Backend TLS is off; cookies omit the Secure flag for direct HTTP login. Set WEBKVM_COOKIE_SECURE=true if a proxy serves WebKVM over HTTPS.")
 	}
 	authMgr.SetSecureCookies(effectiveSecureCookies)
 

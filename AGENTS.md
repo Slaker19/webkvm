@@ -104,6 +104,14 @@ Ficheros grandes (orientación, no editar monolitos sin descomponer):
 
 Para el historial detallado de cambios, releases y fases de desarrollo, consulta [CHANGELOG.md](CHANGELOG.md) y [CHANGELOG.es.md](CHANGELOG.es.md).
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:bcadee47418201f2e533dfdab960decbe0c71e335cdcda077fbe0eeff345795f -->
+
+- **Cookies seguras (2026-12-09)**: `WEBKVM_COOKIE_SECURE=true` en el entorno o en `.env` conserva el atributo `Secure` detrás de un proxy HTTPS. Sin un ajuste explícito, el servidor mantiene el comportamiento para HTTP directo.
+
+<!-- /coderabbit-ai-generated:v1 -->
+
 - **Objetivos táctiles (2026-12-07)**: una regla para punteros gruesos lleva a 44 px botones, enlaces, campos y etiquetas; ningún badge baja de 10 px, el texto recortado lleva `title` y la barra de pestañas de Almacenamiento difumina el borde que aún tiene pestañas. Auditado en 17 rutas a 390 táctil y 1280, claro y oscuro.
 
 - **Propiedad de volúmenes y rol vivo (2026-12-07)**: los volúmenes registran dueño y grupos en `DATA_DIR/volumes.json`; redimensionar, mover, montar un disco existente y el barrido de discos al borrar una VM exigen propiedad, y los volúmenes no atribuibles siguen admin-only (el primer arranque migra desde los montajes y lo registra en el log). El rol de autorización se relee del usuario en cada petición, también en tokens y tickets. La visibilidad de pools falla cerrado y el arranque exige almacén de usuarios. Un test estático falla si una ruta mutante no lleva guardia. Los grupos son equipos en `DATA_DIR/teams.json` con API admin y membresía real (migración única; el equipo manda sobre la lista heredada). La cuota de disco se reserva en proceso durante el alta de VM (también con disco existente) y el informe de cuota expone un cubo `unassigned`. Borrar un equipo retira su nombre (`retired` en `teams.json`) para que la lista heredada no devuelva el acceso, y el barrido de discos conserva la propiedad de los discos que no borra.
