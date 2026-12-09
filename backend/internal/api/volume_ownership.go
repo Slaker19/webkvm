@@ -59,18 +59,14 @@ func (h *Handler) migrateVolumeOwnership() {
 		slog.Warn("volume_ownership_migration_skipped", "err", err)
 		return
 	}
-	poolVols := make(map[string][]string, len(pools))
+	poolVols := make(map[string][]models.StorageVolume, len(pools))
 	for _, p := range pools {
 		vols, err := h.compute.ListStorageVolumes(p.Name)
 		if err != nil {
 			continue
 		}
-		names := make([]string, 0, len(vols))
-		for _, v := range vols {
-			names = append(names, v.Name)
-		}
-		if len(names) > 0 {
-			poolVols[p.Name] = names
+		if len(vols) > 0 {
+			poolVols[p.Name] = vols
 		}
 	}
 	rep, err := h.volumeOwners.Migrate(poolVols, h.compute.FindVolumeAttachments, func(id string) (volumes.VMInfo, error) {
@@ -90,5 +86,5 @@ func (h *Handler) migrateVolumeOwnership() {
 	}
 	slog.Info("volume_ownership_migrated",
 		"assigned", rep.Assigned, "conflict", rep.Conflict,
-		"unassigned", rep.Unassigned, "removed", rep.Removed)
+		"unassigned", rep.Unassigned, "removed", rep.Removed, "backfilled", rep.Backfilled)
 }

@@ -902,11 +902,12 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 				jsonErr(w, http.StatusForbidden, "access denied: this disk belongs to another user")
 				return
 			}
-			gb, err := h.realVolumeDiskGB(req.ExistingDiskPool, req.ExistingDiskName)
+			vol, err := h.compute.GetStorageVolume(req.ExistingDiskPool, req.ExistingDiskName)
 			if err != nil {
 				jsonErr(w, http.StatusConflict, "cannot verify existing disk size: "+err.Error())
 				return
 			}
+			gb := realVolumeDiskGB(vol)
 			atts, err := h.compute.FindVolumeAttachments(req.ExistingDiskPool, req.ExistingDiskName)
 			if err != nil {
 				jsonErr(w, http.StatusConflict, "cannot verify existing disk attachments: "+err.Error())
@@ -942,13 +943,27 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
+			reservedGB := max(gb, 0)
+			if len(atts) == 0 && h.volumeOwners != nil {
+				if o, ok := h.volumeOwners.Get(req.ExistingDiskPool, req.ExistingDiskName); ok && o.Owner == owner {
+					// Only the size not already charged as standalone
+					// usage needs to fit in the remaining quota.
+					capacity := o.Capacity
+					if capacity <= 0 {
+						capacity = vol.Capacity
+					}
+					gb -= bytesToGB(capacity)
+				}
+			}
 			if gb < 0 {
 				gb = 0
 			}
 			// Hold the disk for the duration of the creation so a
 			// concurrent request cannot pass the same check. The
 			// reservation ledger performs the quota check itself.
-			release, rerr := h.reserveDiskQuota(owner, map[string]int64{req.ExistingDiskPool: gb})
+			release, rerr := h.reserveDiskQuotaDelta(owner,
+				map[string]int64{req.ExistingDiskPool: reservedGB},
+				map[string]int64{req.ExistingDiskPool: gb})
 			if rerr != nil {
 				jsonErr(w, http.StatusConflict, rerr.Error())
 				return

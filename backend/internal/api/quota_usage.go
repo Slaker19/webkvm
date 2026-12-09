@@ -59,14 +59,14 @@ func (h *Handler) buildQuotaUsage(username string) (quotaUsageResponse, error) {
 	if err != nil {
 		return resp, err
 	}
-	byPool, err := h.diskUsageByPool(username)
+	byPool, err := h.diskUsageByPool(username, true)
 	if err != nil {
 		return resp, err
 	}
 	// Standalone volumes are billed on creation-time checks; showing them
 	// here keeps the report consistent with what enforcement counts.
-	for pool, gb := range h.standaloneUsageByPool(username) {
-		byPool[pool] += gb
+	used.Disk = 0
+	for _, gb := range byPool {
 		used.Disk += gb
 	}
 	resp.Unassigned, _ = h.unassignedUsage()

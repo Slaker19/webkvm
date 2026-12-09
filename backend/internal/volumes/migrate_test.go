@@ -4,6 +4,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 	"webkvm/internal/models"
 )
 
@@ -24,10 +25,16 @@ func TestMigrate(t *testing.T) {
 		return links[n], nil
 	}
 	vm := func(id string) (VMInfo, error) { return infos[id], nil }
-	inventory := map[string][]string{"p": {"old", "single", "same", "group", "conflict", "noowner", "empty", "error"}}
+	inventory := map[string][]models.StorageVolume{"p": {
+		{Name: "old"}, {Name: "single", Capacity: 8 << 30}, {Name: "same"}, {Name: "group"},
+		{Name: "conflict"}, {Name: "noowner"}, {Name: "empty"}, {Name: "error"},
+	}}
 	r, err := s.Migrate(inventory, att, vm)
 	if err != nil || r.Assigned != 3 || r.Conflict != 1 || r.Unassigned != 4 || r.Removed != 1 {
 		t.Fatalf("report: %+v %v", r, err)
+	}
+	if o, _ := s.Get("p", "single"); o.Capacity != 8<<30 {
+		t.Fatalf("new migrated capacity: %+v", o)
 	}
 	if o, _ := s.Get("p", "same"); o.Owner != "alice" || len(o.Groups) != 0 {
 		t.Fatalf("same: %+v", o)
@@ -39,5 +46,36 @@ func TestMigrate(t *testing.T) {
 	r, err = s.Migrate(inventory, att, vm)
 	if err != nil || r.Assigned != 0 || r.Removed != 0 || !reflect.DeepEqual(before, s.List()) {
 		t.Fatalf("second: %+v %v", r, err)
+	}
+}
+
+func TestMigrateBackfillsCapacityWithoutChangingOwnership(t *testing.T) {
+	dir := t.TempDir()
+	s, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := Owner{Owner: "alice", Groups: []string{"team"}, CreatedAt: time.Now().UTC()}
+	if err := s.Set("p", "detached", owner); err != nil {
+		t.Fatal(err)
+	}
+	inventory := map[string][]models.StorageVolume{"p": {{Name: "detached", Capacity: 8 << 30}}}
+	// Existing ownership needs no attachment evidence.
+	r, err := s.Migrate(inventory, nil, nil)
+	if err != nil || r.Backfilled != 1 || r.Assigned != 0 {
+		t.Fatalf("backfill: %+v %v", r, err)
+	}
+	reopened, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner.Capacity = 8 << 30
+	if got, ok := reopened.Get("p", "detached"); !ok || !reflect.DeepEqual(got, owner) {
+		t.Fatalf("persisted owner: %+v, want %+v", got, owner)
+	}
+	inventory["p"][0].Capacity = 1 << 30
+	r, err = reopened.Migrate(inventory, nil, nil)
+	if got, _ := reopened.Get("p", "detached"); err != nil || r.Backfilled != 0 || !reflect.DeepEqual(got, owner) {
+		t.Fatalf("known capacity changed: %+v, report %+v, error %v", got, r, err)
 	}
 }
