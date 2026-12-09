@@ -138,14 +138,18 @@ func (h *Handler) unassignedUsage() (quotaUsage, error) {
 // disk quota is global across all of a user's VMs (regardless of power
 // state) and may additionally be capped per pool via Quota.PoolQuotas.
 func (h *Handler) diskUsageByPool(username string) (map[string]int64, error) {
-	out := map[string]int64{}
 	if h.compute == nil {
-		return out, nil
+		return map[string]int64{}, nil
 	}
 	vms, err := h.compute.ListDomains()
 	if err != nil {
-		return out, err
+		return map[string]int64{}, err
 	}
+	return diskUsageForDomains(vms, username), nil
+}
+
+func diskUsageForDomains(vms []models.VM, username string) map[string]int64 {
+	out := map[string]int64{}
 	for _, vm := range vms {
 		if vm.OwnerID != username {
 			continue
@@ -154,7 +158,7 @@ func (h *Handler) diskUsageByPool(username string) (map[string]int64, error) {
 			out[pool] += gb
 		}
 	}
-	return out, nil
+	return out
 }
 
 // effectiveQuota returns the quota that applies to a user. Admins are
@@ -451,15 +455,8 @@ func (h *Handler) recheckDiskQuota(owner, pool, volName string) error {
 // (running/paused/crashed), excluding excludeID. Disk is intentionally not
 // counted here — the disk quota is global across all owned VMs regardless
 // of their power state (see checkDiskQuota).
-func (h *Handler) runningUsageOf(username, excludeID string) (quotaUsage, error) {
+func runningUsageOf(vms []models.VM, username, excludeID string) quotaUsage {
 	var u quotaUsage
-	if h.compute == nil {
-		return u, nil
-	}
-	vms, err := h.compute.ListDomains()
-	if err != nil {
-		return u, err
-	}
 	for _, vm := range vms {
 		if vm.ID == excludeID {
 			continue
@@ -473,13 +470,12 @@ func (h *Handler) runningUsageOf(username, excludeID string) (quotaUsage, error)
 			u.RAMMB += vm.RAMMB
 		}
 	}
-	return u, nil
+	return u
 }
 
 // enforceStartQuota is the pure running-footprint check used when
 // powering on / resuming a VM: it verifies the owner's running vCPU/RAM
 // (curRunVCPUs/curRunRAMMB) plus the VM being started stay within quota.
-// Separated from checkStartQuota so it can be unit-tested directly.
 func enforceStartQuota(username string, q models.Quota, curRunVCPUs, curRunRAMMB int64, vmVCPUs int, vmRAMMB int64) error {
 	if q.MaxVCPUs > 0 && curRunVCPUs+int64(vmVCPUs) > int64(q.MaxVCPUs) {
 		return fmt.Errorf("quota exceeded on start: %s would use %d/%d vCPUs (running)", username, curRunVCPUs+int64(vmVCPUs), q.MaxVCPUs)
@@ -488,57 +484,6 @@ func enforceStartQuota(username string, q models.Quota, curRunVCPUs, curRunRAMMB
 		return fmt.Errorf("quota exceeded on start: %s would use %d/%d MB RAM (running)", username, curRunRAMMB+int64(vmRAMMB), q.MaxRAMMB)
 	}
 	return nil
-}
-
-// checkStartQuota blocks powering on / resuming a VM when doing so would
-// push the owner's running vCPU/RAM or global/per-pool disk beyond quota.
-// Admins and quota-disabled users are exempt. Disk is checked globally
-// (all owned VMs, on or off) since powering on does not change disk usage.
-func (h *Handler) checkStartQuota(id string) error {
-	if h.compute == nil {
-		return nil
-	}
-	vm, err := h.compute.GetDomain(id)
-	if err != nil {
-		// Can't size the VM; let libvirt report the start error instead.
-		return nil
-	}
-	// Templates are inert by design: they exist to be cloned, never to
-	// run directly (a running "source of truth" could drift or be left
-	// mid-boot when someone instantiates from it). Block here, ahead of
-	// quota/ownership checks, so this applies uniformly regardless of
-	// who owns the template or whether they're quota-exempt.
-	if vm.Template {
-		return fmt.Errorf("cannot start %q: it is marked as a template — unset the template flag or clone it first", id)
-	}
-	owner := vm.OwnerID
-	if owner == "" {
-		return nil
-	}
-	if h.userStore == nil {
-		return nil
-	}
-	u, err := h.userStore.Get(owner)
-	if err != nil {
-		// Fail closed (see checkDiskQuota for rationale).
-		return fmt.Errorf("cannot verify quota for %q: %w", owner, err)
-	}
-	if u.Role == models.RoleAdmin {
-		return nil
-	}
-	q := u.Quota
-	if !q.Enabled() {
-		return nil
-	}
-	curRun, err := h.runningUsageOf(owner, id)
-	if err != nil {
-		return err
-	}
-	if err := enforceStartQuota(owner, q, curRun.VCPUs, curRun.RAMMB, vm.VCPUs, vm.RAMMB); err != nil {
-		return err
-	}
-	// Disk is global across all owned VMs (on or off), no delta on start.
-	return h.checkDiskQuota(owner, nil)
 }
 
 // bytesToGB converts a byte count into a rounded-up GB count used for

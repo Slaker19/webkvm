@@ -78,6 +78,11 @@ func isNotFoundError(err error) bool {
 }
 
 func (h *Handler) vmActionErr(w http.ResponseWriter, err error, humanize func(error) string) {
+	var policyErr *startupPolicyError
+	if errors.As(err, &policyErr) {
+		jsonErr(w, http.StatusConflict, policyErr.Error())
+		return
+	}
 	if errors.Is(err, compute.ErrNotImplemented) {
 		jsonErr(w, http.StatusNotImplemented, err.Error())
 		return
@@ -118,13 +123,12 @@ func (h *Handler) StartVM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
-	if isLocalNode(node) {
-		if err := h.checkStartQuota(id); err != nil {
-			jsonErr(w, http.StatusConflict, err.Error())
-			return
-		}
+	if !h.isRemote() && h.isLocalTarget(node) {
+		err = h.workloadStarter.Start(id)
+	} else {
+		err = op.StartDomain(id)
 	}
-	if err := op.StartDomain(id); err != nil {
+	if err != nil {
 		h.vmActionErr(w, err, humanizeStartError)
 		return
 	}
@@ -310,13 +314,12 @@ func (h *Handler) ResumeVM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
-	if isLocalNode(node) {
-		if err := h.checkStartQuota(id); err != nil {
-			jsonErr(w, http.StatusConflict, err.Error())
-			return
-		}
+	if !h.isRemote() && h.isLocalTarget(node) {
+		err = h.workloadStarter.Resume(id)
+	} else {
+		err = op.ResumeDomain(id)
 	}
-	if err := op.ResumeDomain(id); err != nil {
+	if err != nil {
 		h.vmActionErr(w, err, nil)
 		return
 	}

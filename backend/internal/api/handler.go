@@ -37,6 +37,8 @@ import (
 )
 
 type Handler struct {
+	workloadStarter *WorkloadStarter
+
 	lv *libvirt.Connector
 	// compute is the generic ComputeBackend (v1.4 Fase 0): every instance
 	// operation goes through this seam. h.lv is kept ONLY for

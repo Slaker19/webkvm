@@ -943,13 +943,19 @@ func main() {
 		}
 		return compute.NewKVMBackend(conn), nil
 	}
+	workloadStarter := api.NewWorkloadStarter(computeBackend, userStore)
 	vmScheduler := vmsched.NewScheduler(vmSchedStore, func(nodeID, vmID, action string) error {
+		if action == "start" && (nodeID == localNodeID || nodeID == "") {
+			return workloadStarter.Start(vmID)
+		}
 		be, err := schedCompute(nodeID)
 		if err != nil {
 			return err
 		}
 		switch action {
 		case "start":
+			// The API only accepts local schedules. Keep the existing
+			// behavior for persisted remote entries.
 			return be.StartDomain(vmID)
 		case "stop":
 			return be.ShutdownDomain(vmID)
@@ -1076,7 +1082,7 @@ func main() {
 		logger.Info("mount_units_reconciled", "units", changed)
 	}
 
-	router := api.NewRouter(cfg, lv, computeBackend, authMgr, globalRateLimiter, loginLimiter, jail, userStore, hub, metrics, hostMetrics, auditLogger, settingsStore, tokensStore, nodesReg, backupStore, backupRunner, notifier, fwStore, fwMgr, vmSchedStore, vmScheduler, hostSchedStore, hostScheduler, metricHist, alerter, incusMetrics)
+	router := api.NewRouter(cfg, lv, computeBackend, authMgr, globalRateLimiter, loginLimiter, jail, userStore, hub, metrics, hostMetrics, auditLogger, settingsStore, tokensStore, nodesReg, backupStore, backupRunner, notifier, fwStore, fwMgr, vmSchedStore, vmScheduler, workloadStarter, hostSchedStore, hostScheduler, metricHist, alerter, incusMetrics)
 
 	srv := &http.Server{
 		Addr:    net.JoinHostPort(cfg.BindAddr, fmt.Sprintf("%d", cfg.Port)),

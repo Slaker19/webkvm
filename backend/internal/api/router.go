@@ -61,6 +61,7 @@ func NewRouter(
 	fwMgr *firewall.Manager,
 	vmSchedStore *vmsched.Store,
 	vmScheduler *vmsched.Scheduler,
+	workloadStarter *WorkloadStarter,
 	hostSchedStore *hostsched.Store,
 	hostScheduler *hostsched.Scheduler,
 	metricHist *metrics.TimeSeriesStore,
@@ -134,6 +135,9 @@ func NewRouter(
 		}
 	}
 
+	if workloadStarter == nil {
+		workloadStarter = NewWorkloadStarter(compute, us)
+	}
 	h := &Handler{
 		lv:            lv,
 		compute:       compute,
@@ -166,6 +170,9 @@ func NewRouter(
 		haInstall:     hainstall.New(cfg.DataDir, sysutil.DefaultRunner),
 		vmSchedStore:  vmSchedStore,
 		vmScheduler:   vmScheduler,
+
+		workloadStarter: workloadStarter,
+
 		hostSched:     hostSchedStore,
 		hostScheduler: hostScheduler,
 		snippets:      snippetsStore,

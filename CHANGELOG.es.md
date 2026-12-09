@@ -10,7 +10,15 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 - Evita que la ausencia de `/etc/webkvm` o de los directorios de libvirt bloquee el arranque y recrea el directorio de configuración antes de actualizar instalaciones standalone.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:0836e9ec15428114a6834a03f629b6f48bd87d08e1aa78f89be55b5737f54d10 -->
+
 ## [Sin publicar]
+
+- Los arranques programados en el nodo local ahora respetan el estado de plantilla y las cuotas vigentes del propietario.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## [0.1.18-fix01] — 2026-12-07
 

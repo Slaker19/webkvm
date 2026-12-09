@@ -76,8 +76,11 @@ func setupSchedHandler(t *testing.T, be *fakeSchedBackend, perms *models.UserPer
 	}, nil)
 
 	h := &Handler{
-		userStore:    us,
-		compute:      be,
+		userStore: us,
+		compute:   be,
+
+		workloadStarter: NewWorkloadStarter(be, us),
+
 		vmSchedStore: schedStore,
 		vmScheduler:  scheduler,
 	}

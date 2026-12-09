@@ -10,7 +10,15 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 - Prevent missing `/etc/webkvm` or libvirt directories from blocking service startup, and recreate the configuration directory before standalone updates.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:15c528ce6a36a32466004936faaa7d894588e4afc5fbe54784130cdb36183020 -->
+
 ## [Unreleased]
+
+- Scheduled starts on the local node now honor the workload’s current template status and its owner’s resource quotas.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## [0.1.18-fix01] — 2026-12-07
 
