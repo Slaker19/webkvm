@@ -42,6 +42,8 @@ var cloneNames sync.Map
 //   - req.Linked=false (default): a fully independent copy via
 //     qemu-img convert. Slower, uses full disk space, no dependency.
 func (c *Connector) CloneDomain(id string, req models.CloneVMRequest) (_ models.VM, retErr error) {
+	seedReferencesMu.RLock()
+	defer seedReferencesMu.RUnlock()
 	if c.isRemote() {
 		return models.VM{}, fmt.Errorf("KVM cloning is only supported on the WebKVM server managing the source disks")
 	}

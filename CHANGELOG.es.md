@@ -10,7 +10,15 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 - Evita que la ausencia de `/etc/webkvm` o de los directorios de libvirt bloquee el arranque y recrea el directorio de configuración antes de actualizar instalaciones standalone.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:da626422e317458fcd5a73194887490eab71c63148c7356c59a817f442661dd2 -->
+
 ## [Sin publicar]
+
+- Aísla las semillas cloud-init de KVM por UUID de VM y generación para que renombrar o reutilizar un nombre no sobrescriba el medio de aprovisionamiento de otra VM. Al reaplicar, cambia la semilla en el lector existente.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## [0.1.18-fix01] — 2026-12-07
 

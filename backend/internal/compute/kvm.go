@@ -349,6 +349,10 @@ func (b *KVMBackend) DeleteISO(name, poolName string) error {
 	}
 	return nil
 }
+func (b *KVMBackend) RemoveUnusedSeedISO(path string) (bool, error) {
+	return b.lv.RemoveUnusedSeedISO(path)
+}
+
 func (b *KVMBackend) DeleteVMDiskFiles(vmName string, exact ...string) (deleted []string, skipped []string, err error) {
 	return b.lv.DeleteVMDiskFiles(vmName, exact...)
 }

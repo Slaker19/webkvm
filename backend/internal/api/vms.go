@@ -1104,7 +1104,7 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 				u := req.CloudInit.User
 				_, _ = h.compute.UpdateVMMeta(vm.ID, models.VMMetaUpdate{CiUser: &u})
 			}
-			cloudInitErr = h.applyCloudInit(vm.ID, vm.Name, req.CloudInit)
+			cloudInitErr = h.applyCloudInit(vm.ID, req.CloudInit)
 		}
 		if cloudInitErr != nil {
 			warning := "cloud-init failed: " + cloudInitErr.Error()
@@ -1432,17 +1432,10 @@ func (h *Handler) DeleteVM(w http.ResponseWriter, r *http.Request) {
 			h.logError("vm_disk_cleanup_skipped",
 				fmt.Errorf("still in use, locked, or the backing file of a linked clone: %v", disksKept), vm.Name)
 		}
-		// The cloud-init seed ISO lives outside every storage pool
-		// (see cloudinitDir's doc comment) and outside vm.Disks, so
-		// DeleteVMDiskFiles' pool sweep never sees it. Confirmed live
-		// during an audit: deleting a cloud-init VM with ?disks=true
-		// removed the qcow2 but left seed-<vm>.iso behind forever,
-		// since nothing else ever references or cleans that path.
-		isoPath := filepath.Join(h.cloudinitDir(), cloudInitSeedName(vm.Name))
-		if rerr := os.Remove(isoPath); rerr == nil {
-			disksDeleted = append(disksDeleted, isoPath)
-		} else if !errors.Is(rerr, os.ErrNotExist) {
-			h.logError("vm_cloudinit_seed_cleanup_failed", rerr, vm.Name)
+	}
+	if deleteDisks && vm.Hypervisor != "incus" {
+		if cd := h.findCloudInitCdrom(vm.Disks); cd != nil && h.removeUnusedCloudInitSeed(cd.Source) {
+			disksDeleted = append(disksDeleted, cd.Source)
 		}
 	}
 	// Clean up any orphaned per-VM state so the stores never keep

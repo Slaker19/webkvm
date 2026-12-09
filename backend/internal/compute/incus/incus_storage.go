@@ -524,6 +524,10 @@ func (b *IncusBackend) MoveVolume(srcPool, volName, destPool string, opts comput
 	}
 	return nil
 }
+func (b *IncusBackend) RemoveUnusedSeedISO(_ string) (bool, error) {
+	return false, nil // Incus does not use seed ISOs.
+}
+
 func (b *IncusBackend) DeleteVMDiskFiles(vmName string, exact ...string) (deleted []string, skipped []string, err error) {
 	return nil, nil, compute.ErrNotImplemented
 }

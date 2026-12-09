@@ -303,7 +303,7 @@ func (h *Handler) InstantiateTemplate(w http.ResponseWriter, r *http.Request) {
 			_, _ = h.compute.UpdateVMMeta(vm.ID, models.VMMetaUpdate{CiUser: &u})
 			createdPassword = req.CloudInit.Password
 		}
-		if err := h.applyCloudInit(vm.ID, vm.Name, req.CloudInit); err != nil {
+		if err := h.applyCloudInit(vm.ID, req.CloudInit); err != nil {
 			// Provisioning failed: still return the VM but warn.
 			jsonResp(w, http.StatusCreated, map[string]any{
 				"id":       vm.ID,

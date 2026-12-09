@@ -186,6 +186,8 @@ func (c *Connector) ListSnapshots(domainID string) ([]models.Snapshot, error) {
 }
 
 func (c *Connector) CreateSnapshot(domainID string, req models.CreateSnapshotRequest) (models.Snapshot, error) {
+	seedReferencesMu.RLock()
+	defer seedReferencesMu.RUnlock()
 	dom, err := c.lookupDomain(domainID)
 	if err != nil {
 		return models.Snapshot{}, err
@@ -328,6 +330,8 @@ func deleteSnapshotRecursive(snap *libvirt.DomainSnapshot) error {
 }
 
 func (c *Connector) RevertSnapshot(domainID, snapID string) error {
+	seedReferencesMu.RLock()
+	defer seedReferencesMu.RUnlock()
 	dom, err := c.lookupDomain(domainID)
 	if err != nil {
 		return err

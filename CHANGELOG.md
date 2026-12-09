@@ -10,7 +10,15 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 - Prevent missing `/etc/webkvm` or libvirt directories from blocking service startup, and recreate the configuration directory before standalone updates.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:d024b3cedc78f702e47bbc36448dd013f6efd73cab4bce0b84063354c27b6330 -->
+
 ## [Unreleased]
+
+- Isolate KVM cloud-init seeds by VM UUID and generation so renaming or reusing a VM name cannot overwrite another VM's provisioning media. Reapplying switches the existing CD-ROM to the new seed.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## [0.1.18-fix01] — 2026-12-07
 

@@ -3,7 +3,9 @@ package libvirt
 import (
 	"encoding/xml"
 	"fmt"
+	"os"
 	"path/filepath"
+	"sync"
 
 	"libvirt.org/go/libvirt"
 
@@ -21,6 +23,10 @@ type diskBackingStore struct {
 	Source  diskSource        `xml:"source"`
 	Backing *diskBackingStore `xml:"backingStore"`
 }
+
+// Prevent a clone or snapshot operation from publishing a seed reference
+// between the cleanup inventory and unlink.
+var seedReferencesMu sync.RWMutex
 
 type domainDiskSources struct {
 	paths   map[string]bool
@@ -42,14 +48,34 @@ func (s domainDiskSources) pathKey(path string) string {
 }
 
 func (s domainDiskSources) addXML(desc string) error {
-	var domain struct {
-		Disks []diskBackingStore `xml:"devices>disk"`
-	}
+	var domain diskSourceDomain
 	if err := xml.Unmarshal([]byte(desc), &domain); err != nil {
 		return err
 	}
-	for i := range domain.Disks {
-		for disk := &domain.Disks[i]; disk != nil; disk = disk.Backing {
+	s.addDisks(domain.Disks)
+	return nil
+}
+
+type diskSourceDomain struct {
+	Disks []diskBackingStore `xml:"devices>disk"`
+}
+
+func (s domainDiskSources) addSnapshotXML(desc string) error {
+	var snap struct {
+		Domain         diskSourceDomain `xml:"domain"`
+		InactiveDomain diskSourceDomain `xml:"inactiveDomain"`
+	}
+	if err := xml.Unmarshal([]byte(desc), &snap); err != nil {
+		return err
+	}
+	s.addDisks(snap.Domain.Disks)
+	s.addDisks(snap.InactiveDomain.Disks)
+	return nil
+}
+
+func (s domainDiskSources) addDisks(disks []diskBackingStore) {
+	for i := range disks {
+		for disk := &disks[i]; disk != nil; disk = disk.Backing {
 			src := disk.Source
 			if src.File != "" {
 				s.paths[s.pathKey(src.File)] = true
@@ -62,7 +88,6 @@ func (s domainDiskSources) addXML(desc string) error {
 			}
 		}
 	}
-	return nil
 }
 
 func (s domainDiskSources) contains(vol models.StorageVolume) bool {
@@ -71,6 +96,10 @@ func (s domainDiskSources) contains(vol models.StorageVolume) bool {
 }
 
 func (c *Connector) diskSourcesInUse() (domainDiskSources, error) {
+	return c.collectDiskSources(false)
+}
+
+func (c *Connector) collectDiskSources(includeSnapshots bool) (domainDiskSources, error) {
 	sources := newDomainDiskSources(c.isRemote())
 	domains, err := c.conn.ListAllDomains(0)
 	if err != nil {
@@ -85,6 +114,11 @@ func (c *Connector) diskSourcesInUse() (domainDiskSources, error) {
 		dom := &domains[i]
 		if err := collectDomainDiskSources(dom, sources); err != nil {
 			return sources, fmt.Errorf("inspect domain disks: %w", err)
+		}
+		if includeSnapshots {
+			if err := collectSnapshotDiskSources(dom, sources); err != nil {
+				return sources, fmt.Errorf("inspect snapshot disks: %w", err)
+			}
 		}
 	}
 	return sources, nil
@@ -112,4 +146,61 @@ func collectDomainDiskSources(dom *libvirt.Domain, sources domainDiskSources) er
 		return err
 	}
 	return sources.addXML(desc)
+}
+
+// RemoveUnusedSeedISO removes a caller-identified local seed only after
+// libvirt confirms no live, persistent or snapshot XML still references it.
+func (c *Connector) RemoveUnusedSeedISO(path string) (bool, error) {
+	if c.isRemote() {
+		return false, fmt.Errorf("seed cleanup requires the local libvirt connection")
+	}
+	if err := c.ensureConnected(); err != nil {
+		return false, err
+	}
+	seedReferencesMu.Lock()
+	defer seedReferencesMu.Unlock()
+
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("seed path is not a regular file")
+	}
+	sources, err := c.collectDiskSources(true)
+	if err != nil {
+		return false, err
+	}
+	if sources.paths[sources.pathKey(path)] {
+		return false, nil
+	}
+	if err := os.Remove(path); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func collectSnapshotDiskSources(dom *libvirt.Domain, sources domainDiskSources) error {
+	snapshots, err := dom.ListAllSnapshots(0)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		for i := range snapshots {
+			snapshots[i].Free()
+		}
+	}()
+	for i := range snapshots {
+		desc, err := snapshots[i].GetXMLDesc(0)
+		if err != nil {
+			return err
+		}
+		if err := sources.addSnapshotXML(desc); err != nil {
+			return err
+		}
+	}
+	return nil
 }

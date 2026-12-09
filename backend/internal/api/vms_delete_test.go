@@ -31,13 +31,13 @@ func (b *deleteTestBackend) DeleteVMDiskFiles(vmName string, exact ...string) ([
 	return []string{vmName + ".qcow2"}, nil, nil
 }
 
-// TestDeleteVM_RemovesCloudInitSeedISO is a regression test for a disk
-// leak found during a live audit: cloud-init seed ISOs live outside
-// every storage pool (cloudinitDir(), separate from vm.Disks/the pool
-// sweep in DeleteVMDiskFiles), so deleting a VM with ?disks=true removed
-// its qcow2 but left seed-<vm>.iso orphaned on disk forever. Confirmed
-// live: deploying and deleting a real appliance VM left
-// /opt/webkvm/cloudinit/seed-<name>.iso behind after "disks deleted".
+func (b *deleteTestBackend) RemoveUnusedSeedISO(path string) (bool, error) {
+	err := os.Remove(path)
+	return err == nil, err
+}
+
+// Deleting a renamed VM with its disks cleans up its attached seed, not a
+// seed inferred from the current name.
 func TestDeleteVM_RemovesCloudInitSeedISO(t *testing.T) {
 	dataDir := t.TempDir()
 	ciDir := filepath.Join(dataDir, "cloudinit")
@@ -49,9 +49,14 @@ func TestDeleteVM_RemovesCloudInitSeedISO(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	otherSeed := filepath.Join(ciDir, "seed-renamed.iso")
+	if err := os.WriteFile(otherSeed, []byte("other seed"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	be := &deleteTestBackend{vm: models.VM{
 		ID:   "audit-poc",
-		Name: "audit-poc",
+		Name: "renamed",
 		Disks: []models.DiskInfo{
 			{Device: "disk", Name: "audit-poc.qcow2"},
 			{Device: "cdrom", Name: "seed-audit-poc.iso", Source: seedPath},
@@ -74,5 +79,8 @@ func TestDeleteVM_RemovesCloudInitSeedISO(t *testing.T) {
 	}
 	if _, err := os.Stat(seedPath); !os.IsNotExist(err) {
 		t.Errorf("expected cloud-init seed ISO %s to be removed, stat err = %v", seedPath, err)
+	}
+	if got, err := os.ReadFile(otherSeed); err != nil || string(got) != "other seed" {
+		t.Fatalf("unattached seed changed: %q, err=%v", got, err)
 	}
 }

@@ -1116,7 +1116,7 @@ func (h *Handler) deployApplianceJob(jobID string, app appliances.Appliance, vmN
 		// persisted until the seed is attached, so the UI never shows
 		// credentials for an unprovisioned app. The VM is kept (its disk is
 		// valid) and the audit trail documents the partial state.
-		if err := h.applyCloudInit(vm.ID, vm.Name, req.CloudInit); err != nil {
+		if err := h.applyCloudInit(vm.ID, req.CloudInit); err != nil {
 			updateJob(jobID, 99, "error", "cloud-init seed failed: "+err.Error())
 			if h.audit != nil {
 				h.audit.Log(audit.Entry{Time: time.Now().UTC().Format(time.RFC3339), User: owner,

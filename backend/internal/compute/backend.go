@@ -467,6 +467,9 @@ type Backend interface {
 	// MoveVolume relocates a single volume (a VM disk image or an ISO)
 	// between two pools of the same backend.
 	MoveVolume(srcPool, volName, destPool string, opts MoveVolumeOpts) error
+	// RemoveUnusedSeedISO checks live, persistent and snapshot references before
+	// removing a server-generated seed ISO outside the storage pools.
+	RemoveUnusedSeedISO(path string) (removed bool, err error)
 	DeleteVMDiskFiles(vmName string, exact ...string) (deleted []string, skipped []string, err error)
 	RefreshCIFSSecretIfNeeded(ctx context.Context, poolName string) (*SecretRef, error)
 
