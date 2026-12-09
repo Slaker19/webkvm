@@ -55,6 +55,7 @@ var (
 	// VM that is still running (its disk can't be safely copied while
 	// QEMU holds the write lock).
 	ErrDomainMustBeStoppedToClone = errors.New("the VM must be stopped to clone it (its disk cannot be safely copied while running)")
+	ErrSnapshotAccessPolicy       = errors.New("snapshot restore would change the VM access policy")
 	// ErrMemorySnapshotRequiresRunning is returned when a memory
 	// snapshot is requested on a powered-off instance.
 	ErrMemorySnapshotRequiresRunning = errors.New("a memory snapshot requires the VM to be running")
@@ -423,6 +424,7 @@ type Backend interface {
 	ListSnapshots(domainID string) ([]models.Snapshot, error)
 	CreateSnapshot(domainID string, req models.CreateSnapshotRequest) (models.Snapshot, error)
 	DeleteSnapshot(domainID, snapID string) (int64, error)
+	// RevertSnapshot refuses to restore a different VM access policy.
 	RevertSnapshot(domainID, snapID string) error
 	ExportSnapshots(domainID string) ([]backupstore.SnapshotBackup, error)
 

@@ -59,6 +59,12 @@ func (h *Handler) UpdateVMMeta(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	unlock, err := h.lockSnapshotPolicy(id)
+	if err != nil {
+		h.vmActionErr(w, err, nil)
+		return
+	}
+	defer unlock()
 	// Sharing a template with all users bypasses the owner/group/tag
 	// ACLs for listing and instantiating it, so it is admin-only, and it
 	// only applies to templates (unsharing is always accepted, so stale

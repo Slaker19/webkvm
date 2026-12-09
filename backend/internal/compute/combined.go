@@ -267,6 +267,15 @@ func (c *Combined) DetachProxyDevice(id, name string) error {
 // delegates through the embedded Backend to the primary (KVM) backend —
 // same reasoning as ListHostUSBDevices above it.
 
+func (c *Combined) CanonicalDomainID(id string) (string, error) {
+	if backend, ok := c.route(id).(interface {
+		CanonicalDomainID(string) (string, error)
+	}); ok {
+		return backend.CanonicalDomainID(id)
+	}
+	return id, nil
+}
+
 func (c *Combined) ListSnapshots(domainID string) ([]models.Snapshot, error) {
 	return c.route(domainID).ListSnapshots(domainID)
 }

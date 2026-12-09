@@ -2,6 +2,7 @@ package models
 
 import (
 	"encoding/json"
+	"slices"
 	"time"
 )
 
@@ -1068,6 +1069,14 @@ type VMMeta struct {
 	// credentials pop-up. Set at deploy time.
 	AppInfo   string `xml:"app_info,omitempty" json:"app_info,omitempty"`
 	UpdatedAt int64  `xml:"updated_at" json:"updated_at,omitempty"`
+}
+
+// SameAccessPolicy reports whether restoring this metadata would preserve
+// the current owner, group and tag access, and template sharing.
+func (m VMMeta) SameAccessPolicy(current VMMeta) bool {
+	return m.OwnerID == current.OwnerID && m.Template == current.Template &&
+		m.Shared == current.Shared && slices.Equal(m.Groups, current.Groups) &&
+		slices.Equal(m.Tags, current.Tags)
 }
 
 // VMMetaUpdate carries partial updates from the API; nil pointers mean

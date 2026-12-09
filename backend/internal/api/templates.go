@@ -16,6 +16,12 @@ import (
 // must be shut off (a running VM cannot be safely used as a template).
 func (h *Handler) MakeVMTemplate(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	unlock, err := h.lockSnapshotPolicy(id)
+	if err != nil {
+		h.vmActionErr(w, err, nil)
+		return
+	}
+	defer unlock()
 	vm, err := h.compute.GetDomain(id)
 	if err != nil {
 		if isNotFoundError(err) {
@@ -46,6 +52,12 @@ func (h *Handler) MakeVMTemplate(w http.ResponseWriter, r *http.Request) {
 // normal VM.
 func (h *Handler) UnsetVMTemplate(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	unlock, err := h.lockSnapshotPolicy(id)
+	if err != nil {
+		h.vmActionErr(w, err, nil)
+		return
+	}
+	defer unlock()
 	f := false
 	// Sharing only makes sense for templates: clear it too, so a VM that
 	// is later re-templated does not silently come back shared.

@@ -135,7 +135,22 @@ func (b *IncusBackend) RevertSnapshot(domainID, snapID string) error {
 	if err != nil {
 		return snapshotErr(err)
 	}
-	op, err := b.client.UpdateInstance(domainID, api.InstancePut{Restore: snapID, Stateful: snap.Stateful}, "")
+	inst, etag, err := b.client.GetInstance(domainID)
+	if err != nil {
+		return mapLXErr(err)
+	}
+	// Incus restores the snapshot's local config, including our access
+	// metadata. Refuse before issuing the restore if the policy differs.
+	if !lxdMetaToModel(snap.Config).SameAccessPolicy(lxdMetaToModel(inst.Config)) {
+		return compute.ErrSnapshotAccessPolicy
+	}
+	// Use the name returned by the checked lookup. Incus also accepts a
+	// qualified restore name, which can refer to another instance.
+	name := shortSnapshotName(snap.Name)
+	if name == "" {
+		return errors.New("snapshot has no verifiable name")
+	}
+	op, err := b.client.UpdateInstance(domainID, api.InstancePut{Restore: name, Stateful: snap.Stateful}, etag)
 	if err != nil {
 		return mapLXErr(err)
 	}

@@ -10,7 +10,15 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 - Prevent missing `/etc/webkvm` or libvirt directories from blocking service startup, and recreate the configuration directory before standalone updates.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:925a664793d219325795b34c72d78278211287e72e9f13c535d1ccf4b3ac6044 -->
+
 ## [Unreleased]
+
+- Refuse VM snapshot restores that would change the current owner, groups, tags, or template sharing.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## [0.1.18-fix01] — 2026-12-07
 

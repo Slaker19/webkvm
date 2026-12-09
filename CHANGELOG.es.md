@@ -10,7 +10,15 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 - Evita que la ausencia de `/etc/webkvm` o de los directorios de libvirt bloquee el arranque y recrea el directorio de configuración antes de actualizar instalaciones standalone.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:f925c19151881cd3afd92fa0fc4a11c88053dc020979bc1d40905d96d43383b1 -->
+
 ## [Sin publicar]
+
+- Se rechaza la restauración de instantáneas que cambiaría el propietario, los grupos, las etiquetas o el uso compartido de la plantilla.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## [0.1.18-fix01] — 2026-12-07
 

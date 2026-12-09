@@ -1,6 +1,7 @@
 package libvirt
 
 import (
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"strconv"
@@ -327,6 +328,35 @@ func deleteSnapshotRecursive(snap *libvirt.DomainSnapshot) error {
 	return snap.Delete(0)
 }
 
+var ErrSnapshotAccessPolicy = errors.New("snapshot restore would change the VM access policy")
+
+// libvirt can restore both the live and persistent definitions from a
+// snapshot. Older snapshots may have only the main domain definition.
+func verifySnapshotAccessPolicy(desc string, current models.VMMeta) error {
+	type definition struct {
+		Type     string `xml:"type,attr"`
+		Metadata struct {
+			Meta models.VMMeta `xml:"https://webvm.local/ns meta"`
+		} `xml:"metadata"`
+	}
+	var snapshot struct {
+		XMLName  xml.Name    `xml:"domainsnapshot"`
+		Domain   *definition `xml:"domain"`
+		Inactive *definition `xml:"inactiveDomain"`
+	}
+	if err := xml.Unmarshal([]byte(desc), &snapshot); err != nil {
+		return fmt.Errorf("parse snapshot configuration: %w", err)
+	}
+	if snapshot.Domain == nil || snapshot.Domain.Type == "" {
+		return errors.New("snapshot has no verifiable domain configuration")
+	}
+	if !snapshot.Domain.Metadata.Meta.SameAccessPolicy(current) ||
+		(snapshot.Inactive != nil && !snapshot.Inactive.Metadata.Meta.SameAccessPolicy(current)) {
+		return ErrSnapshotAccessPolicy
+	}
+	return nil
+}
+
 func (c *Connector) RevertSnapshot(domainID, snapID string) error {
 	dom, err := c.lookupDomain(domainID)
 	if err != nil {
@@ -349,6 +379,17 @@ func (c *Connector) RevertSnapshot(domainID, snapID string) error {
 	}
 	defer snap.Free()
 
+	current, err := getDomainVMMeta(dom)
+	if err != nil {
+		return err
+	}
+	desc, err := snap.GetXMLDesc(0)
+	if err != nil {
+		return err
+	}
+	if err := verifySnapshotAccessPolicy(desc, current); err != nil {
+		return err
+	}
 	if err := snap.RevertToSnapshot(0); err != nil {
 		return err
 	}

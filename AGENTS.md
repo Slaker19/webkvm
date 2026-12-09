@@ -100,7 +100,15 @@ Ficheros grandes (orientación, no editar monolitos sin descomponer):
 - CI `.github/workflows/`: `ci.yml` (frontend: lint+prettier+i18n+undefined+test+build; backend: libvirt-dev + reuse artifact frontend-dist + golangci-lint + `go test -race`; packaging: `test-installer.sh`), `release.yml` (tag `v*` → tarball+deb/rpm+SHA256 fail-closed), `docker-publish.yml`.
 - Datadir `/opt/webkvm` es única fuente de estado (users, jwt.key, config, pools-meta). Backup sin qcow2/iso.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:dd2e393b2efc6a960452e8811fd0b6fb6afa26504cee8fc460dc2be8a4bc0736 -->
+
 ## 6. Estado actual
+
+- **Autorización de instantáneas (2026-12-09)**: KVM e Incus rechazan con HTTP 409 la restauración si cambiaría el propietario, los grupos, las etiquetas o el estado de la plantilla y su uso compartido.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 Para el historial detallado de cambios, releases y fases de desarrollo, consulta [CHANGELOG.md](CHANGELOG.md) y [CHANGELOG.es.md](CHANGELOG.es.md).
 

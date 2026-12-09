@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"webkvm/internal/compute"
 	"webkvm/internal/config"
 	"webkvm/internal/models"
 
@@ -21,7 +22,7 @@ type metaRecBackend struct {
 	aclTemplateBackend
 	updates      []models.VMMetaUpdate
 	metaAtAttach *models.VMMeta
-	revertShares bool // RevertSnapshot flips Shared to this value
+	revertErr    error
 }
 
 func (b *metaRecBackend) UpdateVMMeta(id string, upd models.VMMetaUpdate) (models.VMMeta, error) {
@@ -57,10 +58,7 @@ func (b *metaRecBackend) AttachDisk(id string, req models.AttachDiskRequest) err
 }
 
 func (b *metaRecBackend) RevertSnapshot(id, sid string) error {
-	m := b.metas[id]
-	m.Shared = b.revertShares
-	b.metas[id] = m
-	return nil
+	return b.revertErr
 }
 
 func newMetaRecHarness(t *testing.T, metas map[string]models.VMMeta) (*Handler, *metaRecBackend) {
@@ -133,36 +131,20 @@ func TestInstantiateTemplate_ResetsTagsAndOwnerBeforeCloudInit(t *testing.T) {
 	}
 }
 
-// A snapshot revert restores the snapshot's metadata; it must not change
-// the Shared flag in either direction.
-func TestRevertSnapshot_PreservesShared(t *testing.T) {
-	for _, tc := range []struct {
-		name         string
-		before, snap bool
-	}{
-		{"no vuelve a compartir", false, true},
-		{"no deja de compartir", true, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h, b := newMetaRecHarness(t, map[string]models.VMMeta{
-				"tpl": {OwnerID: "alice", Template: true, Shared: tc.before},
-			})
-			b.revertShares = tc.snap
-			req := httptest.NewRequest(http.MethodPost, "/api/vms/tpl/snapshots/s1/revert", nil)
-			req.Header.Set("X-User", "root")
-			req.Header.Set("X-Role", models.RoleAdmin)
-			rec := httptest.NewRecorder()
-			req = withID(req, "tpl")
-			rctx := chi.RouteContext(req.Context())
-			rctx.URLParams.Add("sid", "s1")
-			h.RevertSnapshot(rec, req)
-			if rec.Code != http.StatusOK {
-				t.Fatalf("RevertSnapshot devolvió %d: %s", rec.Code, rec.Body.String())
-			}
-			if got := b.metas["tpl"].Shared; got != tc.before {
-				t.Fatalf("shared tras revertir = %v, se esperaba %v", got, tc.before)
-			}
-		})
+func TestRevertSnapshot_AccessPolicyConflict(t *testing.T) {
+	h, b := newMetaRecHarness(t, nil)
+	b.revertErr = compute.ErrSnapshotAccessPolicy
+	req := requestAs("root", models.RoleAdmin)
+	req.Method = http.MethodPost
+	req = withID(req, "tpl")
+	chi.RouteContext(req.Context()).URLParams.Add("sid", "s1")
+	rec := httptest.NewRecorder()
+	h.RevertSnapshot(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("revert returned %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(b.updates) != 0 {
+		t.Fatalf("revert conflict must not edit live metadata: %+v", b.updates)
 	}
 }
 

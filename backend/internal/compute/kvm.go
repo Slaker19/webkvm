@@ -254,8 +254,18 @@ func (b *KVMBackend) CreateSnapshot(domainID string, req models.CreateSnapshotRe
 func (b *KVMBackend) DeleteSnapshot(domainID, snapID string) (int64, error) {
 	return b.lv.DeleteSnapshot(domainID, snapID)
 }
+
+// CanonicalDomainID provides the same identity for requests using a name or UUID.
+func (b *KVMBackend) CanonicalDomainID(id string) (string, error) {
+	return b.lv.CanonicalDomainID(id)
+}
+
 func (b *KVMBackend) RevertSnapshot(domainID, snapID string) error {
-	return b.lv.RevertSnapshot(domainID, snapID)
+	err := b.lv.RevertSnapshot(domainID, snapID)
+	if errors.Is(err, libvirt.ErrSnapshotAccessPolicy) {
+		return ErrSnapshotAccessPolicy
+	}
+	return err
 }
 func (b *KVMBackend) ExportSnapshots(domainID string) ([]backupstore.SnapshotBackup, error) {
 	return b.lv.ExportSnapshots(domainID)
