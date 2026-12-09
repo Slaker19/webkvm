@@ -38,6 +38,10 @@ import (
 	"github.com/go-chi/cors"
 )
 
+func configuredCORSOrigins(value string) []string {
+	return strings.FieldsFunc(value, func(r rune) bool { return r == ',' || r == ' ' })
+}
+
 func NewRouter(
 	cfg *config.Config,
 	lv *libvirt.Connector,
@@ -76,7 +80,7 @@ func NewRouter(
 	r.Use(securityHeaders)
 	r.Use(requestLogger)
 	r.Use(limitRequestBody)
-	origins := strings.FieldsFunc(cfg.CORSOrigin, func(r rune) bool { return r == ',' || r == ' ' })
+	origins := configuredCORSOrigins(cfg.CORSOrigin)
 	// V13-SEC-01: cookie sessions need AllowCredentials when a real
 	// cross-origin deployment is configured (explicit origins). A
 	// wildcard "*" cannot carry credentials, so it stays as-is

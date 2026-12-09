@@ -10,8 +10,16 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 - Prevent missing `/etc/webkvm` or libvirt directories from blocking service startup, and recreate the configuration directory before standalone updates.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:18c0e2099c703b8a8d45b90dce86349063f9a677eb25c6899fa4965e3562a1fc -->
+
 ## [Unreleased]
 
+- Password, MFA, and passkey login completion require JSON and reject untrusted browser origins. Separate browser frontends need an exact origin in `CORS_ORIGIN`.
+
+
+<!-- /coderabbit-ai-generated:v1 -->
 ## [0.1.18-fix01] — 2026-12-07
 
 - An Incus dir pool no longer shows the host filesystem's used space as its own. The pool card and the LXC tab say "usage not reported" and the metrics skip the pool, while the capacity stays; a real usage needs a filesystem walk and is not claimed here.

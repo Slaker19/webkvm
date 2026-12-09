@@ -10,8 +10,16 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 - Evita que la ausencia de `/etc/webkvm` o de los directorios de libvirt bloquee el arranque y recrea el directorio de configuración antes de actualizar instalaciones standalone.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:757c885ff624653ed2c8dbfdb6d12693b62fa7af48bd4c858b4e187cd17706cf -->
+
 ## [Sin publicar]
 
+- El inicio de sesión con contraseña, MFA o llave de acceso exige JSON y rechaza orígenes de navegador no autorizados. Las interfaces web separadas necesitan un origen exacto en `CORS_ORIGIN`.
+
+
+<!-- /coderabbit-ai-generated:v1 -->
 ## [0.1.18-fix01] — 2026-12-07
 
 - Un pool `dir` de Incus ya no muestra el espacio usado del sistema de ficheros del host como si fuera suyo. La tarjeta del pool y la pestaña LXC dicen "uso no reportado" y las métricas omiten el pool, con la capacidad intacta; el uso real exige recorrer el sistema de ficheros y aquí no se inventa.

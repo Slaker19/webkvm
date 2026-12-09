@@ -27,8 +27,16 @@ WebKVM admite tres mecanismos de autenticación según el tipo de cliente:
 
 ### 1. Autenticación y Cuentas
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:7c200bd3a61ef4f0d62191a2f88535453c3bc5c54927f3bf4398187a85addc78 -->
+
 #### `POST /api/auth/login`
 Inicia sesión y genera las cookies o el token JWT.
+
+El inicio de sesión con contraseña y los pasos finales de MFA y de llave de acceso requieren `Content-Type: application/json`. Los clientes de navegador usan el mismo origen que el servidor o un origen HTTP(S) exacto configurado en `CORS_ORIGIN`; los comodines no autorizan el inicio de sesión. Los clientes de línea de comandos pueden omitir la cabecera `Origin`.
+
+<!-- /coderabbit-ai-generated:v1 -->
 - **Cuerpo de la Petición**:
   ```json
   {

@@ -27,8 +27,16 @@ WebKVM supports three distinct authentication methods:
 
 ### 1. Authentication & Session
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:a17e11b5b29c71aa57c32cac9c633731f28a9cd3799274eadc329bd9dfda97de -->
+
 #### `POST /api/auth/login`
 Authenticates a user and establishes a session.
+
+Password login, MFA completion, and passkey completion require `Content-Type: application/json`. Browser clients use the same origin as the server or an exact HTTP(S) origin listed in `CORS_ORIGIN`; wildcard entries do not authorize login. Command-line clients can omit the `Origin` header.
+
+<!-- /coderabbit-ai-generated:v1 -->
 - **Request Body**:
   ```json
   {

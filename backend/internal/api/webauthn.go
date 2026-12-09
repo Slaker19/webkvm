@@ -228,6 +228,10 @@ func (h *Handler) WebAuthnLoginBegin(w http.ResponseWriter, r *http.Request) {
 
 // WebAuthnLoginFinish completes authentication via Passkey.
 func (h *Handler) WebAuthnLoginFinish(w http.ResponseWriter, r *http.Request) {
+	if !h.requireLoginRequest(w, r) {
+		return
+	}
+
 	if h.webauthn == nil {
 		jsonErr(w, http.StatusServiceUnavailable, "webauthn not initialized")
 		return

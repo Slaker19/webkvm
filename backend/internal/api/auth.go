@@ -1,7 +1,10 @@
 package api
 
 import (
+	"mime"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 
 	"webkvm/internal/audit"
@@ -10,7 +13,72 @@ import (
 	"webkvm/internal/models"
 )
 
+// requireLoginRequest protects public handlers that can establish a session.
+// The post-login CSRF cookie cannot authorize requests made before a session exists.
+func (h *Handler) requireLoginRequest(w http.ResponseWriter, r *http.Request) bool {
+	contentTypes := r.Header.Values("Content-Type")
+	var mediaType string
+	if len(contentTypes) == 1 {
+		parsed, _, err := mime.ParseMediaType(contentTypes[0])
+		if err == nil {
+			mediaType = parsed
+		}
+	}
+	if mediaType != "application/json" {
+		jsonErr(w, http.StatusUnsupportedMediaType, "login requires application/json")
+		return false
+	}
+	if !h.loginOriginAllowed(r) {
+		jsonErr(w, http.StatusForbidden, "untrusted login origin")
+		return false
+	}
+	return true
+}
+
+func (h *Handler) loginOriginAllowed(r *http.Request) bool {
+	origins := r.Header.Values("Origin")
+	fetchSite := r.Header.Get("Sec-Fetch-Site")
+	if len(origins) == 0 {
+		// The CLI sends neither header. JSON is not a browser-safelisted media type.
+		return fetchSite == "" || fetchSite == "same-origin"
+	}
+	if len(origins) != 1 {
+		return false
+	}
+	origin := origins[0]
+	u, err := url.Parse(origin)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") ||
+		origin != u.Scheme+"://"+u.Host {
+		return false
+	}
+
+	// The browser knows its public origin even when a proxy rewrites the
+	// request host or terminates TLS. No forwarded headers are needed.
+	if fetchSite == "same-origin" {
+		return true
+	}
+	if fetchSite == "" {
+		scheme := "http"
+		if r.TLS != nil {
+			scheme = "https"
+		}
+		if u.Scheme == scheme && strings.EqualFold(u.Host, r.Host) {
+			return true
+		}
+	}
+	if h.cfg == nil {
+		return false
+	}
+	allowed := configuredCORSOrigins(h.cfg.CORSOrigin)
+	// Only exact configured origins can authorize browser login.
+	return !slices.Contains(allowed, "*") && !strings.Contains(origin, "*") && slices.Contains(allowed, origin)
+}
+
 func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
+	if !h.requireLoginRequest(w, r) {
+		return
+	}
+
 	var req models.LoginRequest
 	if err := decodeBody(r, &req); err != nil {
 		jsonErr(w, http.StatusBadRequest, "invalid request body")
@@ -109,6 +177,10 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 
 // Login2FA completes authentication for 2FA-enabled accounts using TOTP code or backup code.
 func (h *Handler) Login2FA(w http.ResponseWriter, r *http.Request) {
+	if !h.requireLoginRequest(w, r) {
+		return
+	}
+
 	var req struct {
 		MFAToken string `json:"mfa_token"`
 		Code     string `json:"code"`
