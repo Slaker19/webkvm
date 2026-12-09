@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -27,6 +28,23 @@ func (b *updateHardwareBackend) GetDomain(string) (models.VM, error) {
 func (b *updateHardwareBackend) UpdateDomain(_ string, req models.UpdateVMRequest) (models.VM, error) {
 	b.vm.VCPUs = *req.VCPUs
 	return b.vm, nil
+}
+
+func TestUpdateVMEnforcesBodyLimitWithoutMiddleware(t *testing.T) {
+	h := &Handler{}
+	r := chi.NewRouter()
+	r.Patch("/api/vms/{id}", h.UpdateVM)
+	body := strings.NewReader(strings.Repeat(" ", int(defaultMaxBodyBytes)) + `{"name":""}`)
+	req := httptest.NewRequest(http.MethodPatch, "/api/vms/test", http.NoBody)
+	req.Body = io.NopCloser(body)
+	req.ContentLength = -1
+	rec := httptest.NewRecorder()
+
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid request body") {
+		t.Fatalf("expected a body decoding error, got %d: %s", rec.Code, rec.Body)
+	}
 }
 
 func TestUpdateVMHardwareResponseAndAudit(t *testing.T) {

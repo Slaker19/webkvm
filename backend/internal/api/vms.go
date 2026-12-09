@@ -1167,6 +1167,8 @@ func (h *Handler) canCreateContainers() bool {
 
 func (h *Handler) UpdateVM(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	// Bound the JSON decoder even when this handler is mounted separately.
+	r.Body = http.MaxBytesReader(w, r.Body, defaultMaxBodyBytes)
 	var req models.UpdateVMRequest
 	if err := decodeBody(r, &req); err != nil {
 		jsonErr(w, http.StatusBadRequest, "invalid request body")
