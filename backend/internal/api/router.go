@@ -308,11 +308,9 @@ func NewRouter(
 			r.Post("/", h.CreateVM)
 		})
 		r.Route("/{id}", func(r chi.Router) {
-			// ACL / Ownership gate: a caller must be admin, recorded owner,
-			// or have matching AllowedGroups / AllowedTags.
-			r.Use(h.requireVMOwnership)
 			r.Use(h.nodeDispatch)
-			h.mountVMRoutes(r, modeLocal)
+			h.mountVMConsoleRoutes(r.With(h.requireConsoleVM))
+			h.mountVMNonConsoleRoutes(r.With(h.requireVMOwnership))
 		})
 		r.Group(func(r chi.Router) {
 			r.Use(auth.RequireAtLeast("operator"))

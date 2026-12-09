@@ -21,12 +21,16 @@ const (
 )
 
 // mountVMRoutes registers every per-VM route (relative to /api/vms/{id}) on r.
-// It does NOT apply the ownership gate nor the node dispatch: callers mount
-// those before it.
+// The caller applies ownership or the remote administrator gate.
 func (h *Handler) mountVMRoutes(r chi.Router, mode routeMode) {
 	if mode == modeRemote {
 		r = &classRouter{Router: r, h: h}
 	}
+	h.mountVMConsoleRoutes(r)
+	h.mountVMNonConsoleRoutes(r)
+}
+
+func (h *Handler) mountVMNonConsoleRoutes(r chi.Router) {
 	r.Get("/", h.GetVM)
 	r.Group(func(r chi.Router) {
 		r.Use(auth.RequireAtLeast("operator"))
@@ -94,7 +98,6 @@ func (h *Handler) mountVMRoutes(r chi.Router, mode routeMode) {
 		r.Get("/schedule", h.GetVMSchedule)
 		r.Put("/schedule", h.SetVMSchedule)
 		r.With(h.requireCapability("control_power")).Post("/power/{action}", h.PowerVMNow)
-		r.Post("/reset-password", h.ResetVMPassword)
 		r.Post("/guest/fstrim", h.VMGuestFSTrim)
 		r.Post("/guest/exec", h.VMGuestExec)
 		r.Post("/guest/freeze", h.VMGuestFSFreeze)
@@ -106,31 +109,6 @@ func (h *Handler) mountVMRoutes(r chi.Router, mode routeMode) {
 		// it is gated on its own capability instead of riding on
 		// 'console'.
 		r.With(h.requireCapability("export")).Get("/export", h.ExportVM)
-	})
-
-	// Console access sits OUTSIDE the operator role gate on
-	// purpose. A viewer is read-only, but console is the one
-	// capability that can be granted to them explicitly — the
-	// support technician who must see a screen without being
-	// able to change anything. Nesting this group inside
-	// RequireAtLeast("operator") made that grant unreachable:
-	// the role gate answered 403 before requireCapability ever
-	// ran, so "viewer + console" was silently impossible.
-	//
-	// Ownership is still enforced: requireVMOwnership is applied
-	// by the parent route, and requireCapability("console")
-	// denies anyone whose console flag is off, operator included.
-	r.Group(func(r chi.Router) {
-		r.Use(h.requireCapability("console"))
-		r.Get("/graphics", h.GetGraphics)
-		r.Get("/vnc", h.VNCProxy)
-		r.Get("/spice-ws", h.SPICEProxy)
-		r.Get("/serial", h.SerialProxy)
-		r.Post("/console-ticket", h.VMConsoleTicket)
-		r.Post("/vnc-ticket", h.VNCTicket)
-		r.Get("/rdp", h.DownloadRDP)
-		r.Get("/spice", h.DownloadSPICE)
-		r.Post("/clipboard", h.SetClipboard)
 	})
 
 	// Config-only device detachment: admin only, leaves live VM unchanged.
@@ -183,6 +161,24 @@ func (h *Handler) mountVMRoutes(r chi.Router, mode routeMode) {
 	r.Get("/boot", h.GetBootDevice)
 	r.Get("/autostart", h.GetAutostart)
 	r.Get("/snapshots", h.ListSnapshots)
+}
+
+func (h *Handler) mountVMConsoleRoutes(r chi.Router) {
+	r.With(auth.RequireAtLeast("operator")).Post("/reset-password", h.ResetVMPassword)
+
+	// A viewer with an explicit console grant can use these routes.
+	r.Group(func(r chi.Router) {
+		r.Use(h.requireCapability("console"))
+		r.Get("/graphics", h.GetGraphics)
+		r.Get("/vnc", h.VNCProxy)
+		r.Get("/spice-ws", h.SPICEProxy)
+		r.Get("/serial", h.SerialProxy)
+		r.Post("/console-ticket", h.VMConsoleTicket)
+		r.Post("/vnc-ticket", h.VNCTicket)
+		r.Get("/rdp", h.DownloadRDP)
+		r.Get("/spice", h.DownloadSPICE)
+		r.Post("/clipboard", h.SetClipboard)
+	})
 }
 
 // vmRouteClasses is the class of EVERY route mounted by mountVMRoutes,

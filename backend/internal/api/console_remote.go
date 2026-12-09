@@ -113,16 +113,17 @@ type consoleTarget struct {
 // connect BEFORE the WebSocket upgrade so a typed JSON error can still be
 // returned.
 func (h *Handler) consoleTarget(w http.ResponseWriter, r *http.Request, id, typ string) (consoleTarget, bool) {
-	if !h.checkConsoleTicket(w, r, id) {
+	target := h.consoleVM(r)
+	if !h.checkConsoleTicket(w, r, target.scope) {
 		return consoleTarget{}, false
 	}
 	if !h.isRemote() {
 		var info compute.GraphicsInfo
 		var err error
 		if typ == "spice" {
-			info, err = h.compute.GetSPICEInfo(id)
+			info, err = target.backend.GetSPICEInfo(target.id)
 		} else {
-			info, err = h.compute.GetVNCInfo(id)
+			info, err = target.backend.GetVNCInfo(target.id)
 		}
 		if err != nil {
 			jsonErr(w, http.StatusNotFound, err.Error())

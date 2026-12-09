@@ -10,7 +10,15 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 - Prevent missing `/etc/webkvm` or libvirt directories from blocking service startup, and recreate the configuration directory before standalone updates.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:3569d282c82c4dad194b625aaa24e6dfac2cbffecc9e76f8164a1793be90a2f9 -->
+
 ## [Unreleased]
+
+- Bind password reset and console requests to the authorized KVM or Incus instance, even when names overlap.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## [0.1.18-fix01] — 2026-12-07
 

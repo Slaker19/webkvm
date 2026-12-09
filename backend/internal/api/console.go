@@ -104,7 +104,8 @@ func (h *Handler) GetGraphics(w http.ResponseWriter, r *http.Request) {
 		jsonResp(w, http.StatusOK, info)
 		return
 	}
-	info, err := h.compute.GetVNCInfo(id)
+	target := h.consoleVM(r)
+	info, err := target.backend.GetVNCInfo(target.id)
 	if err != nil {
 		jsonErr(w, http.StatusNotFound, err.Error())
 		return
@@ -1461,13 +1462,13 @@ document.addEventListener('keydown', function (e) {
 }
 
 func (h *Handler) DownloadRDP(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	vm, err := h.compute.GetDomain(id)
+	target := h.consoleVM(r)
+	vm, err := target.domain()
 	if err != nil {
 		jsonErr(w, http.StatusNotFound, err.Error())
 		return
 	}
-	ip := h.compute.GetDomainIP(id)
+	ip := target.backend.GetDomainIP(target.id)
 	if ip == "" {
 		if h.isRemote() {
 			// Never bake THIS host's address into a file for a VM that
@@ -1527,9 +1528,10 @@ func (h *Handler) DownloadSPICE(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		fileHost = h.serverIP()
-		info, err = h.compute.GetSPICEInfo(id)
+		target := h.consoleVM(r)
+		info, err = target.backend.GetSPICEInfo(target.id)
 		if err != nil {
-			info, err = h.compute.GetVNCInfo(id)
+			info, err = target.backend.GetVNCInfo(target.id)
 			if err != nil {
 				jsonErr(w, http.StatusNotFound, err.Error())
 				return
@@ -1550,7 +1552,10 @@ full-screen=0
 }
 
 func (h *Handler) SetClipboard(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
+	target := h.consoleVM(r)
+	if !h.checkConsoleTicket(w, r, target.scope) {
+		return
+	}
 	var req struct {
 		Text string `json:"text"`
 	}
@@ -1558,7 +1563,7 @@ func (h *Handler) SetClipboard(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if err := h.compute.GuestSetClipboard(id, req.Text); err != nil {
+	if err := target.backend.GuestSetClipboard(target.id, req.Text); err != nil {
 		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}

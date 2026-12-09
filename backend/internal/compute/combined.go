@@ -111,26 +111,51 @@ func (c *Combined) ListDomains() ([]models.VM, error) {
 
 // GetDomain searches the primary first, then the secondary.
 func (c *Combined) GetDomain(id string) (models.VM, error) {
+	backend, vm, err := c.ResolveDomain(id, "")
+	if err == nil {
+		c.remember(id, backend)
+	}
+	return vm, err
+}
+
+// ResolveDomain returns the concrete backend and its canonical domain record
+// without using the routing cache. An explicit hypervisor never falls back
+// to the other backend. Callers authorizing a request must use the returned
+// backend and VM ID for all operations on that target.
+func (c *Combined) ResolveDomain(id, hv string) (Backend, models.VM, error) {
+	switch hv {
+	case "kvm":
+		vm, err := c.Backend.GetDomain(id)
+		return c.Backend, vm, err
+	case "incus":
+		if c.secondary == nil {
+			return nil, models.VM{}, ErrNotFound
+		}
+		vm, err := c.secondary.GetDomain(id)
+		return c.secondary, vm, err
+	case "":
+	default:
+		return nil, models.VM{}, fmt.Errorf("unsupported hypervisor %q", hv)
+	}
+
 	vm, err := c.Backend.GetDomain(id)
 	if err == nil {
-		c.remember(id, c.Backend)
-		return vm, nil
+		return c.Backend, vm, nil
 	}
 	if c.secondary == nil {
 		if isNotFound(err) {
-			return models.VM{}, errors.Join(ErrNotFound, err)
+			return nil, models.VM{}, errors.Join(ErrNotFound, err)
 		}
-		return vm, err
+		return nil, vm, err
 	}
 	extra, lerr := c.secondary.GetDomain(id)
 	if lerr == nil {
-		c.remember(id, c.secondary)
-		return extra, nil
+		return c.secondary, extra, nil
 	}
 	if isNotFound(err) || isNotFound(lerr) {
-		return models.VM{}, errors.Join(ErrNotFound, err, lerr)
+		return nil, models.VM{}, errors.Join(ErrNotFound, err, lerr)
 	}
-	return vm, err
+	return nil, vm, err
 }
 
 // isNotFound reports whether a backend error means "no such instance".

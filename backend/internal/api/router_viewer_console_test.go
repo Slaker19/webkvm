@@ -52,6 +52,11 @@ func (v *viewerBackend) GetDomainIP(string) string {
 // sending a request through the real chain can observe that.
 func liveRouter(t *testing.T, username, role string, perms *models.UserPermissions) (*chi.Mux, string) {
 	t.Helper()
+	return liveRouterWithBackend(t, username, role, perms, &viewerBackend{owner: username})
+}
+
+func liveRouterWithBackend(t *testing.T, username, role string, perms *models.UserPermissions, backend compute.Backend) (*chi.Mux, string) {
+	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("WEBKVM_ADMIN_PASSWORD", "Str0ng-Pass#2026")
 
@@ -78,7 +83,7 @@ func liveRouter(t *testing.T, username, role string, perms *models.UserPermissio
 
 	r := NewRouter(
 		&config.Config{DataDir: dir},
-		nil, &viewerBackend{owner: username}, authMgr, nil, nil, nil, us, nil,
+		nil, backend, authMgr, nil, nil, nil, us, nil,
 		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
 		nil, nil, nil, nil, nil, nil,
 	)
