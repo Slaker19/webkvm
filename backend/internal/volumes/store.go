@@ -122,6 +122,32 @@ func (s *Store) Set(pool, name string, o Owner) error {
 	return nil
 }
 
+// PublishNew rejects an existing ownership record and publishes a new volume
+// before recording its owner. Readers cannot observe an old ACL for the new
+// file. publish must atomically refuse to replace an existing destination;
+// the caller must roll back its publication if saving the record fails.
+func (s *Store) PublishNew(pool, name string, o Owner, publish func() error) error {
+	if !valid(pool) || !valid(name) {
+		return errors.New("invalid volume name")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := pool + "/" + name
+	if _, exists := s.vols[key]; exists {
+		return fmt.Errorf("volume ownership already registered for %q: %w", key, os.ErrExist)
+	}
+	if err := publish(); err != nil {
+		return err
+	}
+	o.Groups = append([]string(nil), o.Groups...)
+	s.vols[key] = o
+	if err := s.save(); err != nil {
+		delete(s.vols, key)
+		return err
+	}
+	return nil
+}
+
 func (s *Store) Delete(pool, name string) error {
 	if !valid(pool) || !valid(name) {
 		return errors.New("invalid volume name")

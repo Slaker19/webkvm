@@ -641,8 +641,7 @@ func (c *Connector) GetStorageVolume(poolName, volName string) (models.StorageVo
 // poolName. Same semantics as GetStorageVolume without building the
 // model (and without formatting errors): a failed lookup means absent.
 // Used by the appliance deploy pre-flight so a deployment whose target
-// filename is already taken is rejected BEFORE os.Rename can overwrite
-// the existing volume's backing file.
+// filename is already taken is rejected before downloading the image.
 func (c *Connector) VolumeExists(poolName, volName string) (bool, error) {
 	if err := c.ensureConnected(); err != nil {
 		return false, err
