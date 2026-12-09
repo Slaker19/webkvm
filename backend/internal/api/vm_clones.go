@@ -63,7 +63,8 @@ func (h *Handler) CloneVM(w http.ResponseWriter, r *http.Request) {
 	// cloning their own infra stays exempt). All checks stay synchronous
 	// so a quota/ACL violation fails fast with 4xx; only the actual
 	// (slow) clone runs in the background job.
-	owner, role, _ := audit.FromRequest(r)
+	caller, role, _ := audit.FromRequest(r)
+	owner := caller
 	if role != models.RoleAdmin {
 		if o := h.ownerOf(id); o != "" {
 			owner = o
@@ -89,7 +90,8 @@ func (h *Handler) CloneVM(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		u, uerr := h.userStore.Get(owner)
+		// Source access does not grant the owner's placement permissions.
+		u, uerr := h.userStore.Get(caller)
 		if uerr != nil {
 			jsonErr(w, http.StatusUnauthorized, "user not found")
 			return
