@@ -2,10 +2,12 @@ package api
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestLimitRequestBodyCapsJSONHandlers reproduces a measured DoS.
@@ -69,7 +71,7 @@ func TestLimitRequestBodyAllowsNormalPayloads(t *testing.T) {
 // MaxBytesReader. Applying the 1 MB cap to them would break every
 // upload in the product.
 func TestLimitRequestBodySkipsBulkUploads(t *testing.T) {
-	for _, path := range bulkUploadPrefixes {
+	for _, path := range bulkUploadPaths {
 		read := 0
 		h := limitRequestBody(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			buf := make([]byte, 64)
@@ -93,7 +95,7 @@ func TestLimitRequestBodySkipsBulkUploads(t *testing.T) {
 }
 
 // Bug 9: /api/vms/{id}/cover has an id segment, so it was not matched by
-// bulkUploadPrefixes and the global 1 MiB cap overrode UploadCover's own
+// bulkUploadPaths and the global 1 MiB cap overrode UploadCover's own
 // 8 MB limit. Only the exact per-VM cover route is exempt.
 func TestExemptFromGlobalLimitCoverRoute(t *testing.T) {
 	cases := map[string]bool{
@@ -128,5 +130,65 @@ func TestExemptFromGlobalLimitCoverRoute(t *testing.T) {
 	h.ServeHTTP(httptest.NewRecorder(), req)
 	if read != size {
 		t.Fatalf("cover upload was capped by the global limit: read %d of %d", read, size)
+	}
+}
+
+type bodyDeadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadlines []time.Time
+}
+
+func (w *bodyDeadlineRecorder) SetReadDeadline(deadline time.Time) error {
+	w.deadlines = append(w.deadlines, deadline)
+	return nil
+}
+
+func TestLimitRequestBodyOnlyRenewsBulkUploadDeadlines(t *testing.T) {
+	for _, tc := range []struct {
+		name, method, path string
+		read, renew        bool
+	}{
+		{"login", http.MethodPost, "/api/auth/login", true, false},
+		{"upload", http.MethodPost, "/api/storage/upload-iso/raw", true, true},
+		{"rejected upload", http.MethodPost, "/api/storage/upload-iso/raw", false, false},
+		{"upload lookalike", http.MethodPost, "/api/storage/upload-iso-other", true, false},
+		{"non-upload method", http.MethodPut, "/api/storage/upload-iso/raw", true, false},
+		{"cover", http.MethodPost, "/api/vms/example/cover", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := &bodyDeadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader("abc"))
+			start := time.Now()
+			h := limitRequestBody(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				if tc.read {
+					var buf [1]byte
+					for {
+						if _, err := r.Body.Read(buf[:]); err != nil {
+							if err != io.EOF {
+								t.Fatal(err)
+							}
+							break
+						}
+					}
+				}
+			}))
+			h.ServeHTTP(w, req)
+			end := time.Now()
+			if !tc.renew {
+				if len(w.deadlines) != 0 {
+					t.Fatalf("deadline was renewed or cleared: %v", w.deadlines)
+				}
+				return
+			}
+			// Three single-byte reads followed by EOF each extend the deadline.
+			if len(w.deadlines) != 4 {
+				t.Fatalf("expected four upload read deadlines, got %v", w.deadlines)
+			}
+			for _, got := range w.deadlines {
+				if got.Before(start.Add(uploadReadTimeout)) || got.After(end.Add(uploadReadTimeout)) {
+					t.Fatalf("upload deadline = %v, want %v after each read starts", got, uploadReadTimeout)
+				}
+			}
+		})
 	}
 }

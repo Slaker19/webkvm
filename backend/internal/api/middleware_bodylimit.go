@@ -1,8 +1,10 @@
 package api
 
 import (
+	"io"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // defaultMaxBodyBytes caps the size of an ordinary JSON request body.
@@ -12,18 +14,17 @@ import (
 // cloud-init snippet, both of which are bounded well below this.
 const defaultMaxBodyBytes int64 = 1 << 20
 
-// bulkUploadPrefixes are the routes that stream large binaries (ISOs,
-// disk images, OVAs, VM imports, backup restores). They install their
-// OWN, much larger http.MaxBytesReader — see UploadISO, UploadDisk and
-// friends in storage.go — so the global cap must not apply to them.
-// Everything else — including /api/firewall/import, which installs its
-// own 1 MB cap, and the appliance deploy endpoints, which take small
-// JSON — is covered by the global limit.
-var bulkUploadPrefixes = []string{
+// Bulk uploads already have size caps in their handlers. Allow more time
+// per read, since a complete transfer can take much longer than the server ReadTimeout.
+const uploadReadTimeout = 2 * time.Minute
+
+var bulkUploadPaths = []string{
 	"/api/storage/upload-iso",
+	"/api/storage/upload-iso/raw",
 	"/api/storage/upload-disk",
 	"/api/media/upload",
 	"/api/vms/import",
+	"/api/vms/import-ova",
 }
 
 // ownLimitRoutes are per-resource upload routes whose path carries an
@@ -38,10 +39,8 @@ var ownLimitRoutes = []struct{ prefix, suffix string }{
 // exemptFromGlobalLimit reports whether path is a route that installs
 // its own, larger body limit.
 func exemptFromGlobalLimit(path string) bool {
-	for _, p := range bulkUploadPrefixes {
-		if strings.HasPrefix(path, p) {
-			return true
-		}
+	if isBulkUpload(path) {
+		return true
 	}
 	for _, rt := range ownLimitRoutes {
 		if !strings.HasPrefix(path, rt.prefix) || !strings.HasSuffix(path, rt.suffix) {
@@ -58,7 +57,16 @@ func exemptFromGlobalLimit(path string) bool {
 	return false
 }
 
-// limitRequestBody caps how many bytes a handler can read from a request.
+func isBulkUpload(path string) bool {
+	for _, p := range bulkUploadPaths {
+		if path == p {
+			return true
+		}
+	}
+	return false
+}
+
+// limitRequestBody bounds how long and how much a handler can read.
 //
 // Handlers across the tree call json.NewDecoder(r.Body).Decode(&req)
 // with no bound, and Go's decoder happily allocates whatever it is fed.
@@ -78,11 +86,30 @@ func limitRequestBody(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if exemptFromGlobalLimit(r.URL.Path) {
-			next.ServeHTTP(w, r)
-			return
+		if r.Method == http.MethodPost && isBulkUpload(r.URL.Path) {
+			r.Body = &uploadBody{ReadCloser: r.Body, controller: http.NewResponseController(w)}
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, defaultMaxBodyBytes)
+		if !exemptFromGlobalLimit(r.URL.Path) {
+			r.Body = http.MaxBytesReader(w, r.Body, defaultMaxBodyBytes)
+		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// uploadBody extends the deadline only when the handler actually reads
+// the upload. Rejected requests keep the server deadline for cleanup.
+type uploadBody struct {
+	io.ReadCloser
+	controller *http.ResponseController
+	eof        bool
+}
+
+func (b *uploadBody) Read(p []byte) (int, error) {
+	if b.eof {
+		return 0, io.EOF
+	}
+	_ = b.controller.SetReadDeadline(time.Now().Add(uploadReadTimeout))
+	n, err := b.ReadCloser.Read(p)
+	b.eof = err == io.EOF
+	return n, err
 }

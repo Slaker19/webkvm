@@ -1085,12 +1085,15 @@ func main() {
 		// the request headers (slowloris protection). 30s is
 		// generous for browsers and proxies on a LAN.
 		ReadHeaderTimeout: 30 * time.Second,
+		// Give ordinary requests 30s beyond the header budget to finish
+		// reading the body and any bytes net/http drains during cleanup.
+		// This also covers responses handled before the API router.
+		// Bulk upload handlers extend the deadline as they read.
+		ReadTimeout: 60 * time.Second,
 		// WriteTimeout is the upper bound for the full request →
 		// response cycle. We allow 30 minutes so a 5 GB import
 		// (upload + extract + libvirt define) can finish without
-		// the server preemptively closing the connection. There is
-		// no ReadTimeout set, so the client can take as long as it
-		// needs for the request body (the actual upload).
+		// the server preemptively closing the connection.
 		WriteTimeout: 30 * time.Minute,
 		// IdleTimeout kills keep-alive sockets that go silent for
 		// too long; protects against leaked goroutines on dropped

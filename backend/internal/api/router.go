@@ -69,13 +69,14 @@ func NewRouter(
 ) *chi.Mux {
 	r := chi.NewRouter()
 
+	// The upload body reader needs the original server writer to extend
+	// the read deadline when an authorized handler consumes the body.
+	r.Use(limitRequestBody)
 	r.Use(middleware.Recoverer)
-	// Mounted before everything else so that error responses produced by
-	// the middleware below (rate limit, auth, body limit) carry the
-	// headers too — a 401 page is still a page a browser renders.
+	// Mount security headers before middleware that can reject requests, so
+	// rate limit and auth errors also carry them.
 	r.Use(securityHeaders)
 	r.Use(requestLogger)
-	r.Use(limitRequestBody)
 	origins := strings.FieldsFunc(cfg.CORSOrigin, func(r rune) bool { return r == ',' || r == ' ' })
 	// V13-SEC-01: cookie sessions need AllowCredentials when a real
 	// cross-origin deployment is configured (explicit origins). A
