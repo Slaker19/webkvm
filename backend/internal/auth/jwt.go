@@ -216,13 +216,23 @@ func (m *Manager) GenerateTokenWithJTI(username, role, jti string) (string, int6
 	return m.GenerateTokenFull(username, role, jti, false, 0)
 }
 
-// GenerateMFAToken creates a short-lived (5 min) token indicating successful password check, pending 2FA.
-func (m *Manager) GenerateMFAToken(username string) (string, error) {
+// mfaClaims requires an explicit epoch, even for accounts at epoch zero.
+type mfaClaims struct {
+	Username     string `json:"username"`
+	Role         string `json:"role"`
+	JTI          string `json:"jti,omitempty"`
+	SessionEpoch *int   `json:"epoch"`
+	jwt.RegisteredClaims
+}
+
+// GenerateMFAToken creates a short-lived (5 min) token bound to the password check's epoch.
+func (m *Manager) GenerateMFAToken(username string, epoch int) (string, error) {
 	expiresAt := time.Now().Add(5 * time.Minute)
-	claims := Claims{
-		Username: username,
-		Role:     "mfa_pending",
-		JTI:      m.newJTI(),
+	claims := mfaClaims{
+		Username:     username,
+		Role:         "mfa_pending",
+		JTI:          m.newJTI(),
+		SessionEpoch: &epoch,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(expiresAt),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
@@ -233,16 +243,16 @@ func (m *Manager) GenerateMFAToken(username string) (string, error) {
 	return token.SignedString(m.secret)
 }
 
-// ValidateMFAToken validates a pending MFA token and returns the username.
-func (m *Manager) ValidateMFAToken(tokenStr string) (string, error) {
-	claims, err := m.parseAndCheck(tokenStr)
-	if err != nil {
-		return "", err
+// ValidateMFAToken returns the account and epoch authenticated by the password step.
+func (m *Manager) ValidateMFAToken(tokenStr string) (string, int, error) {
+	var claims mfaClaims
+	if err := m.parseSignedClaims(tokenStr, &claims); err != nil {
+		return "", 0, err
 	}
-	if claims.Role != "mfa_pending" || claims.Issuer != "webkvm_mfa" {
-		return "", fmt.Errorf("invalid mfa token")
+	if claims.Role != "mfa_pending" || claims.Issuer != "webkvm_mfa" || claims.SessionEpoch == nil {
+		return "", 0, fmt.Errorf("invalid mfa token")
 	}
-	return claims.Username, nil
+	return claims.Username, *claims.SessionEpoch, nil
 }
 
 func (m *Manager) ValidateToken(tokenStr string) (*Claims, error) {
@@ -259,22 +269,27 @@ func (m *Manager) ValidateToken(tokenStr string) (*Claims, error) {
 // parseAndCheck is the JWT-only validation (signature, alg, exp). It
 // does NOT consult the blacklist; use ValidateToken for that.
 func (m *Manager) parseAndCheck(tokenStr string) (*Claims, error) {
-	token, err := jwt.ParseWithClaims(tokenStr, &Claims{}, func(t *jwt.Token) (interface{}, error) {
+	var claims Claims
+	if err := m.parseSignedClaims(tokenStr, &claims); err != nil {
+		return nil, err
+	}
+	return &claims, nil
+}
+
+func (m *Manager) parseSignedClaims(tokenStr string, claims jwt.Claims) error {
+	token, err := jwt.ParseWithClaims(tokenStr, claims, func(t *jwt.Token) (interface{}, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
 		}
 		return m.secret, nil
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
-
-	claims, ok := token.Claims.(*Claims)
-	if !ok || !token.Valid {
-		return nil, fmt.Errorf("invalid token")
+	if !token.Valid {
+		return fmt.Errorf("invalid token")
 	}
-
-	return claims, nil
+	return nil
 }
 
 // Revoke adds a token to the blacklist for the remaining lifetime.

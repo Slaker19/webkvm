@@ -47,7 +47,7 @@ func TestLogin2FA_ThrottlesPerAccount(t *testing.T) {
 		cfg:          &config.Config{},
 	}
 
-	mfa, err := mgr.GenerateMFAToken("tfa")
+	mfa, err := mgr.GenerateMFAToken("tfa", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,5 +132,95 @@ func TestEnable2FA_RequiresPasswordIfAlreadyEnabled(t *testing.T) {
 	h.Enable2FA(rr3, req3)
 	if rr3.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK with correct password, got %d: %s", rr3.Code, rr3.Body.String())
+	}
+}
+
+func TestLogin2FA_RejectsStalePasswordCheck(t *testing.T) {
+	const username = "mfa-user"
+	const oldPassword = "Original-Pass#2026"
+	const newPassword = "Updated-Pass#2026"
+	const backupCode = "backup-1"
+
+	for _, change := range []string{"password change", "session revocation"} {
+		t.Run(change, func(t *testing.T) {
+			t.Setenv("WEBKVM_ADMIN_PASSWORD", "Str0ng-Pass#2026")
+			us, err := user.NewStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := us.Create(models.CreateUserRequest{Username: username, Password: oldPassword, Role: models.RoleViewer}); err != nil {
+				t.Fatal(err)
+			}
+			secret, err := auth.GenerateTOTPSecret()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := us.EnableTOTP(username, secret, []string{backupCode}); err != nil {
+				t.Fatal(err)
+			}
+
+			mgr := auth.NewManager("test-secret-2fa-epoch", nil)
+			t.Cleanup(mgr.Close)
+			h := &Handler{auth: mgr, userStore: us, loginLimiter: auth.NewLoginRateLimiter()}
+			post := func(handler http.HandlerFunc, path string, payload map[string]string) *httptest.ResponseRecorder {
+				t.Helper()
+				body, err := json.Marshal(payload)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(string(body)))
+				req.Header.Set("Content-Type", "application/json")
+				rr := httptest.NewRecorder()
+				handler(rr, req)
+				return rr
+			}
+			begin := func(password string) string {
+				t.Helper()
+				res := post(h.Login, "/api/auth/login", map[string]string{"username": username, "password": password})
+				var pending struct {
+					Token string `json:"mfa_token"`
+				}
+				if err := json.Unmarshal(res.Body.Bytes(), &pending); err != nil || res.Code != http.StatusOK || pending.Token == "" {
+					t.Fatalf("password step: status %d, expected pending MFA token (decode error: %v)", res.Code, err)
+				}
+				return pending.Token
+			}
+			finish := func(token string) *httptest.ResponseRecorder {
+				return post(h.Login2FA, "/api/auth/login/2fa", map[string]string{"mfa_token": token, "code": backupCode})
+			}
+
+			stale := begin(oldPassword)
+			password := oldPassword
+			if change == "password change" {
+				if err := us.ChangePassword(username, oldPassword, newPassword); err != nil {
+					t.Fatal(err)
+				}
+				password = newPassword
+			} else if _, err := us.BumpSessionEpoch(username, "admin"); err != nil {
+				t.Fatal(err)
+			}
+
+			if res := finish(stale); res.Code != http.StatusUnauthorized || len(res.Result().Cookies()) != 0 ||
+				!strings.Contains(res.Body.String(), "invalid or expired mfa session") {
+				t.Fatalf("stale completion: status %d, want invalid MFA session and no cookies", res.Code)
+			}
+
+			// The stale handoff must leave the one-time backup code available.
+			res := finish(begin(password))
+			if res.Code != http.StatusOK {
+				t.Fatalf("fresh completion: status %d, want 200", res.Code)
+			}
+			for _, cookie := range res.Result().Cookies() {
+				if cookie.Name == auth.SessionCookieName {
+					claims, err := mgr.ValidateToken(cookie.Value)
+					_, epoch, _, lookupErr := us.SessionStatus(username)
+					if err != nil || lookupErr != nil || claims.Username != username || claims.SessionEpoch != epoch {
+						t.Fatalf("session cookie must carry the current epoch: parse error %v, lookup error %v", err, lookupErr)
+					}
+					return
+				}
+			}
+			t.Fatal("fresh completion did not issue a session cookie")
+		})
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"webkvm/internal/auth"
 	"webkvm/internal/logging"
 	"webkvm/internal/models"
+	"webkvm/internal/user"
 )
 
 func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
@@ -59,7 +60,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 
 	// If 2FA is enabled for the user, require the second factor.
 	if u.TOTPEnabled {
-		mfaToken, err := h.auth.GenerateMFAToken(u.Username)
+		mfaToken, err := h.auth.GenerateMFAToken(u.Username, u.SessionEpoch)
 		if err != nil {
 			jsonErr(w, http.StatusInternalServerError, "failed to generate mfa token")
 			return
@@ -122,7 +123,7 @@ func (h *Handler) Login2FA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	username, err := h.auth.ValidateMFAToken(req.MFAToken)
+	username, epoch, err := h.auth.ValidateMFAToken(req.MFAToken)
 	if err != nil {
 		jsonErr(w, http.StatusUnauthorized, "invalid or expired mfa session")
 		return
@@ -137,32 +138,30 @@ func (h *Handler) Login2FA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	u, err := h.userStore.Get(username)
-	if err != nil || !u.Active {
+	u, err := h.userStore.ConsumeLoginFactor(username, epoch, req.Code)
+	switch err {
+	case user.ErrMFAUserInactive:
 		jsonErr(w, http.StatusForbidden, "user not active")
 		return
+	case user.ErrMFASessionStale:
+		jsonErr(w, http.StatusUnauthorized, "invalid or expired mfa session")
+		return
 	}
-
-	validCode, _ := h.userStore.ConsumeTOTP(username, req.Code)
-	if !validCode {
-		// Try consuming backup code
-		usedBackup, _ := h.userStore.ConsumeBackupCode(username, req.Code)
-		if !usedBackup {
-			h.loginLimiter.RecordFailure(r, username)
-			_, _, ip := audit.FromRequest(r)
-			h.audit.Log(audit.Entry{
-				User: username, Action: "auth.2fa_failed", Resource: username, IP: ip,
-				Error: "invalid 2fa verification code",
-			})
-			jsonErrCode(w, http.StatusUnauthorized, "invalid_2fa_code", "invalid 2FA verification code")
-			return
-		}
+	if u == nil {
+		h.loginLimiter.RecordFailure(r, username)
+		_, _, ip := audit.FromRequest(r)
+		h.audit.Log(audit.Entry{
+			User: username, Action: "auth.2fa_failed", Resource: username, IP: ip,
+			Error: "invalid 2fa verification code",
+		})
+		jsonErrCode(w, http.StatusUnauthorized, "invalid_2fa_code", "invalid 2FA verification code")
+		return
 	}
 
 	h.loginLimiter.RecordSuccess(r, u.Username)
 	h.userStore.MarkLogin(u.Username)
 
-	token, expiresAt, err := h.auth.GenerateTokenWithMustChange(u.Username, u.Role, u.MustChangePassword, u.SessionEpoch)
+	token, expiresAt, err := h.auth.GenerateTokenWithMustChange(u.Username, u.Role, u.MustChangePassword, epoch)
 	if err != nil {
 		jsonErr(w, http.StatusInternalServerError, "failed to generate token")
 		return

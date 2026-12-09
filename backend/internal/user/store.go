@@ -823,49 +823,53 @@ func (s *Store) DisableTOTP(username string) error {
 	return s.save()
 }
 
-// ConsumeTOTP validates a TOTP code for the user and, on success, records its
-// step so the same code (or any older one) cannot be used again.
-func (s *Store) ConsumeTOTP(username, code string) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	u, ok := s.users[username]
-	if !ok {
-		return false, fmt.Errorf("user not found")
-	}
-	if !u.TOTPEnabled || u.TOTPSecret == "" {
-		return false, nil
-	}
-	step, ok := auth.MatchTOTP(u.TOTPSecret, code, time.Now())
-	if !ok || step <= u.TOTPLastStep {
-		return false, nil
-	}
-	prev := u.TOTPLastStep
-	u.TOTPLastStep = step
-	if err := s.save(); err != nil {
-		u.TOTPLastStep = prev
-		return false, err
-	}
-	return true, nil
-}
+// ErrMFAUserInactive indicates that an MFA login's account is missing or inactive.
+var ErrMFAUserInactive = errors.New("user not active")
 
-// ConsumeBackupCode checks if a backup code is valid, and if so, consumes (removes) it.
-func (s *Store) ConsumeBackupCode(username, code string) (bool, error) {
+// ErrMFASessionStale indicates that an MFA login was started before an epoch change.
+var ErrMFASessionStale = errors.New("mfa session revoked")
+
+// ConsumeLoginFactor checks the password step's epoch and consumes a TOTP or
+// backup code under the same lock used for revocation. On success it returns
+// the authenticated account snapshot; an invalid code returns nil, nil.
+func (s *Store) ConsumeLoginFactor(username string, epoch int, code string) (*models.User, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	u, ok := s.users[username]
-	if !ok {
-		return false, fmt.Errorf("user not found")
+	if !ok || !u.Active {
+		return nil, ErrMFAUserInactive
 	}
+	if u.SessionEpoch != epoch {
+		return nil, ErrMFASessionStale
+	}
+	if !u.TOTPEnabled {
+		return nil, nil
+	}
+
+	if u.TOTPSecret != "" {
+		if step, ok := auth.MatchTOTP(u.TOTPSecret, code, time.Now()); ok && step > u.TOTPLastStep {
+			prev := u.TOTPLastStep
+			u.TOTPLastStep = step
+			if err := s.save(); err != nil {
+				u.TOTPLastStep = prev
+				return nil, err
+			}
+			cp := *u
+			return &cp, nil
+		}
+	}
+
 	code = strings.TrimSpace(strings.ToLower(code))
 	for i, bc := range u.TOTPBackupCodes {
 		if subtle.ConstantTimeCompare([]byte(strings.ToLower(bc)), []byte(code)) == 1 {
-			// Remove consumed code
 			u.TOTPBackupCodes = append(u.TOTPBackupCodes[:i], u.TOTPBackupCodes[i+1:]...)
 			_ = s.save()
-			return true, nil
+			cp := *u
+			return &cp, nil
 		}
 	}
-	return false, nil
+	return nil, nil
 }
 
 // AddWebAuthnCredential adds a new passkey credential to the user account.
