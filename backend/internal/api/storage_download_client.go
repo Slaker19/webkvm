@@ -196,7 +196,7 @@ func downloadWithClient(client *http.Client, jobID, url, destPath string, maxByt
 	// Read one byte beyond the advertised limit so an oversized response is
 	// detected instead of being silently truncated and marked completed.
 	limitReader := io.LimitReader(resp.Body, maxBytes+1)
-	dst, err := createUploadFile(destPath)
+	dst, err := createUploadFile(destPath, 0o666)
 	if err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return 0, fmt.Errorf("destination %q already exists; refusing to overwrite", filepath.Base(destPath))

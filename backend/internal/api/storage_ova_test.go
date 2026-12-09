@@ -71,8 +71,7 @@ func TestExtractOVAAdversarialEntries(t *testing.T) {
 
 			finalPath, finalName, _, err := extractAndConvertOVA(ova, pool, "case.ova")
 			if tc == "legit_qcow2_passthru" {
-				// .qcow2 entries take the rename branch (no qemu-img
-				// needed): must land inside the pool, nothing else.
+				// The converted qcow2 must land inside the pool with private permissions.
 				if err != nil {
 					t.Fatalf("legit entry must extract: %v", err)
 				}
@@ -82,6 +81,7 @@ func TestExtractOVAAdversarialEntries(t *testing.T) {
 				if st, serr := os.Stat(finalPath); serr != nil || st.Size() == 0 {
 					t.Fatalf("output missing/empty: %v", serr)
 				}
+				assertPrivateUploadedDisk(t, finalPath)
 			} else if err != nil {
 				t.Logf("extract returned (acceptable, content is bogus): %v", err)
 			}

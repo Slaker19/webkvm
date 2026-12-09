@@ -78,13 +78,13 @@ func TestUpdateDisk_GateA(t *testing.T) {
 func TestCreateUploadFile_NeverOverwrites(t *testing.T) {
 	dir := t.TempDir()
 	dest := filepath.Join(dir, "x.iso")
-	f, err := createUploadFile(dest)
+	f, err := createUploadFile(dest, 0o666)
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.WriteString("original")
 	f.Close()
-	_, err = createUploadFile(dest)
+	_, err = createUploadFile(dest, 0o666)
 	if err == nil || uploadCreateStatus(err) != http.StatusConflict {
 		t.Fatalf("expected 409-mapped error, got %v", err)
 	}
@@ -95,7 +95,7 @@ func TestCreateUploadFile_NeverOverwrites(t *testing.T) {
 	victim := filepath.Join(t.TempDir(), "victim")
 	os.WriteFile(victim, []byte("keep"), 0o600)
 	os.Symlink(victim, filepath.Join(dir, "link.iso"))
-	if _, err := createUploadFile(filepath.Join(dir, "link.iso")); err == nil {
+	if _, err := createUploadFile(filepath.Join(dir, "link.iso"), 0o666); err == nil {
 		t.Fatal("followed symlink")
 	}
 	if b, _ := os.ReadFile(victim); string(b) != "keep" {

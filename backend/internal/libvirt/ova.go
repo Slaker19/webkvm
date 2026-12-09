@@ -1036,7 +1036,7 @@ func rewriteOVFDisks(ovf string, diskFiles map[string][]byte, poolPath, vmName s
 			convErr = fmt.Errorf("disk %s has an unsupported image format", filepath.Base(arcName))
 			return match
 		}
-		if err := imgsafe.Convert(context.Background(), tmpPath, qcow2Path, declared, 2*time.Hour); err != nil {
+		if err := imgsafe.Convert(context.Background(), tmpPath, qcow2Path, declared, 0o666, 2*time.Hour); err != nil {
 			convErr = fmt.Errorf("convert %s to qcow2: %v", filepath.Base(arcName), err)
 			return match
 		}

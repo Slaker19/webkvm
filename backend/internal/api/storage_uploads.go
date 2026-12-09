@@ -81,7 +81,7 @@ func (h *Handler) UploadISO(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dst, err := h.createUploadFileOverwriteExisting(destPath, poolName)
+	dst, err := h.createUploadFileOverwriteExisting(destPath, poolName, 0o666)
 	if err != nil {
 		jsonErr(w, uploadCreateStatus(err), "failed to create file: "+err.Error())
 		return
@@ -119,7 +119,11 @@ var diskUploadExts = map[string]bool{
 	".vhdx":  true,
 }
 
-func convertToQcow2(src, dst string) bool {
+// Uploaded disks stay private until libvirt grants its configured QEMU
+// account access at VM start or hot attach.
+const uploadedDiskMode = 0o600
+
+func convertToQcow2(src, dst string, perm os.FileMode) bool {
 	if !imgsafe.Available() {
 		return false
 	}
@@ -127,7 +131,7 @@ func convertToQcow2(src, dst string) bool {
 	if declared == "" {
 		return false
 	}
-	if err := imgsafe.Convert(context.Background(), src, dst, declared, 2*time.Hour); err != nil {
+	if err := imgsafe.Convert(context.Background(), src, dst, declared, perm, 2*time.Hour); err != nil {
 		slog.Warn("qemu-img convert failed", "src", src, "dst", dst, "err", err)
 		return false
 	}
@@ -219,7 +223,7 @@ func extractAndConvertOVA(ovaPath, poolPath, originalName string) (string, strin
 		return "", "", 0, fmt.Errorf("extracted disk rejected: %w", err)
 	}
 
-	if convertToQcow2(extractedDiskPath, qcow2Path) {
+	if convertToQcow2(extractedDiskPath, qcow2Path, uploadedDiskMode) {
 		fi, err := os.Stat(qcow2Path)
 		if err != nil {
 			return "", "", 0, err
@@ -327,7 +331,7 @@ func (h *Handler) UploadDisk(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		dst, derr := h.createUploadFileOverwriteExisting(destPath, poolName)
+		dst, derr := h.createUploadFileOverwriteExisting(destPath, poolName, uploadedDiskMode)
 		if derr != nil {
 			jsonErr(w, uploadCreateStatus(derr), "failed to create file: "+derr.Error())
 			return
@@ -379,7 +383,7 @@ func (h *Handler) UploadDisk(w http.ResponseWriter, r *http.Request) {
 				jsonErr(w, http.StatusBadRequest, "invalid qcow2 destination path")
 				return
 			}
-			if convertToQcow2(destPath, qcow2Path) {
+			if convertToQcow2(destPath, qcow2Path, uploadedDiskMode) {
 				os.Remove(destPath)
 				destPath = qcow2Path
 				name = qcow2Name
@@ -470,7 +474,7 @@ func (h *Handler) UploadISOByCURL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dst, err := h.createUploadFileOverwriteExisting(destPath, poolName)
+	dst, err := h.createUploadFileOverwriteExisting(destPath, poolName, 0o666)
 	if err != nil {
 		jsonErr(w, uploadCreateStatus(err), "failed to create file: "+err.Error())
 		return

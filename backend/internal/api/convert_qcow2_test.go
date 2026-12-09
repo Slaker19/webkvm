@@ -17,7 +17,7 @@ func TestConvertToQcow2_MissingQemuImg(t *testing.T) {
 		t.Fatalf("write fixture: %v", err)
 	}
 	dst := filepath.Join(dir, "out.qcow2")
-	if convertToQcow2(src, dst) {
+	if convertToQcow2(src, dst, uploadedDiskMode) {
 		t.Fatal("expected convertToQcow2 to return false when qemu-img is absent")
 	}
 }
@@ -32,7 +32,7 @@ func TestConvertToQcow2_Success(t *testing.T) {
 		t.Fatalf("failed to create test fixture: %v", err)
 	}
 	dst := filepath.Join(dir, "out.qcow2")
-	if !convertToQcow2(src, dst) {
+	if !convertToQcow2(src, dst, uploadedDiskMode) {
 		t.Fatal("expected convertToQcow2 to succeed")
 	}
 	if _, err := os.Stat(dst); err != nil {
@@ -46,7 +46,7 @@ func TestConvertToQcow2_InvalidSource(t *testing.T) {
 	}
 	dir := t.TempDir()
 	dst := filepath.Join(dir, "out.qcow2")
-	if convertToQcow2(filepath.Join(dir, "does-not-exist.raw"), dst) {
+	if convertToQcow2(filepath.Join(dir, "does-not-exist.raw"), dst, uploadedDiskMode) {
 		t.Fatal("expected convertToQcow2 to return false for a missing source file")
 	}
 }

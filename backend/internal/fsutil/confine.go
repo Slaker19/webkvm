@@ -77,7 +77,9 @@ func InRoots(real string, roots []string) bool {
 
 // CreateExclusive creates a NEW file named name inside dir without
 // following symlinks out of dir, and never overwrites an existing file
-// (an error wrapping os.ErrExist is returned in that case).
+// (an error wrapping os.ErrExist is returned in that case). When perm is
+// owner-only, reject filesystems that report broader access (e.g. a mount
+// with a fixed file mode) before the caller can write data.
 func CreateExclusive(dir, name string, perm os.FileMode) (*os.File, error) {
 	if name == "" || name != filepath.Base(name) || name == "." || name == ".." {
 		return nil, errors.New("invalid file name")
@@ -87,5 +89,19 @@ func CreateExclusive(dir, name string, perm os.FileMode) (*os.File, error) {
 		return nil, err
 	}
 	defer root.Close()
-	return root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil || perm&0o077 != 0 {
+		return f, err
+	}
+	if info, statErr := f.Stat(); statErr != nil {
+		err = statErr
+	} else if info.Mode().Perm()&0o077 != 0 {
+		err = fmt.Errorf("storage does not enforce owner-only file permissions (mode %04o)", info.Mode().Perm())
+	}
+	if err != nil {
+		f.Close()
+		_ = root.Remove(name)
+		return nil, err
+	}
+	return f, nil
 }

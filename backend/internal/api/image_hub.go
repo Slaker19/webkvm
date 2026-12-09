@@ -527,7 +527,7 @@ func (h *Handler) PullBaseCloudImage(w http.ResponseWriter, r *http.Request) {
 
 		// Ensure proper qcow2 format
 		qcow2Dest := tmpDest + ".qcow2"
-		if convertToQcow2(tmpDest, qcow2Dest) {
+		if convertToQcow2(tmpDest, qcow2Dest, 0o666) {
 			_ = os.Remove(tmpDest)
 			tmpDest = qcow2Dest
 		}

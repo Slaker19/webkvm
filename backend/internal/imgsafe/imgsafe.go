@@ -150,11 +150,11 @@ func sameFile(a, b string) bool {
 // Convert validates src (declared format) and converts it to a qcow2 file at
 // dst. dst is created exclusively: an existing file is never overwritten
 // (the returned error wraps os.ErrExist). On failure dst is removed.
-func Convert(ctx context.Context, src, dst, declared string, timeout time.Duration) error {
+func Convert(ctx context.Context, src, dst, declared string, perm os.FileMode, timeout time.Duration) error {
 	if _, err := Inspect(ctx, src, declared); err != nil {
 		return err
 	}
-	f, err := fsutil.CreateExclusive(filepath.Dir(dst), filepath.Base(dst), 0o666)
+	f, err := fsutil.CreateExclusive(filepath.Dir(dst), filepath.Base(dst), perm)
 	if err != nil {
 		return err
 	}

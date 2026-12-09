@@ -112,10 +112,8 @@ func (h *Handler) validateDiskSourceForCaller(r *http.Request, path string) erro
 // createUploadFile creates destPath as a NEW file (O_EXCL, never following a
 // symlink out of its directory). An upload can therefore never replace an
 // existing volume or ISO, including one attached to a running VM (audit #7).
-// The mode is 0666 before umask, i.e. what os.Create used, so libvirt/QEMU
-// access to uploaded media is unchanged.
-func createUploadFile(destPath string) (*os.File, error) {
-	return fsutil.CreateExclusive(filepath.Dir(destPath), filepath.Base(destPath), 0o666)
+func createUploadFile(destPath string, perm os.FileMode) (*os.File, error) {
+	return fsutil.CreateExclusive(filepath.Dir(destPath), filepath.Base(destPath), perm)
 }
 
 // uploadCreateStatus maps a createUploadFile error to an HTTP status:
@@ -134,8 +132,8 @@ func uploadCreateStatus(err error) int {
 // original 409 — a registered volume may be a VM disk, an ISO, or a base
 // image every linked clone depends on, and the storage UI already exposes
 // an explicit, attachment-aware delete for those.
-func (h *Handler) createUploadFileOverwriteExisting(destPath, poolName string) (*os.File, error) {
-	dst, err := createUploadFile(destPath)
+func (h *Handler) createUploadFileOverwriteExisting(destPath, poolName string, perm os.FileMode) (*os.File, error) {
+	dst, err := createUploadFile(destPath, perm)
 	if err == nil {
 		return dst, nil
 	}
@@ -165,7 +163,7 @@ func (h *Handler) createUploadFileOverwriteExisting(destPath, poolName string) (
 	if rerr := os.Remove(destPath); rerr != nil && !os.IsNotExist(rerr) {
 		return nil, fmt.Errorf("remove stale upload %q: %w", volName, rerr)
 	}
-	return createUploadFile(destPath)
+	return createUploadFile(destPath, perm)
 }
 
 // errSourceAttached is returned by checkSourceNotAttachedElsewhere.

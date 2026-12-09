@@ -56,7 +56,7 @@ func TestInspect_RejectsBackingFile(t *testing.T) {
 	}
 	// Convert must refuse it too and must not leave an output behind.
 	dst := filepath.Join(dir, "out.qcow2")
-	if err := Convert(context.Background(), bad, dst, "qcow2", time.Minute); err == nil {
+	if err := Convert(context.Background(), bad, dst, "qcow2", 0o666, time.Minute); err == nil {
 		t.Fatal("Convert accepted a backing file")
 	}
 	if _, err := os.Stat(dst); err == nil {
@@ -114,7 +114,7 @@ func TestConvert_NeverOverwrites(t *testing.T) {
 	mk(t, "create", "-f", "raw", src, "1M")
 	dst := filepath.Join(dir, "out.qcow2")
 	os.WriteFile(dst, []byte("precious"), 0o600)
-	err := Convert(context.Background(), src, dst, "raw", time.Minute)
+	err := Convert(context.Background(), src, dst, "raw", 0o666, time.Minute)
 	if !errors.Is(err, os.ErrExist) {
 		t.Fatalf("expected ErrExist, got %v", err)
 	}
@@ -122,7 +122,7 @@ func TestConvert_NeverOverwrites(t *testing.T) {
 		t.Fatal("existing file overwritten")
 	}
 	dst2 := filepath.Join(dir, "new.qcow2")
-	if err := Convert(context.Background(), src, dst2, "raw", time.Minute); err != nil {
+	if err := Convert(context.Background(), src, dst2, "raw", 0o666, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Inspect(context.Background(), dst2, "qcow2"); err != nil {
