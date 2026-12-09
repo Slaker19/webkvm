@@ -10,7 +10,15 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 - Prevent missing `/etc/webkvm` or libvirt directories from blocking service startup, and recreate the configuration directory before standalone updates.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:1304d3a787fb63aaa1c6cfc05f4ce29743bbb8799a6f77bffff4068beb0adbda -->
+
 ## [Unreleased]
+
+- Appliance deploys and cloud image pulls reject disks with backing files or external data files. New raw appliance disks are converted to standalone QCOW2 before publication.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## [0.1.18-fix01] — 2026-12-07
 

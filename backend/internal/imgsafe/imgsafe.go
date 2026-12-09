@@ -17,9 +17,11 @@ package imgsafe
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -89,6 +91,37 @@ func Available() bool {
 	return err == nil
 }
 
+// CheckStandaloneQCOW2Header rejects on-disk references before invoking QEMU.
+// Older qemu-img versions may open an external data file even for info.
+// Offsets and feature bits are defined in QEMU's QCOW2 format specification.
+func CheckStandaloneQCOW2Header(r io.ReaderAt) error {
+	const externalDataFile = 1 << 2
+	var header [80]byte
+	if _, err := r.ReadAt(header[:20], 0); err != nil {
+		return fmt.Errorf("read qcow2 header: %w", err)
+	}
+	if string(header[:4]) != "QFI\xfb" {
+		return errors.New("invalid qcow2 magic")
+	}
+	if binary.BigEndian.Uint64(header[8:16]) != 0 || binary.BigEndian.Uint32(header[16:20]) != 0 {
+		return errors.New("image has a backing file, which is not allowed for untrusted images")
+	}
+	switch binary.BigEndian.Uint32(header[4:8]) {
+	case 2:
+		// Version 2 has no incompatible feature field.
+	case 3:
+		if _, err := r.ReadAt(header[72:80], 72); err != nil {
+			return fmt.Errorf("read qcow2 feature bits: %w", err)
+		}
+		if binary.BigEndian.Uint64(header[72:80])&externalDataFile != 0 {
+			return errors.New("qcow2 external data-file is not allowed")
+		}
+	default:
+		return errors.New("unsupported qcow2 version")
+	}
+	return nil
+}
+
 // Inspect runs qemu-img info on path forcing the declared format and rejects
 // every feature that references other host files.
 func Inspect(ctx context.Context, path, declared string) (*Info, error) {
@@ -98,6 +131,17 @@ func Inspect(ctx context.Context, path, declared string) (*Info, error) {
 	real, err := fsutil.ResolveRegular(path)
 	if err != nil {
 		return nil, fmt.Errorf("image path: %w", err)
+	}
+	if declared == "qcow2" {
+		f, err := os.Open(real)
+		if err != nil {
+			return nil, err
+		}
+		err = CheckStandaloneQCOW2Header(f)
+		f.Close()
+		if err != nil {
+			return nil, err
+		}
 	}
 	ictx, cancel := context.WithTimeout(ctx, infoTimeout)
 	defer cancel()

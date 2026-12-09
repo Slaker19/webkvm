@@ -15,6 +15,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"webkvm/internal/fsutil"
+	"webkvm/internal/imgsafe"
 	"webkvm/internal/models"
 	"webkvm/internal/sysutil"
 )
@@ -216,6 +217,9 @@ func (c *Connector) prepareBaseImageDisk(pool *os.Root, poolName, name, backingP
 }
 
 func writeBaseImageOverlay(backingPath string, backing *os.File, staged string, sizeBytes uint64) error {
+	if err := imgsafe.CheckStandaloneQCOW2Header(backing); err != nil {
+		return fmt.Errorf("base image must be a standalone qcow2 disk: %w", err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 	out, err := sysutil.DefaultRunner.Run(ctx, "qemu-img", "info", "--output=json", "-f", "qcow2", "--", diskFDPath(backing))

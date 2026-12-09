@@ -10,7 +10,15 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 - Evita que la ausencia de `/etc/webkvm` o de los directorios de libvirt bloquee el arranque y recrea el directorio de configuración antes de actualizar instalaciones standalone.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:bd4f8e3cdb7cd86ef7f11cc50c349b607994620f2a4654a81c74ac61130dcac1 -->
+
 ## [Sin publicar]
+
+- El despliegue y la caché de imágenes rechazan discos que referencian archivos de respaldo o de datos externos. Los discos nuevos en formato raw se convierten a QCOW2 antes de publicarse.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## [0.1.18-fix01] — 2026-12-07
 

@@ -22,6 +22,7 @@ import (
 	"webkvm/internal/cloudinit"
 	"webkvm/internal/compute"
 	"webkvm/internal/config"
+	"webkvm/internal/imgsafe"
 	"webkvm/internal/models"
 	"webkvm/internal/sysutil"
 
@@ -853,8 +854,8 @@ func (h *Handler) deployApplianceJob(jobID string, app appliances.Appliance, vmN
 	}
 
 	// An "app" appliance installs software on top of a base image. Resolve
-	// the effective download URL from the base image (following BaseImageID
-	// chains), while keeping this appliance's own format/compression.
+	// the effective download URL from the referenced base image along
+	// with its format and compression.
 	effective := app
 	if app.BaseImageID != "" {
 		base, ok := h.appStore.Get(app.BaseImageID)
@@ -877,17 +878,14 @@ func (h *Handler) deployApplianceJob(jobID string, app appliances.Appliance, vmN
 		updateJob(jobID, 0, "error", "create temp dir: "+err.Error())
 		return
 	}
-	rawPath := filepath.Join(tmpDir, vmName+".download")
+	stage, err := os.MkdirTemp(tmpDir, "deploy-")
+	if err != nil {
+		updateJob(jobID, 0, "error", "stage appliance image: "+err.Error())
+		return
+	}
+	defer os.RemoveAll(stage)
+	rawPath := filepath.Join(stage, "image.download")
 	finalPath := rawPath
-	var decompPath string
-	// Clean up any files this deployment created. os.RemoveAll does not
-	// expand globs, so track the exact paths we wrote and remove each.
-	defer func() {
-		_ = os.Remove(rawPath)
-		if decompPath != "" && decompPath != rawPath {
-			_ = os.Remove(decompPath)
-		}
-	}()
 
 	// 1) Download with the DNS-rebind-safe transport.
 	if err := downloadTo(jobID, effective.URL, rawPath); err != nil {
@@ -908,7 +906,7 @@ func (h *Handler) deployApplianceJob(jobID string, app appliances.Appliance, vmN
 	switch effective.Compression {
 	case "gz", "xz", "bz2":
 		updateJob(jobID, 99, "processing", "")
-		decompPath = filepath.Join(tmpDir, vmName+".unpacked")
+		decompPath := filepath.Join(stage, "image.unpacked")
 		var derr error
 		switch effective.Compression {
 		case "gz":
@@ -941,17 +939,28 @@ func (h *Handler) deployApplianceJob(jobID string, app appliances.Appliance, vmN
 		updateJob(jobID, 99, "error", fmt.Sprintf("downloaded image too small (%d bytes)", fi.Size()))
 		return
 	}
-	if effective.Format == "qcow2" && !isQCow2(finalPath) {
-		updateJob(jobID, 99, "error", "downloaded file is not a valid qcow2 image")
+	finalPath, info, err := prepareCatalogDisk(finalPath, effective.Format)
+	if err != nil {
+		updateJob(jobID, 99, "error", "prepare appliance disk: "+err.Error())
 		return
 	}
 
-	// 4) Place the image in the disk pool as a volume.
-	ext := ".qcow2"
-	if effective.Format == "raw" {
-		ext = ".img"
+	// Grow the image to the app's recommended disk size before publishing
+	// it to the pool. Cloud images ship as tiny qcow2 files (a few GiB of virtual
+	// disk); any provisioning that installs packages would otherwise run
+	// out of space ("No space left on device") during first boot. On boot,
+	// cloud-init's growpart+resizefs modules expand partition and root FS
+	// into the new space automatically.
+	if effective.DiskGB > 0 && info.VirtualSize > 0 && effective.DiskGB*1024*1024*1024 > info.VirtualSize {
+		args := []string{"resize", "-f", "qcow2", "--", finalPath, fmt.Sprintf("%dG", effective.DiskGB)}
+		if out, err := sysutil.DefaultRunner.Run(context.Background(), "qemu-img", args...); err != nil {
+			updateJob(jobID, 99, "error", fmt.Sprintf("resize disk to %dG: %v: %s", effective.DiskGB, err, strings.TrimSpace(string(out))))
+			return
+		}
 	}
-	poolFileName := vmName + ext
+
+	// 4) Place the standalone qcow2 image in the disk pool as a volume.
+	poolFileName := vmName + ".qcow2"
 	poolDest := filepath.Join(poolPath, poolFileName)
 	if err := moveFile(finalPath, poolDest); err != nil {
 		updateJob(jobID, 99, "error", "move image to pool: "+err.Error())
@@ -1002,33 +1011,6 @@ func (h *Handler) deployApplianceJob(jobID string, app appliances.Appliance, vmN
 			h.audit.Log(audit.Entry{Time: time.Now().UTC().Format(time.RFC3339), User: owner,
 				Action: "appliance.deploy_cleanup", Resource: poolFileName,
 				Detail: map[string]any{"pool": poolName, "job": jobID, "reason": reason}})
-		}
-	}
-
-	// Grow the image to the app's recommended disk size BEFORE the VM is
-	// defined. Cloud images ship as tiny qcow2 files (a few GiB of virtual
-	// disk); any provisioning that installs packages would otherwise run
-	// out of space ("No space left on device") during first boot. On boot,
-	// cloud-init's growpart+resizefs modules expand partition and root FS
-	// into the new space automatically.
-	if effective.DiskGB > 0 {
-		target := effective.DiskGB * 1024 * 1024 * 1024
-		if info, err := sysutil.DefaultRunner.Run(context.Background(), "qemu-img", "info", "--output=json", poolDest); err == nil {
-			var qi struct {
-				VirtualSize int64 `json:"virtual-size"`
-			}
-			if json.Unmarshal(info, &qi) == nil && qi.VirtualSize > 0 && target > qi.VirtualSize {
-				args := []string{"resize"}
-				if effective.Format == "qcow2" || effective.Format == "" {
-					args = append(args, "-f", "qcow2")
-				}
-				args = append(args, poolDest, fmt.Sprintf("%dG", effective.DiskGB))
-				if out, err := sysutil.DefaultRunner.Run(context.Background(), "qemu-img", args...); err != nil {
-					updateJob(jobID, 99, "error", fmt.Sprintf("resize disk to %dG: %v: %s", effective.DiskGB, err, strings.TrimSpace(string(out))))
-					removePoolImage("qemu-img resize failed")
-					return
-				}
-			}
 		}
 	}
 
@@ -1220,18 +1202,27 @@ func bz2File(src, dst string) error {
 	return nil
 }
 
-// isQCow2 checks the QCOW2 magic: "QFI" 0xfb.
-func isQCow2(path string) bool {
-	f, err := os.Open(path)
+// prepareCatalogDisk returns a standalone qcow2 in the caller's private
+// staging directory. Raw input must be wrapped before publication because
+// libvirt can detect a different format from the volume's contents.
+func prepareCatalogDisk(path, format string) (string, *imgsafe.Info, error) {
+	ctx := context.Background()
+	switch format {
+	case "raw":
+		dst := path + ".qcow2"
+		if err := imgsafe.Convert(ctx, path, dst, format, 2*time.Hour); err != nil {
+			return "", nil, err
+		}
+		path = dst
+	case "qcow2", "": // qcow2 is the catalog default
+	default:
+		return "", nil, fmt.Errorf("unsupported catalog disk format %q", format)
+	}
+	info, err := imgsafe.Inspect(ctx, path, "qcow2")
 	if err != nil {
-		return false
+		return "", nil, err
 	}
-	defer f.Close()
-	var b [4]byte
-	if _, err := io.ReadFull(f, b[:]); err != nil {
-		return false
-	}
-	return b[0] == 'Q' && b[1] == 'F' && b[2] == 'I' && b[3] == 0xfb
+	return path, info, nil
 }
 
 // moveFile moves a file from src to dst. It attempts an atomic rename first,
