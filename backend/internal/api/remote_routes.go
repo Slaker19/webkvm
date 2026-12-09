@@ -15,18 +15,36 @@ type routeMode int
 const (
 	// modeLocal mounts the handlers as-is under /api/vms/{id}.
 	modeLocal routeMode = iota
+	// modeLocalAuthorized mounts the production local routes with their ACLs.
+	modeLocalAuthorized
 	// modeRemote mounts the same tree for a remote libvirt node: every route
 	// carries a class (A, B or L) and anything not served remotely answers 501.
 	modeRemote
 )
 
 // mountVMRoutes registers every per-VM route (relative to /api/vms/{id}) on r.
-// It does NOT apply the ownership gate nor the node dispatch: callers mount
-// those before it.
+// In production the two scoped handlers authorize their resolved workload;
+// other local handlers keep the legacy ACL before node dispatch.
 func (h *Handler) mountVMRoutes(r chi.Router, mode routeMode) {
 	if mode == modeRemote {
 		r = &classRouter{Router: r, h: h}
 	}
+	r.Group(func(r chi.Router) {
+		if mode == modeLocalAuthorized {
+			r.Use(h.nodeDispatch)
+		}
+		r.With(auth.RequireAtLeast("operator")).Post("/guest/exec", h.VMGuestExec)
+		r.Get("/metrics/history", h.GetVMMetricsHistory)
+	})
+	r.Group(func(r chi.Router) {
+		if mode == modeLocalAuthorized {
+			r.Use(h.requireVMOwnership, h.nodeDispatch)
+		}
+		h.mountGeneralVMRoutes(r)
+	})
+}
+
+func (h *Handler) mountGeneralVMRoutes(r chi.Router) {
 	r.Get("/", h.GetVM)
 	r.Group(func(r chi.Router) {
 		r.Use(auth.RequireAtLeast("operator"))
@@ -96,7 +114,6 @@ func (h *Handler) mountVMRoutes(r chi.Router, mode routeMode) {
 		r.With(h.requireCapability("control_power")).Post("/power/{action}", h.PowerVMNow)
 		r.Post("/reset-password", h.ResetVMPassword)
 		r.Post("/guest/fstrim", h.VMGuestFSTrim)
-		r.Post("/guest/exec", h.VMGuestExec)
 		r.Post("/guest/freeze", h.VMGuestFSFreeze)
 		r.Get("/guest/freeze-status", h.VMGuestFSFreezeStatus)
 		r.Post("/guest/sync-time", h.VMGuestSyncTime)
@@ -172,7 +189,6 @@ func (h *Handler) mountVMRoutes(r chi.Router, mode routeMode) {
 	r.Get("/vlan-support", h.CheckVLANSupport)
 	r.Get("/meta", h.GetVMMeta)
 	r.Get("/metrics", h.GetVMMetrics)
-	r.Get("/metrics/history", h.GetVMMetricsHistory)
 	r.Get("/guest-info", h.GetGuestInfo)
 	r.Get("/alerts", h.GetVMAlerterRules)
 	// V13-C-04: alert rules for a VM are admin-editable.
@@ -243,10 +259,10 @@ var vmRouteClasses = map[string]routeClass{
 	"POST /power/{action}":         classA,
 	"POST /reset-password":         classA,
 	"POST /guest/fstrim":           classA,
-	"POST /guest/exec":             classL, // shells out to the LOCAL virsh binary
+	"POST /guest/exec":             classL, // guest execution is restricted to the local backend
 	"POST /guest/freeze":           classA,
 	"GET /guest/freeze-status":     classA,
-	"POST /guest/sync-time":        classL, // same: local virsh qemu-agent-command
+	"POST /guest/sync-time":        classL, // local virsh qemu-agent-command
 	"GET /export":                  classL,
 	// Console family: VNC/SPICE through an SSH direct-tcpip forward to the
 	// node, serial through the node's libvirt stream, files with the node host.

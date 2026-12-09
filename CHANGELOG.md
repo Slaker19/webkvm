@@ -10,7 +10,15 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 - Prevent missing `/etc/webkvm` or libvirt directories from blocking service startup, and recreate the configuration directory before standalone updates.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:940be943e2ad388dc14321ffbb6cfcc0fe7547e41ebbac45e057d185c615473d -->
+
 ## [Unreleased]
+
+- Guest execution and metrics history now authorize the same workload they operate on. History starts fresh after upgrading because previous samples do not identify their backend.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## [0.1.18-fix01] — 2026-12-07
 

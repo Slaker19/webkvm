@@ -619,7 +619,7 @@ func main() {
 	// V13-C-03/04: metric history (bucketed time series -> JSONL files)
 	// and the alert state machine. The collector feeds both via its sink;
 	// the history store flushes completed buckets to disk every minute.
-	metricHist := metrics2.NewTimeSeriesStore(cfg.DataDir)
+	metricHist := metrics2.NewWorkloadTimeSeriesStore(cfg.DataDir)
 	if mErr := metricHist.Load(); mErr != nil {
 		logger.Warn("metrics_history_load_failed", "err", mErr)
 	}
@@ -776,7 +776,7 @@ func main() {
 		logger.Warn("alerts_load_failed", "err", aErr)
 	}
 	metrics.SetSink(func(vmID string, at time.Time, m models.VMMetrics) {
-		metricHist.Record(vmID, at, m)
+		metricHist.RecordWorkload("kvm", vmID, at, m)
 		alerter.Evaluate(vmID, at, m)
 	})
 
@@ -895,7 +895,7 @@ func main() {
 			incusMetrics = incusBackend.NewMetricsCollector(hub)
 			go incusMetrics.Run(eventCtx)
 			incusMetrics.SetSink(func(vmID string, at time.Time, m models.VMMetrics) {
-				metricHist.Record(vmID, at, m)
+				metricHist.RecordWorkload("incus", vmID, at, m)
 				alerter.Evaluate(vmID, at, m)
 			})
 			// Ensure dedicated Incus container pool exists.

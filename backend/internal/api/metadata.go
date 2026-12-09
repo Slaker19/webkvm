@@ -568,6 +568,42 @@ func (h *Handler) VMGuestFSTrim(w http.ResponseWriter, r *http.Request) {
 	jsonResp(w, http.StatusOK, res)
 }
 
+// resolveAuthorizedWorkload binds the ACL to the same VM snapshot and
+// backend the handler will use. In particular, it never authorizes a VM
+// by consulting the Combined routing cache with the raw URL parameter.
+func (h *Handler) resolveAuthorizedWorkload(w http.ResponseWriter, r *http.Request) (models.VM, compute.Backend, bool) {
+	id := chi.URLParam(r, "id")
+	hv := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("hv")))
+	backend := h.compute
+	var vm models.VM
+	var err error
+	if backend == nil {
+		jsonErr(w, http.StatusServiceUnavailable, "compute backend not initialized")
+		return models.VM{}, nil, false
+	}
+	if combined, ok := backend.(*compute.Combined); ok {
+		vm, backend, err = combined.ResolveDomain(id, hv)
+	} else {
+		vm, err = backend.GetDomain(id)
+	}
+	username, role, _ := audit.FromRequest(r)
+	if err != nil || vm.ID == "" || (hv != "" && hv != vm.Hypervisor) {
+		if role == models.RoleAdmin {
+			jsonErr(w, http.StatusNotFound, "workload not found")
+		} else {
+			jsonErr(w, http.StatusForbidden, "forbidden: you do not have permission to access this VM")
+		}
+		return models.VM{}, nil, false
+	}
+	if role != models.RoleAdmin && !(vm.OwnerID != "" && vm.OwnerID == username) &&
+		!vmHasAnyGroupFromSlice(vm.Groups, h.userAllowedGroups(username)) &&
+		!vmHasAnyTagFromSlice(vm.Tags, h.userAllowedTags(username)) {
+		jsonErr(w, http.StatusForbidden, "forbidden: you do not have permission to access this VM")
+		return models.VM{}, nil, false
+	}
+	return vm, backend, true
+}
+
 // GuestExecRequest is the payload for VMGuestExec.
 type GuestExecRequest struct {
 	Command    string   `json:"command,omitempty"`
@@ -578,13 +614,11 @@ type GuestExecRequest struct {
 
 // VMGuestExec executes a command inside the guest OS via QEMU guest agent.
 func (h *Handler) VMGuestExec(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	vm, err := h.compute.GetDomain(id)
-	if err != nil {
-		jsonErr(w, http.StatusNotFound, err.Error())
+	vm, backend, ok := h.resolveAuthorizedWorkload(w, r)
+	if !ok {
 		return
 	}
-	if vm.Hypervisor == "incus" {
+	if vm.Hypervisor != "kvm" {
 		jsonErr(w, http.StatusBadRequest, "guest exec is not applicable to containers")
 		return
 	}
@@ -610,14 +644,14 @@ func (h *Handler) VMGuestExec(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := h.compute.GuestExec(id, path, args, req.TimeoutSec)
+	res, err := backend.GuestExec(vm.ID, path, args, req.TimeoutSec)
 	if err != nil {
 		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	if h.audit != nil {
-		h.audit.Log(auditFor(r, "vm.guest_exec", id, map[string]any{
+		h.audit.Log(auditFor(r, "vm.guest_exec", vm.ID, map[string]any{
 			"path":      path,
 			"exit_code": res.ExitCode,
 			"exited":    res.Exited,
@@ -733,13 +767,16 @@ func (h *Handler) VMGuestSyncTime(w http.ResponseWriter, r *http.Request) {
 // window is "24h", "168h" or "720h" (default 24h). <=24h uses per-minute
 // resolution from the bucketed in-memory window; longer windows use the
 // hourly rollup. Data lives in independent JSONL files under
-// {dataDir}/metrics — never in the main store.
+// {dataDir}/metrics/scoped — never in the main store.
 func (h *Handler) GetVMMetricsHistory(w http.ResponseWriter, r *http.Request) {
 	if h.metricHist == nil {
 		jsonErr(w, http.StatusServiceUnavailable, "metrics history not initialized")
 		return
 	}
-	id := chi.URLParam(r, "id")
+	vm, _, ok := h.resolveAuthorizedWorkload(w, r)
+	if !ok {
+		return
+	}
 	window := time.Duration(0)
 	switch r.URL.Query().Get("window") {
 	case "", "24h":
@@ -752,7 +789,7 @@ func (h *Handler) GetVMMetricsHistory(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "window must be 24h, 168h or 720h")
 		return
 	}
-	m, err := h.metricHist.History(id, window)
+	m, err := h.metricHist.WorkloadHistory(vm.Hypervisor, vm.ID, window)
 	if err != nil {
 		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return

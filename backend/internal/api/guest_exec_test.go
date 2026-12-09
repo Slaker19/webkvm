@@ -49,6 +49,7 @@ func TestVMGuestExec(t *testing.T) {
 	mock := &mockGuestCompute{
 		vm: models.VM{
 			ID:         "vm-1",
+			OwnerID:    "owner",
 			State:      models.VMStateRunning,
 			Hypervisor: "kvm",
 		},
@@ -66,6 +67,8 @@ func TestVMGuestExec(t *testing.T) {
 
 	body, _ := json.Marshal(GuestExecRequest{Command: "uname -a"})
 	req := httptest.NewRequest(http.MethodPost, "/api/vms/vm-1/guest/exec", bytes.NewReader(body))
+	req.Header.Set("X-User", "owner")
+	req.Header.Set("X-Role", models.RoleOperator)
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("id", "vm-1")
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))

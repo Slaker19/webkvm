@@ -100,7 +100,15 @@ Ficheros grandes (orientación, no editar monolitos sin descomponer):
 - CI `.github/workflows/`: `ci.yml` (frontend: lint+prettier+i18n+undefined+test+build; backend: libvirt-dev + reuse artifact frontend-dist + golangci-lint + `go test -race`; packaging: `test-installer.sh`), `release.yml` (tag `v*` → tarball+deb/rpm+SHA256 fail-closed), `docker-publish.yml`.
 - Datadir `/opt/webkvm` es única fuente de estado (users, jwt.key, config, pools-meta). Backup sin qcow2/iso.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:7d3a43def971da27b136533fb56cec209973dd9761b43a808b3a08605fd4afed -->
+
 ## 6. Estado actual
+
+- **Identidad de workloads (2026-12-09)**: la ejecución en el invitado y el histórico autorizan la instancia resuelta. El histórico nuevo separa KVM de Incus y no carga los datos anteriores, que no registraban el backend.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 Para el historial detallado de cambios, releases y fases de desarrollo, consulta [CHANGELOG.md](CHANGELOG.md) y [CHANGELOG.es.md](CHANGELOG.es.md).
 

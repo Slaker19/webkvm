@@ -137,7 +137,16 @@ type TimeSeriesStore struct {
 
 // NewTimeSeriesStore creates the store under {dataDir}/metrics/.
 func NewTimeSeriesStore(dataDir string) *TimeSeriesStore {
-	dir := filepath.Join(dataDir, "metrics")
+	return newTimeSeriesStore(filepath.Join(dataDir, "metrics"))
+}
+
+// NewWorkloadTimeSeriesStore isolates backend-scoped data from legacy buckets.
+// Legacy samples have no backend provenance and may already have been merged.
+func NewWorkloadTimeSeriesStore(dataDir string) *TimeSeriesStore {
+	return newTimeSeriesStore(filepath.Join(dataDir, "metrics", "scoped"))
+}
+
+func newTimeSeriesStore(dir string) *TimeSeriesStore {
 	return &TimeSeriesStore{
 		dir:             dir,
 		minutes:         map[string]map[int64]*bucket{},
@@ -145,6 +154,19 @@ func NewTimeSeriesStore(dataDir string) *TimeSeriesStore {
 		lastFlushedMin:  map[string]int64{},
 		lastFlushedHour: map[string]int64{},
 	}
+}
+
+// RecordWorkload adds a sample in the collector's backend namespace.
+func (s *TimeSeriesStore) RecordWorkload(hypervisor, id string, at time.Time, m models.VMMetrics) {
+	s.Record(hypervisor+"-"+id, at, m)
+}
+
+// WorkloadHistory reads only the selected backend's samples. Keep the public
+// VMID in the response independent of the internal storage key.
+func (s *TimeSeriesStore) WorkloadHistory(hypervisor, id string, window time.Duration) (models.VMMetrics, error) {
+	m, err := s.History(hypervisor+"-"+id, window)
+	m.VMID = id
+	return m, err
 }
 
 // Record folds one raw sample set (every 5s per VM) into the current

@@ -1003,7 +1003,8 @@ func (c *Connector) domainToVM(dom *libvirt.Domain) (models.VM, error) {
 	}
 
 	xmlDesc, err := dom.GetXMLDesc(libvirt.DOMAIN_XML_INACTIVE)
-	if err != nil {
+	hasConfigXML := err == nil
+	if !hasConfigXML {
 		xmlDesc, _ = dom.GetXMLDesc(0)
 	}
 
@@ -1227,9 +1228,13 @@ func (c *Connector) domainToVM(dom *libvirt.Domain) (models.VM, error) {
 		meta := dxml.Metadata.Meta
 		vm.Alias = meta.Alias
 		vm.Cover = meta.Cover
-		vm.Groups = meta.Groups
-		vm.Tags = meta.Tags
-		vm.OwnerID = meta.Owner
+		// ACLs use persistent metadata. Live XML can retain permissions
+		// that were removed from the config while the guest was running.
+		if hasConfigXML {
+			vm.Groups = meta.Groups
+			vm.Tags = meta.Tags
+			vm.OwnerID = meta.Owner
+		}
 		vm.Template = meta.Template
 		vm.Shared = meta.Shared
 		if meta.CiUser != "" {

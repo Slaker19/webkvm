@@ -109,28 +109,45 @@ func (c *Combined) ListDomains() ([]models.VM, error) {
 	return append(primary, extra...), nil
 }
 
-// GetDomain searches the primary first, then the secondary.
+// GetDomain searches the primary first, then the secondary, and updates the
+// routing hint for callers of the legacy unscoped methods.
 func (c *Combined) GetDomain(id string) (models.VM, error) {
+	vm, backend, err := c.ResolveDomain(id, "")
+	if err == nil {
+		c.remember(id, backend)
+	}
+	return vm, err
+}
+
+// ResolveDomain returns the concrete backend alongside the canonical VM. With
+// no hypervisor selector it keeps the primary-first lookup order. The result
+// does not depend on the mutable routing cache.
+func (c *Combined) ResolveDomain(id, hypervisor string) (models.VM, Backend, error) {
+	if hypervisor == "incus" {
+		if c.secondary == nil {
+			return models.VM{}, nil, ErrNotFound
+		}
+		vm, err := c.secondary.GetDomain(id)
+		return vm, c.secondary, err
+	}
 	vm, err := c.Backend.GetDomain(id)
 	if err == nil {
-		c.remember(id, c.Backend)
-		return vm, nil
+		return vm, c.Backend, nil
 	}
-	if c.secondary == nil {
+	if c.secondary == nil || hypervisor == "kvm" {
 		if isNotFound(err) {
-			return models.VM{}, errors.Join(ErrNotFound, err)
+			return models.VM{}, nil, errors.Join(ErrNotFound, err)
 		}
-		return vm, err
+		return vm, nil, err
 	}
 	extra, lerr := c.secondary.GetDomain(id)
 	if lerr == nil {
-		c.remember(id, c.secondary)
-		return extra, nil
+		return extra, c.secondary, nil
 	}
 	if isNotFound(err) || isNotFound(lerr) {
-		return models.VM{}, errors.Join(ErrNotFound, err, lerr)
+		return models.VM{}, nil, errors.Join(ErrNotFound, err, lerr)
 	}
-	return vm, err
+	return vm, nil, err
 }
 
 // isNotFound reports whether a backend error means "no such instance".
