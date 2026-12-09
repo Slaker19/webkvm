@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -33,32 +34,9 @@ func (h *Handler) applyCloudInit(vmID, vmName string, req *models.CloudInitReque
 		return nil
 	}
 
-	customUD := req.CustomUserData
-	if customUD == "" && h.snippets != nil {
-		var parts []string
-		if len(req.SnippetIDs) > 0 {
-			for _, id := range req.SnippetIDs {
-				if sn, ok := h.snippets.Get(id); ok && sn.Content != "" {
-					parts = append(parts, sn.Content)
-				}
-			}
-		} else if req.SnippetID != "" {
-			if sn, ok := h.snippets.Get(req.SnippetID); ok && sn.Content != "" {
-				parts = append(parts, sn.Content)
-			}
-		}
-		if len(parts) > 0 {
-			rawContent := strings.Join(parts, "\n")
-			var vars cloudinit.TemplateVars
-			vars.VM.Hostname = strings.TrimSpace(req.Hostname)
-			vars.VM.User = strings.TrimSpace(req.User)
-			expanded, err := cloudinit.ExpandTemplate(rawContent, vars)
-			if err == nil {
-				customUD = expanded
-			} else {
-				customUD = rawContent
-			}
-		}
+	customUD, err := h.seedUserData(req)
+	if err != nil {
+		return err
 	}
 
 	var nets []cloudinit.NetworkConfig
@@ -264,6 +242,60 @@ func (h *Handler) DeleteCloudInitSnippet(w http.ResponseWriter, r *http.Request)
 	jsonResp(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
+const (
+	maxCloudInitSnippetRefs  = 32
+	maxCloudInitSnippetBytes = 1 << 20 // Same budget as an ordinary JSON body.
+)
+
+// composeSnippetContent uses the references already filtered by scrubSnippetRefs.
+func (h *Handler) composeSnippetContent(customData, id string, ids []string) (string, error) {
+	if customData != "" || h.snippets == nil {
+		return customData, nil
+	}
+	if len(ids) == 0 && id != "" {
+		ids = []string{id}
+	}
+
+	const separator = "\n"
+	remaining := maxCloudInitSnippetBytes
+	var parts []string
+	seen := make(map[string]struct{})
+	for _, sid := range ids {
+		if _, ok := seen[sid]; ok {
+			continue
+		}
+		seen[sid] = struct{}{}
+
+		sn, ok := h.snippets.Get(sid)
+		if !ok || sn.Content == "" {
+			continue
+		}
+		if len(parts) > 0 {
+			remaining -= len(separator)
+		}
+		if len(sn.Content) > remaining {
+			return "", fmt.Errorf("combined cloud-init snippets exceed %d bytes", maxCloudInitSnippetBytes)
+		}
+		remaining -= len(sn.Content)
+		parts = append(parts, sn.Content)
+	}
+	return strings.Join(parts, separator), nil
+}
+
+func (h *Handler) seedUserData(req *models.CloudInitRequest) (string, error) {
+	raw, err := h.composeSnippetContent(req.CustomUserData, req.SnippetID, req.SnippetIDs)
+	if err != nil || raw == "" || req.CustomUserData != "" {
+		return raw, err
+	}
+	var vars cloudinit.TemplateVars
+	vars.VM.Hostname = strings.TrimSpace(req.Hostname)
+	vars.VM.User = strings.TrimSpace(req.User)
+	if expanded, err := cloudinit.ExpandTemplate(raw, vars); err == nil {
+		return expanded, nil
+	}
+	return raw, nil
+}
+
 // snippetReadable is the single read rule for cloud-init snippets:
 // presets and legacy unowned snippets are public, everything else is
 // visible to its owner and to admins only.
@@ -276,9 +308,12 @@ func snippetReadable(sn cloudinit.Snippet, user, role string) bool {
 // reapply, the Incus backend) can expand another user's snippet.
 // Unreadable ids are treated exactly like unknown ids — silently
 // ignored — so the result is not an existence oracle.
-func (h *Handler) scrubSnippetRefs(r *http.Request, id *string, ids *[]string) {
+func (h *Handler) scrubSnippetRefs(r *http.Request, id *string, ids *[]string) error {
+	if ids != nil && len(*ids) > maxCloudInitSnippetRefs {
+		return fmt.Errorf("snippet_ids may contain at most %d cloud-init snippet references", maxCloudInitSnippetRefs)
+	}
 	if h.snippets == nil {
-		return
+		return nil
 	}
 	user, role, _ := audit.FromRequest(r)
 	readable := func(sid string) bool {
@@ -297,14 +332,18 @@ func (h *Handler) scrubSnippetRefs(r *http.Request, id *string, ids *[]string) {
 		}
 		*ids = kept
 	}
+	return nil
 }
 
-func (h *Handler) scrubCloudInitSnippets(r *http.Request, req *models.CloudInitRequest) {
+func (h *Handler) scrubCloudInitSnippets(r *http.Request, req *models.CloudInitRequest) error {
 	if req == nil {
-		return
+		return nil
 	}
-	h.scrubSnippetRefs(r, &req.SnippetID, &req.SnippetIDs)
+	if err := h.scrubSnippetRefs(r, &req.SnippetID, &req.SnippetIDs); err != nil {
+		return err
+	}
 	req.SudoNoPassword = req.SudoNoPassword || h.presetSudoNoPassword(req.CustomUserData, req.SnippetID, req.SnippetIDs)
+	return nil
 }
 
 func (h *Handler) presetSudoNoPassword(customData, id string, ids []string) bool {
@@ -351,23 +390,15 @@ func (h *Handler) PreviewCloudInit(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	h.scrubSnippetRefs(r, &req.SnippetID, &req.SnippetIDs)
+	if err := h.scrubSnippetRefs(r, &req.SnippetID, &req.SnippetIDs); err != nil {
+		jsonErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
-	content := req.CustomUserData
-	if content == "" && h.snippets != nil {
-		if len(req.SnippetIDs) > 0 {
-			var parts []string
-			for _, id := range req.SnippetIDs {
-				if sn, ok := h.snippets.Get(id); ok && sn.Content != "" {
-					parts = append(parts, sn.Content)
-				}
-			}
-			content = strings.Join(parts, "\n")
-		} else if req.SnippetID != "" {
-			if sn, ok := h.snippets.Get(req.SnippetID); ok {
-				content = sn.Content
-			}
-		}
+	content, err := h.composeSnippetContent(req.CustomUserData, req.SnippetID, req.SnippetIDs)
+	if err != nil {
+		jsonErr(w, http.StatusBadRequest, err.Error())
+		return
 	}
 
 	var vars cloudinit.TemplateVars
@@ -476,7 +507,10 @@ func (h *Handler) ReapplyCloudInit(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	h.scrubCloudInitSnippets(r, &req)
+	if err := h.scrubCloudInitSnippets(r, &req); err != nil {
+		jsonErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	vm, err := h.compute.GetDomain(id)
 	if err != nil {
@@ -538,31 +572,9 @@ func (h *Handler) ReapplyCloudInit(w http.ResponseWriter, r *http.Request) {
 // always regenerates the file (applyCloudInit is create-time-only and
 // assumes the ISO doesn't exist yet).
 func (h *Handler) buildCloudInitSeed(vmName string, req *models.CloudInitRequest) (string, error) {
-	customUD := req.CustomUserData
-	if customUD == "" && h.snippets != nil {
-		var parts []string
-		if len(req.SnippetIDs) > 0 {
-			for _, id := range req.SnippetIDs {
-				if sn, ok := h.snippets.Get(id); ok && sn.Content != "" {
-					parts = append(parts, sn.Content)
-				}
-			}
-		} else if req.SnippetID != "" {
-			if sn, ok := h.snippets.Get(req.SnippetID); ok && sn.Content != "" {
-				parts = append(parts, sn.Content)
-			}
-		}
-		if len(parts) > 0 {
-			rawContent := strings.Join(parts, "\n")
-			var vars cloudinit.TemplateVars
-			vars.VM.Hostname = strings.TrimSpace(req.Hostname)
-			vars.VM.User = strings.TrimSpace(req.User)
-			if expanded, err := cloudinit.ExpandTemplate(rawContent, vars); err == nil {
-				customUD = expanded
-			} else {
-				customUD = rawContent
-			}
-		}
+	customUD, err := h.seedUserData(req)
+	if err != nil {
+		return "", err
 	}
 
 	var nets []cloudinit.NetworkConfig

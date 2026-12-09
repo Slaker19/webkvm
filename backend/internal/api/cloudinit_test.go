@@ -286,3 +286,76 @@ printf 'new seed' > "$2"
 		t.Fatalf("staging artifacts left behind: %v, err=%v", entries, err)
 	}
 }
+
+func TestPreviewCloudInitSnippetLimits(t *testing.T) {
+	h, _ := newTestHandlerWithSnippets(t)
+	add := func(id, content string) {
+		t.Helper()
+		if _, err := h.snippets.Create(cloudinit.Snippet{ID: id, Name: id, Content: content}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Exactly 1 MiB with the separator. The third snippet pushes the
+	// composition over budget even though each individual snippet fits.
+	first := "#cloud-config\n# " + strings.Repeat("x", (1<<20)-len("#cloud-config\n# ")-3)
+	add("first", first)
+	add("second", "#y")
+	add("third", "#z")
+	repeated := make([]string, 33)
+	for i := range repeated {
+		repeated[i] = "first"
+	}
+	for _, tc := range []struct {
+		name string
+		ids  []string
+		code int
+		want string
+	}{
+		{"exact budget and duplicates", append(append([]string{}, repeated[:31]...), "second"), http.StatusOK, first + "\n#y"},
+		{"too many references", repeated, http.StatusBadRequest, "at most 32"},
+		{"distinct snippets exceed budget", []string{"first", "second", "third"}, http.StatusBadRequest, "exceed 1048576 bytes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			req := snippetRequest(http.MethodPost, "/api/cloudinit/preview", "viewer", models.RoleViewer, PreviewCloudInitRequest{SnippetIDs: tc.ids}, "")
+			limitRequestBody(http.HandlerFunc(h.PreviewCloudInit)).ServeHTTP(rec, req)
+			if rec.Code != tc.code {
+				t.Fatalf("status = %d, want %d", rec.Code, tc.code)
+			}
+			if tc.code != http.StatusOK {
+				if !strings.Contains(rec.Body.String(), tc.want) {
+					t.Fatalf("unexpected response: %s", rec.Body)
+				}
+				return
+			}
+			var resp map[string]string
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatal(err)
+			}
+			if resp["expanded"] != tc.want {
+				t.Fatalf("unexpected composition, got %d bytes, want %d", len(resp["expanded"]), len(tc.want))
+			}
+		})
+	}
+}
+
+func TestCloudInitSeedRejectsOversizeComposition(t *testing.T) {
+	h, _ := newTestHandlerWithSnippets(t)
+	for _, id := range []string{"first", "second"} {
+		if _, err := h.snippets.Create(cloudinit.Snippet{ID: id, Name: id, Content: strings.Repeat("x", 1<<19)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Only the newline puts these two snippets over the cap.
+	req := &models.CloudInitRequest{User: "alice", SnippetIDs: []string{"first", "second"}}
+	iso, err := h.buildCloudInitSeed("vm", req)
+	if iso != "" || err == nil || !strings.Contains(err.Error(), "exceed 1048576 bytes") {
+		t.Fatalf("reapply seed: path = %q, error = %v", iso, err)
+	}
+	if err := h.applyCloudInit("id", "vm", req); err == nil || !strings.Contains(err.Error(), "exceed 1048576 bytes") {
+		t.Fatalf("initial seed: error = %v", err)
+	}
+	if _, err := os.Stat(h.cloudinitDir()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("seed directory should not have been created: %v", err)
+	}
+}

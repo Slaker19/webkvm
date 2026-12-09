@@ -470,7 +470,10 @@ func (h *Handler) DeployAppliance(w http.ResponseWriter, r *http.Request) {
 
 	// Drop snippet references the caller may not read before any
 	// path (validation, seed build, Incus user-data) resolves them.
-	h.scrubCloudInitSnippets(r, req.CloudInit)
+	if err := h.scrubCloudInitSnippets(r, req.CloudInit); err != nil {
+		jsonErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	if deployingContainer {
 		if _, err := h.compute.GetDomain(vmName); err == nil {

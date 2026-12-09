@@ -33,7 +33,10 @@ func (h *Handler) createRemoteIncusVM(w http.ResponseWriter, r *http.Request, re
 		return
 	}
 	if req.CloudInit != nil {
-		h.scrubCloudInitSnippets(r, req.CloudInit)
+		if err := h.scrubCloudInitSnippets(r, req.CloudInit); err != nil {
+			jsonErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		if err := (cloudinit.Config{
 			User: req.CloudInit.User, Password: req.CloudInit.Password,
 			SSHKey: req.CloudInit.SSHKey, Hostname: req.CloudInit.Hostname,

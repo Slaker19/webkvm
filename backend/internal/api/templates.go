@@ -250,7 +250,10 @@ func (h *Handler) InstantiateTemplate(w http.ResponseWriter, r *http.Request) {
 
 	// Drop snippet references the caller may not read before any
 	// path (validation, seed build, Incus user-data) resolves them.
-	h.scrubCloudInitSnippets(r, req.CloudInit)
+	if err := h.scrubCloudInitSnippets(r, req.CloudInit); err != nil {
+		jsonErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	// Fail fast on invalid cloud-init payloads before cloning/creating.
 	if req.CloudInit != nil {

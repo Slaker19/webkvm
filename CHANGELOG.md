@@ -10,7 +10,15 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 - Prevent missing `/etc/webkvm` or libvirt directories from blocking service startup, and recreate the configuration directory before standalone updates.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:b3ec9094c9bf6e6c2e9fdf5e9fb3d24e8a503046df952e385b2366ef69cfb331 -->
+
 ## [Unreleased]
+
+- Limit cloud-init requests to 32 snippet IDs and composition to 1 MiB before template expansion. Each selected snippet is included once, in selection order.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## [0.1.18-fix01] — 2026-12-07
 

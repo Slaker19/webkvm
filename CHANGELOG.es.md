@@ -10,7 +10,15 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 - Evita que la ausencia de `/etc/webkvm` o de los directorios de libvirt bloquee el arranque y recrea el directorio de configuración antes de actualizar instalaciones standalone.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:679b0c301eb02a79efddc84b0902a740e9f18ef6b65ef0a015dd183e9d18f39d -->
+
 ## [Sin publicar]
+
+- Limita las peticiones de cloud-init a 32 identificadores de fragmentos y la composición a 1 MiB antes de expandir las plantillas. Cada fragmento se incluye una sola vez, en el orden de selección.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## [0.1.18-fix01] — 2026-12-07
 
