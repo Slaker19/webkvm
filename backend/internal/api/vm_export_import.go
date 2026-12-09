@@ -472,15 +472,15 @@ func (h *Handler) importArchive(w http.ResponseWriter, r *http.Request, requireO
 		} else if imported, gerr := h.compute.GetDomain(uuid); gerr == nil && len(imported.Disks) > 0 {
 			vol := filepath.Base(imported.Disks[0].Source)
 			if rerr := h.recheckDiskQuota(owner, pool, vol); rerr != nil {
-				_ = h.compute.DeleteDomain(uuid)
-				if imported.Name != "" {
-					var diskNames []string
+				if err := h.compute.DeleteDomain(uuid); err == nil {
+					var volumes []models.DiskVolumeRef
+					// The importers create and attach new disks in the selected pool.
 					for _, d := range imported.Disks {
-						if d.Source != "" {
-							diskNames = append(diskNames, filepath.Base(d.Source))
+						if ref, ok := diskVolumeRef(d); ok && ref.Pool == pool {
+							volumes = append(volumes, ref)
 						}
 					}
-					_, _, _ = h.compute.DeleteVMDiskFiles(imported.Name, diskNames...)
+					_, _, _ = h.compute.DeleteVMDiskFiles(volumes)
 				}
 				h.audit.Log(auditFor(r, "vm.import_quota_rollback", uuid, map[string]interface{}{
 					"name": imported.Name, "volume": vol, "error": rerr.Error(),

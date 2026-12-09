@@ -1307,7 +1307,7 @@ func (h *Handler) DeleteVM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Remote node: the instance lives on another host. Delete it there and
-	// return — the disk sweep, firewall and scheduler cleanup below are all
+	// return — the disk, firewall and scheduler cleanup below are all
 	// local-side concerns owned by the remote node instead.
 	if node := r.URL.Query().Get("node"); !isLocalNode(node) {
 		op, release, err := h.operatorFor(node)
@@ -1359,8 +1359,7 @@ func (h *Handler) DeleteVM(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	// Capture the VM name BEFORE undefining: the disk-cleanup naming
-	// convention (<vm>.qcow2, <vm>-<dev>.qcow2) is name-based.
+	// Capture the attached sources before undefining the domain.
 	vm, _ := h.compute.GetDomain(id)
 	// An HA workload in a maintenance window passes the Pacemaker guard, but
 	// deleting it while it runs would pull the instance from under its
@@ -1381,48 +1380,36 @@ func (h *Handler) DeleteVM(w http.ResponseWriter, r *http.Request) {
 		h.vmActionErr(w, err, nil)
 		return
 	}
-	var disksDeleted []string
-	// Disks the sweep deliberately left behind. Reported rather than
-	// only logged: a disk that survives because linked clones are
-	// still backed by it is something the operator has to know about,
-	// not something to discover later as unexplained used space.
-	var disksKept []string
+	var disksDeleted, disksKept []string
 	if deleteDisks && vm.Name != "" && vm.Hypervisor != "incus" {
-		// Pass the VM's ACTUAL disk filenames, not just the name-based
-		// convention: after a rename the disk keeps its original filename
-		// (<oldname>.qcow2), so a name-only sweep would orphan it.
-		var diskNames []string
-		var keptByOwnership []string
-		type volRef struct{ pool, name string }
-		var removedRefs []volRef
+		var diskVolumes []models.DiskVolumeRef
 		for _, d := range vm.Disks {
-			if d.Device != "disk" || d.Name == "" {
+			if d.Device != "disk" || d.Source == "" {
 				continue
 			}
-			pool, volName := d.Pool, filepath.Base(d.Source)
-			if pool != "" && volName != "" {
-				// Ownership, not just attachment: a volume registered to
-				// another user must survive even when it is mounted on this
-				// VM (F7/F9 let it be mounted in the first place).
-				if allowed, _ := h.requireVolumeAccess(r, pool, volName); !allowed {
-					keptByOwnership = append(keptByOwnership, d.Source)
-					continue
-				}
-				removedRefs = append(removedRefs, volRef{pool, volName})
+			ref, ok := diskVolumeRef(d)
+			if !ok {
+				disksKept = append(disksKept, d.Source)
+				continue
 			}
-			diskNames = append(diskNames, d.Name)
+			if allowed, _ := h.requireVolumeAccess(r, ref.Pool, ref.Name); !allowed {
+				disksKept = append(disksKept, d.Source)
+				continue
+			}
+			diskVolumes = append(diskVolumes, ref)
 		}
-		var derr error
-		disksDeleted, disksKept, derr = h.compute.DeleteVMDiskFiles(vm.Name, diskNames...)
-		disksKept = append(disksKept, keptByOwnership...)
+
+		deleted, kept, derr := h.compute.DeleteVMDiskFiles(diskVolumes)
+		disksDeleted = deleted
+		disksKept = append(disksKept, kept...)
 		if h.volumeOwners != nil {
-			deleted := make(map[string]bool, len(disksDeleted))
-			for _, path := range disksDeleted {
-				deleted[filepath.Base(path)] = true
+			deletedRefs := make(map[string]bool, len(deleted))
+			for _, path := range deleted {
+				deletedRefs[path] = true
 			}
-			for _, ref := range removedRefs {
-				if deleted[ref.name] {
-					_ = h.volumeOwners.Delete(ref.pool, ref.name)
+			for _, ref := range diskVolumes {
+				if deletedRefs[ref.Pool+"/"+ref.Name] {
+					_ = h.volumeOwners.Delete(ref.Pool, ref.Name)
 				}
 			}
 		}
@@ -1430,14 +1417,10 @@ func (h *Handler) DeleteVM(w http.ResponseWriter, r *http.Request) {
 			h.logError("vm_disk_cleanup_failed", derr, vm.Name)
 		} else if len(disksKept) > 0 {
 			h.logError("vm_disk_cleanup_skipped",
-				fmt.Errorf("still in use, locked, or the backing file of a linked clone: %v", disksKept), vm.Name)
+				fmt.Errorf("disk cleanup skipped: %v", disksKept), vm.Name)
 		}
 		// The cloud-init seed ISO lives outside every storage pool
-		// (see cloudinitDir's doc comment) and outside vm.Disks, so
-		// DeleteVMDiskFiles' pool sweep never sees it. Confirmed live
-		// during an audit: deleting a cloud-init VM with ?disks=true
-		// removed the qcow2 but left seed-<vm>.iso behind forever,
-		// since nothing else ever references or cleans that path.
+		// and is cleaned up separately from the storage volumes.
 		isoPath := filepath.Join(h.cloudinitDir(), cloudInitSeedName(vm.Name))
 		if rerr := os.Remove(isoPath); rerr == nil {
 			disksDeleted = append(disksDeleted, isoPath)
@@ -1475,9 +1458,21 @@ func (h *Handler) DeleteVM(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// diskVolumeRef uses the actual file source, since DiskInfo.Name can
+// display a backing image instead of the attached volume.
+func diskVolumeRef(d models.DiskInfo) (models.DiskVolumeRef, bool) {
+	if d.Device != "disk" || d.Type != "file" || d.Pool == "" || !filepath.IsAbs(d.Source) {
+		return models.DiskVolumeRef{}, false
+	}
+	name := filepath.Base(d.Source)
+	if name == "/" || name == "." || name == ".." {
+		return models.DiskVolumeRef{}, false
+	}
+	return models.DiskVolumeRef{Pool: d.Pool, Name: name, Source: d.Source}, true
+}
+
 // deleteRemoteVM deletes a VM of a remote libvirt node. With ?disks=true the
-// volumes are removed THROUGH LIBVIRT on that node (never the local-FS sweep
-// of DeleteVMDiskFiles, which would act on this host). Local-side cleanup
+// volumes are removed through libvirt on that node. Local-side cleanup
 // (firewall, scheduler, covers) does not apply: those stores belong to the
 // node that owns the VM.
 func (h *Handler) deleteRemoteVM(w http.ResponseWriter, r *http.Request, id string) {

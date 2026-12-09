@@ -524,7 +524,7 @@ func (b *IncusBackend) MoveVolume(srcPool, volName, destPool string, opts comput
 	}
 	return nil
 }
-func (b *IncusBackend) DeleteVMDiskFiles(vmName string, exact ...string) (deleted []string, skipped []string, err error) {
+func (b *IncusBackend) DeleteVMDiskFiles(volumes []models.DiskVolumeRef) (deleted []string, skipped []string, err error) {
 	return nil, nil, compute.ErrNotImplemented
 }
 func (b *IncusBackend) RefreshCIFSSecretIfNeeded(ctx context.Context, poolName string) (*compute.SecretRef, error) {

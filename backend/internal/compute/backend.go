@@ -467,7 +467,8 @@ type Backend interface {
 	// MoveVolume relocates a single volume (a VM disk image or an ISO)
 	// between two pools of the same backend.
 	MoveVolume(srcPool, volName, destPool string, opts MoveVolumeOpts) error
-	DeleteVMDiskFiles(vmName string, exact ...string) (deleted []string, skipped []string, err error)
+	// DeleteVMDiskFiles removes only the supplied KVM volumes after safety checks.
+	DeleteVMDiskFiles(volumes []models.DiskVolumeRef) (deleted []string, skipped []string, err error)
 	RefreshCIFSSecretIfNeeded(ctx context.Context, poolName string) (*SecretRef, error)
 
 	// --- Networking ---

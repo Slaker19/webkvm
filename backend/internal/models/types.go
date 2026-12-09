@@ -852,6 +852,11 @@ type UpdatePoolRequest struct {
 	Purpose *string `json:"purpose,omitempty"`
 }
 
+// DiskVolumeRef identifies a file volume by pool, name and the VM's source path.
+type DiskVolumeRef struct {
+	Pool, Name, Source string
+}
+
 type StorageVolume struct {
 	Name      string `json:"name"`
 	Pool      string `json:"pool"`

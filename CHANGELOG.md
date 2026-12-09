@@ -10,7 +10,15 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 - Prevent missing `/etc/webkvm` or libvirt directories from blocking service startup, and recreate the configuration directory before standalone updates.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:78488da10da0436594bda25a65b73353667554606e0cd8da4d3f192c26e29d0f -->
+
 ## [Unreleased]
+
+- VM deletion with disk cleanup removes only authorized attached volumes. Detached disks that merely match the VM name are kept.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## [0.1.18-fix01] — 2026-12-07
 

@@ -15,11 +15,6 @@ import (
 	"webkvm/internal/models"
 )
 
-// deleteTestBackend is a minimal compute.Backend stub: GetDomain returns a
-// fixed VM (with one qcow2 disk), DeleteDomain/DeleteVMDiskFiles record
-// that they ran, matching the DeleteVMDiskFiles contract (it "deletes"
-// nothing itself — the seed ISO cleanup being tested lives entirely in
-// DeleteVM, outside DeleteVMDiskFiles).
 type deleteTestBackend struct {
 	compute.Backend
 	vm models.VM
@@ -27,14 +22,13 @@ type deleteTestBackend struct {
 
 func (b *deleteTestBackend) GetDomain(id string) (models.VM, error) { return b.vm, nil }
 func (b *deleteTestBackend) DeleteDomain(id string) error           { return nil }
-func (b *deleteTestBackend) DeleteVMDiskFiles(vmName string, exact ...string) ([]string, []string, error) {
-	return []string{vmName + ".qcow2"}, nil, nil
+func (b *deleteTestBackend) DeleteVMDiskFiles([]models.DiskVolumeRef) ([]string, []string, error) {
+	return nil, nil, nil
 }
 
 // TestDeleteVM_RemovesCloudInitSeedISO is a regression test for a disk
 // leak found during a live audit: cloud-init seed ISOs live outside
-// every storage pool (cloudinitDir(), separate from vm.Disks/the pool
-// sweep in DeleteVMDiskFiles), so deleting a VM with ?disks=true removed
+// every storage pool, so deleting a VM with ?disks=true removed
 // its qcow2 but left seed-<vm>.iso orphaned on disk forever. Confirmed
 // live: deploying and deleting a real appliance VM left
 // /opt/webkvm/cloudinit/seed-<name>.iso behind after "disks deleted".

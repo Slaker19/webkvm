@@ -349,8 +349,8 @@ func (b *KVMBackend) DeleteISO(name, poolName string) error {
 	}
 	return nil
 }
-func (b *KVMBackend) DeleteVMDiskFiles(vmName string, exact ...string) (deleted []string, skipped []string, err error) {
-	return b.lv.DeleteVMDiskFiles(vmName, exact...)
+func (b *KVMBackend) DeleteVMDiskFiles(volumes []models.DiskVolumeRef) (deleted []string, skipped []string, err error) {
+	return b.lv.DeleteVMDiskFiles(volumes)
 }
 func (b *KVMBackend) MoveDomainStorage(id, destPool string, onProgress func(pct float64, stage string)) error {
 	return kvmErr(b.lv.MoveDomainStorage(id, destPool, onProgress))

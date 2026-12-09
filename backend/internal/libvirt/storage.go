@@ -925,108 +925,67 @@ func (c *Connector) findPathAttachments(path string) ([]models.VolumeAttachment,
 	return out, nil
 }
 
-// isBaseImageCacheName reports whether a volume name is a cached base
-// cloud image (api.baseImageName: "base-<id>.qcow2"). Those share disk
-// pools with ordinary VM disks, and the name sweep below must never
-// treat one as a VM's disk.
-func isBaseImageCacheName(name string) bool {
-	return strings.HasPrefix(name, "base-") && strings.HasSuffix(name, ".qcow2")
-}
-
-// vmDiskSweepMatcher builds the predicate DeleteVMDiskFiles uses to pick
-// the volumes belonging to vmName.
-//
-// exact holds the VM's actual disk filenames (from its domain XML),
-// which matter after a rename: the name-based convention (<vm>.qcow2)
-// no longer matches once the domain is renamed. A volume is a match
-// if it is one of the exact names OR follows the name convention.
-//
-// The convention match is a guess, so it never claims a cached base
-// image: a VM named "base-rocky" would otherwise match
-// base-rocky-9.qcow2 via <vm>-<N>.qcow2 and delete the shared cache.
-// A base-image-shaped name is only deleted when the domain XML named
-// it explicitly.
-func vmDiskSweepMatcher(vmName string, exact []string) func(string) bool {
-	exactSet := make(map[string]bool, len(exact))
-	for _, e := range exact {
-		exactSet[e] = true
-	}
-	if vmName == "" {
-		return func(name string) bool { return exactSet[name] }
-	}
-	mainRe := regexp.MustCompile(fmt.Sprintf(`^%s(?:-\d+)?\.(?:qcow2|img)$`, regexp.QuoteMeta(vmName)))
-	devRe := regexp.MustCompile(fmt.Sprintf(`^%s-[a-z]{2,4}\d*\.qcow2$`, regexp.QuoteMeta(vmName)))
-	return func(name string) bool {
-		if exactSet[name] {
-			return true
-		}
-		if isBaseImageCacheName(name) {
-			return false
-		}
-		return mainRe.MatchString(name) || devRe.MatchString(name)
-	}
-}
-
-// DeleteVMDiskFiles removes storage volumes that follow the WebKVM disk
-// naming convention for the given VM across ALL active pools:
-//
-//	<vm>.qcow2 | <vm>.img | <vm>-<N>.qcow2      (main / re-imports)
-//	<vm>-<dev>.qcow2                             (attached disks)
-//
-// A candidate is deleted only when no other domain references its path;
-// anything still attached (or snapshot views) is skipped and reported.
-// Used by the optional "delete disks" flag on VM deletion.
-func (c *Connector) DeleteVMDiskFiles(vmName string, exact ...string) (deleted []string, skipped []string, err error) {
-	if vmName == "" && len(exact) == 0 {
+// DeleteVMDiskFiles deletes only the file volumes authorized by the caller.
+// Pools are searched for backing dependencies, never for additional targets.
+func (c *Connector) DeleteVMDiskFiles(volumes []models.DiskVolumeRef) (deleted []string, skipped []string, err error) {
+	if len(volumes) == 0 {
 		return nil, nil, nil
 	}
-	matches := vmDiskSweepMatcher(vmName, exact)
-
-	pools, err := c.ListStoragePools()
+	if err := c.ensureConnected(); err != nil {
+		return nil, nil, err
+	}
+	vms, err := c.snapshotClassifierVms()
 	if err != nil {
 		return nil, nil, err
 	}
-	// Resolved once: the dependency search covers every pool, and this
-	// loop can consider many volumes.
 	poolDirs := c.allPoolDirs()
-	for _, p := range pools {
-		vols, verr := c.ListStorageVolumes(p.Name)
-		if verr != nil {
+	seen := make(map[models.DiskVolumeRef]bool, len(volumes))
+	for _, ref := range volumes {
+		if seen[ref] {
 			continue
 		}
-		for _, v := range vols {
-			if v.IsSnapshot || v.Name == vmName {
-				continue
-			}
-			if !matches(v.Name) {
-				continue
-			}
-			atts, aerr := c.FindVolumeAttachments(p.Name, v.Name)
-			if aerr != nil || len(atts) > 0 {
-				skipped = append(skipped, v.Name)
-				continue
-			}
-			// The attachment check above cannot protect this one: the
-			// caller undefines the domain before sweeping its disks,
-			// so by now nothing is attached to anything. A template's
-			// disk is the backing file of every linked clone made from
-			// it, and deleting it destroys them all at once — with the
-			// domain already gone, there is nothing left to undo.
-			if v.Path != "" {
-				deps, derr := backingDependents(v.Path, poolDirs)
-				if derr != nil || len(deps) > 0 {
-					skipped = append(skipped, v.Name)
-					continue
-				}
-			}
-			if derr := c.DeleteStorageVolume(p.Name, v.Name); derr != nil {
-				skipped = append(skipped, v.Name)
-				continue
-			}
-			deleted = append(deleted, v.Pool+"/"+v.Name)
+		seen[ref] = true
+		if err := c.deleteVMDiskVolume(ref, vms, poolDirs); err != nil {
+			skipped = append(skipped, ref.Source)
+			continue
 		}
+		deleted = append(deleted, ref.Pool+"/"+ref.Name)
 	}
 	return deleted, skipped, nil
+}
+
+func (c *Connector) deleteVMDiskVolume(ref models.DiskVolumeRef, vms []vmClassifier, poolDirs []string) error {
+	pool, err := c.conn.LookupStoragePoolByName(ref.Pool)
+	if err != nil {
+		return err
+	}
+	defer pool.Free()
+	vol, err := c.lookupVolRefreshing(pool, ref.Name)
+	if err != nil {
+		return err
+	}
+	defer vol.Free()
+
+	info, err := vol.GetInfo()
+	if err != nil {
+		return err
+	}
+	v, err := c.classifyVolume(vol, ref.Pool, vms)
+	if err != nil {
+		return err
+	}
+	if info.Type != libvirt.STORAGE_VOL_FILE || v.IsSnapshot || v.Path == "" || v.Path != ref.Source {
+		return fmt.Errorf("volume %s/%s is not the expected VM disk", ref.Pool, ref.Name)
+	}
+	atts, err := c.findPathAttachments(v.Path)
+	if err != nil || len(atts) > 0 {
+		return fmt.Errorf("cannot verify volume %s/%s is detached", ref.Pool, ref.Name)
+	}
+	deps, err := backingDependents(v.Path, poolDirs)
+	if err != nil || len(deps) > 0 {
+		return fmt.Errorf("cannot verify volume %s/%s has no backing dependents", ref.Pool, ref.Name)
+	}
+	return vol.Delete(libvirt.STORAGE_VOL_DELETE_NORMAL)
 }
 
 func (c *Connector) GetISOs(poolName string) ([]models.ISOScanResult, error) {

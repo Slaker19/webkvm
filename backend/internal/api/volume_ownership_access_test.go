@@ -27,7 +27,7 @@ type volOwnerBackend struct {
 	meta    models.VMMeta
 	atts    []models.VolumeAttachment
 	attErr  error
-	sweep   []string
+	cleanup []models.DiskVolumeRef
 	deleted []string
 	kept    []string
 }
@@ -39,12 +39,16 @@ func (b *volOwnerBackend) DeleteStorageVolume(_, _ string) error   { return nil 
 func (b *volOwnerBackend) BackingDependents(_, _ string) ([]string, error) {
 	return nil, nil
 }
-func (b *volOwnerBackend) DeleteVMDiskFiles(_ string, names ...string) ([]string, []string, error) {
-	b.sweep = append([]string(nil), names...)
+func (b *volOwnerBackend) DeleteVMDiskFiles(refs []models.DiskVolumeRef) ([]string, []string, error) {
+	b.cleanup = refs
 	if b.deleted != nil || b.kept != nil {
 		return b.deleted, b.kept, nil
 	}
-	return names, nil, nil
+	var deleted []string
+	for _, ref := range refs {
+		deleted = append(deleted, ref.Pool+"/"+ref.Name)
+	}
+	return deleted, nil, nil
 }
 func (b *volOwnerBackend) FindVolumeAttachments(_, _ string) ([]models.VolumeAttachment, error) {
 	return b.atts, b.attErr
@@ -151,23 +155,24 @@ func TestCreateVMRejectsForeignExistingDisk(t *testing.T) {
 	}
 }
 
-func TestDeleteVMSweepKeepsForeignVolume(t *testing.T) {
+func TestDeleteVMCleanupKeepsForeignVolume(t *testing.T) {
 	h, base := newCreateContainerHarness(t, models.Quota{})
 	backend := &volOwnerBackend{
 		createContainerBackend: base,
 		vm: models.VM{
 			ID: "vm1", Name: "vm1", OwnerID: "carol", State: models.VMStateShutoff,
 			Disks: []models.DiskInfo{
-				{Device: "disk", Name: "mine.qcow2", Pool: "pool", Source: "/p/mine.qcow2"},
-				{Device: "disk", Name: "foreign.qcow2", Pool: "pool", Source: "/p/foreign.qcow2"},
+				{Device: "disk", Type: "file", Name: "display-backing.qcow2", Pool: "pool", Source: "/p/mine.qcow2"},
+				{Device: "disk", Type: "file", Name: "mine.qcow2", Pool: "other", Source: "/other/mine.qcow2"},
+				{Device: "disk", Type: "file", Name: "unresolved.qcow2", Source: "/unknown/unresolved.qcow2"},
 			},
 		},
 		meta: models.VMMeta{OwnerID: "carol"},
 	}
 	h.compute = backend
 	h.volumeOwners = volumeStore(t, map[string]volumes.Owner{
-		"pool/mine.qcow2":    {Owner: "carol"},
-		"pool/foreign.qcow2": {Owner: "dave"},
+		"pool/mine.qcow2":  {Owner: "carol"},
+		"other/mine.qcow2": {Owner: "dave"},
 	})
 
 	req := httptest.NewRequest(http.MethodDelete, "/api/vms/vm1?disks=true", nil)
@@ -182,13 +187,16 @@ func TestDeleteVMSweepKeepsForeignVolume(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
 	}
-	if len(backend.sweep) != 1 || backend.sweep[0] != "mine.qcow2" {
-		t.Fatalf("sweep = %v, want only the caller's disk", backend.sweep)
+	want := models.DiskVolumeRef{Pool: "pool", Name: "mine.qcow2", Source: "/p/mine.qcow2"}
+	if len(backend.cleanup) != 1 || backend.cleanup[0] != want {
+		t.Fatalf("cleanup = %v, want only %v", backend.cleanup, want)
 	}
-	if !strings.Contains(rec.Body.String(), "foreign.qcow2") {
-		t.Fatalf("foreign disk must be reported as kept: %s", rec.Body.String())
+	for _, path := range []string{"/other/mine.qcow2", "/unknown/unresolved.qcow2"} {
+		if !strings.Contains(rec.Body.String(), path) {
+			t.Fatalf("disk %s must be reported as kept: %s", path, rec.Body.String())
+		}
 	}
-	if _, ok := h.volumeOwners.Get("pool", "foreign.qcow2"); !ok {
+	if _, ok := h.volumeOwners.Get("other", "mine.qcow2"); !ok {
 		t.Fatal("ownership entry for the foreign volume was removed")
 	}
 	if _, ok := h.volumeOwners.Get("pool", "mine.qcow2"); ok {
@@ -196,22 +204,22 @@ func TestDeleteVMSweepKeepsForeignVolume(t *testing.T) {
 	}
 }
 
-func TestDeleteVMKeepsOwnershipOfSweptDisk(t *testing.T) {
+func TestDeleteVMKeepsOwnershipOfSkippedDisk(t *testing.T) {
 	h, base := newCreateContainerHarness(t, models.Quota{})
 	h.compute = &volOwnerBackend{
 		createContainerBackend: base,
 		vm: models.VM{ID: "vm1", Name: "vm1", OwnerID: "carol", State: models.VMStateShutoff,
 			Disks: []models.DiskInfo{
-				{Device: "disk", Name: "alice.qcow2", Pool: "pool", Source: "/p/alice.qcow2"},
-				{Device: "disk", Name: "dave.qcow2", Pool: "pool", Source: "/p/dave.qcow2"},
+				{Device: "disk", Type: "file", Name: "alice.qcow2", Pool: "pool", Source: "/p/alice.qcow2"},
+				{Device: "disk", Type: "file", Name: "alice.qcow2", Pool: "other", Source: "/other/alice.qcow2"},
 			}},
 		meta:    models.VMMeta{OwnerID: "carol"},
-		deleted: []string{"/p/alice.qcow2"},
-		kept:    []string{"/p/dave.qcow2"},
+		deleted: []string{"pool/alice.qcow2"},
+		kept:    []string{"/other/alice.qcow2"},
 	}
 	h.volumeOwners = volumeStore(t, map[string]volumes.Owner{
-		"pool/alice.qcow2": {Owner: "alice"},
-		"pool/dave.qcow2":  {Owner: "dave", Groups: []string{"team"}, Capacity: 5 << 30},
+		"pool/alice.qcow2":  {Owner: "alice"},
+		"other/alice.qcow2": {Owner: "dave", Groups: []string{"team"}, Capacity: 5 << 30},
 	})
 	req := httptest.NewRequest(http.MethodDelete, "/api/vms/vm1?disks=true", nil)
 	req.Header.Set("X-User", "admin")
@@ -224,7 +232,7 @@ func TestDeleteVMKeepsOwnershipOfSweptDisk(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
 	}
-	if o, ok := h.volumeOwners.Get("pool", "dave.qcow2"); !ok || o.Owner != "dave" || len(o.Groups) != 1 || o.Groups[0] != "team" || o.Capacity != 5<<30 {
+	if o, ok := h.volumeOwners.Get("other", "alice.qcow2"); !ok || o.Owner != "dave" || len(o.Groups) != 1 || o.Groups[0] != "team" || o.Capacity != 5<<30 {
 		t.Fatalf("kept ownership = %+v, exists = %v", o, ok)
 	}
 	if _, ok := h.volumeOwners.Get("pool", "alice.qcow2"); ok {
