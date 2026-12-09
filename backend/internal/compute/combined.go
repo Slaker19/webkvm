@@ -174,6 +174,16 @@ func (c *Combined) CreateDomain(req models.CreateVMRequest) (models.VM, error) {
 func (c *Combined) DomainExists(name string) (bool, error) {
 	return c.route(name).DomainExists(name)
 }
+
+// ResolveDomainForUpdate returns the routed backend and its domain snapshot.
+// Callers must authorize and update the canonical ID on the returned backend;
+// another call through Combined could select a different backend for the ID.
+func (c *Combined) ResolveDomainForUpdate(id string) (Backend, models.VM, error) {
+	b := c.route(id)
+	vm, err := b.GetDomain(id)
+	return b, vm, err
+}
+
 func (c *Combined) UpdateDomain(id string, req models.UpdateVMRequest) (models.VM, error) {
 	return c.route(id).UpdateDomain(id, req)
 }

@@ -1182,6 +1182,32 @@ func (h *Handler) UpdateVM(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "tpm_version must be \"1.2\" or \"2.0\"")
 		return
 	}
+	target, targetID := h.compute, id
+	var before models.VM
+	var readErr error
+	var owner string
+	combined, isCombined := target.(*compute.Combined)
+	if isCombined {
+		// The route ACL may have consulted a different cached binding.
+		// Authorize the canonical ID on the backend that will do the update.
+		target, before, readErr = combined.ResolveDomainForUpdate(id)
+		if readErr != nil {
+			slog.Error("vm_update_resolve_failed", "err", readErr, "vm", id)
+			jsonErr(w, http.StatusInternalServerError, "cannot resolve VM for update")
+			return
+		}
+		targetID = before.ID
+		meta, err := h.requireVMAccessOn(r, target, targetID)
+		if err != nil {
+			jsonErr(w, http.StatusForbidden, err.Error())
+			return
+		}
+		owner = meta.OwnerID
+	} else if target != nil {
+		// Single backend updates keep the best-effort audit snapshot.
+		before, readErr = target.GetDomain(targetID)
+	}
+
 	// One RAM rule with create and the UI (vm_ram.go). A floor-only change
 	// is checked against the VM's current RAM when it can be read.
 	{
@@ -1189,10 +1215,8 @@ func (h *Handler) UpdateVM(w http.ResponseWriter, r *http.Request) {
 		if req.MinRAMMB != nil {
 			minRAM = *req.MinRAMMB
 		}
-		if minRAM > 0 && req.RAMMB == nil && h.compute != nil {
-			if cur, err := h.compute.GetDomain(id); err == nil {
-				current = cur.RAMMB
-			}
+		if minRAM > 0 && req.RAMMB == nil && readErr == nil {
+			current = before.RAMMB
 		}
 		if e := checkRAMRule(req.RAMMB, minRAM, current, req.AllowLowRAM); e != nil {
 			writeRAMRuleError(w, e)
@@ -1203,23 +1227,25 @@ func (h *Handler) UpdateVM(w http.ResponseWriter, r *http.Request) {
 	// Quota: growing vCPU/RAM on a VM counts against its owner.
 	if _, role, _ := audit.FromRequest(r); role != models.RoleAdmin {
 		if req.VCPUs != nil || req.RAMMB != nil {
-			if owner := h.ownerOf(id); owner != "" {
-				cur, err := h.compute.GetDomain(id)
-				if err != nil {
+			if !isCombined {
+				owner = h.ownerOf(id)
+			}
+			if owner != "" {
+				if readErr != nil {
 					// M-04: fail closed on growth — a failed lookup used to
 					// let vCPU/RAM grow silently past quota.
-					slog.Error("vm_update_quota_check_failed", "err", err, "vm", id)
-					jsonErr(w, http.StatusServiceUnavailable, "cannot verify quota: "+err.Error())
+					slog.Error("vm_update_quota_check_failed", "err", readErr, "vm", targetID)
+					jsonErr(w, http.StatusServiceUnavailable, "cannot verify quota: "+readErr.Error())
 					return
 				}
 				{
 					addVCPU := int64(0)
 					addRAM := int64(0)
-					if req.VCPUs != nil && *req.VCPUs > cur.VCPUs {
-						addVCPU = int64(*req.VCPUs - cur.VCPUs)
+					if req.VCPUs != nil && *req.VCPUs > before.VCPUs {
+						addVCPU = int64(*req.VCPUs - before.VCPUs)
 					}
-					if req.RAMMB != nil && *req.RAMMB > cur.RAMMB {
-						addRAM = *req.RAMMB - cur.RAMMB
+					if req.RAMMB != nil && *req.RAMMB > before.RAMMB {
+						addRAM = *req.RAMMB - before.RAMMB
 					}
 					if addVCPU > 0 || addRAM > 0 {
 						if err := h.checkQuota(owner, 0, addVCPU, addRAM, 0); err != nil {
@@ -1260,10 +1286,7 @@ func (h *Handler) UpdateVM(w http.ResponseWriter, r *http.Request) {
 	}
 
 	req.Scope = h.mediaScope(r)
-	// Best-effort snapshot for the audit detail: without it the row can say
-	// which fields changed but not from what.
-	before, _ := h.compute.GetDomain(id)
-	vm, err := h.compute.UpdateDomain(id, req)
+	vm, err := target.UpdateDomain(targetID, req)
 	if err != nil {
 		if errors.Is(err, compute.ErrInvalidInput) {
 			jsonErr(w, http.StatusBadRequest, err.Error())
@@ -1284,7 +1307,7 @@ func (h *Handler) UpdateVM(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	h.audit.Log(auditFor(r, "vm.update", id, vmUpdateAudit(vm, before, req)))
+	h.audit.Log(auditFor(r, "vm.update", targetID, vmUpdateAudit(vm, before, req)))
 	jsonResp(w, http.StatusOK, vm)
 }
 

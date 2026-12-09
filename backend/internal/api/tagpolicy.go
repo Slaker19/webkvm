@@ -60,48 +60,6 @@ func (h *Handler) userAllowedGroups(username string) map[string]bool {
 	return out
 }
 
-// vmHasAnyTag reports whether the VM's metadata tags intersect the given set.
-func (h *Handler) vmHasAnyTag(vmID string, allowed map[string]bool) bool {
-	if len(allowed) == 0 || h.compute == nil {
-		return false
-	}
-	meta, err := h.compute.GetVMMeta(vmID)
-	if err != nil {
-		return false
-	}
-	for _, t := range meta.Tags {
-		if allowed[t] {
-			return true
-		}
-	}
-	return false
-}
-
-// vmHasAnyGroup reports whether the VM's metadata groups intersect the given set.
-func (h *Handler) vmHasAnyGroup(vmID string, allowed map[string]bool) bool {
-	if len(allowed) == 0 || h.compute == nil {
-		return false
-	}
-	meta, err := h.compute.GetVMMeta(vmID)
-	if err != nil {
-		return false
-	}
-	for _, g := range meta.Groups {
-		if allowed[g] {
-			return true
-		}
-	}
-	return false
-}
-
-func (h *Handler) userCanAccessTag(username, vmID string) bool {
-	return h.vmHasAnyTag(vmID, h.userAllowedTags(username))
-}
-
-func (h *Handler) userCanAccessGroup(username, vmID string) bool {
-	return h.vmHasAnyGroup(vmID, h.userAllowedGroups(username))
-}
-
 // filterVMsByACL filters the VM fleet for the caller:
 // Admins see all VMs. Non-admins see only:
 // 1. VMs owned by them.

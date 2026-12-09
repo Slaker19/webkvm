@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"webkvm/internal/audit"
+	"webkvm/internal/compute"
 	"webkvm/internal/models"
 
 	"github.com/go-chi/chi/v5"
@@ -21,24 +22,28 @@ import (
 // intersect their AllowedTags (e.g. a user granted tag "prod" may act on
 // every VM carrying that tag). Admins are always exempt.
 func (h *Handler) requireVMAccess(r *http.Request, vmID string) error {
+	_, err := h.requireVMAccessOn(r, h.compute, vmID)
+	return err
+}
+
+func (h *Handler) requireVMAccessOn(r *http.Request, backend compute.Backend, vmID string) (models.VMMeta, error) {
 	username, role, _ := audit.FromRequest(r)
 	if role == models.RoleAdmin {
-		return nil
+		return models.VMMeta{}, nil
 	}
-	owner := h.ownerOf(vmID)
-	if owner != "" && owner == username {
-		return nil
+	if backend != nil {
+		meta, err := backend.GetVMMeta(vmID)
+		if err == nil {
+			if meta.OwnerID != "" && meta.OwnerID == username {
+				return meta, nil
+			}
+			if vmHasAnyGroupFromSlice(meta.Groups, h.userAllowedGroups(username)) ||
+				vmHasAnyTagFromSlice(meta.Tags, h.userAllowedTags(username)) {
+				return meta, nil
+			}
+		}
 	}
-	// Fall back to group-based access: the caller's AllowedGroups vs the VM's groups.
-	if h.userCanAccessGroup(username, vmID) {
-		return nil
-	}
-	// Fall back to tag-based access: the caller's AllowedTags vs the VM's
-	// metadata tags.
-	if h.userCanAccessTag(username, vmID) {
-		return nil
-	}
-	return errors.New("forbidden: you do not have permission to access this VM")
+	return models.VMMeta{}, errors.New("forbidden: you do not have permission to access this VM")
 }
 
 // requireVolumeAccess reports whether the caller may mutate this storage

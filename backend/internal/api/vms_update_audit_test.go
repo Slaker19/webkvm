@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -18,6 +19,75 @@ import (
 type updateHardwareBackend struct {
 	compute.Backend
 	vm models.VM
+}
+
+type routedUpdateBackend struct {
+	updateHardwareBackend
+	meta models.VMMeta
+}
+
+func (b *routedUpdateBackend) GetVMMeta(id string) (models.VMMeta, error) {
+	if id != b.vm.ID && id != b.vm.Name {
+		return models.VMMeta{}, fmt.Errorf("unexpected metadata ID %q", id)
+	}
+	return b.meta, nil
+}
+
+func (b *routedUpdateBackend) UpdateDomain(id string, req models.UpdateVMRequest) (models.VM, error) {
+	if id != b.vm.ID {
+		return models.VM{}, fmt.Errorf("update used %q instead of canonical ID %q", id, b.vm.ID)
+	}
+	return b.updateHardwareBackend.UpdateDomain(id, req)
+}
+
+func TestUpdateVMStaysOnAuthorizedBackend(t *testing.T) {
+	logger, err := audit.New(filepath.Join(t.TempDir(), "audit.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = logger.Close() })
+	kvm := &routedUpdateBackend{
+		updateHardwareBackend: updateHardwareBackend{vm: models.VM{
+			ID: "kvm-id", Name: "web", Type: "vm", VCPUs: 1,
+		}},
+		meta: models.VMMeta{OwnerID: "other"},
+	}
+	incus := &routedUpdateBackend{
+		updateHardwareBackend: updateHardwareBackend{vm: models.VM{
+			ID: "web", Name: "web", Type: "container", VCPUs: 2,
+		}},
+		meta: models.VMMeta{OwnerID: "tester"},
+	}
+	h := &Handler{compute: compute.NewCombined(kvm, incus), audit: logger}
+	r := chi.NewRouter()
+	r.Route("/vms/{id}", func(r chi.Router) {
+		r.Use(h.requireVMOwnership)
+		h.mountVMRoutes(r, modeLocal)
+	})
+	req := httptest.NewRequest(http.MethodPatch, "/vms/web", strings.NewReader(`{"vcpus":4}`))
+	req.Header.Set("X-User", "tester")
+	req.Header.Set("X-Role", models.RoleOperator)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var vm models.VM
+	if err := json.Unmarshal(rec.Body.Bytes(), &vm); err != nil {
+		t.Fatal(err)
+	}
+	if vm.ID != "web" || vm.Type != "container" || vm.VCPUs != 4 || incus.vm.VCPUs != 4 || kvm.vm.VCPUs != 1 {
+		t.Fatalf("unexpected update: response = %+v, Incus vCPUs = %d, KVM vCPUs = %d", vm, incus.vm.VCPUs, kvm.vm.VCPUs)
+	}
+	rows, _, err := logger.List(audit.ListOptions{}, 10, 0)
+	if err != nil || len(rows) != 1 || rows[0].Action != "vm.update" {
+		t.Fatalf("audit rows = %+v, error = %v", rows, err)
+	}
+	changes, _ := rows[0].Detail["changes"].(map[string]interface{})
+	vcpus, _ := changes["vcpus"].(map[string]interface{})
+	if vcpus["from"] != float64(2) || vcpus["to"] != float64(4) {
+		t.Fatalf("audit vCPU change = %v, want 2 to 4", vcpus)
+	}
 }
 
 func (b *updateHardwareBackend) GetDomain(string) (models.VM, error) {
