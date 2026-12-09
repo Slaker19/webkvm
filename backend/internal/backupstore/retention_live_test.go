@@ -22,7 +22,7 @@ func TestRetention_AgainstMinIO(t *testing.T) {
 
 	bucket := "webkvm-retention-test"
 	prefix := "gate-" + newID("r")
-	tgt := Target{Type: TargetS3, Bucket: bucket, Endpoint: endpoint, Path: prefix,
+	tgt := Target{ID: "minio-test", Type: TargetS3, Bucket: bucket, Endpoint: endpoint, Path: prefix,
 		Secret: TargetSecret{AccessKey: access, SecretKey: secret}}
 
 	ctx := context.Background()
@@ -46,7 +46,9 @@ func TestRetention_AgainstMinIO(t *testing.T) {
 		{"webkvm-h-20260103T120000.000000000Z-aaa003-config.tar.zst", time.Date(2026, 1, 3, 12, 0, 0, 0, time.UTC)},
 	}
 	staging := t.TempDir()
+	store := newRetentionTestStore(t, t.TempDir())
 	for _, r := range runs {
+		recordFleetRuns(t, store, tgt.ID, r.file)
 		local := filepath.Join(staging, r.file)
 		if err := os.WriteFile(local, []byte("run-data"), 0o600); err != nil {
 			t.Fatal(err)
@@ -60,7 +62,7 @@ func TestRetention_AgainstMinIO(t *testing.T) {
 
 	// Apply retention: KeepLast=1 -> only the newest run survives.
 	tgt.Retention = RetentionPolicy{KeepLast: 1}
-	removed, err := ApplyRetention(nil, tgt)
+	removed, err := ApplyRetention(store, tgt)
 	if err != nil {
 		t.Fatal(err)
 	}

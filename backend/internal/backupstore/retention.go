@@ -123,12 +123,10 @@ func ApplyRetention(store *Store, tgt Target) (int, error) {
 	if !tgt.Retention.Enabled() {
 		return 0, nil
 	}
-	if store == nil && tgt.Type == TargetLocal {
-		return 0, fmt.Errorf("local retention requires the backup catalog")
+	if store == nil {
+		return 0, fmt.Errorf("retention requires the backup catalog")
 	}
-	if store != nil {
-		defer store.LockTarget(tgt.ID)()
-	}
+	defer store.LockTarget(tgt.ID)()
 	files, err := ListBackupsOnTarget(tgt)
 	if err != nil {
 		return 0, err
@@ -154,34 +152,33 @@ func ApplyRetention(store *Store, tgt Target) (int, error) {
 		runs = append(runs, rr)
 	}
 
-	// Evaluate the policy per group: fleet runs (scheduled / whole-target
-	// "Backup now") together, and each VM's ad-hoc single-VM runs on
-	// their own. Otherwise clicking "Backup now" on one VM KeepLast times
-	// pruned every other VM's backups. A run with no matching job record
-	// (legacy, or its job evicted from the capped jobs log) stays in the
-	// fleet group, exactly as before, so the fleet group is always a
-	// subset of the old single group and no fleet run is pruned earlier
-	// than it used to be.
-	scopes := runScopes(store, tgt.ID)
+	// Only known runs compete for retention slots, separately for the
+	// fleet and for each VM. Unknown runs are kept, along with any chain
+	// dependencies, since their scope cannot be inferred from storage.
+	scopes := store.targetRunScopes(tgt.ID)
 	groups := map[string][]retentionRun{}
+	keep := map[string]bool{}
 	for _, rr := range runs {
-		groups[scopes[rr.Suffix]] = append(groups[scopes[rr.Suffix]], rr)
+		scope, known := scopes[rr.Suffix]
+		if !known {
+			keep[rr.Suffix] = true
+			continue
+		}
+		groups[scope] = append(groups[scope], rr)
+	}
+	if len(keep) > 0 {
+		slog.Warn("backup_retention_unknown_scope_kept", "target", tgt.ID, "runs", len(keep))
 	}
 	now := time.Now().UTC()
-	keep := map[string]bool{}
 	for _, g := range groups {
 		for suf := range decideRetention(tgt.Retention, now, g) {
 			keep[suf] = true
 		}
 	}
-	var catalog *ChainStore
-	var chainRuns map[string]map[string]bool
-	if store != nil {
-		catalog = NewChainStore(store.dataDir, tgt.ID)
-		chainRuns, err = store.backupChainRuns(catalog)
-		if err != nil {
-			return 0, fmt.Errorf("retention needs a readable chain catalog: %w", err)
-		}
+	catalog := NewChainStore(store.dataDir, tgt.ID)
+	chainRuns, err := store.backupChainRuns(catalog)
+	if err != nil {
+		return 0, fmt.Errorf("retention needs a readable chain catalog: %w", err)
 	}
 	indexed := make(map[string]bool)
 	for _, runs := range chainRuns {
@@ -198,21 +195,26 @@ func ApplyRetention(store *Store, tgt Target) (int, error) {
 	keptChains := protectChainRuns(keep, chainRuns)
 
 	removed := 0
+	var deleted []string
 	var deleteErr error
 	for _, rr := range runs {
 		if keep[rr.Suffix] {
 			continue
 		}
-		if _, derr := DeleteBackupRun(tgt, rr.Suffix); derr != nil {
+		n, derr := DeleteBackupRun(tgt, rr.Suffix)
+		if derr != nil {
 			deleteErr = errors.Join(deleteErr, fmt.Errorf("delete backup run %s: %w", rr.Suffix, derr))
 			continue
+		}
+		if n > 0 {
+			deleted = append(deleted, rr.Suffix)
 		}
 		removed++
 	}
 	// A failed run can belong to several chains. Keep the catalog intact on
 	// partial failure so the next pass can still identify every dependency.
 	if deleteErr != nil {
-		return removed, deleteErr
+		return removed, errors.Join(deleteErr, store.forgetRunScopes(tgt.ID, deleted))
 	}
 	for vmID := range chainRuns {
 		if !keptChains[vmID] {
@@ -222,7 +224,7 @@ func ApplyRetention(store *Store, tgt Target) (int, error) {
 		}
 	}
 
-	return removed, deleteErr
+	return removed, errors.Join(deleteErr, store.forgetRunScopes(tgt.ID, deleted))
 }
 
 func (s *Store) backupChainRuns(catalog *ChainStore) (map[string]map[string]bool, error) {
@@ -296,27 +298,6 @@ func protectChainRuns(keep map[string]bool, chainRuns map[string]map[string]bool
 		}
 	}
 	return keptChains
-}
-
-// runScopes maps run suffix -> VM ID for the target's ad-hoc single-VM
-// runs (Job.ScopeVMID), from the job log. Runs absent from the map are
-// fleet runs. A nil store yields an empty map (all runs are fleet).
-func runScopes(store *Store, targetID string) map[string]string {
-	out := map[string]string{}
-	if store == nil {
-		return out
-	}
-	for _, j := range store.ListJobs(0) {
-		if j.TargetID != targetID || j.ScopeVMID == "" {
-			continue
-		}
-		for _, fn := range append([]string{j.Filename}, j.Filenames...) {
-			if suf := runSuffixFromFilename(fn); suf != "" {
-				out[suf] = j.ScopeVMID
-			}
-		}
-	}
-	return out
 }
 
 // sweepRetention visits every target with a retention policy once. A

@@ -326,6 +326,7 @@ type Store struct {
 	targets   map[string]*Target
 	schedules map[string]*Schedule
 	jobs      map[string]*Job
+	runScopes map[string]map[string]string // target ID -> run suffix -> VM ID (empty for fleet)
 	secrets   map[string]TargetSecret
 	// verified maps "<targetID>/<filename>" to the most recent
 	// sha256 verification outcome (V13-BCK-04), persisted to
@@ -349,7 +350,11 @@ func (s *Store) RemoveBackupRun(tgt Target, suffix string) (int, error) {
 	if err := s.checkBackupRunUnused(tgt, suffix); err != nil {
 		return 0, err
 	}
-	return DeleteBackupRun(tgt, suffix)
+	removed, err := DeleteBackupRun(tgt, suffix)
+	if err == nil && removed > 0 {
+		err = s.forgetRunScopes(tgt.ID, []string{suffix})
+	}
+	return removed, err
 }
 
 func (s *Store) RemoveBackupFile(tgt Target, filename string) error {
@@ -406,6 +411,9 @@ func New(dataDir string) (*Store, error) {
 		verified:  map[string]verifiedInfo{},
 	}
 	if err := s.load(); err != nil {
+		return nil, err
+	}
+	if err := s.loadRunScopes(); err != nil {
 		return nil, err
 	}
 	sweepStuckJobs(s)

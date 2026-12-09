@@ -60,6 +60,7 @@ func TestWriteBackupProducesConfigAndPerVMArchives(t *testing.T) {
 
 	target := t.TempDir()
 	r := &Runner{
+		store:     newRetentionTestStore(t, dir),
 		dataDir:   dir,
 		vms:       stubVMSource([]models.VM{{ID: "vm-1", Disks: []models.DiskInfo{{Device: "disk", Source: filepath.Join(pool, "tiny.qcow2")}}}}),
 		xmlSource: stubXMLSource("<domain type='kvm'><name>vm-1</name></domain>"),
@@ -68,7 +69,7 @@ func TestWriteBackupProducesConfigAndPerVMArchives(t *testing.T) {
 	}
 	tgt := Target{ID: "t1", Path: target, VMFilter: "all", Enabled: true}
 
-	files, total, err := r.writeBackup(tgt, tgt.Path)
+	files, total, err := r.writeBackup(tgt, tgt.Path, Job{ScopeVMID: "vm-1"})
 	if err != nil {
 		t.Fatalf("writeBackup failed: %v", err)
 	}
@@ -77,6 +78,11 @@ func TestWriteBackupProducesConfigAndPerVMArchives(t *testing.T) {
 	}
 	if len(files) != 2 {
 		t.Fatalf("expected 2 files (1 VM + 1 config), got %d: %+v", len(files), files)
+	}
+	reopened := newRetentionTestStore(t, dir)
+	suffix := runSuffixFromFilename(files[0].Filename)
+	if got := reopened.targetRunScopes(tgt.ID)[suffix]; got != "vm-1" {
+		t.Fatalf("persisted run scope = %q, want vm-1", got)
 	}
 	// First should be the VM, last the config.
 	if files[0].Kind != "vm" || files[0].VMID != "vm-1" {
@@ -109,6 +115,7 @@ func TestWriteBackupConfigOnlyWhenNoVMs(t *testing.T) {
 	}
 	target := t.TempDir()
 	r := &Runner{
+		store:     newRetentionTestStore(t, dir),
 		dataDir:   dir,
 		vms:       stubVMSource(nil),
 		xmlSource: nil,
@@ -116,7 +123,7 @@ func TestWriteBackupConfigOnlyWhenNoVMs(t *testing.T) {
 		logger:    discardLogger(),
 	}
 	tgt := Target{ID: "t1", Path: target, VMFilter: "all", Enabled: true}
-	files, total, err := r.writeBackup(tgt, tgt.Path)
+	files, total, err := r.writeBackup(tgt, tgt.Path, Job{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,6 +159,7 @@ func TestWriteBackupSkipsOversizeViaProducer(t *testing.T) {
 
 	target := t.TempDir()
 	r := &Runner{
+		store:     newRetentionTestStore(t, dir),
 		dataDir:   dir,
 		vms:       stubVMSource([]models.VM{{ID: "vm-1", Disks: []models.DiskInfo{{Device: "disk", Source: filepath.Join(pool, "big.qcow2")}}}}),
 		xmlSource: stubXMLSource("<d/>"),
@@ -160,7 +168,7 @@ func TestWriteBackupSkipsOversizeViaProducer(t *testing.T) {
 		logger: discardLogger(),
 	}
 	tgt := Target{ID: "t1", Path: target, VMFilter: "all", Enabled: true}
-	files, _, err := r.writeBackup(tgt, tgt.Path)
+	files, _, err := r.writeBackup(tgt, tgt.Path, Job{})
 	if err != nil {
 		t.Fatalf("writeBackup should not fail on oversize skip: %v", err)
 	}
@@ -178,6 +186,7 @@ func TestWriteBackupRunSuffixShared(t *testing.T) {
 	dir := t.TempDir()
 	target := t.TempDir()
 	r := &Runner{
+		store:     newRetentionTestStore(t, dir),
 		dataDir:   dir,
 		vms:       stubVMSource(nil),
 		xmlSource: nil,
@@ -185,11 +194,11 @@ func TestWriteBackupRunSuffixShared(t *testing.T) {
 		logger:    discardLogger(),
 	}
 	tgt := Target{ID: "t1", Path: target, VMFilter: "all", Enabled: true}
-	first, _, err := r.writeBackup(tgt, tgt.Path)
+	first, _, err := r.writeBackup(tgt, tgt.Path, Job{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, _, err := r.writeBackup(tgt, tgt.Path)
+	second, _, err := r.writeBackup(tgt, tgt.Path, Job{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -957,6 +966,7 @@ func TestWriteBackupConcurrentRunsProduceDistinctFiles(t *testing.T) {
 	}
 	target := t.TempDir()
 	r := &Runner{
+		store:     newRetentionTestStore(t, dir),
 		dataDir:   dir,
 		vms:       stubVMSource(nil),
 		xmlSource: nil,
@@ -965,11 +975,11 @@ func TestWriteBackupConcurrentRunsProduceDistinctFiles(t *testing.T) {
 	}
 	tgt := Target{ID: "t1", Path: target, VMFilter: "all", Enabled: true}
 
-	f1, _, err := r.writeBackup(tgt, tgt.Path)
+	f1, _, err := r.writeBackup(tgt, tgt.Path, Job{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	f2, _, err := r.writeBackup(tgt, tgt.Path)
+	f2, _, err := r.writeBackup(tgt, tgt.Path, Job{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1126,6 +1136,7 @@ func TestWriteBackupDefaultCapAllowsRealVMDisks(t *testing.T) {
 
 	target := t.TempDir()
 	r := &Runner{
+		store:     newRetentionTestStore(t, dir),
 		dataDir:   dir,
 		vms:       stubVMSource([]models.VM{{ID: "vm-1", Disks: []models.DiskInfo{{Device: "disk", Source: filepath.Join(pool, "vm.qcow2")}}}}),
 		xmlSource: stubXMLSource("<d/>"),
@@ -1136,7 +1147,7 @@ func TestWriteBackupDefaultCapAllowsRealVMDisks(t *testing.T) {
 		logger: discardLogger(),
 	}
 	tgt := Target{ID: "t1", Path: target, VMFilter: "all", Enabled: true}
-	files, _, err := r.writeBackup(tgt, tgt.Path)
+	files, _, err := r.writeBackup(tgt, tgt.Path, Job{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1311,6 +1322,7 @@ func TestWriteBackupFailsFastOnDiskFull(t *testing.T) {
 	}
 
 	r := &Runner{
+		store:     newRetentionTestStore(t, dataDir),
 		dataDir:   dataDir,
 		vms:       stubVMSource([]models.VM{{ID: "vm-1", Disks: []models.DiskInfo{{Device: "disk", Source: diskPath}}}}),
 		xmlSource: stubXMLSource("<d/>"),
@@ -1318,7 +1330,7 @@ func TestWriteBackupFailsFastOnDiskFull(t *testing.T) {
 		logger:    discardLogger(),
 	}
 	tgt := Target{ID: "t1", Path: target, VMFilter: "all", Enabled: true}
-	_, _, err = r.writeBackup(tgt, tgt.Path)
+	_, _, err = r.writeBackup(tgt, tgt.Path, Job{})
 	if !errors.Is(err, ErrDiskFull) {
 		t.Fatalf("expected ErrDiskFull, got %v", err)
 	}
@@ -1431,8 +1443,13 @@ func TestApplyRetentionKeepLast(t *testing.T) {
 		}
 	}
 
-	store := &Store{}
+	store := newRetentionTestStore(t, t.TempDir())
 	tgt := Target{ID: "t1", Path: dir, Retention: RetentionPolicy{KeepLast: 2}}
+	for _, suffix := range ts {
+		if err := store.recordRunScope(tgt.ID, suffix, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
 	removed, err := ApplyRetention(store, tgt)
 	if err != nil {
 		t.Fatal(err)
@@ -1614,6 +1631,7 @@ func TestWriteBackupContainerStreamsLXDExport(t *testing.T) {
 	export := []byte("\x1f\x8b\x08\x00real-lxd-export-stream-bytes")
 	calls := 0
 	r := &Runner{
+		store:   newRetentionTestStore(t, dir),
 		dataDir: dir,
 		vms: stubVMSource([]models.VM{{
 			ID: "web", Type: "container", Hypervisor: "incus", DiskGB: 10,
@@ -1630,7 +1648,7 @@ func TestWriteBackupContainerStreamsLXDExport(t *testing.T) {
 	}
 	tgt := Target{ID: "t1", Path: target, VMFilter: "all", Enabled: true}
 
-	files, total, err := r.writeBackup(tgt, tgt.Path)
+	files, total, err := r.writeBackup(tgt, tgt.Path, Job{})
 	if err != nil {
 		t.Fatalf("writeBackup: %v", err)
 	}
@@ -1677,6 +1695,7 @@ func TestWriteBackupContainerWithoutExportSource(t *testing.T) {
 	}
 	target := t.TempDir()
 	r := &Runner{
+		store:   newRetentionTestStore(t, dir),
 		dataDir: dir,
 		vms: stubVMSource([]models.VM{{
 			ID: "db", Type: "container", Hypervisor: "incus",
@@ -1685,7 +1704,7 @@ func TestWriteBackupContainerWithoutExportSource(t *testing.T) {
 		logger: discardLogger(),
 	}
 	tgt := Target{ID: "t1", Path: target, VMFilter: "all", Enabled: true}
-	_, _, err := r.writeBackup(tgt, tgt.Path)
+	_, _, err := r.writeBackup(tgt, tgt.Path, Job{})
 	if err == nil || !strings.Contains(err.Error(), "no LXD export source") {
 		t.Fatalf("expected a loud no-export-source error, got %v", err)
 	}

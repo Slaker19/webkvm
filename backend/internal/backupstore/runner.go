@@ -471,7 +471,7 @@ func (r *Runner) runJob(ctx context.Context, tgt Target, job Job, scheduleID str
 	if mode == "incremental" {
 		files, totalBytes, err = r.writeIncrementalBackup(ctx, tgt, destDir, job, report)
 	} else {
-		files, totalBytes, err = r.writeBackup(tgt, destDir, report)
+		files, totalBytes, err = r.writeBackup(tgt, destDir, job, report)
 	}
 	if err == nil {
 		switch tgt.Type {
@@ -680,7 +680,7 @@ func (p *byteProgressWriter) Write(b []byte) (int, error) {
 // backup; operators who actually want to skip huge disks
 // can lower the cap via `backup.max_file_size_mb` in
 // config.json (or the future Settings page).
-func (r *Runner) writeBackup(tgt Target, destDir string, onProgress ...func(int, string, map[string]any)) ([]JobFile, int64, error) {
+func (r *Runner) writeBackup(tgt Target, destDir string, job Job, onProgress ...func(int, string, map[string]any)) ([]JobFile, int64, error) {
 	var progress func(int, string, map[string]any)
 	if len(onProgress) > 0 {
 		progress = onProgress[0]
@@ -771,6 +771,10 @@ func (r *Runner) writeBackup(tgt Target, destDir string, onProgress ...func(int,
 		} else {
 			r.logger.Warn("backup_space_statfs_failed", "target", tgt.ID, "path", destDir, "err", serr)
 		}
+	}
+
+	if err := r.store.recordRunScope(tgt.ID, tsNano+"-"+suffix, job.ScopeVMID); err != nil {
+		return nil, 0, fmt.Errorf("record backup run scope: %w", err)
 	}
 
 	// 1) Per-VM archives.
@@ -1058,6 +1062,10 @@ func (r *Runner) writeIncrementalBackup(
 	scope, err := r.resolveScope(tgt)
 	if err != nil {
 		return nil, 0, err
+	}
+
+	if err := r.store.recordRunScope(tgt.ID, tsNano+"-"+suffix, job.ScopeVMID); err != nil {
+		return nil, 0, fmt.Errorf("record backup run scope: %w", err)
 	}
 
 	var files []JobFile
