@@ -12,6 +12,14 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 ## [Unreleased]
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:e9f919092c6c581c20c7b01d1a7be9859f2ad400358d796f72f6856c908b4925 -->
+
+- Cloud-init preview and KVM snippet rendering now accept only direct placeholders such as `{{ .VM.User }}`. Go template expressions (including functions, loops, and assignments) return an error. Template source and expanded output are each limited to 1 MiB.
+
+<!-- /coderabbit-ai-generated:v1 -->
+
 ## [0.1.18-fix01] — 2026-12-07
 
 - An Incus dir pool no longer shows the host filesystem's used space as its own. The pool card and the LXC tab say "usage not reported" and the metrics skip the pool, while the capacity stays; a real usage needs a filesystem walk and is not claimed here.

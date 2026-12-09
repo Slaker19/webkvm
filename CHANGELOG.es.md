@@ -12,6 +12,14 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Sin publicar]
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:e06661a1984623076fcf291bfa03e1fd7685be4b700712e7ce2b125a53b9ae64 -->
+
+- La vista previa de cloud-init y el renderizado de fragmentos de KVM solo aceptan variables directas como `{{ .VM.User }}`. Las expresiones de plantillas Go (incluidas funciones, bucles y asignaciones) devuelven un error. La plantilla original y el resultado tienen un límite de 1 MiB cada uno.
+
+<!-- /coderabbit-ai-generated:v1 -->
+
 ## [0.1.18-fix01] — 2026-12-07
 
 - Un pool `dir` de Incus ya no muestra el espacio usado del sistema de ficheros del host como si fuera suyo. La tarjeta del pool y la pestaña LXC dicen "uso no reportado" y las métricas omiten el pool, con la capacidad intacta; el uso real exige recorrer el sistema de ficheros y aquí no se inventa.

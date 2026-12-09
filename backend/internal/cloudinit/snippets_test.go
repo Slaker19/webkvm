@@ -122,6 +122,55 @@ func TestExpandTemplate(t *testing.T) {
 	}
 }
 
+func TestExpandTemplateRestricted(t *testing.T) {
+	var vars TemplateVars
+	vars.Host.DNS = "dns"
+	vars.VM.User = "{{ .Host.DNS }}"
+	vars.Extra = map[string]any{"nested": map[string]any{"count": float64(42), "enabled": true}}
+	raw := "{{ .VM.User }} {{ .Host.DNS }} {{ .Extra.nested.count }}/{{ .Extra.nested.enabled }} {{ .Extra.missing }}"
+	want := "{{ .Host.DNS }} dns 42/true <no value>"
+	if got, err := ExpandTemplate(raw, vars); got != want || err != nil {
+		t.Fatalf("ExpandTemplate = %q, %v; want %q", got, err, want)
+	}
+	for _, raw := range []string{
+		`{{ printf "%s" .VM.User }}`,
+		`{{ $user := .VM.User }}`,
+		`{{ range .Extra }}{{ . }}{{ end }}`,
+		`{{ .Extra.nested }}`,
+		`{{ .VM.Unknown }}`,
+		`{{ .VM.User`,
+	} {
+		if got, err := ExpandTemplate(raw, vars); err == nil || got != "" {
+			t.Errorf("expected a rejected template with no partial output for %q", raw)
+		}
+	}
+}
+
+func TestExpandTemplateSizeLimits(t *testing.T) {
+	var vars TemplateVars
+	vars.VM.User = strings.Repeat("x", MaxTemplateBytes/2)
+	for _, tc := range []struct {
+		name, raw string
+		wantErr   bool
+	}{
+		{"source at limit", strings.Repeat("x", MaxTemplateBytes), false},
+		{"source over limit", strings.Repeat("x", MaxTemplateBytes+1), true},
+		{"output at limit", strings.Repeat("{{ .VM.User }}", 2), false},
+		{"output over limit", strings.Repeat("{{ .VM.User }}", 2) + "x", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ExpandTemplate(tc.raw, vars)
+			if tc.wantErr {
+				if err == nil || got != "" {
+					t.Fatal("expected rejection with no partial output")
+				}
+			} else if err != nil || len(got) != MaxTemplateBytes {
+				t.Fatalf("rendered %d bytes: %v", len(got), err)
+			}
+		})
+	}
+}
+
 func TestBuildUserDataWithCustomContent(t *testing.T) {
 	cfg := Config{
 		CustomUserData: "#cloud-config\nruncmd:\n  - echo direct\n",

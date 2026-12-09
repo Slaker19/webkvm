@@ -1,6 +1,8 @@
 package api
 
 import (
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -33,32 +35,9 @@ func (h *Handler) applyCloudInit(vmID, vmName string, req *models.CloudInitReque
 		return nil
 	}
 
-	customUD := req.CustomUserData
-	if customUD == "" && h.snippets != nil {
-		var parts []string
-		if len(req.SnippetIDs) > 0 {
-			for _, id := range req.SnippetIDs {
-				if sn, ok := h.snippets.Get(id); ok && sn.Content != "" {
-					parts = append(parts, sn.Content)
-				}
-			}
-		} else if req.SnippetID != "" {
-			if sn, ok := h.snippets.Get(req.SnippetID); ok && sn.Content != "" {
-				parts = append(parts, sn.Content)
-			}
-		}
-		if len(parts) > 0 {
-			rawContent := strings.Join(parts, "\n")
-			var vars cloudinit.TemplateVars
-			vars.VM.Hostname = strings.TrimSpace(req.Hostname)
-			vars.VM.User = strings.TrimSpace(req.User)
-			expanded, err := cloudinit.ExpandTemplate(rawContent, vars)
-			if err == nil {
-				customUD = expanded
-			} else {
-				customUD = rawContent
-			}
-		}
+	customUD, err := h.cloudInitSeedUserData(req)
+	if err != nil {
+		return err
 	}
 
 	var nets []cloudinit.NetworkConfig
@@ -354,19 +333,12 @@ func (h *Handler) PreviewCloudInit(w http.ResponseWriter, r *http.Request) {
 	h.scrubSnippetRefs(r, &req.SnippetID, &req.SnippetIDs)
 
 	content := req.CustomUserData
-	if content == "" && h.snippets != nil {
-		if len(req.SnippetIDs) > 0 {
-			var parts []string
-			for _, id := range req.SnippetIDs {
-				if sn, ok := h.snippets.Get(id); ok && sn.Content != "" {
-					parts = append(parts, sn.Content)
-				}
-			}
-			content = strings.Join(parts, "\n")
-		} else if req.SnippetID != "" {
-			if sn, ok := h.snippets.Get(req.SnippetID); ok {
-				content = sn.Content
-			}
+	if content == "" {
+		var err error
+		content, err = h.cloudInitSnippetContent(req.SnippetID, req.SnippetIDs)
+		if err != nil {
+			jsonErr(w, http.StatusBadRequest, "template expansion error: "+err.Error())
+			return
 		}
 	}
 
@@ -396,6 +368,53 @@ func (h *Handler) PreviewCloudInit(w http.ResponseWriter, r *http.Request) {
 		"user_data": rendered,
 		"expanded":  expanded,
 	})
+}
+
+// cloudInitSnippetContent assembles references already checked by the caller.
+func (h *Handler) cloudInitSnippetContent(id string, ids []string) (string, error) {
+	if h.snippets == nil {
+		return "", nil
+	}
+	if len(ids) == 0 && id != "" {
+		ids = []string{id}
+	}
+	var content strings.Builder
+	for _, id := range ids {
+		sn, ok := h.snippets.Get(id)
+		if !ok || sn.Content == "" {
+			continue
+		}
+		separator := 0
+		if content.Len() != 0 {
+			separator = 1
+		}
+		if len(sn.Content) > cloudinit.MaxTemplateBytes-content.Len()-separator {
+			return "", errors.New("combined cloud-init snippets exceed 1 MiB")
+		}
+		if separator != 0 {
+			content.WriteByte('\n')
+		}
+		content.WriteString(sn.Content)
+	}
+	return content.String(), nil
+}
+
+func (h *Handler) cloudInitSeedUserData(req *models.CloudInitRequest) (string, error) {
+	if req.CustomUserData != "" {
+		return req.CustomUserData, nil
+	}
+	content, err := h.cloudInitSnippetContent(req.SnippetID, req.SnippetIDs)
+	if err != nil {
+		return "", err
+	}
+	var vars cloudinit.TemplateVars
+	vars.VM.Hostname = strings.TrimSpace(req.Hostname)
+	vars.VM.User = strings.TrimSpace(req.User)
+	expanded, err := cloudinit.ExpandTemplate(content, vars)
+	if err != nil {
+		return "", fmt.Errorf("template expansion error: %w", err)
+	}
+	return expanded, nil
 }
 
 // cloudInitSeedName returns the deterministic seed ISO filename for a
@@ -538,31 +557,9 @@ func (h *Handler) ReapplyCloudInit(w http.ResponseWriter, r *http.Request) {
 // always regenerates the file (applyCloudInit is create-time-only and
 // assumes the ISO doesn't exist yet).
 func (h *Handler) buildCloudInitSeed(vmName string, req *models.CloudInitRequest) (string, error) {
-	customUD := req.CustomUserData
-	if customUD == "" && h.snippets != nil {
-		var parts []string
-		if len(req.SnippetIDs) > 0 {
-			for _, id := range req.SnippetIDs {
-				if sn, ok := h.snippets.Get(id); ok && sn.Content != "" {
-					parts = append(parts, sn.Content)
-				}
-			}
-		} else if req.SnippetID != "" {
-			if sn, ok := h.snippets.Get(req.SnippetID); ok && sn.Content != "" {
-				parts = append(parts, sn.Content)
-			}
-		}
-		if len(parts) > 0 {
-			rawContent := strings.Join(parts, "\n")
-			var vars cloudinit.TemplateVars
-			vars.VM.Hostname = strings.TrimSpace(req.Hostname)
-			vars.VM.User = strings.TrimSpace(req.User)
-			if expanded, err := cloudinit.ExpandTemplate(rawContent, vars); err == nil {
-				customUD = expanded
-			} else {
-				customUD = rawContent
-			}
-		}
+	customUD, err := h.cloudInitSeedUserData(req)
+	if err != nil {
+		return "", err
 	}
 
 	var nets []cloudinit.NetworkConfig

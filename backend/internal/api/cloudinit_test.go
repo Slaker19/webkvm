@@ -137,6 +137,44 @@ func TestPreviewCloudInit(t *testing.T) {
 	}
 }
 
+func TestCloudInitRejectsInvalidTemplates(t *testing.T) {
+	h, _ := newTestHandlerWithSnippets(t)
+	invalid := `{{ printf "%s" .VM.User }}`
+	sn, err := h.snippets.Create(cloudinit.Snippet{Name: "invalid template", Content: invalid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	large, err := h.snippets.Create(cloudinit.Snippet{Name: "large snippet", Content: strings.Repeat("x", cloudinit.MaxTemplateBytes/2)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repeated := []string{large.ID, large.ID} // joined source exceeds the limit by one byte
+	for _, payload := range []PreviewCloudInitRequest{
+		{CustomUserData: invalid},
+		{SnippetID: sn.ID},
+		{SnippetIDs: repeated},
+	} {
+		body, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/cloudinit/preview", bytes.NewReader(body))
+		w := httptest.NewRecorder()
+		h.PreviewCloudInit(w, req)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "template expansion error") {
+			t.Fatalf("expected preview rejection, got %d: %.200s", w.Code, w.Body.String())
+		}
+	}
+	for _, req := range []*models.CloudInitRequest{{SnippetID: sn.ID}, {SnippetIDs: repeated}} {
+		if err := h.applyCloudInit("id", "vm", req); err == nil || !strings.Contains(err.Error(), "cloud-init") {
+			t.Fatalf("expected create-time template rejection, got %v", err)
+		}
+		if path, err := h.buildCloudInitSeed("vm", req); path != "" || err == nil || !strings.Contains(err.Error(), "cloud-init") {
+			t.Fatalf("expected reapply template rejection, got %q, %v", path, err)
+		}
+	}
+}
+
 func TestPreviewCloudInitSudoPolicy(t *testing.T) {
 	h, _ := newTestHandlerWithSnippets(t)
 	for _, tt := range []struct {
