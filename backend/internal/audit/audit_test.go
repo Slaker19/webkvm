@@ -106,6 +106,68 @@ func TestLog_WritesValidJSONL(t *testing.T) {
 	}
 }
 
+func TestLog_EnforcesEncodedRecordSize(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.log")
+	logger, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer logger.Close()
+
+	entry := Entry{Time: "2026-12-09T12:00:00Z", Action: "test", Resource: "x"}
+	encoded, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry.Resource = strings.Repeat("x", maxRecordBytes-len(encoded))
+	logger.Log(entry) // Exactly the limit, including its newline.
+	entry.Resource = strings.Repeat("<", maxRecordBytes/6)
+	logger.Log(entry) // HTML escaping alone pushes it over the limit.
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() != maxRecordBytes {
+		t.Fatalf("file size = %d, want %d", info.Size(), maxRecordBytes)
+	}
+	entries, total, err := logger.List(ListOptions{}, 0, 0)
+	if err != nil || total != 1 || len(entries) != 1 {
+		t.Fatalf("List returned %d entries, total %d, error %v", len(entries), total, err)
+	}
+}
+
+func TestList_SkipsOversizedLines(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.log")
+	oversized := strings.Repeat(" ", 2*maxRecordBytes)
+	rotated := "{\"action\":\"oldest\"}\n" + oversized + "{\"action\":\"discard suffix\"}\n" +
+		"{\"action\":\"after oversized line\"}\n" + oversized
+	if err := os.WriteFile(path+".1", []byte(rotated), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// The last record in the active file has no terminating newline.
+	active := oversized + "\n{\"action\":\"newest\"}"
+	if err := os.WriteFile(path, []byte(active), 0600); err != nil {
+		t.Fatal(err)
+	}
+	logger, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer logger.Close()
+
+	entries, total, err := logger.List(ListOptions{}, 0, 0)
+	want := []string{"newest", "after oversized line", "oldest"}
+	if err != nil || total != len(want) || len(entries) != len(want) {
+		t.Fatalf("List returned %d entries, total %d, error %v", len(entries), total, err)
+	}
+	for i, action := range want {
+		if entries[i].Action != action {
+			t.Errorf("entries[%d].Action = %q, want %q", i, entries[i].Action, action)
+		}
+	}
+}
+
 func TestLog_SetsTimeWhenEmpty(t *testing.T) {
 	tmp := t.TempDir()
 	path := filepath.Join(tmp, "audit.log")

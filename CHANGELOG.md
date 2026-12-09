@@ -12,6 +12,8 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 ## [Unreleased]
 
+- Audit listing and export remain available when a retained record exceeds the size limit. Failed password logins still record the attempt when the asserted username is too long to log.
+
 ## [0.1.18-fix01] — 2026-12-07
 
 - An Incus dir pool no longer shows the host filesystem's used space as its own. The pool card and the LXC tab say "usage not reported" and the metrics skip the pool, while the capacity stays; a real usage needs a filesystem walk and is not claimed here.

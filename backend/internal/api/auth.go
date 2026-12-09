@@ -8,6 +8,7 @@ import (
 	"webkvm/internal/auth"
 	"webkvm/internal/logging"
 	"webkvm/internal/models"
+	"webkvm/internal/user"
 )
 
 func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
@@ -43,16 +44,23 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		h.loginLimiter.RecordFailure(r, req.Username)
 		clientIP, fromHeader := logging.ClientIPInfo(r)
-		if h.jail != nil {
-			h.jail.RecordFailureClient(clientIP, fromHeader, "failed login for "+req.Username)
+		entry := audit.Entry{
+			Action: "auth.login_failed",
+			IP:     clientIP,
+			Error:  "invalid credentials",
 		}
-		h.audit.Log(audit.Entry{
-			// User carries the asserted identity so the user filter
-			// finds this account's failed logins (it may not exist).
-			User:   req.Username,
-			Action: "auth.login_failed", Resource: req.Username, IP: clientIP,
-			Error: "invalid credentials",
-		})
+		reason := "failed login"
+		if len(req.Username) > user.MaxUsernameBytes {
+			entry.Detail = map[string]any{"username_omitted": true}
+		} else {
+			// Keep the asserted identity searchable even if the account does not exist.
+			entry.User, entry.Resource = req.Username, req.Username
+			reason += " for " + req.Username
+		}
+		if h.jail != nil {
+			h.jail.RecordFailureClient(clientIP, fromHeader, reason)
+		}
+		h.audit.Log(entry)
 		jsonErr(w, http.StatusUnauthorized, "invalid credentials")
 		return
 	}

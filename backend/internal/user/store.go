@@ -698,12 +698,15 @@ func (s *Store) clearInitialAdminPasswordFilesLocked(username string) {
 // real one in the users table, the audit log and every confirmation dialog.
 var usernamePattern = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9._-]*[a-zA-Z0-9])?$`)
 
+// MaxUsernameBytes is the maximum length of a newly created account name.
+const MaxUsernameBytes = 64
+
 // validateUsername enforces the stored form of an account name.
 func validateUsername(name string) error {
 	if name == "" {
 		return errors.New("username is required")
 	}
-	if len(name) > 64 {
+	if len(name) > MaxUsernameBytes {
 		return errors.New("username must be at most 64 characters")
 	}
 	if !usernamePattern.MatchString(name) {
