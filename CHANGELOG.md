@@ -10,7 +10,15 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 - Prevent missing `/etc/webkvm` or libvirt directories from blocking service startup, and recreate the configuration directory before standalone updates.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:d493db17dba3ddbecb131f2d0791806b02979ad198f143ba7c093e91b34062f7 -->
+
 ## [Unreleased]
+
+- The CLI rejects HTTPS to HTTP fallback and redirects. For a plaintext server that local configuration does not detect, set an explicit `http://` server URL.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## [0.1.18-fix01] — 2026-12-07
 

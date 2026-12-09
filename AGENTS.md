@@ -102,7 +102,15 @@ Ficheros grandes (orientación, no editar monolitos sin descomponer):
 
 ## 6. Estado actual
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:afb7441dbcae05b719de761df2efeec2540cfd6d1fc04f8eccc4ea7d7aef189c -->
+
 Para el historial detallado de cambios, releases y fases de desarrollo, consulta [CHANGELOG.md](CHANGELOG.md) y [CHANGELOG.es.md](CHANGELOG.es.md).
+
+- **Transporte de la CLI (2026-12-09)**: una conexión HTTPS no se reintenta ni se redirige por HTTP. HTTP sigue disponible por URL explícita o configuración local.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 - **Objetivos táctiles (2026-12-07)**: una regla para punteros gruesos lleva a 44 px botones, enlaces, campos y etiquetas; ningún badge baja de 10 px, el texto recortado lleva `title` y la barra de pestañas de Almacenamiento difumina el borde que aún tiene pestañas. Auditado en 17 rutas a 390 táctil y 1280, claro y oscuro.
 

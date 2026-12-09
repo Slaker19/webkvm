@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -161,25 +162,57 @@ func TestNewClient(t *testing.T) {
 	}
 }
 
-// TestClient_SchemeFlipRetry is a regression test for GitHub issue #5: a
-// plain-HTTP backend guessed as https made every request die with
-// "http: server gave HTTP response to HTTPS client". The client must flip
-// the scheme once and remember it.
-func TestClient_SchemeFlipRetry(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"ok":true}`))
-	}))
-	defer srv.Close()
-	c := newClient("https://"+strings.TrimPrefix(srv.URL, "http://"), "", true)
-	out, err := c.get("/api/health")
-	if err != nil {
-		t.Fatalf("scheme flip retry failed: %v", err)
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestClientPreservesHTTPSOnSchemeMismatch(t *testing.T) {
+	const server = "https://webkvm.example"
+	for _, tc := range []struct {
+		name     string
+		insecure bool
+	}{
+		{name: "strict"},
+		{name: "skip certificate verification", insecure: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newClient(server, "test-token", tc.insecure)
+			c.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Scheme != "https" {
+					t.Fatalf("unexpected request scheme: %s", req.URL.Scheme)
+				}
+				return nil, http.ErrSchemeMismatch
+			})
+			for range 2 {
+				_, err := c.post("/api/settings", map[string]string{"key": "value"})
+				if !errors.Is(err, http.ErrSchemeMismatch) {
+					t.Fatalf("expected scheme mismatch error, got %v", err)
+				}
+			}
+			if c.server != server {
+				t.Errorf("server changed to %q, want %q", c.server, server)
+			}
+		})
 	}
-	if !strings.Contains(string(out), `"ok":true`) {
-		t.Errorf("got body %q", out)
-	}
-	if !strings.HasPrefix(c.server, "http://") {
-		t.Errorf("expected remembered scheme http://, got %q", c.server)
+}
+
+func TestClientRejectsHTTPSDowngradeRedirect(t *testing.T) {
+	c := newClient("https://webkvm.example", "test-token", false)
+	c.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Scheme != "https" {
+			t.Fatalf("unexpected request scheme: %s", req.URL.Scheme)
+		}
+		return &http.Response{
+			StatusCode: http.StatusTemporaryRedirect,
+			Header:     http.Header{"Location": {"http://webkvm.example/api/settings"}},
+			Body:       http.NoBody,
+		}, nil
+	})
+	_, err := c.post("/api/settings", map[string]string{"key": "value"})
+	if err == nil || !strings.Contains(err.Error(), "refusing HTTPS to HTTP redirect") {
+		t.Fatalf("expected downgrade redirect error, got %v", err)
 	}
 }
 

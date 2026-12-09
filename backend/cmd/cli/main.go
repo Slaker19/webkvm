@@ -450,9 +450,22 @@ func newClient(server, token string, insecure bool) *client {
 		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 	}
 	return &client{
-		server:   server,
-		token:    token,
-		http:     &http.Client{Timeout: 120 * time.Second, Transport: tr},
+		server: server,
+		token:  token,
+		http: &http.Client{
+			Timeout:   120 * time.Second,
+			Transport: tr,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if via[len(via)-1].URL.Scheme == "https" && req.URL.Scheme == "http" {
+					return fmt.Errorf("refusing HTTPS to HTTP redirect")
+				}
+				// Keep the default redirect limit.
+				if len(via) >= 10 {
+					return fmt.Errorf("stopped after 10 redirects")
+				}
+				return nil
+			},
+		},
 		insecure: insecure,
 	}
 }
@@ -478,13 +491,6 @@ func (c *client) do(method, path string, body any) ([]byte, error) {
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		// Issue #5: an https guess against a plain-HTTP listener dies in the
-		// TLS handshake. Flip to http:// on the same host:port and retry once,
-		// then remember the working scheme for the rest of the run.
-		if strings.Contains(err.Error(), "HTTP response to HTTPS client") && strings.HasPrefix(c.server, "https://") {
-			c.server = "http://" + strings.TrimPrefix(c.server, "https://")
-			return c.do(method, path, body)
-		}
 		return nil, err
 	}
 	defer resp.Body.Close()
