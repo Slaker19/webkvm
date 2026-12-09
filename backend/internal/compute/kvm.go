@@ -314,6 +314,10 @@ func (b *KVMBackend) DeleteStorageVolume(poolName, volName string) error {
 func (b *KVMBackend) VolumeExists(poolName, volName string) (bool, error) {
 	return b.lv.VolumeExists(poolName, volName)
 }
+func (b *KVMBackend) StoragePathInUse(poolName, volName, path string) (bool, error) {
+	return b.lv.StoragePathInUse(poolName, volName, path)
+}
+
 func (b *KVMBackend) FindVolumeAttachments(poolName, volName string) ([]models.VolumeAttachment, error) {
 	return b.lv.FindVolumeAttachments(poolName, volName)
 }

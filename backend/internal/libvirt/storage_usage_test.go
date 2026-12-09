@@ -3,6 +3,8 @@ package libvirt
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"webkvm/internal/models"
@@ -72,5 +74,33 @@ func TestCreateDomainRejectsExistingVolumeInUse(t *testing.T) {
 	})
 	if !errors.Is(err, ErrExistingDiskInUse) {
 		t.Fatalf("error = %v, want ErrExistingDiskInUse", err)
+	}
+}
+
+func TestStoragePathInUseWithoutVolume(t *testing.T) {
+	c := NewConnector(testConnURI, nil)
+	if err := c.Open(); err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing.qcow2")
+	alias := filepath.Join(dir, "alias.qcow2")
+	if err := os.Symlink(missing, alias); err != nil {
+		t.Fatal(err)
+	}
+	dom, err := c.conn.DomainDefineXML(fmt.Sprintf(`<domain type="test">
+		<name>reserved-path</name><memory>8192</memory><vcpu>1</vcpu><os><type>hvm</type></os>
+		<devices><disk type="file" device="disk"><source file="%s"/><target dev="vda" bus="virtio"/></disk></devices>
+	</domain>`, alias))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dom.Free()
+	for path, want := range map[string]bool{missing: true, filepath.Join(dir, "free.qcow2"): false} {
+		inUse, err := c.StoragePathInUse("unregistered-pool", filepath.Base(path), path)
+		if err != nil || inUse != want {
+			t.Fatalf("StoragePathInUse(%q) = %t, %v; want %t", path, inUse, err, want)
+		}
 	}
 }

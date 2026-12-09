@@ -87,3 +87,48 @@ func TestUploadDisk_RefusesOverwriteOfAttachedGhost(t *testing.T) {
 		t.Fatalf("attached ghost overwrite: got %d, want 409", code)
 	}
 }
+
+func TestUploadDisk_RefusesCreationAtReservedPath(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		scanErr error
+		want    int
+	}{
+		{name: "referenced", want: http.StatusConflict},
+		{name: "scan failure", scanErr: os.ErrPermission, want: http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const pool = "webkvm-disks"
+			const filename = "reserved.raw"
+			dir := t.TempDir()
+			h := &Handler{compute: &fakePoolBackend{
+				pools:        []models.StoragePool{{Name: pool, Purpose: compute.PoolPurposeDisk}},
+				poolPath:     dir,
+				attachments:  map[string][]models.VolumeAttachment{pool + "/" + filename: {{VMName: "vm1"}}},
+				pathCheckErr: tc.scanErr,
+			}}
+			if code := postUploadDisk(h, pool, filename, "test data"); code != tc.want {
+				t.Fatalf("upload status = %d, want %d", code, tc.want)
+			}
+			if _, err := os.Stat(filepath.Join(dir, filename)); !os.IsNotExist(err) {
+				t.Fatalf("destination should remain absent: %v", err)
+			}
+		})
+	}
+}
+
+func TestUploadDisk_RefusesOVAOutputAtReservedPath(t *testing.T) {
+	const pool = "webkvm-disks"
+	dir := t.TempDir()
+	h := &Handler{compute: &fakePoolBackend{
+		pools:       []models.StoragePool{{Name: pool, Purpose: compute.PoolPurposeDisk}},
+		poolPath:    dir,
+		attachments: map[string][]models.VolumeAttachment{pool + "/reserved.qcow2": {{VMName: "vm1"}}},
+	}}
+	if code := postUploadDisk(h, pool, "reserved.ova", "test data"); code != http.StatusConflict {
+		t.Fatalf("upload status = %d, want 409", code)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("reserved output and temporary upload should be absent: %v, %v", entries, err)
+	}
+}

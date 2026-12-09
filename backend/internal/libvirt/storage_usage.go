@@ -3,6 +3,7 @@ package libvirt
 import (
 	"encoding/xml"
 	"fmt"
+	"os"
 	"path/filepath"
 
 	"libvirt.org/go/libvirt"
@@ -34,9 +35,7 @@ func newDomainDiskSources(remote bool) domainDiskSources {
 
 func (s domainDiskSources) pathKey(path string) string {
 	if !s.remote {
-		if real, err := filepath.EvalSymlinks(path); err == nil {
-			path = real
-		}
+		return storagePathIdentity(path)
 	}
 	return filepath.Clean(path)
 }
@@ -112,4 +111,40 @@ func collectDomainDiskSources(dom *libvirt.Domain, sources domainDiskSources) er
 		return err
 	}
 	return sources.addXML(desc)
+}
+
+// StoragePathInUse checks current and next-boot VM definitions without a
+// volume lookup. A missing file can still be a configured disk source.
+func (c *Connector) StoragePathInUse(poolName, volName, path string) (bool, error) {
+	if err := c.ensureConnected(); err != nil {
+		return false, err
+	}
+	sources, err := c.diskSourcesInUse()
+	if err != nil {
+		return false, err
+	}
+	return sources.contains(models.StorageVolume{Pool: poolName, Name: volName, Path: path}), nil
+}
+
+// Resolve directory aliases even when the final file is missing. Follow
+// final symlinks separately so a disk source can be a dangling symlink.
+func storagePathIdentity(path string) string {
+	path = filepath.Clean(path)
+	for range 40 {
+		if real, err := filepath.EvalSymlinks(path); err == nil {
+			return real
+		}
+		if parent, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
+			path = filepath.Join(parent, filepath.Base(path))
+		}
+		target, err := os.Readlink(path)
+		if err != nil {
+			break
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(path), target)
+		}
+		path = filepath.Clean(target)
+	}
+	return path
 }

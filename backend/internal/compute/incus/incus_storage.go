@@ -334,6 +334,10 @@ func (b *IncusBackend) SetIncusImagesVolume(pool, volume string) error {
 func (b *IncusBackend) VolumeExists(poolName, volName string) (bool, error) {
 	return false, compute.ErrNotImplemented
 }
+func (b *IncusBackend) StoragePathInUse(_, _, _ string) (bool, error) {
+	return false, compute.ErrNotImplemented
+}
+
 func (b *IncusBackend) FindVolumeAttachments(poolName, volName string) ([]models.VolumeAttachment, error) {
 	return nil, compute.ErrNotImplemented
 }

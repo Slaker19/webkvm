@@ -379,7 +379,7 @@ func (h *Handler) UploadDisk(w http.ResponseWriter, r *http.Request) {
 				jsonErr(w, http.StatusBadRequest, "invalid qcow2 destination path")
 				return
 			}
-			if convertToQcow2(destPath, qcow2Path) {
+			if h.checkUploadDestination(qcow2Path, poolName) == nil && convertToQcow2(destPath, qcow2Path) {
 				os.Remove(destPath)
 				destPath = qcow2Path
 				name = qcow2Name
@@ -388,6 +388,12 @@ func (h *Handler) UploadDisk(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		case ".ova":
+			qcow2Path := filepath.Join(poolPath, strings.TrimSuffix(name, filepath.Ext(name))+".qcow2")
+			if err := h.checkUploadDestination(qcow2Path, poolName); err != nil {
+				_ = os.Remove(destPath)
+				jsonErr(w, uploadCreateStatus(err), "failed to create file: "+err.Error())
+				return
+			}
 			if convertedPath, cName, cSize, err := extractAndConvertOVA(destPath, poolPath, name); err == nil {
 				os.Remove(destPath)
 				destPath = convertedPath

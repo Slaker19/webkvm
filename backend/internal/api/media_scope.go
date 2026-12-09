@@ -127,39 +127,35 @@ func uploadCreateStatus(err error) int {
 	return http.StatusInternalServerError
 }
 
-// createUploadFileOverwriteExisting tries createUploadFile first. When the
-// name is taken, it replaces the file only when it is a *ghost*: present on
-// disk but unknown to libvirt (a previous upload that landed before
-// RefreshPool failed). Anything libvirt knows about is refused with the
-// original 409 — a registered volume may be a VM disk, an ISO, or a base
-// image every linked clone depends on, and the storage UI already exposes
-// an explicit, attachment-aware delete for those.
-func (h *Handler) createUploadFileOverwriteExisting(destPath, poolName string) (*os.File, error) {
-	dst, err := createUploadFile(destPath)
-	if err == nil {
-		return dst, nil
+// checkUploadDestination reserves paths referenced by a VM even when
+// the file does not exist and libvirt has no volume entry for it.
+func (h *Handler) checkUploadDestination(destPath, poolName string) error {
+	inUse, err := h.compute.StoragePathInUse(poolName, filepath.Base(destPath), destPath)
+	if err != nil {
+		return errors.New("cannot verify whether the upload destination is in use")
 	}
-	if !errors.Is(err, os.ErrExist) {
+	if inUse {
+		return fmt.Errorf("upload destination is in use: %w", os.ErrExist)
+	}
+	return nil
+}
+
+// createUploadFileOverwriteExisting replaces a file only when it is a
+// *ghost*: present on disk, unreferenced, and unknown to libvirt.
+func (h *Handler) createUploadFileOverwriteExisting(destPath, poolName string) (*os.File, error) {
+	if err := h.checkUploadDestination(destPath, poolName); err != nil {
 		return nil, err
+	}
+	dst, err := createUploadFile(destPath)
+	if !errors.Is(err, os.ErrExist) {
+		return dst, err
 	}
 
 	volName := filepath.Base(destPath)
 
 	// Registered volume: never clobber in place.
-	if _, gerr := h.compute.GetStorageVolume(poolName, volName); gerr == nil {
-		return nil, err
-	} else if !errors.Is(gerr, compute.ErrVolumeNotFound) {
+	if _, gerr := h.compute.GetStorageVolume(poolName, volName); !errors.Is(gerr, compute.ErrVolumeNotFound) {
 		return nil, err // unknown registry state: fail closed
-	}
-
-	// Unregistered, but a domain could still point at the file directly
-	// (e.g. its volume entry vanished). Refuse if anything references it.
-	atts, aerr := h.compute.FindVolumeAttachments(poolName, volName)
-	if aerr != nil {
-		return nil, err // cannot prove it is unused: fail closed
-	}
-	if len(atts) > 0 {
-		return nil, err
 	}
 
 	if rerr := os.Remove(destPath); rerr != nil && !os.IsNotExist(rerr) {
