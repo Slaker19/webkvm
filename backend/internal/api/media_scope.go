@@ -85,28 +85,69 @@ func (h *Handler) poolNameOfPath(path string) (string, bool) {
 // rules: the target must be a regular file (never a device node, socket or
 // FIFO, for any role), and a non-admin may only use files inside pools their
 // ACL allows.
-func (h *Handler) validateDiskSourceForCaller(r *http.Request, path string) error {
+func (h *Handler) validateDiskSourceForCaller(r *http.Request, path string) (string, error) {
 	if path == "" {
-		return nil
+		return "", nil
 	}
 	safePath, err := h.validateDiskSourcePath(path)
 	if err != nil {
-		return err
+		return "", err
 	}
 	// On a remote node the file is not on this host: it cannot be stat'ed
 	// here, and the remote libvirt rejects what is not usable.
 	if !h.isRemote() {
-		if _, err := fsutil.ResolveRegular(safePath); err != nil {
-			return fmt.Errorf("source path %q is not a usable regular file", path)
+		regularPath, err := fsutil.ResolveRegular(safePath)
+		if err != nil {
+			return "", fmt.Errorf("source path %q is not a usable regular file", path)
 		}
+		safePath = regularPath
 	}
 	if _, role, _ := audit.FromRequest(r); role != models.RoleAdmin {
 		pool, ok := h.poolNameOfPath(safePath)
 		if !ok || !h.poolVisibleTo(r, pool) {
-			return fmt.Errorf("source path %q is not inside a storage pool available to this user", path)
+			return "", fmt.Errorf("source path %q is not inside a storage pool available to this user", path)
 		}
 	}
+	return safePath, nil
+}
+
+// authorizeDiskSource checks the canonical volume, independently of the VM
+// and pool ACLs. Only unowned .iso files in pools designated for ISOs may
+// be shared, and only when the destination exposes them as optical media.
+func (h *Handler) authorizeDiskSource(r *http.Request, source string, optical func() bool) error {
+	if source == "" {
+		return nil
+	}
+	if _, role, _ := audit.FromRequest(r); role == models.RoleAdmin {
+		return nil
+	}
+	pool, name, ok := h.resolveVolumeFromSource(source)
+	if !ok || !h.poolVisibleTo(r, pool) {
+		return fmt.Errorf("%w: cannot identify an accessible storage volume for this source", compute.ErrForbidden)
+	}
+	if h.volumeOwners != nil && optical != nil && strings.EqualFold(filepath.Ext(name), ".iso") {
+		_, registered := h.volumeOwners.Get(pool, name)
+		purpose, _ := h.lookupPoolPurpose(pool)
+		if !registered && compute.HasPurpose(purpose, compute.PoolPurposeISO) && optical() {
+			return nil
+		}
+	}
+	allowed, err := h.requireVolumeAccess(r, pool, name)
+	if err != nil {
+		return errors.New("could not verify disk ownership")
+	}
+	if !allowed {
+		return fmt.Errorf("%w: access denied to this disk", compute.ErrForbidden)
+	}
 	return nil
+}
+
+func diskSourceAuthorizationError(w http.ResponseWriter, err error) {
+	if errors.Is(err, compute.ErrForbidden) {
+		jsonErr(w, http.StatusForbidden, err.Error())
+		return
+	}
+	jsonErr(w, http.StatusBadGateway, err.Error())
 }
 
 // createUploadFile creates destPath as a NEW file (O_EXCL, never following a

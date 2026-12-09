@@ -246,7 +246,13 @@ func (c *Connector) CreateDomain(req models.CreateVMRequest) (models.VM, error) 
 			return models.VM{}, fmt.Errorf("resolve ISO: %w", err)
 		}
 		req.ISO = resolvedISO
-		if strings.HasSuffix(strings.ToLower(req.ISO), ".img") {
+		rawDisk := strings.EqualFold(filepath.Ext(req.ISO), ".img")
+		if req.AuthorizeInstallMedia != nil {
+			if err := req.AuthorizeInstallMedia(req.ISO, !rawDisk); err != nil {
+				return models.VM{}, err
+			}
+		}
+		if rawDisk {
 			// A .img is a raw disk image (Raspberry Pi/ZimaOS/cloud-image
 			// style appliances), not optical media — it has no El Torito
 			// boot catalog for the firmware to find, so attaching it as
@@ -274,6 +280,11 @@ func (c *Connector) CreateDomain(req models.CreateVMRequest) (models.VM, error) 
 			return models.VM{}, fmt.Errorf("resolve virtio ISO: %w", err)
 		}
 		req.VirtIOISO = resolvedVirtIO
+		if req.AuthorizeInstallMedia != nil {
+			if err := req.AuthorizeInstallMedia(req.VirtIOISO, true); err != nil {
+				return models.VM{}, err
+			}
+		}
 		virtioISOXML = fmt.Sprintf(`<disk type='file' device='cdrom'>
       <driver name='qemu' type='raw'/>
       <source file='%s'/>

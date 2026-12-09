@@ -524,9 +524,11 @@ func (c *Connector) UpdateDiskSource(id, target, source string) error {
 	} else {
 		newSource := fmt.Sprintf("<source file='%s'/>", xmlEscape(source))
 		if sourceRe.MatchString(diskXML) {
-			diskXML = sourceRe.ReplaceAllString(diskXML, newSource)
+			diskXML = sourceRe.ReplaceAllStringFunc(diskXML, func(string) string { return newSource })
 		} else {
-			diskXML = regexp.MustCompile(`(<target\b)`).ReplaceAllString(diskXML, "  "+newSource+"\n$1")
+			diskXML = regexp.MustCompile(`<target\b`).ReplaceAllStringFunc(diskXML, func(target string) string {
+				return "  " + newSource + "\n" + target
+			})
 		}
 	}
 

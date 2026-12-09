@@ -191,12 +191,15 @@ func (h *Handler) resolveVolumeFromSource(path string) (pool, name string, ok bo
 		return "", "", false
 	}
 	for _, p := range pools {
+		if p.Path == "" {
+			continue
+		}
 		base := filepath.Clean(p.Path)
 		if realBase, berr := h.evalSymlinks(base); berr == nil {
 			base = filepath.Clean(realBase)
 		}
 		rel, rerr := filepath.Rel(base, resolved)
-		if rerr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		if rerr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			continue
 		}
 		// rel is the volume name (possibly nested); libvirt volume names
@@ -204,9 +207,12 @@ func (h *Handler) resolveVolumeFromSource(path string) (pool, name string, ok bo
 		if strings.ContainsRune(rel, filepath.Separator) {
 			continue
 		}
-		return p.Name, rel, true
+		if ok {
+			return "", "", false // multiple pools claim the same volume path
+		}
+		pool, name, ok = p.Name, rel, true
 	}
-	return "", "", false
+	return pool, name, ok
 }
 
 // sharedFolderDenylist is checked before anything else, unconditionally —

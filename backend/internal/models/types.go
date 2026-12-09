@@ -169,6 +169,8 @@ type CreateHAOptions struct {
 type CreateVMRequest struct {
 	// Scope is set by the handler (never from the request body).
 	Scope MediaScope `json:"-"`
+	// AuthorizeInstallMedia checks a resolved source before KVM uses it.
+	AuthorizeInstallMedia func(path string, optical bool) error `json:"-"`
 	// OwnerID is assigned by the API to make new Incus instances visible to their owner.
 	OwnerID string `json:"-"`
 	Name    string `json:"name"`

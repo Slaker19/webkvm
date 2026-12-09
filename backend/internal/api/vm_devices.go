@@ -167,27 +167,21 @@ func (h *Handler) CreateDisk(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		} else {
-			if err := h.validateDiskSourceForCaller(r, req.Source); err != nil {
+			source, err := h.validateDiskSourceForCaller(r, req.Source)
+			if err != nil {
 				jsonErr(w, http.StatusForbidden, err.Error())
 				return
 			}
-			// The pool ACL is not ownership: attaching another user's pool
-			// image would expose their data through this VM (F9). ISOs are
-			// shared read-only media and stay outside volume ownership.
-			if req.Device != "cdrom" {
-				if safePath, perr := h.validateDiskSourcePath(req.Source); perr == nil {
-					if pool, ok := h.poolNameOfPath(safePath); ok {
-						allowed, aerr := h.requireVolumeAccess(r, pool, filepath.Base(safePath))
-						if aerr != nil {
-							jsonErr(w, http.StatusBadGateway, "could not verify disk ownership")
-							return
-						}
-						if !allowed {
-							jsonErr(w, http.StatusForbidden, "access denied: this disk belongs to another user")
-							return
-						}
-					}
+			req.Source = source
+			if err := h.authorizeDiskSource(r, source, func() bool {
+				if req.Device != "cdrom" {
+					return false
 				}
+				vm, err := h.compute.GetDomain(id)
+				return err == nil && vm.Hypervisor == "kvm"
+			}); err != nil {
+				diskSourceAuthorizationError(w, err)
+				return
 			}
 			// A disk image may be attached to at most one VM at a time.
 			// Sharing one image between two VMs means two independent write
@@ -387,17 +381,33 @@ func (h *Handler) UpdateDisk(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if err := h.validateDiskSourceForCaller(r, req.Source); err != nil {
+	source, err := h.validateDiskSourceForCaller(r, req.Source)
+	if err != nil {
 		jsonErr(w, http.StatusForbidden, err.Error())
 		return
 	}
 	// Same attachment guard as CreateDisk: swapping a disk's source must
 	// not let the caller grab an image that belongs to another VM.
-	if err := h.checkSourceNotAttachedElsewhere(id, req.Source, req.Force); err != nil {
+	if err := h.checkSourceNotAttachedElsewhere(id, source, req.Force); err != nil {
 		jsonErr(w, http.StatusConflict, err.Error())
 		return
 	}
-	if err := h.compute.UpdateDiskSource(id, dev, req.Source); err != nil {
+	if err := h.authorizeDiskSource(r, source, func() bool {
+		vm, err := h.compute.GetDomain(id)
+		if err != nil || vm.Hypervisor != "kvm" {
+			return false
+		}
+		for _, disk := range vm.Disks {
+			if disk.Target == dev {
+				return disk.Device == "cdrom" && disk.Type == "file" && disk.ReadOnly
+			}
+		}
+		return false
+	}); err != nil {
+		diskSourceAuthorizationError(w, err)
+		return
+	}
+	if err := h.compute.UpdateDiskSource(id, dev, source); err != nil {
 		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}

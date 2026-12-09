@@ -1043,6 +1043,9 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 	}
 
 	req.Scope = h.mediaScope(r)
+	req.AuthorizeInstallMedia = func(source string, optical bool) error {
+		return h.authorizeDiskSource(r, source, func() bool { return optical })
+	}
 	req.OwnerID = owner
 	vm, err := h.compute.CreateDomain(req)
 	if err != nil {
