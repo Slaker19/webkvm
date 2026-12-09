@@ -844,56 +844,6 @@ func buildTinyTar(path, name string, content []byte) error {
 	return nil
 }
 
-// TestAllocateOutputPathNoCollision is the happy path: the
-// helper picks a unique name and creates the file with
-// O_EXCL. Two calls with different <name> arguments
-// produce different files; two calls with the same
-// <name> would collide and the second O_EXCL would fail
-// (the run-suffix is shared, so the test gives each call
-// its own suffix).
-func TestAllocateOutputPathNoCollision(t *testing.T) {
-	dir := t.TempDir()
-	r := &Runner{logger: discardLogger()}
-	ts := time.Now().UTC().Format("20060102T150405.000000000Z")
-	suffix1 := randHex(6)
-	suffix2 := randHex(6)
-
-	_, out1, err := r.allocateOutputPath(dir, "host", ts, suffix1, "config.tar.zst")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, out2, err := r.allocateOutputPath(dir, "host", ts, suffix2, "config.tar.zst")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out1 == out2 {
-		t.Fatalf("expected distinct filenames, both are %q", out1)
-	}
-	if !strings.HasSuffix(out1, ".tar.zst") {
-		t.Errorf("expected .tar.zst suffix, got %q", out1)
-	}
-	if _, err := os.Stat(out1); err != nil {
-		t.Errorf("first file should exist on disk: %v", err)
-	}
-	if _, err := os.Stat(out2); err != nil {
-		t.Errorf("second file should exist on disk: %v", err)
-	}
-}
-
-// TestAllocateOutputPathRejectsBadDir verifies the helper
-// surfaces permission errors. /proc is a read-only procfs mount
-// that stays unwritable even for root, unlike /proc/1/root (a
-// symlink to / that root can actually write into — which used to
-// create stray zero-byte files at the filesystem root).
-func TestAllocateOutputPathRejectsBadDir(t *testing.T) {
-	r := &Runner{logger: discardLogger()}
-	ts := time.Now().UTC().Format("20060102T150405.000000000Z")
-	_, _, err := r.allocateOutputPath("/proc", "host", ts, randHex(6), "config.tar.zst")
-	if err == nil {
-		t.Fatal("expected error for read-only target dir")
-	}
-}
-
 // TestValidBackupFilenameAcceptsAllFormats covers the three
 // formats the runner has emitted over time: legacy 16-char
 // UTC gzip, Phase I nanosecond+rand gzip, and Phase II
@@ -1550,8 +1500,14 @@ func TestConfigArchiveHasNoSecretsAndIs0600(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(bdir, "schedules.json"), []byte("x"), 0o644)
 
 	r := &Runner{dataDir: dir, logger: slog.Default()}
-	out := filepath.Join(t.TempDir(), "cfg.tar.zst")
-	if _, err := r.writeConfigArchive(context.Background(), out, Target{ID: "t"}); err != nil {
+	outputPath := t.TempDir()
+	output, err := openBackupOutputDir(outputPath, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer output.Close()
+	out := filepath.Join(outputPath, "cfg.tar.zst")
+	if _, err := r.writeConfigBackup(context.Background(), output, filepath.Base(out), Target{ID: "t"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	st, err := os.Stat(out)
