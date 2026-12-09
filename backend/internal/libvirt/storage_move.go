@@ -289,7 +289,7 @@ func (c *Connector) MoveDomainStorage(id, destPool string, onProgress func(pct f
 	// back at the originals, which are still on disk at this stage.
 	rollback := func() {
 		for _, m := range done {
-			if err := c.UpdateDiskSource(id, m.target, m.from); err != nil {
+			if err := c.UpdateDiskSource(id, m.target, m.from, false); err != nil {
 				slog.Error("move_rollback_repoint_failed",
 					"vm", id, "target", m.target, "path", m.from, "err", err.Error())
 			}
@@ -324,7 +324,7 @@ func (c *Connector) MoveDomainStorage(id, destPool string, onProgress func(pct f
 
 		// Repoint before touching the source: if this fails, the VM is
 		// still valid on its original disk.
-		if uerr := c.UpdateDiskSource(id, d.target, newPath); uerr != nil {
+		if uerr := c.UpdateDiskSource(id, d.target, newPath, false); uerr != nil {
 			_ = os.Remove(newPath)
 			rollback()
 			return fmt.Errorf("repoint disk %s: %w", d.target, uerr)

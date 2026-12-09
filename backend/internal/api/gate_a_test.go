@@ -20,7 +20,7 @@ type updateDiskBackend struct {
 	updated []string
 }
 
-func (b *updateDiskBackend) UpdateDiskSource(id, dev, src string) error {
+func (b *updateDiskBackend) UpdateDiskSource(id, dev, src string, mediaOnly bool) error {
 	b.updated = append(b.updated, id+":"+dev+":"+src)
 	return nil
 }
@@ -59,9 +59,9 @@ func TestUpdateDisk_GateA(t *testing.T) {
 	if rec := callUpdateDisk(h, "vm-alice", "admin", models.RoleAdmin, "/dev/null"); rec.Code != http.StatusForbidden {
 		t.Fatalf("admin /dev/null: got %d", rec.Code)
 	}
-	// Image attached to another VM: same 409 as CreateDisk (any role).
-	if rec := callUpdateDisk(h, "vm-bob", "bob", models.RoleOperator, diskA); rec.Code != http.StatusConflict {
-		t.Fatalf("attached elsewhere: got %d (%s)", rec.Code, rec.Body.String())
+	// Volume access is checked before the attachment collision guard.
+	if rec := callUpdateDisk(h, "vm-bob", "bob", models.RoleOperator, diskA); rec.Code != http.StatusForbidden {
+		t.Fatalf("foreign disk: got %d (%s)", rec.Code, rec.Body.String())
 	}
 	if rec := callUpdateDisk(h, "vm-bob", "admin", models.RoleAdmin, diskA); rec.Code != http.StatusConflict {
 		t.Fatalf("admin attached elsewhere: got %d", rec.Code)

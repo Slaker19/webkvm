@@ -393,7 +393,7 @@ type Backend interface {
 	DetachDisk(id, target string) error
 	DetachDiskConfigOnly(id, target string) error
 	ChangeDiskBus(id, target, newBus string) error
-	UpdateDiskSource(id, target, source string) error
+	UpdateDiskSource(id, target, source string, mediaOnly bool) error
 	ResizeDomainDisk(ctx context.Context, id, target string, newSizeGB int64) (int64, error)
 	// RunCloudInitReprovision best-effort re-runs cloud-init inside a
 	// running Linux guest via the QEMU guest agent, after a fresh

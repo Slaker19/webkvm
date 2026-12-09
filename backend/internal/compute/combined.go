@@ -216,8 +216,8 @@ func (c *Combined) DetachDiskConfigOnly(id, target string) error {
 func (c *Combined) ChangeDiskBus(id, target, newBus string) error {
 	return c.route(id).ChangeDiskBus(id, target, newBus)
 }
-func (c *Combined) UpdateDiskSource(id, target, source string) error {
-	return c.route(id).UpdateDiskSource(id, target, source)
+func (c *Combined) UpdateDiskSource(id, target, source string, mediaOnly bool) error {
+	return c.route(id).UpdateDiskSource(id, target, source, mediaOnly)
 }
 func (c *Combined) ResizeDomainDisk(ctx context.Context, id, target string, newSizeGB int64) (int64, error) {
 	return c.route(id).ResizeDomainDisk(ctx, id, target, newSizeGB)

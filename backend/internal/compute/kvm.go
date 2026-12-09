@@ -178,8 +178,8 @@ func (b *KVMBackend) DetachDiskConfigOnly(id, target string) error {
 func (b *KVMBackend) ChangeDiskBus(id, target, newBus string) error {
 	return b.lv.ChangeDiskBus(id, target, newBus)
 }
-func (b *KVMBackend) UpdateDiskSource(id, target, source string) error {
-	return b.lv.UpdateDiskSource(id, target, source)
+func (b *KVMBackend) UpdateDiskSource(id, target, source string, mediaOnly bool) error {
+	return b.lv.UpdateDiskSource(id, target, source, mediaOnly)
 }
 func (b *KVMBackend) ResizeDomainDisk(ctx context.Context, id, target string, newSizeGB int64) (int64, error) {
 	return b.lv.ResizeDomainDisk(ctx, id, target, newSizeGB)

@@ -496,7 +496,7 @@ func (h *Handler) ReapplyCloudInit(w http.ResponseWriter, r *http.Request) {
 
 	existing := findCloudInitCdrom(vm.Disks, vm.Name)
 	if existing != nil {
-		if err := h.compute.UpdateDiskSource(id, existing.Target, isoPath); err != nil {
+		if err := h.compute.UpdateDiskSource(id, existing.Target, isoPath, false); err != nil {
 			_ = os.Remove(isoPath)
 			jsonErr(w, http.StatusInternalServerError, "attach seed: "+err.Error())
 			return

@@ -26,6 +26,9 @@ func incusBridgedNIC(name, parent string, vlan *int) map[string]string {
 }
 
 func (b *IncusBackend) AttachDisk(id string, req models.AttachDiskRequest) error {
+	if req.SharedMediaOnly {
+		return fmt.Errorf("%w: shared ISO media requires a read-only CD-ROM", compute.ErrInvalidInput)
+	}
 	if b.client == nil {
 		return compute.ErrNotImplemented
 	}
@@ -133,7 +136,7 @@ func (b *IncusBackend) ChangeDiskBus(id, target, newBus string) error {
 	return compute.ErrNotImplemented
 }
 
-func (b *IncusBackend) UpdateDiskSource(id, target, source string) error {
+func (b *IncusBackend) UpdateDiskSource(id, target, source string, mediaOnly bool) error {
 	return compute.ErrNotImplemented
 }
 

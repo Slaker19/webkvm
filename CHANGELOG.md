@@ -10,7 +10,15 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 - Prevent missing `/etc/webkvm` or libvirt directories from blocking service startup, and recreate the configuration directory before standalone updates.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:2669a2e1759b8e8d7c8103929da8c860787180dd86d33bba77d1b027d54a022c -->
+
 ## [Unreleased]
+
+- Attaching a disk or replacing its source now checks volume ownership. Unregistered ISO library files remain available as read-only optical media.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## [0.1.18-fix01] — 2026-12-07
 

@@ -48,65 +48,55 @@ func (h *Handler) evalSymlinks(p string) (string, error) {
 	return filepath.EvalSymlinks(p)
 }
 
-// poolNameOfPath returns the pool whose directory contains path (symlinks
-// resolved on both sides).
-func (h *Handler) poolNameOfPath(path string) (string, bool) {
-	if h.compute == nil {
-		return "", false
-	}
-	resolved, err := filepath.Abs(path)
-	if err != nil {
-		return "", false
-	}
-	if real, rerr := h.evalSymlinks(resolved); rerr == nil {
-		resolved = real
-	}
-	pools, err := h.compute.ListStoragePools()
-	if err != nil {
-		return "", false
-	}
-	for _, p := range pools {
-		if p.Path == "" {
-			continue
-		}
-		base := filepath.Clean(p.Path)
-		if realBase, berr := h.evalSymlinks(base); berr == nil {
-			base = filepath.Clean(realBase)
-		}
-		rel, rerr := filepath.Rel(base, resolved)
-		if rerr == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return p.Name, true
-		}
-	}
-	return "", false
-}
-
-// validateDiskSourceForCaller is validateDiskSourcePath plus the per-caller
-// rules: the target must be a regular file (never a device node, socket or
-// FIFO, for any role), and a non-admin may only use files inside pools their
-// ACL allows.
-func (h *Handler) validateDiskSourceForCaller(r *http.Request, path string) error {
+// authorizeDiskSource returns the exact path the backend may use. The shared
+// media exception is limited to unowned ISO library files, and the backend
+// must use those files as read-only optical media.
+func (h *Handler) authorizeDiskSource(w http.ResponseWriter, r *http.Request, path string, allowMedia bool) (safePath string, mediaOnly, ok bool) {
 	if path == "" {
-		return nil
+		return "", false, true
 	}
 	safePath, err := h.validateDiskSourcePath(path)
 	if err != nil {
-		return err
+		jsonErr(w, http.StatusForbidden, err.Error())
+		return "", false, false
 	}
-	// On a remote node the file is not on this host: it cannot be stat'ed
-	// here, and the remote libvirt rejects what is not usable.
+	// Only the local filesystem can be resolved and checked here.
 	if !h.isRemote() {
-		if _, err := fsutil.ResolveRegular(safePath); err != nil {
-			return fmt.Errorf("source path %q is not a usable regular file", path)
+		safePath, err = fsutil.ResolveRegular(safePath)
+		if err != nil {
+			jsonErr(w, http.StatusForbidden, fmt.Sprintf("source path %q is not a usable regular file", path))
+			return "", false, false
 		}
 	}
-	if _, role, _ := audit.FromRequest(r); role != models.RoleAdmin {
-		pool, ok := h.poolNameOfPath(safePath)
-		if !ok || !h.poolVisibleTo(r, pool) {
-			return fmt.Errorf("source path %q is not inside a storage pool available to this user", path)
+	if _, role, _ := audit.FromRequest(r); role == models.RoleAdmin {
+		return safePath, false, true
+	}
+	pool, name, found := h.resolveVolumeFromSource(safePath)
+	if !found || !h.poolVisibleTo(r, pool) {
+		jsonErr(w, http.StatusForbidden, fmt.Sprintf("source path %q is not a volume in a storage pool available to this user", path))
+		return "", false, false
+	}
+	if !h.isRemote() && strings.EqualFold(filepath.Ext(name), ".iso") && h.volumeOwners != nil {
+		if _, registered := h.volumeOwners.Get(pool, name); !registered {
+			if purpose, found := h.lookupPoolPurpose(pool); found && compute.HasPurpose(purpose, compute.PoolPurposeISO) {
+				if allowMedia {
+					return safePath, true, true
+				}
+				jsonErr(w, http.StatusForbidden, "shared ISO media requires a read-only CD-ROM")
+				return "", false, false
+			}
 		}
 	}
-	return nil
+	allowed, err := h.requireVolumeAccess(r, pool, name)
+	if err != nil {
+		jsonErr(w, http.StatusBadGateway, "could not verify disk ownership")
+		return "", false, false
+	}
+	if !allowed {
+		jsonErr(w, http.StatusForbidden, "access denied: this disk belongs to another user or has no verified owner")
+		return "", false, false
+	}
+	return safePath, false, true
 }
 
 // createUploadFile creates destPath as a NEW file (O_EXCL, never following a

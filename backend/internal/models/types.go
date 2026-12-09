@@ -450,6 +450,8 @@ type AttachDiskRequest struct {
 	// whose image is not empty is refused (409) so the operator cannot
 	// blindly reuse a disk that already holds an OS or another VM's data.
 	Force bool `json:"force,omitempty"`
+	// SharedMediaOnly requires a read-only optical attachment. Set by the API.
+	SharedMediaOnly bool `json:"-"`
 }
 
 // USBDevice describes a USB device enumerated on the host, available

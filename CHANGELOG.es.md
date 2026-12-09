@@ -10,7 +10,15 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 - Evita que la ausencia de `/etc/webkvm` o de los directorios de libvirt bloquee el arranque y recrea el directorio de configuración antes de actualizar instalaciones standalone.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:cbc3149f52bf4ef9e192801469623781e9a57fab95fa3e280f231bbbac218170 -->
+
 ## [Sin publicar]
+
+- Al montar un disco o cambiar su origen se comprueba la propiedad del volumen. Las ISO sin registrar de la biblioteca siguen disponibles como medios ópticos de solo lectura.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## [0.1.18-fix01] — 2026-12-07
 

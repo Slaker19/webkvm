@@ -2,6 +2,7 @@ package libvirt
 
 import (
 	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -86,6 +87,10 @@ func (c *Connector) AttachDisk(id string, req models.AttachDiskRequest) error {
 		// drivers, unlike virtio.
 		device = "disk"
 		forceSATA = true
+	}
+
+	if req.SharedMediaOnly && (device != "cdrom" || !strings.EqualFold(filepath.Ext(req.Source), ".iso")) {
+		return errors.New("shared ISO media requires a read-only CD-ROM")
 	}
 
 	// Naming/bus scheme follows the ORIGINAL requested device, not the
@@ -468,7 +473,7 @@ func (c *Connector) ChangeDiskBus(id, target, newBus string) error {
 // PCI host device & VFIO passthrough implementation is located in domain_pci.go.
 // 9p shared folders implementation is located in domain_shares.go.
 
-func (c *Connector) UpdateDiskSource(id, target, source string) error {
+func (c *Connector) UpdateDiskSource(id, target, source string, mediaOnly bool) error {
 	dom, err := c.lookupDomain(id)
 	if err != nil {
 		return err
@@ -486,27 +491,13 @@ func (c *Connector) UpdateDiskSource(id, target, source string) error {
 		return fmt.Errorf("get xml: %w", err)
 	}
 
-	diskStartRe := regexp.MustCompile(`<disk\b`)
-	targetRe := regexp.MustCompile(`<target\b[^>]*dev='` + regexp.QuoteMeta(target) + `'[^>]*/>`)
-
-	loc := targetRe.FindStringIndex(xmlDesc)
-	if loc == nil {
-		return fmt.Errorf("disk with target '%s' not found", target)
+	diskXML, err := findDiskBlockByTarget(xmlDesc, target)
+	if err != nil {
+		return err
 	}
-
-	allStarts := diskStartRe.FindAllStringIndex(xmlDesc[:loc[0]], -1)
-	if len(allStarts) == 0 {
-		return fmt.Errorf("could not find disk start for target '%s'", target)
+	if mediaOnly && !isReadOnlyFileCDROM(diskXML) {
+		return errors.New("shared ISO media requires a read-only CD-ROM")
 	}
-	start := allStarts[len(allStarts)-1][0]
-
-	end := strings.Index(xmlDesc[loc[1]:], "</disk>")
-	if end == -1 {
-		return fmt.Errorf("could not find disk end for target '%s'", target)
-	}
-	end = loc[1] + end + 7
-
-	diskXML := xmlDesc[start:end]
 
 	// A .img is a raw disk image, not optical media — swapping it into
 	// an existing cdrom slot keeps that slot's device='cdrom'/readonly
@@ -524,13 +515,29 @@ func (c *Connector) UpdateDiskSource(id, target, source string) error {
 	} else {
 		newSource := fmt.Sprintf("<source file='%s'/>", xmlEscape(source))
 		if sourceRe.MatchString(diskXML) {
-			diskXML = sourceRe.ReplaceAllString(diskXML, newSource)
+			diskXML = sourceRe.ReplaceAllLiteralString(diskXML, newSource)
 		} else {
-			diskXML = regexp.MustCompile(`(<target\b)`).ReplaceAllString(diskXML, "  "+newSource+"\n$1")
+			diskXML = strings.Replace(diskXML, "<target", "  "+newSource+"\n<target", 1)
 		}
 	}
 
 	return dom.UpdateDeviceFlags(diskXML, flags)
+}
+
+// Check the device XML being sent to libvirt, so the shared media exception
+// can't be used against a writable disk or a driver that interprets disk images.
+func isReadOnlyFileCDROM(diskXML string) bool {
+	var disk struct {
+		XMLName  xml.Name  `xml:"disk"`
+		Device   string    `xml:"device,attr"`
+		Type     string    `xml:"type,attr"`
+		ReadOnly *struct{} `xml:"readonly"`
+		Driver   struct {
+			Type string `xml:"type,attr"`
+		} `xml:"driver"`
+	}
+	return xml.Unmarshal([]byte(diskXML), &disk) == nil &&
+		disk.Device == "cdrom" && disk.Type == "file" && disk.ReadOnly != nil && disk.Driver.Type == "raw"
 }
 
 func (c *Connector) AttachNetworkIface(id string, req models.AttachNetRequest) error {
