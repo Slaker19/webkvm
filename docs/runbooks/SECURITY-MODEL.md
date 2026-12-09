@@ -14,7 +14,14 @@ Purpose: Document the security architecture of WebKVM, where operational activit
 - **API Tokens**: Long-lived Bearer tokens for automation; revocable instantly. Their role is the owner's live role, not the role at mint time; a failed user lookup denies the request.
 - **Fail closed**: pool visibility and volume ownership deny when the user store, the user record or the volume registry entry cannot be read.
 - **Teams**: groups are stored in `DATA_DIR/teams.json` and managed by administrators (`/api/teams`). VM access by group resolves a real membership; the legacy free-form `AllowedGroups` lists are migrated once on first start. For a name that exists as a team, the team is authoritative (removing a member revokes access, and a restart does not restore it). Teams do not carry quotas.
-- **Persistent Token Blacklist** (`revoked.json`, 0600 permissions): Revocations persist across daemon restarts. Uses atomic writes (tmp -> fsync -> rename) and fails open on corruption (renaming to `.corrupt-<ts>`).
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:44ad71c7e2359f528ff94fc87e613ea02909e24be7455e6c0e236bceb1425815 -->
+
+- **Persistent Token Blacklist**: Revocations survive restarts. The backend reads any legacy `revoked.json` and stores new revocations as private files (0600) in `revoked.json.d/` (0700). Each record is written atomically and corrupt records are quarantined individually. Keep both paths in data directory backups. Before rolling back to a version that only reads `revoked.json`, rotate the JWT signing secret to prevent previously revoked sessions from becoming valid again.
+- **Session refresh limit**: One refresh per minute per account, regardless of credential or client IP. A rejected refresh returns HTTP 429 with `Retry-After` and leaves the current session unchanged.
+
+<!-- /coderabbit-ai-generated:v1 -->
 - **Login Rate Limiting**: Enforced by IP; trusted CIDRs configurable via `WEBKVM_TRUSTED_RATELIMIT_CIDRS`.
 
 ## 2. Password Policy

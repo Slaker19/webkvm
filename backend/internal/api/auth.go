@@ -2,7 +2,9 @@ package api
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"webkvm/internal/audit"
 	"webkvm/internal/auth"
@@ -354,6 +356,13 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 	// Login (which stamps the current epoch fresh).
 	if claims.SessionEpoch != u.SessionEpoch {
 		jsonErr(w, http.StatusUnauthorized, "session revoked, please log in again")
+		return
+	}
+
+	// Use the authenticated account, independent of its token and source IP.
+	if retry := h.auth.RefreshRetryAfter(u.Username); retry > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(int((retry+time.Second-1)/time.Second)))
+		jsonErr(w, http.StatusTooManyRequests, "too many session refresh requests; try again later")
 		return
 	}
 

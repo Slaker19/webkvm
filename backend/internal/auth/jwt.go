@@ -26,6 +26,7 @@ type SettingsProvider interface {
 type Manager struct {
 	secret    []byte
 	blacklist *TokenBlacklist
+	refresh   refreshLimiter
 	// settings is consulted for hot-reloadable values: token TTL and
 	// the API-tokens allow flag. nil is safe (a zero-value behaves as
 	// "no settings": use the hardcoded defaults). Tests that don't
@@ -102,10 +103,9 @@ func NewManager(secret string, settings SettingsProvider) *Manager {
 }
 
 // NewManagerWithPath is NewManager with a persistent token blacklist
-// backed by revokedPath (expected: cfg.RevokedFile()). The file is
-// missing on first boot (normal); corrupt files are quarantined and the
-// blacklist starts empty (fail-open). Tests that don't care about
-// persistence keep using NewManager.
+// with a legacy snapshot at revokedPath and new records in revokedPath + ".d".
+// Missing files are normal on first boot; corrupt files are quarantined.
+// Tests that do not need persistence keep using NewManager.
 func NewManagerWithPath(secret string, settings SettingsProvider, revokedPath string) *Manager {
 	return &Manager{
 		secret:    []byte(secret),

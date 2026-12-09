@@ -10,7 +10,15 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 - Evita que la ausencia de `/etc/webkvm` o de los directorios de libvirt bloquee el arranque y recrea el directorio de configuración antes de actualizar instalaciones standalone.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:d16a19f95f15f5bc1bc23193c48ae9759c9d4617b331fdb9b030925532236bf1 -->
+
 ## [Sin publicar]
+
+- La renovación de sesión se limita a una vez por minuto y por cuenta. Guardar una revocación escribe un solo registro sin bloquear la validación de JWT durante la escritura.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## [0.1.18-fix01] — 2026-12-07
 

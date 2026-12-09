@@ -31,9 +31,14 @@ y cómo un operador debe auditar el sistema. Complementa a
   vez en el primer arranque. Para un nombre que existe como equipo, manda
   el equipo (quitar a un miembro revoca el acceso y un reinicio no lo
   restaura). Los equipos no llevan cuota.
-- **Blacklist de tokens persistente** (`revoked.json`, 0600): una
-  revocación sobrevive reinicios. Escritura atómica (tmp→fsync→rename) y
-  *fail-open* ante corrupción (renombra a `.corrupt-<ts>`).
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:00010d3e9e1e97f281315368d8cc4ba6bf291e55527f6c069bd6812cfa54ded9 -->
+
+- **Blacklist de tokens persistente**: las revocaciones sobreviven a los reinicios. El servidor lee el archivo anterior `revoked.json` y guarda las nuevas revocaciones en archivos privados (0600) en `revoked.json.d/` (0700). Cada registro se escribe de forma atómica y los registros corruptos se aíslan de forma individual. Incluye ambas rutas en las copias del directorio de datos. Antes de volver a una versión que solo lea `revoked.json`, rota la clave de firma de JWT para evitar que vuelvan a ser válidas sesiones revocadas.
+- **Límite de renovación de sesión**: una renovación por minuto y por cuenta, independientemente de la credencial y la IP de origen. Si se supera el límite, el servidor devuelve HTTP 429 con `Retry-After` y la sesión actual no cambia.
+
+<!-- /coderabbit-ai-generated:v1 -->
 - **Rate limiting de login** por IP; CIDRs de confianza configurables
   (`WEBKVM_TRUSTED_RATELIMIT_CIDRS`).
 

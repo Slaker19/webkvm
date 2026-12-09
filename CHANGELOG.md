@@ -10,7 +10,15 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 - Prevent missing `/etc/webkvm` or libvirt directories from blocking service startup, and recreate the configuration directory before standalone updates.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:ec5a6d4e800bcb051a8cdb3f43d03007d6cc88c0e314186f21a468a701786f63 -->
+
 ## [Unreleased]
+
+- Session refresh is limited to once per minute per account. Saving a revocation now writes one record without blocking JWT validation on disk I/O.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## [0.1.18-fix01] — 2026-12-07
 
