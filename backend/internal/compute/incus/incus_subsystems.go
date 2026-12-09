@@ -111,6 +111,11 @@ func (b *IncusBackend) DeleteSnapshot(domainID, snapID string) (int64, error) {
 	if b.client == nil {
 		return 0, compute.ErrNotImplemented
 	}
+	// Incus leaves dot segments intact when escaping the name for the URL.
+	// Require a single, unencoded segment before either request.
+	if snapID == "" || snapID == "." || snapID == ".." || strings.ContainsAny(snapID, `/\%`) {
+		return 0, fmt.Errorf("%w: invalid snapshot ID", compute.ErrInvalidInput)
+	}
 	snap, _, err := b.client.GetInstanceSnapshot(domainID, snapID)
 	if err != nil {
 		return 0, snapshotErr(err)

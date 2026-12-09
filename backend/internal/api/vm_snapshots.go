@@ -139,6 +139,10 @@ func (h *Handler) DeleteSnapshot(w http.ResponseWriter, r *http.Request) {
 	sid := chi.URLParam(r, "sid")
 	allocated, err := h.compute.DeleteSnapshot(id, sid)
 	if err != nil {
+		if errors.Is(err, compute.ErrInvalidInput) {
+			jsonErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		low := strings.ToLower(err.Error())
 		if strings.Contains(low, "block-commit") || strings.Contains(low, "permission denied") {
 			jsonErr(w, http.StatusConflict, "cannot delete this snapshot: "+err.Error())
