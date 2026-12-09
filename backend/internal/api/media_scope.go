@@ -85,28 +85,28 @@ func (h *Handler) poolNameOfPath(path string) (string, bool) {
 // rules: the target must be a regular file (never a device node, socket or
 // FIFO, for any role), and a non-admin may only use files inside pools their
 // ACL allows.
-func (h *Handler) validateDiskSourceForCaller(r *http.Request, path string) error {
+func (h *Handler) validateDiskSourceForCaller(r *http.Request, path string) (string, error) {
 	if path == "" {
-		return nil
+		return "", nil
 	}
 	safePath, err := h.validateDiskSourcePath(path)
 	if err != nil {
-		return err
+		return "", err
 	}
 	// On a remote node the file is not on this host: it cannot be stat'ed
 	// here, and the remote libvirt rejects what is not usable.
 	if !h.isRemote() {
 		if _, err := fsutil.ResolveRegular(safePath); err != nil {
-			return fmt.Errorf("source path %q is not a usable regular file", path)
+			return "", fmt.Errorf("source path %q is not a usable regular file", path)
 		}
 	}
 	if _, role, _ := audit.FromRequest(r); role != models.RoleAdmin {
 		pool, ok := h.poolNameOfPath(safePath)
 		if !ok || !h.poolVisibleTo(r, pool) {
-			return fmt.Errorf("source path %q is not inside a storage pool available to this user", path)
+			return "", fmt.Errorf("source path %q is not inside a storage pool available to this user", path)
 		}
 	}
-	return nil
+	return safePath, nil
 }
 
 // createUploadFile creates destPath as a NEW file (O_EXCL, never following a

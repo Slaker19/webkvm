@@ -167,7 +167,8 @@ func (h *Handler) CreateDisk(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		} else {
-			if err := h.validateDiskSourceForCaller(r, req.Source); err != nil {
+			safePath, err := h.validateDiskSourceForCaller(r, req.Source)
+			if err != nil {
 				jsonErr(w, http.StatusForbidden, err.Error())
 				return
 			}
@@ -175,17 +176,15 @@ func (h *Handler) CreateDisk(w http.ResponseWriter, r *http.Request) {
 			// image would expose their data through this VM (F9). ISOs are
 			// shared read-only media and stay outside volume ownership.
 			if req.Device != "cdrom" {
-				if safePath, perr := h.validateDiskSourcePath(req.Source); perr == nil {
-					if pool, ok := h.poolNameOfPath(safePath); ok {
-						allowed, aerr := h.requireVolumeAccess(r, pool, filepath.Base(safePath))
-						if aerr != nil {
-							jsonErr(w, http.StatusBadGateway, "could not verify disk ownership")
-							return
-						}
-						if !allowed {
-							jsonErr(w, http.StatusForbidden, "access denied: this disk belongs to another user")
-							return
-						}
+				if pool, ok := h.poolNameOfPath(safePath); ok {
+					allowed, aerr := h.requireVolumeAccess(r, pool, filepath.Base(safePath))
+					if aerr != nil {
+						jsonErr(w, http.StatusBadGateway, "could not verify disk ownership")
+						return
+					}
+					if !allowed {
+						jsonErr(w, http.StatusForbidden, "access denied: this disk belongs to another user")
+						return
 					}
 				}
 			}
@@ -387,21 +386,64 @@ func (h *Handler) UpdateDisk(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if err := h.validateDiskSourceForCaller(r, req.Source); err != nil {
+	source, err := h.validateDiskSourceForCaller(r, req.Source)
+	if err != nil {
 		jsonErr(w, http.StatusForbidden, err.Error())
 		return
 	}
-	// Same attachment guard as CreateDisk: swapping a disk's source must
-	// not let the caller grab an image that belongs to another VM.
-	if err := h.checkSourceNotAttachedElsewhere(id, req.Source, req.Force); err != nil {
+	// Keep the attachment guard separate from ownership: detached images
+	// still belong to their registered owners.
+	if err := h.checkSourceNotAttachedElsewhere(id, source, req.Force); err != nil {
 		jsonErr(w, http.StatusConflict, err.Error())
 		return
 	}
-	if err := h.compute.UpdateDiskSource(id, dev, req.Source); err != nil {
+	if _, role, _ := audit.FromRequest(r); source != "" && role != models.RoleAdmin {
+		pool, name, ok := h.resolveVolumeFromSource(source)
+		if !ok || !h.poolVisibleTo(r, pool) {
+			jsonErr(w, http.StatusForbidden, "could not identify a disk volume in an available storage pool")
+			return
+		}
+		if !h.isSharedISOReplacement(id, dev, pool, name) {
+			allowed, err := h.requireVolumeAccess(r, pool, name)
+			if err != nil {
+				jsonErr(w, http.StatusBadGateway, "could not verify disk ownership")
+				return
+			}
+			if !allowed {
+				jsonErr(w, http.StatusForbidden, "access denied: this disk belongs to another user")
+				return
+			}
+		}
+	}
+	if err := h.compute.UpdateDiskSource(id, dev, source); err != nil {
 		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	jsonResp(w, http.StatusOK, map[string]string{"status": "updated"})
+}
+
+// Shared optical media has no volume owner. Check the resolved filename
+// and the existing device, so a disk or a symlink to a disk isn't treated
+// as shared media based on a caller-supplied name.
+func (h *Handler) isSharedISOReplacement(id, dev, pool, name string) bool {
+	if !strings.EqualFold(filepath.Ext(name), ".iso") {
+		return false
+	}
+	if h.volumeOwners != nil {
+		if _, registered := h.volumeOwners.Get(pool, name); registered {
+			return false
+		}
+	}
+	vm, err := h.compute.GetDomain(id)
+	if err != nil {
+		return false
+	}
+	for _, disk := range vm.Disks {
+		if disk.Target == dev {
+			return disk.Device == "cdrom"
+		}
+	}
+	return false
 }
 
 // ChangeDiskBus switches an existing disk/cdrom to a different bus.
