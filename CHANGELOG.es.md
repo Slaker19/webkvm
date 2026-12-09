@@ -10,7 +10,15 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 - Evita que la ausencia de `/etc/webkvm` o de los directorios de libvirt bloquee el arranque y recrea el directorio de configuración antes de actualizar instalaciones standalone.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:66b01276c4a37a7bdc38eee77ed7c2b4e1b63ce44a7cb7e088f03d1e7947778c -->
+
 ## [Sin publicar]
+
+- La CLI verifica por defecto los certificados HTTPS y el nombre del servidor, y rechaza el paso de HTTPS a HTTP. Configura la confianza en certificados privados en el cliente antes de actualizar.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## [0.1.18-fix01] — 2026-12-07
 

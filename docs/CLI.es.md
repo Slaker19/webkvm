@@ -18,6 +18,10 @@ Guía técnica completa para la herramienta de línea de comandos `webkvm-cli`, 
 
 ---
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:626200ccd534d3ecb50fb2089c37a5e4713a4a6d70d8c93e2deded536069e37a -->
+
 ## Opciones Globales
 
 ```text
@@ -26,8 +30,8 @@ webkvm-cli [OPCIONES] <COMANDO> [ARGUMENTOS...]
 Opciones:
   --server URL    URL del servidor WebKVM (por defecto: https://127.0.0.1:8080 o $WEBKVM_SERVER)
   --token TOKEN   Token de API o JWT (o $WEBKVM_TOKEN). Auto-detectado en localhost.
-  --insecure      Omitir verificación de certificados TLS autofirmados (por defecto: true)
-  --secure        Exigir verificación estricta de certificados TLS
+  --insecure      Omitir la verificación TLS (también WEBKVM_INSECURE=1)
+  --secure        Exigir la verificación TLS (por defecto)
   --json          Salida en formato JSON estructurado
   -h, --help      Muestra la ayuda
 ```
@@ -45,6 +49,22 @@ sudo webkvm-cli storage pools
 ```
 
 ### Ejecución Remota desde otra máquina
+
+HTTPS verifica el certificado y el nombre del servidor por defecto. Con una CA
+privada, instala el certificado de la CA en el almacén de confianza del cliente.
+Si el servidor usa un certificado autofirmado, obtén su certificado público por
+un canal de confianza y añádelo al almacén del cliente. Usa un nombre o una IP
+incluidos en el certificado. En Linux puedes definir
+`SSL_CERT_FILE=/ruta/a/certificados-de-confianza.pem` para la CLI.
+
+`--insecure` o `WEBKVM_INSECURE=1` desactiva la verificación y expone las
+credenciales a interceptación. `--secure` prevalece sobre la variable de entorno.
+Las peticiones HTTPS no se reintentan ni se redirigen a HTTP sin cifrar. Si el
+servidor está configurado para HTTP, usa su URL `http://` en una conexión local
+de confianza.
+
+
+<!-- /coderabbit-ai-generated:v1 -->
 Para gestionar un servidor WebKVM remoto desde tu equipo:
 
 ```bash

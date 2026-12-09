@@ -161,25 +161,31 @@ func TestNewClient(t *testing.T) {
 	}
 }
 
-// TestClient_SchemeFlipRetry is a regression test for GitHub issue #5: a
-// plain-HTTP backend guessed as https made every request die with
-// "http: server gave HTTP response to HTTPS client". The client must flip
-// the scheme once and remember it.
-func TestClient_SchemeFlipRetry(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"ok":true}`))
+func TestClient_DoesNotRetryHTTPSOverHTTP(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected plaintext request: %s %s", r.Method, r.URL.Path)
 	}))
 	defer srv.Close()
-	c := newClient("https://"+strings.TrimPrefix(srv.URL, "http://"), "", true)
-	out, err := c.get("/api/health")
-	if err != nil {
-		t.Fatalf("scheme flip retry failed: %v", err)
+	c := newClient("https://"+strings.TrimPrefix(srv.URL, "http://"), "test-token", false)
+	if _, err := c.get("/api/health"); err == nil {
+		t.Fatal("expected an HTTPS request to a plain HTTP listener to fail")
 	}
-	if !strings.Contains(string(out), `"ok":true`) {
-		t.Errorf("got body %q", out)
-	}
-	if !strings.HasPrefix(c.server, "http://") {
-		t.Errorf("expected remembered scheme http://, got %q", c.server)
+}
+
+func TestClient_RejectsHTTPSRedirectToHTTP(t *testing.T) {
+	plain := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected plaintext request: %s %s", r.Method, r.URL.Path)
+	}))
+	defer plain.Close()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plain.URL, http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+
+	// Exercise the shared redirect policy even when TLS verification is disabled.
+	if err := runLogin(srv.URL, true, []string{"test-user", "test-password"}); err == nil ||
+		!strings.Contains(err.Error(), "refusing redirect from HTTPS to HTTP") {
+		t.Fatalf("expected login to reject the downgrade, got %v", err)
 	}
 }
 

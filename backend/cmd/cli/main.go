@@ -34,7 +34,7 @@ func main() {
 		server = detectLocalServer()
 	}
 	tokenFlag := os.Getenv("WEBKVM_TOKEN")
-	insecure := os.Getenv("WEBKVM_INSECURE") != "0"
+	insecure := os.Getenv("WEBKVM_INSECURE") == "1"
 
 	args := os.Args[1:]
 	var command []string
@@ -151,7 +151,8 @@ Options:
   --server URL    WebKVM server URL (default: {DATA_DIR}/config.json autodetect,
                   then https://127.0.0.1:8080 or $WEBKVM_SERVER)
   --token TOKEN   API token or JWT (or $WEBKVM_TOKEN). Auto-detected on localhost!
-  --insecure      Skip TLS verification for self-signed certificates (default: true)
+  --insecure      Skip TLS certificate verification (also WEBKVM_INSECURE=1)
+  --secure        Require TLS certificate verification (default)
   --json          Output raw JSON (ideal for jq and scripting)
   -h, --help      Show this help message
 
@@ -452,8 +453,20 @@ func newClient(server, token string, insecure bool) *client {
 	return &client{
 		server:   server,
 		token:    token,
-		http:     &http.Client{Timeout: 120 * time.Second, Transport: tr},
 		insecure: insecure,
+		http: &http.Client{
+			Timeout:   120 * time.Second,
+			Transport: tr,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if via[len(via)-1].URL.Scheme == "https" && req.URL.Scheme == "http" {
+					return fmt.Errorf("refusing redirect from HTTPS to HTTP")
+				}
+				if len(via) >= 10 {
+					return fmt.Errorf("stopped after 10 redirects")
+				}
+				return nil
+			},
+		},
 	}
 }
 
@@ -478,13 +491,6 @@ func (c *client) do(method, path string, body any) ([]byte, error) {
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		// Issue #5: an https guess against a plain-HTTP listener dies in the
-		// TLS handshake. Flip to http:// on the same host:port and retry once,
-		// then remember the working scheme for the rest of the run.
-		if strings.Contains(err.Error(), "HTTP response to HTTPS client") && strings.HasPrefix(c.server, "https://") {
-			c.server = "http://" + strings.TrimPrefix(c.server, "https://")
-			return c.do(method, path, body)
-		}
 		return nil, err
 	}
 	defer resp.Body.Close()
