@@ -903,6 +903,8 @@ func (c *Connector) findPathAttachments(path string) ([]models.VolumeAttachment,
 	if err != nil {
 		return nil, err
 	}
+	sources := newDomainDiskSources(c.isRemote())
+	pathKey := sources.pathKey(path)
 	out := []models.VolumeAttachment{}
 	for _, vm := range doms {
 		xmlDesc, err := c.GetDomainXML(vm.ID)
@@ -910,7 +912,7 @@ func (c *Connector) findPathAttachments(path string) ([]models.VolumeAttachment,
 			continue // unreachable domain: skip, never fail the scan
 		}
 		for _, d := range c.parseDisks(xmlDesc) {
-			if d.Source == "" || d.Source != path {
+			if d.Source == "" || sources.pathKey(d.Source) != pathKey {
 				continue
 			}
 			out = append(out, models.VolumeAttachment{

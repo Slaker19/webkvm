@@ -167,37 +167,33 @@ func (h *Handler) CreateDisk(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		} else {
-			if err := h.validateDiskSourceForCaller(r, req.Source); err != nil {
+			safePath, err := h.resolveDiskSourceFile(req.Source)
+			if err != nil {
 				jsonErr(w, http.StatusForbidden, err.Error())
 				return
 			}
-			// The pool ACL is not ownership: attaching another user's pool
-			// image would expose their data through this VM (F9). ISOs are
-			// shared read-only media and stay outside volume ownership.
-			if req.Device != "cdrom" {
-				if safePath, perr := h.validateDiskSourcePath(req.Source); perr == nil {
-					if pool, ok := h.poolNameOfPath(safePath); ok {
-						allowed, aerr := h.requireVolumeAccess(r, pool, filepath.Base(safePath))
-						if aerr != nil {
-							jsonErr(w, http.StatusBadGateway, "could not verify disk ownership")
-							return
-						}
-						if !allowed {
-							jsonErr(w, http.StatusForbidden, "access denied: this disk belongs to another user")
-							return
-						}
+			_, role, _ := audit.FromRequest(r)
+			// Libvirt promotes .img media to writable disks, even when
+			// the request calls it a cdrom. Ordinary optical media is shared.
+			writable := req.Device == "disk" || strings.HasSuffix(strings.ToLower(safePath), ".img")
+			if writable && role != models.RoleAdmin {
+				if !h.authorizeWritableDiskSource(w, r, id, safePath) {
+					return
+				}
+			} else {
+				if role != models.RoleAdmin {
+					pool, ok := h.poolNameOfPath(safePath)
+					if !ok || !h.poolVisibleTo(r, pool) {
+						jsonErr(w, http.StatusForbidden, "source path is not inside a storage pool available to this user")
+						return
 					}
 				}
+				if err := h.checkSourceNotAttachedElsewhere(id, safePath, req.Force); err != nil {
+					jsonErr(w, http.StatusConflict, err.Error())
+					return
+				}
 			}
-			// A disk image may be attached to at most one VM at a time.
-			// Sharing one image between two VMs means two independent write
-			// streams into the same qcow2/raw file — silent, inescapable
-			// data corruption. Refuse unless the only existing attachment is
-			// this same VM (idempotent re-attach).
-			if err := h.checkSourceNotAttachedElsewhere(id, req.Source, req.Force); err != nil {
-				jsonErr(w, http.StatusConflict, err.Error())
-				return
-			}
+			req.Source = safePath
 			// Refuse to attach a disk image that already contains data unless
 			// the operator explicitly forces it. A disk that already holds a
 			// guest OS or another VM's data will not behave like a blank disk
@@ -266,6 +262,53 @@ func (h *Handler) CreateDisk(w http.ResponseWriter, r *http.Request) {
 	}
 	h.audit.Log(auditFor(r, "vm.disk_attach", id, map[string]interface{}{"bus": req.Bus, "device": req.Device, "zvol": req.ZVol}))
 	jsonResp(w, http.StatusOK, map[string]string{"status": "attached"})
+}
+
+// authorizeWritableDiskSource binds both access checks and the collision
+// check to the same volume. A registry entry alone does not prove which
+// file the backend exposes for that pool and name.
+func (h *Handler) authorizeWritableDiskSource(w http.ResponseWriter, r *http.Request, vmID, path string) bool {
+	pool, name, err := h.diskSourceVolume(path)
+	if err != nil {
+		jsonErr(w, http.StatusBadGateway, "could not verify disk ownership")
+		return false
+	}
+	if pool == "" || !h.poolVisibleTo(r, pool) {
+		jsonErr(w, http.StatusForbidden, "source path is not a volume in a storage pool available to this user")
+		return false
+	}
+	vol, err := h.compute.GetStorageVolume(pool, name)
+	if err != nil && !errors.Is(err, compute.ErrVolumeNotFound) {
+		jsonErr(w, http.StatusBadGateway, "could not verify disk ownership")
+		return false
+	}
+	volumePath := filepath.Clean(vol.Path)
+	if real, err := h.evalSymlinks(volumePath); err == nil {
+		volumePath = real
+	}
+	if err != nil || !filepath.IsAbs(vol.Path) || volumePath != path {
+		jsonErr(w, http.StatusForbidden, "source path does not match a known storage volume")
+		return false
+	}
+	allowed, err := h.requireVolumeAccess(r, pool, name)
+	if err != nil {
+		jsonErr(w, http.StatusBadGateway, "could not verify disk ownership")
+		return false
+	}
+	if !allowed {
+		jsonErr(w, http.StatusForbidden, "access denied: this disk belongs to another user")
+		return false
+	}
+	if err := h.checkVolumeNotAttachedElsewhere(vmID, pool, name); err != nil {
+		var attached errSourceAttached
+		if errors.As(err, &attached) {
+			jsonErr(w, http.StatusConflict, err.Error())
+		} else {
+			jsonErr(w, http.StatusBadGateway, "could not verify disk attachments")
+		}
+		return false
+	}
+	return true
 }
 
 // ProbeDisk inspects a VM disk's underlying file, reporting its format,

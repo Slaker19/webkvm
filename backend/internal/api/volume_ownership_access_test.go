@@ -15,6 +15,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"webkvm/internal/compute"
 	"webkvm/internal/models"
 	"webkvm/internal/volumes"
 )
@@ -232,29 +233,98 @@ func TestDeleteVMKeepsOwnershipOfSweptDisk(t *testing.T) {
 	}
 }
 
-func TestCreateDiskRejectsForeignSource(t *testing.T) {
+type attachVolumeBackend struct {
+	*probeMockBackend
+	paths    map[string]string
+	attached []string
+}
+
+func (b *attachVolumeBackend) GetStorageVolume(pool, name string) (models.StorageVolume, error) {
+	path, ok := b.paths[pool+"/"+name]
+	if !ok {
+		return models.StorageVolume{}, compute.ErrVolumeNotFound
+	}
+	return models.StorageVolume{Pool: pool, Name: name, Path: path}, nil
+}
+
+func (b *attachVolumeBackend) AttachDisk(_ string, req models.AttachDiskRequest) error {
+	b.attached = append(b.attached, req.Source)
+	return nil
+}
+
+func TestCreateDiskAuthorizesExactVolume(t *testing.T) {
 	h, diskA, _ := setupProbeTest(t)
-	foreign := filepath.Join(filepath.Dir(diskA), "bob-in-a.qcow2")
+	outer := filepath.Dir(diskA)
+	inner := filepath.Join(outer, "nested")
+	if err := os.Mkdir(inner, 0755); err != nil {
+		t.Fatal(err)
+	}
+	foreign := filepath.Join(inner, filepath.Base(diskA))
 	if err := os.WriteFile(foreign, []byte("fake-qcow2"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	h.volumeOwners = volumeStore(t, map[string]volumes.Owner{
-		"poolA/bob-in-a.qcow2": {Owner: "bob"},
-	})
-
-	body, _ := json.Marshal(models.AttachDiskRequest{Source: foreign, Device: "disk", Pool: "poolA"})
-	req := httptest.NewRequest(http.MethodPost, "/api/vms/vm-alice/disks", bytes.NewReader(body))
-	req.Header.Set("X-User", "alice")
-	req.Header.Set("X-Role", models.RoleOperator)
-	ctx := chi.NewRouteContext()
-	ctx.URLParams.Add("id", "vm-alice")
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, ctx))
-	rec := httptest.NewRecorder()
-	h.CreateDisk(rec, req)
-
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("status = %d, want 403: %s", rec.Code, rec.Body.String())
+	alias := filepath.Join(outer, "alias.qcow2")
+	if err := os.Symlink(diskA, alias); err != nil {
+		t.Fatal(err)
 	}
+	b := &attachVolumeBackend{
+		probeMockBackend: h.compute.(*probeMockBackend),
+		paths: map[string]string{
+			"poolA/alice.qcow2":  diskA,
+			"nested/alice.qcow2": foreign,
+		},
+	}
+	h.compute = b
+	b.pools = append(b.pools, models.StoragePool{Name: "nested", Path: inner})
+	h.volumeOwners = volumeStore(t, map[string]volumes.Owner{
+		"poolA/alice.qcow2":  {Owner: "alice"},
+		"nested/alice.qcow2": {Owner: "bob"},
+	})
+	call := func(source string, want int) {
+		t.Helper()
+		before := len(b.attached)
+		body, _ := json.Marshal(models.AttachDiskRequest{Source: source, Device: "disk", Force: true})
+		req := httptest.NewRequest(http.MethodPost, "/api/vms/vm-alice/disks", bytes.NewReader(body))
+		req.Header.Set("X-User", "alice")
+		req.Header.Set("X-Role", models.RoleOperator)
+		ctx := chi.NewRouteContext()
+		ctx.URLParams.Add("id", "vm-alice")
+		req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, ctx))
+		rec := httptest.NewRecorder()
+		h.CreateDisk(rec, req)
+		if rec.Code != want {
+			t.Fatalf("status = %d, want %d: %s", rec.Code, want, rec.Body.String())
+		}
+		if want != http.StatusOK && len(b.attached) != before {
+			t.Fatal("attachment reached backend after denial")
+		}
+	}
+
+	// The outer pool's visibility and ownership cannot authorize its nested pool.
+	call(foreign, http.StatusForbidden)
+	allowed := []string{"poolA", "nested"}
+	if _, err := h.userStore.Update("alice", models.UpdateUserRequest{AllowedPools: &allowed}); err != nil {
+		t.Fatal(err)
+	}
+	// Visibility of the inner pool still does not grant ownership.
+	call(foreign, http.StatusForbidden)
+	if err := h.volumeOwners.Set("nested", filepath.Base(foreign), volumes.Owner{Owner: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	// The inner pool's identity is also the one used for attachment checks.
+	b.attachments["nested/alice.qcow2"] = []models.VolumeAttachment{{VMID: "vm-bob"}}
+	call(foreign, http.StatusConflict)
+	delete(b.attachments, "nested/alice.qcow2")
+	b.paths["nested/alice.qcow2"] = diskA
+	call(foreign, http.StatusForbidden)
+	b.paths["nested/alice.qcow2"] = foreign
+	call(foreign, http.StatusOK)
+	call(alias, http.StatusOK)
+	if len(b.attached) != 2 || b.attached[0] != foreign || b.attached[1] != diskA {
+		t.Fatalf("attached sources = %v, want the verified canonical paths", b.attached)
+	}
+	b.pools = append(b.pools, models.StoragePool{Name: "duplicate", Path: inner})
+	call(foreign, http.StatusForbidden)
 }
 
 func TestQuotaUsageReportsStandaloneAndUnassigned(t *testing.T) {

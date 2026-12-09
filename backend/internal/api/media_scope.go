@@ -81,24 +81,28 @@ func (h *Handler) poolNameOfPath(path string) (string, bool) {
 	return "", false
 }
 
-// validateDiskSourceForCaller is validateDiskSourcePath plus the per-caller
-// rules: the target must be a regular file (never a device node, socket or
-// FIFO, for any role), and a non-admin may only use files inside pools their
-// ACL allows.
-func (h *Handler) validateDiskSourceForCaller(r *http.Request, path string) error {
-	if path == "" {
-		return nil
-	}
+// resolveDiskSourceFile confines the source to known storage and resolves a
+// local regular file. Remote paths belong to the node and are compared lexically.
+func (h *Handler) resolveDiskSourceFile(path string) (string, error) {
 	safePath, err := h.validateDiskSourcePath(path)
-	if err != nil {
-		return err
+	if err != nil || path == "" {
+		return safePath, err
 	}
-	// On a remote node the file is not on this host: it cannot be stat'ed
-	// here, and the remote libvirt rejects what is not usable.
 	if !h.isRemote() {
-		if _, err := fsutil.ResolveRegular(safePath); err != nil {
-			return fmt.Errorf("source path %q is not a usable regular file", path)
+		real, err := fsutil.ResolveRegular(safePath)
+		if err != nil {
+			return "", fmt.Errorf("source path %q is not a usable regular file", path)
 		}
+		return real, nil
+	}
+	return safePath, nil
+}
+
+// validateDiskSourceForCaller also checks pool visibility for shared media.
+func (h *Handler) validateDiskSourceForCaller(r *http.Request, path string) error {
+	safePath, err := h.resolveDiskSourceFile(path)
+	if err != nil || path == "" {
+		return err
 	}
 	if _, role, _ := audit.FromRequest(r); role != models.RoleAdmin {
 		pool, ok := h.poolNameOfPath(safePath)
@@ -107,6 +111,34 @@ func (h *Handler) validateDiskSourceForCaller(r *http.Request, path string) erro
 		}
 	}
 	return nil
+}
+
+// diskSourceVolume identifies the only pool that could expose this path as
+// a flat libvirt volume. An ancestor pool does not own files in subdirectories,
+// and two pools with the same resolved target are ambiguous.
+func (h *Handler) diskSourceVolume(path string) (pool, name string, err error) {
+	pools, err := h.compute.ListStoragePools()
+	if err != nil {
+		return "", "", err
+	}
+	dir := filepath.Dir(path)
+	for _, p := range pools {
+		if p.Path == "" {
+			continue
+		}
+		base := filepath.Clean(p.Path)
+		if real, err := h.evalSymlinks(base); err == nil {
+			base = real
+		}
+		if base != dir {
+			continue
+		}
+		if pool != "" {
+			return "", "", nil
+		}
+		pool = p.Name
+	}
+	return pool, filepath.Base(path), nil
 }
 
 // createUploadFile creates destPath as a NEW file (O_EXCL, never following a
@@ -185,9 +217,18 @@ func (h *Handler) checkSourceNotAttachedElsewhere(vmID, source string, force boo
 		}
 		return nil
 	}
+	err := h.checkVolumeNotAttachedElsewhere(vmID, pool, vol)
+	var attached errSourceAttached
+	if errors.As(err, &attached) {
+		return err
+	}
+	return nil
+}
+
+func (h *Handler) checkVolumeNotAttachedElsewhere(vmID, pool, vol string) error {
 	atts, err := h.compute.FindVolumeAttachments(pool, vol)
 	if err != nil {
-		return nil
+		return err
 	}
 	for _, a := range atts {
 		if a.VMID != vmID {
