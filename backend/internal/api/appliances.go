@@ -14,7 +14,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"webkvm/internal/appliances"
@@ -26,6 +25,7 @@ import (
 	"webkvm/internal/sysutil"
 
 	"github.com/go-chi/chi/v5"
+	"golang.org/x/sys/unix"
 )
 
 // builtinAppMeta describes a well-known appliance app so WebKVM can show
@@ -717,23 +717,6 @@ func deployDiskCandidates(vmName string) []string {
 	return []string{vmName + ".qcow2", vmName + ".img"}
 }
 
-// fileInode returns the inode of path, or 0 if it cannot be stat'ed for
-// any reason. Linux-only (syscall.Stat_t), matching the server target.
-func fileInode(path string) uint64 {
-	if strings.Contains(path, "..") {
-		return 0
-	}
-	fi, err := os.Stat(path)
-	if err != nil {
-		return 0
-	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok {
-		return 0
-	}
-	return st.Ino
-}
-
 // deployPoolName resolves the storage pool an appliance deploy targets.
 // An explicit pool wins. Empty keeps the historical default for VMs (the
 // libvirt disk pool); for an admin's container deploy it stays empty so
@@ -953,43 +936,25 @@ func (h *Handler) deployApplianceJob(jobID string, app appliances.Appliance, vmN
 	}
 	poolFileName := vmName + ext
 	poolDest := filepath.Join(poolPath, poolFileName)
-	if err := moveFile(finalPath, poolDest); err != nil {
+	published, err := moveFile(finalPath, poolDest)
+	if err != nil {
 		updateJob(jobID, 99, "error", "move image to pool: "+err.Error())
 		return
 	}
+	defer published.Close()
 
-	// Ownership guard: record the inode of the file we just
-	// placed. The rollback helper below refuses to delete anything whose
-	// inode no longer matches — a concurrent import/clone winning the
-	// same path must never have its file destroyed by our cleanup, and
-	// CreateDomain must not define a VM pointing at a foreign file.
-	poolIno := fileInode(poolDest)
 	assertStillOurs := func(stage string) bool {
-		if poolIno == 0 {
-			return true // could not mark it; keep the legacy behaviour
-		}
-		if cur := fileInode(poolDest); cur == poolIno {
+		if ownsPublishedImage(published, poolDest) {
 			return true
 		}
-		updateJob(jobID, 99, "error", "deploy target was replaced concurrently ("+stage+"); conserving foreign file")
+		updateJob(jobID, 99, "error", "cannot verify deploy disk ownership ("+stage+"); leaving pool path untouched")
 		return false
 	}
 
-	// From here on the image lives in the pool, so every
-	// failure must roll it back — os.Rename already replaced anything on
-	// poolDest, and an orphaned volume is invisible to quota accounting
-	// and would block/overwrite the next deploy with the same name.
+	// Roll back only while the pool path still names the file we published.
 	removePoolImage := func(reason string) {
-		if strings.Contains(poolDest, "..") {
-			return
-		}
-		if _, serr := os.Stat(poolDest); serr != nil && !errors.Is(serr, os.ErrNotExist) {
-			slog.Error("appliance_deploy_cleanup_stat_failed", "job", jobID, "file", poolDest, "err", serr)
-		}
-		if poolIno != 0 && fileInode(poolDest) != poolIno {
-			// The file we placed is gone (someone replaced it); we
-			// own nothing here. Do not delete what we don't own.
-			slog.Warn("appliance_deploy_cleanup_skipped_foreign_file", "job", jobID, "file", poolDest)
+		if !ownsPublishedImage(published, poolDest) {
+			slog.Warn("appliance_deploy_cleanup_skipped_unverified_file", "job", jobID, "file", poolDest)
 			return
 		}
 		if rerr := os.Remove(poolDest); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
@@ -1012,6 +977,9 @@ func (h *Handler) deployApplianceJob(jobID string, app appliances.Appliance, vmN
 	// cloud-init's growpart+resizefs modules expand partition and root FS
 	// into the new space automatically.
 	if effective.DiskGB > 0 {
+		if !assertStillOurs("before disk resize") {
+			return
+		}
 		target := effective.DiskGB * 1024 * 1024 * 1024
 		if info, err := sysutil.DefaultRunner.Run(context.Background(), "qemu-img", "info", "--output=json", poolDest); err == nil {
 			var qi struct {
@@ -1234,47 +1202,87 @@ func isQCow2(path string) bool {
 	return b[0] == 'Q' && b[1] == 'F' && b[2] == 'I' && b[3] == 0xfb
 }
 
-// moveFile moves a file from src to dst. It attempts an atomic rename first,
-// falling back to a streaming copy followed by source deletion if src and dst
-// reside on different filesystems or devices (e.g. EXDEV / cross-device link).
-func moveFile(src, dst string) error {
-	if strings.Contains(src, "..") || strings.Contains(dst, "..") {
-		return fmt.Errorf("invalid path: traversal not allowed")
+// ownsPublishedImage fails closed if the directory entry no longer refers to
+// the file we published. The open handle keeps its inode from being reused.
+func ownsPublishedImage(published *os.File, path string) bool {
+	owned, err := published.Stat()
+	if err != nil {
+		return false
 	}
-	if err := os.Rename(src, dst); err == nil {
-		return nil
+	current, err := os.Lstat(path)
+	return err == nil && os.SameFile(owned, current)
+}
+
+// moveFile publishes src without replacing any existing directory entry.
+// The caller owns the returned handle, which identifies the published file.
+func moveFile(src, dst string) (*os.File, error) {
+	if strings.Contains(src, "..") || strings.Contains(dst, "..") {
+		return nil, fmt.Errorf("invalid path: traversal not allowed")
 	}
 	in, err := os.Open(src)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	if err := renameApplianceImage(src, dst); !errors.Is(err, unix.EXDEV) {
+		if err != nil {
+			_ = in.Close()
+			return nil, err
+		}
+		return in, nil
 	}
 	defer in.Close()
 
+	// A cross-device copy must finish privately; the destination name may
+	// be taken while the copy is running.
+	stageDir, err := os.MkdirTemp(filepath.Dir(dst), ".webkvm-appliance-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(stageDir)
+	staged := filepath.Join(stageDir, "disk")
 	srcInfo, err := in.Stat()
 	if err != nil {
-		return err
+		return nil, err
 	}
-
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, srcInfo.Mode().Perm())
+	out, err := os.OpenFile(staged, os.O_WRONLY|os.O_CREATE|os.O_EXCL, srcInfo.Mode().Perm())
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer out.Close()
-
-	if _, err := io.Copy(out, in); err != nil {
-		_ = os.Remove(dst)
-		return err
+	if _, err = io.Copy(out, in); err == nil {
+		err = out.Sync()
 	}
-	if err := out.Sync(); err != nil {
-		_ = os.Remove(dst)
-		return err
+	closeErr := out.Close()
+	if err != nil {
+		return nil, err
 	}
-	if err := out.Close(); err != nil {
-		_ = os.Remove(dst)
-		return err
+	if closeErr != nil {
+		return nil, closeErr
 	}
-	_ = in.Close()
-
+	published, err := os.Open(staged)
+	if err != nil {
+		return nil, err
+	}
+	if err := renameApplianceImage(staged, dst); err != nil {
+		_ = published.Close()
+		return nil, err
+	}
 	_ = os.Remove(src)
+	return published, nil
+}
+
+// renameApplianceImage may use a hard link on filesystems that do not
+// implement RENAME_NOREPLACE. Neither operation replaces an occupied name.
+func renameApplianceImage(src, dst string) error {
+	err := unix.Renameat2(unix.AT_FDCWD, src, unix.AT_FDCWD, dst, unix.RENAME_NOREPLACE)
+	if errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EINVAL) || errors.Is(err, unix.EOPNOTSUPP) {
+		if err := os.Link(src, dst); err != nil {
+			return err
+		}
+		_ = os.Remove(src)
+		return nil
+	}
+	if err != nil {
+		return &os.LinkError{Op: "rename no replace", Old: src, New: dst, Err: err}
+	}
 	return nil
 }
