@@ -127,6 +127,37 @@ func TestMigrationV3_PreservesScriptOverride(t *testing.T) {
 	}
 }
 
+func TestLoadOdooProvision(t *testing.T) {
+	const storedScript = "#!/bin/bash\necho stored script\n"
+	for _, tc := range []struct {
+		name       string
+		builtin    bool
+		customized bool
+		override   bool
+		want       string
+	}{
+		{name: "seeded", builtin: true, want: provisionScripts["odoo"]},
+		{name: "edited catalog fields", builtin: true, customized: true, want: provisionScripts["odoo"]},
+		{name: "explicit override", builtin: true, override: true, want: storedScript},
+		{name: "custom appliance with same ID", want: storedScript},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "appliances.json")
+			writeStoreFile(t, path, layoutVersion, []Appliance{{
+				ID: "odoo", Name: "Stored Odoo", Builtin: tc.builtin,
+				Customized: tc.customized, BuiltinOverride: tc.override, ProvisionScript: storedScript,
+			}})
+			store := NewStore(path)
+			if got, ok := store.GetProvision("odoo"); !ok || got != tc.want {
+				t.Fatalf("loaded wrong Odoo provision script (found: %t)", ok)
+			}
+			if got, _, _, ok := store.ProvisionInfo("odoo"); !ok || got != tc.want {
+				t.Fatalf("reported wrong Odoo provision script (found: %t)", ok)
+			}
+		})
+	}
+}
+
 // TestMigrationV3_KeepsNonBuiltinUntouched: entries no-builtin (custom)
 // jamás se tocan.
 func TestMigrationV3_KeepsNonBuiltinUntouched(t *testing.T) {
