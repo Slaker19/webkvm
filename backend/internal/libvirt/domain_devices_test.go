@@ -1,9 +1,46 @@
 package libvirt
 
 import (
+	"encoding/xml"
 	"reflect"
 	"testing"
 )
+
+func TestDiskXMLWithSourcePreservesPath(t *testing.T) {
+	const path = "/pool/budget$draft & notes's.iso"
+	for _, tc := range []struct{ name, sourceXML, path string }{
+		{"replace", "<source file='/pool/old.iso'/>", path},
+		{"insert", "", path},
+		{"eject", "<source file='/pool/old.iso'/>", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := "<disk device='cdrom'>" + tc.sourceXML + "<target dev='sda' bus='sata'/><readonly/></disk>"
+			var disk struct {
+				Sources []struct {
+					File string `xml:"file,attr"`
+				} `xml:"source"`
+				Target struct {
+					Dev string `xml:"dev,attr"`
+					Bus string `xml:"bus,attr"`
+				} `xml:"target"`
+				ReadOnly *struct{} `xml:"readonly"`
+			}
+			if err := xml.Unmarshal([]byte(diskXMLWithSource(input, tc.path)), &disk); err != nil {
+				t.Fatal(err)
+			}
+			if tc.path == "" {
+				if len(disk.Sources) != 0 {
+					t.Fatalf("eject left sources: %v", disk.Sources)
+				}
+			} else if len(disk.Sources) != 1 || disk.Sources[0].File != tc.path {
+				t.Fatalf("sources = %v, want one source with path %q", disk.Sources, tc.path)
+			}
+			if disk.Target.Dev != "sda" || disk.Target.Bus != "sata" || disk.ReadOnly == nil {
+				t.Fatalf("disk settings changed: %+v", disk)
+			}
+		})
+	}
+}
 
 func TestExtractAllMACs(t *testing.T) {
 	xml := `<domain type='kvm'>

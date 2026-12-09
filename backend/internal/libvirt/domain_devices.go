@@ -518,19 +518,23 @@ func (c *Connector) UpdateDiskSource(id, target, source string) error {
 		return fmt.Errorf("%q is a raw disk image, not optical media — it can't boot from a CD-ROM slot; detach this drive and use \"Add Disk\" to attach it as a real disk instead", filepath.Base(source))
 	}
 
-	sourceRe := regexp.MustCompile(`<source\b[^>]*/>`)
+	return dom.UpdateDeviceFlags(diskXMLWithSource(diskXML, source), flags)
+}
+
+func diskXMLWithSource(diskXML, source string) string {
 	if source == "" {
-		diskXML = regexp.MustCompile(`\s*<source\b[^>]*/>`).ReplaceAllString(diskXML, "")
-	} else {
-		newSource := fmt.Sprintf("<source file='%s'/>", xmlEscape(source))
-		if sourceRe.MatchString(diskXML) {
-			diskXML = sourceRe.ReplaceAllString(diskXML, newSource)
-		} else {
-			diskXML = regexp.MustCompile(`(<target\b)`).ReplaceAllString(diskXML, "  "+newSource+"\n$1")
-		}
+		return regexp.MustCompile(`\s*<source\b[^>]*/>`).ReplaceAllString(diskXML, "")
 	}
 
-	return dom.UpdateDeviceFlags(diskXML, flags)
+	// XML escaping does not escape regexp replacement references such as $name.
+	newSource := fmt.Sprintf("<source file='%s'/>", xmlEscape(source))
+	sourceRe := regexp.MustCompile(`<source\b[^>]*/>`)
+	if sourceRe.MatchString(diskXML) {
+		return sourceRe.ReplaceAllStringFunc(diskXML, func(string) string { return newSource })
+	}
+	return regexp.MustCompile(`<target\b`).ReplaceAllStringFunc(diskXML, func(target string) string {
+		return "  " + newSource + "\n" + target
+	})
 }
 
 func (c *Connector) AttachNetworkIface(id string, req models.AttachNetRequest) error {
