@@ -606,17 +606,18 @@ func (b *KVMBackend) EstimateOVASize(ctx context.Context, id string, target OVAT
 }
 func (b *KVMBackend) ImportDomain(tarPath, newName, poolName string, opts ImportOpts) (string, string, []string, error) {
 	return b.lv.ImportDomain(tarPath, newName, poolName, libvirt.ImportOpts{
-		Network:    opts.Network,
-		VCPUs:      opts.VCPUs,
-		RAMMB:      opts.RAMMB,
-		Autostart:  opts.Autostart,
-		SourceSize: opts.SourceSize,
-		Admin:      opts.Admin,
-		OnProgress: opts.OnProgress,
+		Network:     opts.Network,
+		VCPUs:       opts.VCPUs,
+		RAMMB:       opts.RAMMB,
+		Autostart:   opts.Autostart,
+		SourceSize:  opts.SourceSize,
+		Admin:       opts.Admin,
+		OnProgress:  opts.OnProgress,
+		OnArtifacts: opts.OnArtifacts,
 	})
 }
-func (b *KVMBackend) ImportOVA(ovaPath, newName, poolName string) (string, string, error) {
-	return b.lv.ImportOVA(ovaPath, newName, poolName)
+func (b *KVMBackend) ImportOVA(ovaPath, newName, poolName string, opts ImportOpts) (string, string, error) {
+	return b.lv.ImportOVA(ovaPath, newName, poolName, opts.OnArtifacts)
 }
 
 // Capabilities reports the KVM feature set (everything is supported).

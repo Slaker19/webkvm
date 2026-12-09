@@ -627,3 +627,38 @@ func TestPrepareBaseImageDiskKeepsExistingDiskAndRollsBackNewOverlay(t *testing.
 		t.Fatalf("failed provisioning left artifacts: %v, err=%v", entries, err)
 	}
 }
+
+func TestImportedFilesCleanupPreservesUnrelatedFiles(t *testing.T) {
+	pool, otherPool := t.TempDir(), t.TempDir()
+	disk := filepath.Join(pool, "vm.qcow2")
+	layer := filepath.Join(pool, "vm.base")
+	other := filepath.Join(otherPool, "vm.qcow2")
+	var artifacts importedFiles
+	for _, path := range []string{disk, layer, other} {
+		if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	artifacts.record(disk)
+	artifacts.record(layer)
+	replacement := filepath.Join(pool, "replacement")
+	if err := os.WriteFile(replacement, []byte("replacement"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, layer); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := artifacts.cleanup(); err == nil {
+		t.Fatal("cleanup did not report the replaced layer")
+	}
+	if _, err := os.Stat(disk); !os.IsNotExist(err) {
+		t.Fatalf("imported disk remains: %v", err)
+	}
+	for path, want := range map[string]string{layer: "replacement", other: "original"} {
+		got, err := os.ReadFile(path)
+		if err != nil || string(got) != want {
+			t.Fatalf("unrelated artifact %s changed: %q, %v", path, got, err)
+		}
+	}
+}

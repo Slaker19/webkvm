@@ -738,7 +738,7 @@ func extractField(xml, openTag string) string {
 // as-is if it's already qcow2). Path references in the OVF are
 // rewritten to point at the new disk locations before the domain is
 // defined.
-func (c *Connector) ImportOVA(ovaPath, newName, poolName string) (string, string, error) {
+func (c *Connector) ImportOVA(ovaPath, newName, poolName string, onArtifacts func(string, []string, func() error)) (string, string, error) {
 	if err := c.ensureConnected(); err != nil {
 		return "", "", err
 	}
@@ -864,7 +864,8 @@ func (c *Connector) ImportOVA(ovaPath, newName, poolName string) (string, string
 	// disk files are named after resolvedName (the unique VM
 	// name), with a counter suffix on collision — see
 	// vmDiskPath for the full policy.
-	ovfStr, convertedDisks, err := rewriteOVFDisks(ovfStr, diskFiles, poolPath, resolvedName)
+	var artifacts importedFiles
+	ovfStr, convertedDisks, err := rewriteOVFDisks(ovfStr, diskFiles, poolPath, resolvedName, artifacts.record)
 	if err != nil {
 		return "", "", err
 	}
@@ -915,6 +916,7 @@ func (c *Connector) ImportOVA(ovaPath, newName, poolName string) (string, string
 	if err != nil {
 		return "", "", err
 	}
+	artifacts.report(c, poolName, onArtifacts)
 	return uuid, resolvedName, nil
 }
 
@@ -970,7 +972,7 @@ func openOVAStream(ovaPath string) (io.Reader, func(), error) {
 // The returned set holds the base names of the disks written by THIS import;
 // ovfToLibvirtXML only accepts those, so an OVF can never reference another
 // file that already lives in the pool (audit #5).
-func rewriteOVFDisks(ovf string, diskFiles map[string][]byte, poolPath, vmName string) (string, map[string]bool, error) {
+func rewriteOVFDisks(ovf string, diskFiles map[string][]byte, poolPath, vmName string, record func(string)) (string, map[string]bool, error) {
 	var convErr error
 	converted := map[string]bool{}
 	// Match both ovf:href="disks/..." and bare ovf:href="..."
@@ -1039,6 +1041,9 @@ func rewriteOVFDisks(ovf string, diskFiles map[string][]byte, poolPath, vmName s
 		if err := imgsafe.Convert(context.Background(), tmpPath, qcow2Path, declared, 2*time.Hour); err != nil {
 			convErr = fmt.Errorf("convert %s to qcow2: %v", filepath.Base(arcName), err)
 			return match
+		}
+		if record != nil {
+			record(qcow2Path)
 		}
 		diskCounter++
 		converted[filepath.Base(qcow2Path)] = true

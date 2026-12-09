@@ -178,6 +178,9 @@ type ImportOpts struct {
 	// import for non-admins.
 	GeneratedConfig bool
 	OnProgress      func(pct int, stage string, vars map[string]any)
+	// OnArtifacts receives the files created by a successful KVM import and
+	// a cleanup function to call only after deleting the imported domain.
+	OnArtifacts func(pool string, names []string, cleanup func() error)
 }
 
 // MoveVolumeOpts tunes a volume move between pools.
@@ -506,7 +509,7 @@ type Backend interface {
 	EstimateExportSize(ctx context.Context, id string, compress bool) (int64, error)
 	EstimateOVASize(ctx context.Context, id string, target OVATarget) (int64, error)
 	ImportDomain(tarPath, newName, poolName string, opts ImportOpts) (string, string, []string, error)
-	ImportOVA(ovaPath, newName, poolName string) (string, string, error)
+	ImportOVA(ovaPath, newName, poolName string, opts ImportOpts) (string, string, error)
 }
 
 // BackendHelpers are hypervisor-agnostic predicates used by handlers

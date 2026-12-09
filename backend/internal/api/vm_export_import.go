@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -411,10 +410,8 @@ func (h *Handler) importArchive(w http.ResponseWriter, r *http.Request, requireO
 		return
 	}
 
-	isLXCImport := false
 	if !requireOVA {
 		if ok, _ := vzdump.IsVzdumpLXC(tmpPath); ok {
-			isLXCImport = true
 			ctPool := h.containerPoolName(pool)
 			if owner, role, _ := audit.FromRequest(r); role != models.RoleAdmin {
 				if ctPool == "" {
@@ -441,6 +438,12 @@ func (h *Handler) importArchive(w http.ResponseWriter, r *http.Request, requireO
 		}
 	}
 
+	var artifactPool string
+	var artifactNames []string
+	var cleanup func() error
+	importOpts.OnArtifacts = func(pool string, names []string, remove func() error) {
+		artifactPool, artifactNames, cleanup = pool, names, remove
+	}
 	uuid, resolvedName, warnings, format, err := h.importLocalArchive(tmpPath, hdr.Filename, hdr.Size, newName, pool, requireOVA, importOpts)
 	if err != nil {
 		h.audit.Log(auditFor(r, "vm.import_failed", "unknown", map[string]interface{}{
@@ -456,39 +459,41 @@ func (h *Handler) importArchive(w http.ResponseWriter, r *http.Request, requireO
 	}
 
 	owner, _, _ := audit.FromRequest(r)
-	if _, merr := h.compute.UpdateVMMeta(uuid, importedMetaUpdate(owner)); merr != nil {
-		slog.Warn("import_meta_reset_failed", "id", uuid, "err", merr)
-	}
-	if owner != "" {
-		if isLXCImport {
-			if rerr := h.checkDiskQuota(owner, nil); rerr != nil {
-				_ = h.compute.DeleteDomain(uuid)
-				h.audit.Log(auditFor(r, "vm.import_quota_rollback", uuid, map[string]interface{}{
-					"name": resolvedName, "pool": pool, "error": rerr.Error(),
-				}))
-				jsonErrCode(w, http.StatusConflict, "quota_exceeded_after_import", "Quota exceeded after disk import. Resources cleaned up for safety.")
-				return
-			}
-		} else if imported, gerr := h.compute.GetDomain(uuid); gerr == nil && len(imported.Disks) > 0 {
-			vol := filepath.Base(imported.Disks[0].Source)
-			if rerr := h.recheckDiskQuota(owner, pool, vol); rerr != nil {
-				_ = h.compute.DeleteDomain(uuid)
-				if imported.Name != "" {
-					var diskNames []string
-					for _, d := range imported.Disks {
-						if d.Source != "" {
-							diskNames = append(diskNames, filepath.Base(d.Source))
-						}
-					}
-					_, _, _ = h.compute.DeleteVMDiskFiles(imported.Name, diskNames...)
-				}
-				h.audit.Log(auditFor(r, "vm.import_quota_rollback", uuid, map[string]interface{}{
-					"name": imported.Name, "volume": vol, "error": rerr.Error(),
-				}))
-				jsonErrCode(w, http.StatusConflict, "quota_exceeded_after_import", "Quota exceeded after disk import. Resources cleaned up for safety.")
-				return
-			}
+	setOwner := func() {
+		if _, merr := h.compute.UpdateVMMeta(uuid, importedMetaUpdate(owner)); merr != nil {
+			slog.Warn("import_meta_reset_failed", "id", uuid, "err", merr)
 		}
+	}
+	var quotaErr error
+	if cleanup != nil {
+		// Check KVM usage before publishing ownership so the new VM's
+		// disks are charged once, as the import delta.
+		release, err := h.reserveImportedDiskQuota(owner, uuid, artifactPool, artifactNames)
+		defer release()
+		quotaErr = err
+	} else {
+		// Container backends account for the root volume through the
+		// instance. Deleting the instance also removes that volume.
+		setOwner()
+		quotaErr = h.checkDiskQuota(owner, nil)
+	}
+	if quotaErr != nil {
+		cleanupErr := h.compute.DeleteDomain(uuid)
+		if cleanupErr == nil && cleanup != nil {
+			cleanupErr = cleanup()
+		}
+		details := map[string]any{"name": resolvedName, "pool": pool, "error": quotaErr.Error()}
+		message := "Quota exceeded after disk import. Resources cleaned up for safety."
+		if cleanupErr != nil {
+			details["cleanup_error"] = cleanupErr.Error()
+			message = "Quota check failed after disk import. Cleanup was incomplete."
+		}
+		h.audit.Log(auditFor(r, "vm.import_quota_rollback", uuid, details))
+		jsonErrCode(w, http.StatusConflict, "quota_exceeded_after_import", message)
+		return
+	}
+	if cleanup != nil {
+		setOwner()
 	}
 
 	h.audit.Log(auditFor(r, "vm.import", uuid, map[string]interface{}{
@@ -510,6 +515,34 @@ func (h *Handler) importArchive(w http.ResponseWriter, r *http.Request, requireO
 		resp["warnings"] = warnings
 	}
 	jsonResp(w, http.StatusCreated, resp)
+}
+
+// reserveImportedDiskQuota charges the import once, using the larger of its
+// live VM usage and the measured footprint of the files written in the pool.
+func (h *Handler) reserveImportedDiskQuota(owner, id, pool string, names []string) (func(), error) {
+	noop := func() {}
+	if owner == "" {
+		return noop, nil
+	}
+	q, err := h.effectiveQuota(owner)
+	if err != nil || !q.Enabled() {
+		return noop, err
+	}
+	vm, err := h.compute.GetDomain(id)
+	if err != nil {
+		return noop, err
+	}
+	delta := vmTotalDiskByPool(vm)
+	var measured int64
+	for _, name := range names {
+		gb, err := h.realVolumeDiskGB(pool, name)
+		if err != nil {
+			return noop, fmt.Errorf("cannot read imported disk size of %q: %w", name, err)
+		}
+		measured += gb
+	}
+	delta[pool] = max(delta[pool], measured)
+	return h.reserveDiskQuota(owner, delta)
 }
 
 func (h *Handler) importLocalArchive(sourcePath, sourceFilename string, sourceSize int64, newName, pool string, requireOVA bool, opts compute.ImportOpts) (uuid, resolvedName string, warnings []string, format string, err error) {
@@ -549,7 +582,7 @@ func (h *Handler) importLocalArchive(sourcePath, sourceFilename string, sourceSi
 
 	switch {
 	case isOVA:
-		uuid, resolvedName, err = h.compute.ImportOVA(sourcePath, newName, pool)
+		uuid, resolvedName, err = h.compute.ImportOVA(sourcePath, newName, pool, opts)
 
 	case isVzdumpLXC:
 		convDest, cerr := os.CreateTemp("", "webkvm-vzdump-conv-*.tar")

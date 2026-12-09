@@ -687,7 +687,7 @@ func (b *IncusBackend) ImportDomain(tarPath, newName, poolName string, opts comp
 	return resolvedName, resolvedName, nil, nil
 }
 
-func (b *IncusBackend) ImportOVA(ovaPath, newName, poolName string) (string, string, error) {
+func (b *IncusBackend) ImportOVA(ovaPath, newName, poolName string, _ compute.ImportOpts) (string, string, error) {
 	return "", "", compute.ErrNotImplemented
 }
 

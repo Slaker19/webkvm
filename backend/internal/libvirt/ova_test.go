@@ -200,7 +200,7 @@ func TestRewriteOVFDisks_RewritesHrefToConvertedQcow2(t *testing.T) {
 	}
 
 	ovfInput := `<Envelope><References><File ovf:id="f1" ovf:href="disks/disk1.vmdk"/></References></Envelope>`
-	rewritten, _, err := rewriteOVFDisks(ovfInput, diskFiles, poolDir, "imported-vm")
+	rewritten, _, err := rewriteOVFDisks(ovfInput, diskFiles, poolDir, "imported-vm", nil)
 	if err != nil {
 		t.Fatalf("rewriteOVFDisks failed: %v", err)
 	}
@@ -257,7 +257,7 @@ func TestOVFImport_RewriteDisksAndGenerateXML(t *testing.T) {
   </VirtualSystem>
 </Envelope>`
 
-	rewrittenOVF, converted, err := rewriteOVFDisks(ovfInput, diskFiles, poolDir, "my-vm")
+	rewrittenOVF, converted, err := rewriteOVFDisks(ovfInput, diskFiles, poolDir, "my-vm", nil)
 	if err != nil {
 		t.Fatalf("rewriteOVFDisks: %v", err)
 	}
