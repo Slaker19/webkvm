@@ -12,7 +12,7 @@ A comprehensive guide to the `webkvm-cli` command-line utility for scripting, au
 
 ### Key Highlights
 - **Zero-Token Local Execution**: When executed locally on the host as root, it reads `/opt/webkvm/jwt.key` and signs a temporary admin token on the fly. No manual login or token flags required.
-- **Remote Authentication**: Supports `webkvm-cli login` to securely cache session tokens in `~/.config/webkvm/token`.
+- **Remote Authentication**: Supports `webkvm-cli login` to securely cache session tokens for the selected server.
 - **Scripting Friendly**: The global `--json` flag outputs formatted JSON for seamless integration with `jq`, Python, or bash scripts.
 - **Clean Column Output**: Tabular text output formatted for standard terminal width.
 
@@ -51,16 +51,28 @@ To manage a remote WebKVM instance from your workstation:
 # 1. Log in once (credentials are prompted interactively)
 webkvm-cli --server https://192.168.1.10:8080 login
 
-# 2. Subsequent commands use the cached token in ~/.config/webkvm/token
+# 2. Subsequent commands use the cached token for this server
 webkvm-cli --server https://192.168.1.10:8080 vms list
 
 # 3. Log out and clear the cached session
 webkvm-cli logout
 ```
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:d507d9d78196f378a36cf3ad5045cdb377256343c630fa0f7afc59e6b07a5ee8 -->
+
+After upgrading, sign in again for each server you use. The CLI stores each new
+session in `~/.config/webkvm/tokens/` under the server's scheme, host, and port.
+The old cache did not record its server. `logout` clears all locally cached
+sessions. Use an explicit `http://` URL for authenticated commands to a plain
+HTTP server. The `status` command does not need credentials.
+
 ---
 
 ## Server Health & Control
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 | Command | What it does |
 |---------|--------------|

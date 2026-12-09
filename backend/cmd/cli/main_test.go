@@ -141,10 +141,149 @@ func TestToInt(t *testing.T) {
 	}
 }
 
-func TestTokenConfigPath(t *testing.T) {
-	p := tokenConfigPath()
-	if !strings.HasSuffix(p, filepath.Join(".config", "webkvm", "token")) {
-		t.Errorf("unexpected token config path: %s", p)
+func TestCachedTokensByOrigin(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir, err := tokenConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(dir, "token")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacy, []byte("old-session"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	for server, token := range map[string]string{
+		"https://FIRST.example:443/": "first-session",
+		"https://second.example":     "second-session",
+	} {
+		key, err := serverOrigin(server)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path, err := tokenConfigPath(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cacheToken(path, token); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm()&0077 != 0 {
+			t.Error("cached session is accessible to other users")
+		}
+	}
+	for _, tc := range []struct{ server, explicit, want string }{
+		{"https://first.example/subpath", "", "first-session"},
+		{"https://second.example/", "", "second-session"},
+		{"https://third.example", "", ""},
+		{"https://first.example:444", "", ""},
+		{"http://first.example", "", ""},
+		{"https://first.example", "explicit-token", "explicit-token"},
+	} {
+		if got := resolveToken(tc.server, tc.explicit); got != tc.want {
+			t.Errorf("resolveToken(%q) = %q, want %q", tc.server, got, tc.want)
+		}
+	}
+	if err := clearCachedTokens(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+		t.Errorf("logout did not remove the legacy token: %v", err)
+	}
+	for _, server := range []string{"https://first.example", "https://second.example"} {
+		if resolveToken(server, "") != "" {
+			t.Errorf("logout left a cached session for %s", server)
+		}
+	}
+}
+
+func TestLoginCachesSessionCookie(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/auth/login" {
+			t.Errorf("unexpected login request: %s %s", r.Method, r.URL.Path)
+		}
+		http.SetCookie(w, &http.Cookie{Name: "webkvm_session", Value: "example-session"})
+		_, _ = io.WriteString(w, "{}")
+	}))
+	defer srv.Close()
+	if err := runLogin(srv.URL, false, []string{"test-user", "test-password"}); err != nil {
+		t.Fatal(err)
+	}
+	key, err := serverOrigin(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := tokenConfigPath(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "example-session" {
+		t.Fatalf("session cookie was not saved in the server's cache: %v", err)
+	}
+}
+
+func TestHealthOmitsAuthorization(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("public health request carried Authorization")
+		}
+		_, _ = io.WriteString(w, "{}")
+	}))
+	defer srv.Close()
+	if _, err := newClient(srv.URL, "test-token", false).get("/api/health"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestClientRedirectOrigin(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("client followed a redirect to a different origin")
+	}))
+	defer other.Close()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/same":
+			http.Redirect(w, r, "/authorized", http.StatusTemporaryRedirect)
+		case "/authorized":
+			if r.Header.Get("Authorization") != "Bearer test-token" {
+				t.Error("same-origin redirect lost Authorization")
+			}
+		case "/api/auth/login", "/other":
+			http.Redirect(w, r, other.URL, http.StatusTemporaryRedirect)
+		}
+	}))
+	defer srv.Close()
+
+	c := newClient(srv.URL, "test-token", false)
+	if _, err := c.get("/same"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.get("/other"); err == nil || !strings.Contains(err.Error(), "different server origin") {
+		t.Fatalf("expected cross-origin redirect to be rejected, got %v", err)
+	}
+	t.Setenv("HOME", t.TempDir())
+	if err := runLogin(srv.URL, false, []string{"test-user", "test-password"}); err == nil || !strings.Contains(err.Error(), "different server origin") {
+		t.Fatalf("expected cross-origin login redirect to be rejected, got %v", err)
+	}
+}
+
+func TestAuthenticatedClientDoesNotDowngrade(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("authenticated client retried over plain HTTP")
+	}))
+	defer srv.Close()
+	c := newClient("https://"+strings.TrimPrefix(srv.URL, "http://"), "test-token", true)
+	if _, err := c.get("/api/host"); err == nil {
+		t.Fatal("expected HTTPS request to fail without retrying over HTTP")
 	}
 }
 

@@ -12,7 +12,7 @@ Guía técnica completa para la herramienta de línea de comandos `webkvm-cli`, 
 
 ### Características Clave
 - **Acceso Local Zero-Token**: Al ejecutarse en el servidor anfitrión como root, lee la clave local `/opt/webkvm/jwt.key` y genera un token administrativo automáticamente sin pedir contraseñas.
-- **Autenticación Remota**: Permite iniciar sesión con `webkvm-cli login`, guardando el token de sesión de forma segura en `~/.config/webkvm/token`.
+- **Autenticación Remota**: Permite iniciar sesión con `webkvm-cli login`, guardando el token de sesión de forma segura para el servidor seleccionado.
 - **Modo Scripting (`--json`)**: La opción global `--json` devuelve respuestas JSON estructuradas ideales para procesar con `jq`.
 - **Salida en Tablas Alineadas**: Formato de texto limpio y ajustado para consolas de administración.
 
@@ -51,16 +51,29 @@ Para gestionar un servidor WebKVM remoto desde tu equipo:
 # 1. Iniciar sesión (solicita usuario y contraseña interactivamente)
 webkvm-cli --server https://192.168.1.10:8080 login
 
-# 2. Los siguientes comandos usan el token guardado en ~/.config/webkvm/token
+# 2. Los siguientes comandos usan el token guardado para este servidor
 webkvm-cli --server https://192.168.1.10:8080 vms list
 
 # 3. Cerrar sesión y eliminar el token en caché
 webkvm-cli logout
 ```
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:e2bc4a8f9a368b268872ae0f83f469a6ebebddc00dcbabc889c3f91f88b8ca07 -->
+
+Tras actualizar, vuelve a iniciar sesión en cada servidor que uses. La CLI guarda
+cada sesión nueva en `~/.config/webkvm/tokens/` según el esquema, el host y el
+puerto del servidor. La caché anterior no registraba el servidor. `logout` elimina
+todas las sesiones guardadas localmente. Usa una URL `http://` explícita para
+comandos autenticados en un servidor con HTTP sin TLS. El comando `status` no
+necesita credenciales.
+
 ---
 
 ## Estado y control del servidor
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 | Comando | Qué hace |
 |---------|----------|

@@ -6,12 +6,15 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -84,16 +87,28 @@ func main() {
 		os.Exit(runHA(command[1:], defaultHADepsEnv(), jsonOutput))
 	}
 	if command[0] == "logout" {
-		_ = os.Remove(tokenConfigPath())
-		fmt.Println("logged out (cached token removed)")
+		if err := clearCachedTokens(); err != nil {
+			fmt.Fprintln(os.Stderr, "error clearing cached tokens:", err)
+			os.Exit(1)
+		}
+		fmt.Println("logged out (cached tokens removed)")
 		return
 	}
 
-	// Resolve token: flag/env -> local jwt.key on host (Zero-Token) -> cached token in ~/.config/webkvm/token
-	token := resolveToken(server, tokenFlag)
-	if token == "" {
+	if _, err := serverOrigin(server); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+
+	// Public health checks need no credentials. Other commands prefer explicit
+	// tokens, then local zero-token authentication, then the origin's cache.
+	var token string
+	if command[0] != "status" {
+		token = resolveToken(server, tokenFlag)
+	}
+	if command[0] != "status" && token == "" {
 		fmt.Fprintln(os.Stderr, "error: authentication required.")
-		fmt.Fprintln(os.Stderr, "  - Run 'webkvm-cli login' to authenticate with username/password, or")
+		fmt.Fprintln(os.Stderr, "  - Run 'webkvm-cli --server URL login' for the selected server, or")
 		fmt.Fprintln(os.Stderr, "  - Run on the host as root for zero-token local access, or")
 		fmt.Fprintln(os.Stderr, "  - Provide --token <TOKEN> or WEBKVM_TOKEN environment variable.")
 		os.Exit(2)
@@ -157,7 +172,7 @@ Options:
 
 Authentication Commands:
   login [user] [pass]  Log in to remote server and save session token locally
-  logout               Clear locally saved session token
+  logout               Clear all locally saved session tokens
 
 System Commands:
   status               Check server status & health
@@ -268,9 +283,97 @@ Examples:
   webkvm-cli --json vms list | jq .`)
 }
 
-func tokenConfigPath() string {
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".config", "webkvm", "token")
+// origin identifies the HTTP endpoint by scheme, host and effective port.
+func origin(u *url.URL) string {
+	host := u.Hostname()
+	if ip, err := netip.ParseAddr(host); err == nil {
+		host = ip.String() // Preserve the case of IPv6 zone names.
+	} else {
+		host = strings.Map(func(r rune) rune {
+			if r >= 'A' && r <= 'Z' {
+				return r + ('a' - 'A')
+			}
+			return r
+		}, host)
+	}
+	port := u.Port()
+	switch {
+	case host == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https"):
+		return ""
+	case port != "":
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 {
+			return ""
+		}
+		port = strconv.FormatUint(n, 10)
+	case u.Scheme == "https":
+		port = "443"
+	default:
+		port = "80"
+	}
+	return u.Scheme + "://" + net.JoinHostPort(host, port)
+}
+
+func serverOrigin(server string) (string, error) {
+	u, err := url.Parse(server)
+	if err == nil && !u.ForceQuery && u.RawQuery == "" && u.Fragment == "" {
+		if key := origin(u); key != "" {
+			return key, nil
+		}
+	}
+	return "", fmt.Errorf("server must be an HTTP or HTTPS base URL without user info, query, or fragment")
+}
+
+func tokenConfigDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".config", "webkvm"), nil
+}
+
+func tokenConfigPath(key string) (string, error) {
+	dir, err := tokenConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "tokens", fmt.Sprintf("%x", sha256.Sum256([]byte(key)))), nil
+}
+
+func clearCachedTokens() error {
+	dir, err := tokenConfigDir()
+	if err != nil {
+		return err
+	}
+	if err := os.RemoveAll(filepath.Join(dir, "tokens")); err != nil {
+		return err
+	}
+	// Clear the legacy unscoped token too, but never use it for authentication.
+	if err := os.Remove(filepath.Join(dir, "token")); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+func cacheToken(path, token string) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".token-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, writeErr := f.WriteString(token)
+	closeErr := f.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), path)
 }
 
 // resolveToken implements the Zero-Token local resolution and fallback mechanism.
@@ -344,18 +447,30 @@ func resolveToken(server, tokenFlag string) string {
 		}
 	}
 
-	// 2. Check cached token in ~/.config/webkvm/token
-	if data, err := os.ReadFile(tokenConfigPath()); err == nil {
-		tk := strings.TrimSpace(string(data))
-		if tk != "" {
-			return tk
-		}
+	key, err := serverOrigin(server)
+	if err != nil {
+		return ""
 	}
-
-	return ""
+	path, err := tokenConfigPath(key)
+	if err != nil {
+		return ""
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
 }
 
 func runLogin(server string, insecure bool, args []string) error {
+	key, err := serverOrigin(server)
+	if err != nil {
+		return err
+	}
+	cfgPath, err := tokenConfigPath(key)
+	if err != nil {
+		return err
+	}
 	username := ""
 	password := ""
 
@@ -428,9 +543,8 @@ func runLogin(server string, insecure bool, args []string) error {
 		return fmt.Errorf("login response did not contain token: %s", string(res))
 	}
 
-	cfgPath := tokenConfigPath()
-	if err := os.MkdirAll(filepath.Dir(cfgPath), 0700); err == nil {
-		_ = os.WriteFile(cfgPath, []byte(token), 0600)
+	if err := cacheToken(cfgPath, token); err != nil {
+		return fmt.Errorf("cache session: %w", err)
 	}
 
 	fmt.Printf("login successful as %q! Session cached to %s\n", username, cfgPath)
@@ -450,9 +564,21 @@ func newClient(server, token string, insecure bool) *client {
 		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 	}
 	return &client{
-		server:   server,
-		token:    token,
-		http:     &http.Client{Timeout: 120 * time.Second, Transport: tr},
+		server: server,
+		token:  token,
+		http: &http.Client{
+			Timeout:   120 * time.Second,
+			Transport: tr,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if key := origin(req.URL); key == "" || key != origin(via[0].URL) {
+					return fmt.Errorf("refusing redirect to a different server origin")
+				}
+				if len(via) >= 10 {
+					return fmt.Errorf("stopped after 10 redirects")
+				}
+				return nil
+			},
+		},
 		insecure: insecure,
 	}
 }
@@ -470,7 +596,7 @@ func (c *client) do(method, path string, body any) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if c.token != "" {
+	if c.token != "" && !(method == http.MethodGet && path == "/api/health") {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
 	if body != nil {
@@ -478,10 +604,10 @@ func (c *client) do(method, path string, body any) ([]byte, error) {
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		// Issue #5: an https guess against a plain-HTTP listener dies in the
-		// TLS handshake. Flip to http:// on the same host:port and retry once,
-		// then remember the working scheme for the rest of the run.
-		if strings.Contains(err.Error(), "HTTP response to HTTPS client") && strings.HasPrefix(c.server, "https://") {
+		// Issue #5: an HTTPS guess against a plain HTTP listener dies in
+		// the TLS handshake. Only a client without credentials can retry
+		// under a different scheme, which is a different origin.
+		if c.token == "" && errors.Is(err, http.ErrSchemeMismatch) && strings.HasPrefix(c.server, "https://") {
 			c.server = "http://" + strings.TrimPrefix(c.server, "https://")
 			return c.do(method, path, body)
 		}

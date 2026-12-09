@@ -10,7 +10,15 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 - Evita que la ausencia de `/etc/webkvm` o de los directorios de libvirt bloquee el arranque y recrea el directorio de configuración antes de actualizar instalaciones standalone.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:bf41fa4878d46674c18df1006174b7775033c5175adba78c91646f80931fd6ce -->
+
 ## [Sin publicar]
+
+- La CLI guarda las sesiones por origen, bloquea las redirecciones a otros orígenes y ejecuta `status` sin credenciales. Vuelve a iniciar sesión tras actualizar.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## [0.1.18-fix01] — 2026-12-07
 

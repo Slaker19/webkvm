@@ -100,7 +100,15 @@ Ficheros grandes (orientación, no editar monolitos sin descomponer):
 - CI `.github/workflows/`: `ci.yml` (frontend: lint+prettier+i18n+undefined+test+build; backend: libvirt-dev + reuse artifact frontend-dist + golangci-lint + `go test -race`; packaging: `test-installer.sh`), `release.yml` (tag `v*` → tarball+deb/rpm+SHA256 fail-closed), `docker-publish.yml`.
 - Datadir `/opt/webkvm` es única fuente de estado (users, jwt.key, config, pools-meta). Backup sin qcow2/iso.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:e35d7f733e8b0f8720227d14b13753329038c0318f4e23f7131dbd2a83dbac46 -->
+
 ## 6. Estado actual
+
+- **Sesiones CLI (2026-12-09)**: caché por esquema, host y puerto; se ignora la caché anterior sin origen. `status` no adjunta credenciales y la CLI no sigue redirecciones a otro origen.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 Para el historial detallado de cambios, releases y fases de desarrollo, consulta [CHANGELOG.md](CHANGELOG.md) y [CHANGELOG.es.md](CHANGELOG.es.md).
 

@@ -10,7 +10,15 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 - Prevent missing `/etc/webkvm` or libvirt directories from blocking service startup, and recreate the configuration directory before standalone updates.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:e55cd9500b2818f9b18a46801e9215ac68412aa2682f9edd3e3c16c0e1d7763b -->
+
 ## [Unreleased]
+
+- The CLI scopes cached sessions to the server origin, blocks redirects across origins, and runs `status` without credentials. Sign in again after upgrading.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## [0.1.18-fix01] — 2026-12-07
 
