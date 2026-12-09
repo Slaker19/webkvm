@@ -7,9 +7,7 @@ import (
 	"strconv"
 )
 
-// Errors of the remote console path. Unlike the local helper, a remote
-// console must never guess a port: a wrong guess would open ANOTHER guest's
-// screen on that node.
+// Graphics endpoint errors shared by local and remote console lookups.
 var (
 	ErrGraphicsNotRunning = errors.New("the VM has no graphics port yet (not running?)")
 	ErrGraphicsNotTunnel  = errors.New("the VM graphics listen address cannot be reached through the SSH tunnel")

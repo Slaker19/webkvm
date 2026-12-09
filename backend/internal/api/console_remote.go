@@ -108,8 +108,8 @@ type consoleTarget struct {
 
 // consoleTarget resolves the graphics endpoint of VM id (typ "vnc" or
 // "spice") for this handler. It enforces the ticket binding and answers the
-// HTTP error itself, returning ok=false. Local handlers keep the exact
-// historical behaviour (dial happens later, from the proxy); remote ones
+// HTTP error itself, returning ok=false. Local handlers dial later,
+// from the proxy; remote ones
 // connect BEFORE the WebSocket upgrade so a typed JSON error can still be
 // returned.
 func (h *Handler) consoleTarget(w http.ResponseWriter, r *http.Request, id, typ string) (consoleTarget, bool) {
@@ -126,6 +126,10 @@ func (h *Handler) consoleTarget(w http.ResponseWriter, r *http.Request, id, typ 
 		}
 		if err != nil {
 			jsonErr(w, http.StatusNotFound, err.Error())
+			return consoleTarget{}, false
+		}
+		if info.Port < 1 || info.Port > 65535 {
+			jsonErr(w, http.StatusNotFound, libvirt.ErrGraphicsNotRunning.Error())
 			return consoleTarget{}, false
 		}
 		host := h.cfg.VNCProxyHost

@@ -1358,46 +1358,57 @@ func (c *Connector) GetGraphicsInfo(id, preferredType string) (GraphicsInfo, err
 		return GraphicsInfo{}, fmt.Errorf("get xml: %w", err)
 	}
 
-	graphicsRe := regexp.MustCompile(`<graphics[^>]+>`)
-	matches := graphicsRe.FindAllString(xmlDesc, -1)
-	if len(matches) == 0 {
-		return GraphicsInfo{}, fmt.Errorf("no graphics device found")
-	}
+	return parseLocalGraphicsXML(xmlDesc, preferredType)
+}
 
-	var targetMatch string
-	for _, m := range matches {
-		if preferredType != "" && attrValue(m, "type") == preferredType {
-			targetMatch = m
-			break
+func parseLocalGraphicsXML(xmlDesc, preferredType string) (GraphicsInfo, error) {
+	var domain struct {
+		XMLName  xml.Name `xml:"domain"`
+		ID       *int     `xml:"id,attr"`
+		Graphics []struct {
+			Type   string `xml:"type,attr"`
+			Port   string `xml:"port,attr"`
+			Host   string `xml:"listen,attr"`
+			Socket string `xml:"socket,attr"`
+			Listen []struct {
+				Type    string `xml:"type,attr"`
+				Address string `xml:"address,attr"`
+			} `xml:"listen"`
+		} `xml:"devices>graphics"`
+	}
+	if err := xml.Unmarshal([]byte(xmlDesc), &domain); err != nil {
+		return GraphicsInfo{}, fmt.Errorf("parse domain XML: %w", err)
+	}
+	// Libvirt omits the runtime ID from inactive XML. Check the same
+	// snapshot as the port, since an inactive definition can have a fixed port.
+	if domain.ID == nil || *domain.ID < 0 {
+		return GraphicsInfo{}, ErrGraphicsNotRunning
+	}
+	for _, g := range domain.Graphics {
+		if preferredType != "" && g.Type != preferredType {
+			continue
 		}
-	}
-	if targetMatch == "" {
-		if preferredType != "" {
-			return GraphicsInfo{}, fmt.Errorf("graphics device of type %s not configured on VM", preferredType)
+		port, err := strconv.Atoi(g.Port)
+		if err != nil || port < 1 || port > 65535 || g.Socket != "" {
+			return GraphicsInfo{}, ErrGraphicsNotRunning
 		}
-		targetMatch = matches[0]
-	}
-
-	gType := attrValue(targetMatch, "type")
-	portStr := attrValue(targetMatch, "port")
-	host := attrValue(targetMatch, "listen")
-
-	port := 5900
-	if portStr != "" {
-		p, err := strconv.Atoi(portStr)
-		if err == nil && p > 0 {
-			port = p
+		host := g.Host
+		for _, listen := range g.Listen {
+			switch listen.Type {
+			case "address", "network":
+				if host == "" {
+					host = listen.Address
+				}
+			default:
+				return GraphicsInfo{}, ErrGraphicsNotRunning
+			}
 		}
+		if host == "" {
+			host = "127.0.0.1"
+		}
+		return GraphicsInfo{Type: g.Type, Port: port, Host: host}, nil
 	}
-	if host == "" {
-		host = "127.0.0.1"
-	}
-
-	return GraphicsInfo{
-		Type: gType,
-		Port: port,
-		Host: host,
-	}, nil
+	return GraphicsInfo{}, fmt.Errorf("graphics device of type %s not configured on VM", preferredType)
 }
 
 func (c *Connector) createDiskInPool(poolName, volName string, sizeMB int64, format string) (*libvirt.StorageVol, error) {
