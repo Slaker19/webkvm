@@ -10,7 +10,9 @@ import (
 	"testing"
 
 	"webkvm/internal/compute"
+	"webkvm/internal/config"
 	"webkvm/internal/models"
+	"webkvm/internal/volumes"
 )
 
 func postUploadDisk(h *Handler, pool, name, content string) int {
@@ -85,5 +87,77 @@ func TestUploadDisk_RefusesOverwriteOfAttachedGhost(t *testing.T) {
 	}}
 	if code := postUploadDisk(h, "webkvm-disks", "a.qcow2", realQcow2(t)); code != http.StatusConflict {
 		t.Fatalf("attached ghost overwrite: got %d, want 409", code)
+	}
+}
+
+func TestUploadDisk_RejectsAmbiguousMultipart(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		parts []string
+	}{
+		{"late selector", []string{"file", "pool"}},
+		{"duplicate selector", []string{"pool", "pool", "file"}},
+		{"duplicate file", []string{"pool", "file", "file"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			h := newPoolTestHandlerWithPath(dir, models.StoragePool{Name: config.DiskPoolName, Purpose: compute.PoolPurposeDisk})
+			h.volumeOwners = volumeStore(t, nil)
+			var body bytes.Buffer
+			mw := multipart.NewWriter(&body)
+			for _, part := range tc.parts {
+				var err error
+				if part == "pool" {
+					err = mw.WriteField("pool", config.DiskPoolName)
+				} else {
+					_, err = mw.CreateFormFile("file", "upload.raw")
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := mw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/api/storage/upload-disk", &body)
+			req.Header.Set("Content-Type", mw.FormDataContentType())
+			req.Header.Set("X-User", "admin")
+			req.Header.Set("X-Role", models.RoleAdmin)
+			rr := httptest.NewRecorder()
+			h.UploadDisk(rr, req)
+			if rr.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400; body = %s", rr.Code, rr.Body.String())
+			}
+			if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+				t.Fatalf("rejected upload left files: %v (err: %v)", files, err)
+			}
+			if len(h.volumeOwners.List()) != 0 {
+				t.Fatal("rejected upload registered ownership")
+			}
+		})
+	}
+}
+
+type uploadRefreshBackend struct {
+	*fakePoolBackend
+	refresh func(pool string) error
+}
+
+func (b *uploadRefreshBackend) RefreshPool(pool string) error { return b.refresh(pool) }
+
+func TestUploadDisk_PreservesOwnerAssignedDuringRefresh(t *testing.T) {
+	const pool, name = "webkvm-disks", "upload.raw"
+	dir := t.TempDir()
+	h := newPoolTestHandlerWithPath(dir, models.StoragePool{Name: pool, Purpose: compute.PoolPurposeDisk})
+	h.volumeOwners = volumeStore(t, nil)
+	h.compute = &uploadRefreshBackend{h.compute.(*fakePoolBackend), func(refreshedPool string) error {
+		return h.volumeOwners.Set(refreshedPool, name, volumes.Owner{Owner: "alice", Groups: []string{"team"}})
+	}}
+	if code := postUploadDisk(h, pool, name, "raw disk data"); code != http.StatusConflict {
+		t.Fatalf("ownership conflict: got %d, want 409", code)
+	}
+	o, ok := h.volumeOwners.Get(pool, name)
+	if !ok || o.Owner != "alice" || len(o.Groups) != 1 || o.Groups[0] != "team" {
+		t.Fatalf("existing ownership changed: %+v", o)
 	}
 }

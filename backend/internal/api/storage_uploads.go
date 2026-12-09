@@ -240,8 +240,24 @@ func (h *Handler) UploadDisk(w http.ResponseWriter, r *http.Request) {
 	}
 
 	owner, role, _ := audit.FromRequest(r)
-	var poolName, name, destPath string
+	var poolName, poolPath, name, destPath string
 	var written int64
+	var poolSeen bool
+	hasOwner := func(name string) bool {
+		if h.volumeOwners == nil {
+			return false
+		}
+		_, exists := h.volumeOwners.Get(poolName, name)
+		return exists
+	}
+	// A rejected multipart request must not leave its partially processed
+	// upload behind. Once refresh is attempted, keep the existing retry behavior.
+	var cleanupPath string
+	defer func() {
+		if cleanupPath != "" {
+			_ = os.Remove(cleanupPath)
+		}
+	}()
 
 	for {
 		part, perr := mr.NextPart()
@@ -254,7 +270,16 @@ func (h *Handler) UploadDisk(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if part.FormName() == "pool" {
-			b, _ := io.ReadAll(io.LimitReader(part, 256))
+			if poolSeen || name != "" {
+				jsonErr(w, http.StatusBadRequest, "pool field must appear at most once, before the file")
+				return
+			}
+			poolSeen = true
+			b, readErr := io.ReadAll(io.LimitReader(part, 257))
+			if readErr != nil || len(b) > 256 {
+				jsonErr(w, http.StatusBadRequest, "invalid pool field")
+				return
+			}
 			poolName = strings.TrimSpace(string(b))
 			if strings.Contains(poolName, "..") || strings.Contains(poolName, "/") || strings.Contains(poolName, "\\") {
 				jsonErr(w, http.StatusBadRequest, "invalid pool name: traversal not allowed")
@@ -264,6 +289,10 @@ func (h *Handler) UploadDisk(w http.ResponseWriter, r *http.Request) {
 		}
 		if part.FormName() != "file" {
 			continue
+		}
+		if name != "" {
+			jsonErr(w, http.StatusBadRequest, "only one file field is allowed")
+			return
 		}
 
 		if poolName == "" {
@@ -308,7 +337,7 @@ func (h *Handler) UploadDisk(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		poolPath, perr := h.compute.GetPoolPath(poolName)
+		poolPath, perr = h.compute.GetPoolPath(poolName)
 		if perr != nil {
 			jsonErr(w, http.StatusInternalServerError, "failed to resolve pool: "+perr.Error())
 			return
@@ -327,15 +356,21 @@ func (h *Handler) UploadDisk(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		if hasOwner(name) {
+			jsonErr(w, http.StatusConflict, "volume ownership already exists")
+			return
+		}
 		dst, derr := h.createUploadFileOverwriteExisting(destPath, poolName)
 		if derr != nil {
 			jsonErr(w, uploadCreateStatus(derr), "failed to create file: "+derr.Error())
 			return
 		}
+		cleanupPath = destPath
 		written, err = io.Copy(dst, part)
-		dst.Close()
+		if closeErr := dst.Close(); err == nil {
+			err = closeErr
+		}
 		if err != nil {
-			os.Remove(destPath)
 			jsonErr(w, http.StatusInternalServerError, "failed to write file: "+err.Error())
 			return
 		}
@@ -343,7 +378,6 @@ func (h *Handler) UploadDisk(w http.ResponseWriter, r *http.Request) {
 			fi, statErr := os.Stat(destPath)
 			if statErr == nil {
 				if err := h.checkDiskQuota(owner, map[string]int64{poolName: bytesToGB(fi.Size())}); err != nil {
-					os.Remove(destPath)
 					jsonErr(w, http.StatusConflict, "upload exceeded disk quota ("+err.Error()+"); file deleted")
 					return
 				}
@@ -358,58 +392,63 @@ func (h *Handler) UploadDisk(w http.ResponseWriter, r *http.Request) {
 
 	if strings.ToLower(filepath.Ext(name)) != ".ova" {
 		if verr := validateUploadedImage(destPath); verr != nil {
-			_ = os.Remove(destPath)
 			jsonErr(w, http.StatusBadRequest, "uploaded image rejected: "+verr.Error())
 			return
 		}
 	}
 
-	poolPath, perr := h.compute.GetPoolPath(poolName)
-	if perr == nil {
-		switch ext := strings.ToLower(filepath.Ext(name)); ext {
-		case ".vmdk", ".vdi", ".vhdx":
-			baseName := strings.TrimSuffix(name, ext)
-			qcow2Name := baseName + ".qcow2"
-			qcow2Path := filepath.Join(poolPath, qcow2Name)
-			if strings.Contains(qcow2Path, "..") {
-				jsonErr(w, http.StatusBadRequest, "invalid qcow2 destination path: traversal not allowed")
-				return
+	ext := strings.ToLower(filepath.Ext(name))
+	switch ext {
+	case ".vmdk", ".vdi", ".vhdx":
+		qcow2Name := strings.TrimSuffix(name, ext) + ".qcow2"
+		qcow2Path := filepath.Join(poolPath, qcow2Name)
+		if strings.Contains(qcow2Path, "..") {
+			jsonErr(w, http.StatusBadRequest, "invalid qcow2 destination path: traversal not allowed")
+			return
+		}
+		if rel, rerr := filepath.Rel(poolPath, qcow2Path); rerr != nil || strings.HasPrefix(rel, "..") || rel == ".." {
+			jsonErr(w, http.StatusBadRequest, "invalid qcow2 destination path")
+			return
+		}
+		if !hasOwner(qcow2Name) && convertToQcow2(destPath, qcow2Path) {
+			os.Remove(destPath)
+			destPath = qcow2Path
+			cleanupPath = destPath
+			name = qcow2Name
+			if fi, serr := os.Stat(destPath); serr == nil {
+				written = fi.Size()
 			}
-			if rel, rerr := filepath.Rel(poolPath, qcow2Path); rerr != nil || strings.HasPrefix(rel, "..") || rel == ".." {
-				jsonErr(w, http.StatusBadRequest, "invalid qcow2 destination path")
-				return
-			}
-			if convertToQcow2(destPath, qcow2Path) {
-				os.Remove(destPath)
-				destPath = qcow2Path
-				name = qcow2Name
-				if fi, serr := os.Stat(destPath); serr == nil {
-					written = fi.Size()
-				}
-			}
-		case ".ova":
-			if convertedPath, cName, cSize, err := extractAndConvertOVA(destPath, poolPath, name); err == nil {
-				os.Remove(destPath)
-				destPath = convertedPath
-				name = cName
-				written = cSize
-			} else {
-				os.Remove(destPath)
-				jsonErr(w, http.StatusBadRequest, "invalid OVA archive: "+err.Error())
-				return
-			}
+		}
+	case ".ova":
+		if hasOwner(strings.TrimSuffix(name, filepath.Ext(name)) + ".qcow2") {
+			jsonErr(w, http.StatusConflict, "volume ownership already exists")
+			return
+		}
+		if convertedPath, cName, cSize, err := extractAndConvertOVA(destPath, poolPath, name); err == nil {
+			os.Remove(destPath)
+			destPath = convertedPath
+			cleanupPath = destPath
+			name = cName
+			written = cSize
+		} else {
+			jsonErr(w, http.StatusBadRequest, "invalid OVA archive: "+err.Error())
+			return
 		}
 	}
 
+	cleanupPath = ""
 	if err := h.compute.RefreshPool(poolName); err != nil {
 		jsonErr(w, http.StatusInternalServerError, "uploaded but failed to refresh pool: "+err.Error())
 		return
 	}
 
-	if h.volumeOwners != nil && poolName != "" && name != "" {
-		_ = h.volumeOwners.Set(poolName, name, volumes.Owner{
+	if h.volumeOwners != nil {
+		if err := h.volumeOwners.SetIfAbsent(poolName, name, volumes.Owner{
 			Owner: owner, CreatedAt: time.Now().UTC(), Capacity: written,
-		})
+		}); err != nil {
+			jsonErr(w, uploadCreateStatus(err), "uploaded but failed to register volume ownership: "+err.Error())
+			return
+		}
 	}
 	jsonResp(w, http.StatusCreated, map[string]any{
 		"name": name,

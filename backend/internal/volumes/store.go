@@ -102,6 +102,16 @@ func (s *Store) Get(pool, name string) (Owner, bool) {
 }
 
 func (s *Store) Set(pool, name string, o Owner) error {
+	return s.set(pool, name, o, true)
+}
+
+// SetIfAbsent registers a new volume without replacing existing ownership.
+// A conflicting record returns an error matching os.ErrExist.
+func (s *Store) SetIfAbsent(pool, name string, o Owner) error {
+	return s.set(pool, name, o, false)
+}
+
+func (s *Store) set(pool, name string, o Owner, replace bool) error {
 	if !valid(pool) || !valid(name) {
 		return errors.New("invalid volume name")
 	}
@@ -109,6 +119,9 @@ func (s *Store) Set(pool, name string, o Owner) error {
 	defer s.mu.Unlock()
 	key := pool + "/" + name
 	old, exists := s.vols[key]
+	if exists && !replace {
+		return os.ErrExist
+	}
 	o.Groups = append([]string(nil), o.Groups...)
 	s.vols[key] = o
 	if err := s.save(); err != nil {

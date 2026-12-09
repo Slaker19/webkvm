@@ -63,6 +63,7 @@ func TestUploadDisk_AcceptsDiskPool(t *testing.T) {
 	h := newPoolTestHandlerWithPath(tmpDir,
 		models.StoragePool{Name: "webkvm-disks", Purpose: compute.PoolPurposeDisk},
 	)
+	h.volumeOwners = volumeStore(t, nil)
 
 	body, contentType := uploadDiskBody(t, "webkvm-disks", "test.qcow2")
 	req := httptest.NewRequest(http.MethodPost, "/api/storage/upload-disk", body)
@@ -75,5 +76,8 @@ func TestUploadDisk_AcceptsDiskPool(t *testing.T) {
 
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want 201; body = %s", rr.Code, rr.Body.String())
+	}
+	if o, ok := h.volumeOwners.Get("webkvm-disks", "test.qcow2"); !ok || o.Owner != "admin" || o.Capacity <= 0 {
+		t.Fatalf("uploaded disk ownership: %+v, found = %v", o, ok)
 	}
 }
