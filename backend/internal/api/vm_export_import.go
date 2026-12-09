@@ -262,6 +262,11 @@ func (h *Handler) ImportOVA(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) importArchive(w http.ResponseWriter, r *http.Request, requireOVA bool) {
+	if err := h.requirePermission(r, "create_vm"); err != nil {
+		jsonErr(w, http.StatusForbidden, err.Error())
+		return
+	}
+
 	r.Body = http.MaxBytesReader(w, r.Body, 100<<30)       // 100GB upload cap
 	if err := r.ParseMultipartForm(32 << 20); err != nil { // 32MB in-memory buffer before disk spill
 		jsonErr(w, http.StatusBadRequest, "invalid multipart: "+err.Error())

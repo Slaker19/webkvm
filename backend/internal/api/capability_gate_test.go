@@ -194,5 +194,38 @@ func TestCapability_NoUserStoreFailsClosed(t *testing.T) {
 	}
 }
 
+func TestImportArchiveRequiresCreatePermission(t *testing.T) {
+	denied := capHandler(t, &models.UserPermissions{CanCreateVM: boolFalse()})
+	allowed := capHandler(t, nil)
+
+	for _, tc := range []struct {
+		path    string
+		handler func(*Handler, http.ResponseWriter, *http.Request)
+	}{
+		{"/api/vms/import", (*Handler).ImportVM},
+		{"/api/vms/import-ova", (*Handler).ImportOVA},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			for _, check := range []struct {
+				h    *Handler
+				want int
+			}{
+				{denied, http.StatusForbidden},
+				{allowed, http.StatusBadRequest},
+			} {
+				// No multipart data: only the allowed caller reaches upload validation.
+				req := httptest.NewRequest(http.MethodPost, tc.path, nil)
+				req.Header.Set("X-User", "op")
+				req.Header.Set("X-Role", models.RoleOperator)
+				rec := httptest.NewRecorder()
+				tc.handler(check.h, rec, req)
+				if rec.Code != check.want {
+					t.Errorf("status = %d, want %d; body: %s", rec.Code, check.want, rec.Body)
+				}
+			}
+		})
+	}
+}
+
 func boolTrue() *bool  { b := true; return &b }
 func boolFalse() *bool { b := false; return &b }
