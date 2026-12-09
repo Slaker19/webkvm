@@ -102,6 +102,8 @@ Ficheros grandes (orientación, no editar monolitos sin descomponer):
 
 ## 6. Estado actual
 
+- **Permiso de clonación (2026-12-09)**: la clonación local, individual y en lote, exige el permiso `create_vm` antes de encolar el trabajo.
+
 Para el historial detallado de cambios, releases y fases de desarrollo, consulta [CHANGELOG.md](CHANGELOG.md) y [CHANGELOG.es.md](CHANGELOG.es.md).
 
 - **Objetivos táctiles (2026-12-07)**: una regla para punteros gruesos lleva a 44 px botones, enlaces, campos y etiquetas; ningún badge baja de 10 px, el texto recortado lleva `title` y la barra de pestañas de Almacenamiento difumina el borde que aún tiene pestañas. Auditado en 17 rutas a 390 táctil y 1280, claro y oscuro.

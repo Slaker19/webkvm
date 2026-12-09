@@ -63,11 +63,15 @@ func (h *Handler) mountVMRoutes(r chi.Router, mode routeMode) {
 		r.Post("/cloudinit", h.ReapplyCloudInit)
 		r.Get("/logs", h.GetVMLogs)
 
-		r.Post("/clone", h.CloneVM)
-		r.Post("/batch-clone", h.BatchCloneVM)
-		// Relocating an instance's storage to another pool.
-		// Same permission level as a clone: both copy the whole
-		// disk, neither can reach outside the caller's pools.
+		r.Group(func(r chi.Router) {
+			// Remote clones keep their existing unsupported response.
+			if mode == modeLocal {
+				r.Use(h.requireCapability("create_vm"))
+			}
+			r.Post("/clone", h.CloneVM)
+			r.Post("/batch-clone", h.BatchCloneVM)
+		})
+		// Relocating storage copies disks without creating a VM.
 		r.Post("/move-storage", h.MoveVMStorage)
 		r.Post("/boot", h.SetBootDevice)
 		r.Post("/autostart", h.SetAutostart)
