@@ -1054,7 +1054,7 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if errors.Is(err, compute.ErrForbidden) {
+		if errors.Is(err, compute.ErrForbidden) || errors.Is(err, libvirt.ErrCreateMediaForbidden) {
 			jsonErr(w, http.StatusForbidden, err.Error())
 			return
 		}
