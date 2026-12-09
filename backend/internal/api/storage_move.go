@@ -201,27 +201,25 @@ func (h *Handler) MoveVolume(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A disk carries no owner metadata: only a VM attachment can prove the
-	// caller may move it, so a detached disk or the shared base image is
-	// admin-only (WK-02 containment). Copying leaves the source in place, so
-	// only a real move has to prove nothing still backs onto it.
-	if kind == "disk" {
-		ok, err := h.requireVolumeAccess(r, srcPool, volName)
-		if err != nil {
-			if errors.Is(err, compute.ErrVolumeNotFound) {
-				jsonErr(w, http.StatusNotFound, err.Error())
-			} else {
-				jsonErr(w, http.StatusBadGateway, "could not verify volume attachments")
-			}
-			return
+	// Authorize the source independently of the requested kind. Pools may
+	// serve both disks and ISOs, and a media filename does not prove sharing.
+	ok, err := h.requireVolumeAccess(r, srcPool, volName)
+	if err != nil {
+		if errors.Is(err, compute.ErrVolumeNotFound) {
+			jsonErr(w, http.StatusNotFound, err.Error())
+		} else {
+			jsonErr(w, http.StatusBadGateway, "could not verify volume attachments")
 		}
-		if !ok {
-			jsonErr(w, http.StatusForbidden, "access denied: the volume belongs to another user, or it is not attached to a VM you can access")
-			return
-		}
-		if !req.Copy && h.assertNoBackingDependents(w, fmt.Sprintf("volume %s/%s", srcPool, volName), srcPool, volName) {
-			return
-		}
+		return
+	}
+	if !ok {
+		jsonErr(w, http.StatusForbidden, "access denied: the volume belongs to another user, or it is not attached to a VM you can access")
+		return
+	}
+
+	// Copying leaves the source and its backing relationships in place.
+	if kind == "disk" && !req.Copy && h.assertNoBackingDependents(w, fmt.Sprintf("volume %s/%s", srcPool, volName), srcPool, volName) {
+		return
 	}
 
 	// An ISO belongs in an ISO pool and a disk in a disk pool. Mixing

@@ -420,8 +420,7 @@ func NewRouter(
 			r.Post("/download-iso", h.DownloadISO)
 			r.Post("/probe-disk", h.ProbeStorageDisk)
 			// Moving a volume or ISO between pools stays at operator
-			// level: it is bounded by the caller's pool ACL and never
-			// defines or reconfigures a pool.
+			// level, subject to pool ACLs and source volume access.
 			r.Post("/volumes/{pool}/{name}/move", h.MoveVolume)
 		})
 

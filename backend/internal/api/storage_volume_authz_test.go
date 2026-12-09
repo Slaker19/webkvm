@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"webkvm/internal/compute"
 	"webkvm/internal/models"
 	"webkvm/internal/user"
+	"webkvm/internal/volumes"
 )
 
 // volumeAuthBackend answers the storage-volume handlers: pool purposes for the
@@ -242,6 +244,58 @@ func TestMoveVolumeRequiresVerifiableOwnership(t *testing.T) {
 			case <-b.movedCh:
 			case <-time.After(2 * time.Second):
 				t.Fatal("move job never reached the backend")
+			}
+		})
+	}
+}
+
+// Media moves use the same source ACL as disk moves, including when the
+// source is in a legacy mixed-purpose pool or has a boot media filename.
+func TestMoveVolumeMediaSourceAccess(t *testing.T) {
+	const src, dest = "source", "destination"
+	users := newVolumeAuthHandler(t, nil).userStore
+	for _, tc := range []struct {
+		name, volume, purpose, owner string
+		copy                         bool
+		want                         int
+	}{
+		{"foreign disk", "disk.qcow2", "disk,iso", "other", true, http.StatusForbidden},
+		{"foreign raw image", "boot.img", "disk,iso", "other", false, http.StatusForbidden},
+		{"unassigned ISO", "boot.iso", "iso", "", true, http.StatusForbidden},
+		{"owned ISO", "boot.iso", "iso", "op", true, http.StatusAccepted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &volumeAuthBackend{
+				pools: []models.StoragePool{
+					{Name: src, Purpose: tc.purpose},
+					{Name: dest, Purpose: compute.PoolPurposeISO},
+				},
+				movedCh: make(chan struct{}, 1),
+			}
+			entries := map[string]volumes.Owner{}
+			if tc.owner != "" {
+				entries[src+"/"+tc.volume] = volumes.Owner{Owner: tc.owner}
+			}
+			handler := &Handler{userStore: users, compute: b, volumeOwners: volumeStore(t, entries)}
+			body := `{"pool":"destination","kind":"iso","copy":` + strconv.FormatBool(tc.copy) + `}`
+			rec := volumeRequest(handler, http.MethodPost,
+				"/api/storage/volumes/"+src+"/"+tc.volume+"/move", src, tc.volume,
+				"op", string(models.RoleOperator), body)
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d, want %d (body %s)", rec.Code, tc.want, rec.Body.String())
+			}
+			if tc.want == http.StatusAccepted {
+				select {
+				case <-b.movedCh:
+				case <-time.After(2 * time.Second):
+					t.Fatal("authorized move job never reached the backend")
+				}
+			} else {
+				select {
+				case <-b.movedCh:
+					t.Fatal("denied move reached the backend")
+				default:
+				}
 			}
 		})
 	}
