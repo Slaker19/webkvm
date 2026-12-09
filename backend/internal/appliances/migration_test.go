@@ -192,3 +192,41 @@ func TestUpdateMarksCustomized(t *testing.T) {
 		t.Error("Update did not mark Customized")
 	}
 }
+
+func TestCredentialComposeDefaultsRefreshWithoutReplacingCustomScripts(t *testing.T) {
+	for _, id := range []string{"pihole", "openvpn-ui"} {
+		t.Run(id, func(t *testing.T) {
+			const stored = "#!/bin/bash\necho stored\n"
+			for _, tc := range []struct {
+				name         string
+				builtin      bool
+				customized   bool
+				override     bool
+				wantEmbedded bool
+			}{
+				{name: "cached default", builtin: true, wantEmbedded: true},
+				{name: "customized", builtin: true, customized: true},
+				{name: "override", builtin: true, override: true},
+				{name: "custom entry"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					path := filepath.Join(t.TempDir(), "appliances.json")
+					writeStoreFile(t, path, 3, []Appliance{{
+						ID: id, Builtin: tc.builtin, Customized: tc.customized,
+						BuiltinOverride: tc.override, ProvisionScript: stored,
+					}})
+					s := NewStore(path)
+					want := stored
+					if tc.wantEmbedded {
+						want = provisionScripts[id]
+					}
+					script, ok := s.GetProvision(id)
+					resolved, _, _, found := s.ProvisionInfo(id)
+					if !ok || !found || script != want || resolved != want {
+						t.Fatal("VM and container callers must resolve the expected script")
+					}
+				})
+			}
+		})
+	}
+}

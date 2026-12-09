@@ -205,6 +205,12 @@ func (s *Store) load() error {
 		if staleV1 && a.Builtin && !a.BuiltinOverride {
 			a.ProvisionScript = ""
 		}
+		// Refresh cached copies of the affected defaults on upgrade.
+		// Customized entries can contain administrator-owned scripts.
+		if a.Builtin && !a.Customized && !a.BuiltinOverride &&
+			(a.ID == "pihole" || a.ID == "openvpn-ui") {
+			a.ProvisionScript = ""
+		}
 		if a.ProvisionScript == "" {
 			if scr, ok := provisionScripts[a.ID]; ok {
 				a.ProvisionScript = scr

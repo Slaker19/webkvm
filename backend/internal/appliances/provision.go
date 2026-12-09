@@ -377,7 +377,9 @@ if ! command -v docker &>/dev/null; then
 fi
 mkdir -p /dev/net && mknod /dev/net/tun c 10 200 2>/dev/null || true
 OVPN_PASS="$(openssl rand -base64 12 | tr -d '\n' | cut -c1-16)"
+install -d -m 700 /opt/openvpn-ui
 mkdir -p /opt/openvpn-ui/{openvpn/conf,openvpn/db}
+install -m 600 /dev/null /opt/openvpn-ui/docker-compose.yml
 cat > /opt/openvpn-ui/docker-compose.yml <<COMPOSE
 services:
   ovpn:
@@ -736,7 +738,9 @@ ln -s /run/systemd/resolve/resolv.conf /etc/resolv.conf
 systemctl restart systemd-resolved
 for i in $(seq 1 10); do ss -lntp | grep -q ':53 ' || break; sleep 2; done
 PIHOLE_PASS="$(openssl rand -base64 12 | tr -d '\n' | cut -c1-16)"
+install -d -m 700 /opt/pihole
 mkdir -p /opt/pihole/etc-pihole
+install -m 600 /dev/null /opt/pihole/docker-compose.yml
 cat > /opt/pihole/docker-compose.yml <<COMPOSE
 services:
   pihole:
