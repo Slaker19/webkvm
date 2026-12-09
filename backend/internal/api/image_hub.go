@@ -412,6 +412,10 @@ func (h *Handler) PullBaseCloudImage(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if !h.poolVisibleTo(r, poolName) {
+		jsonErr(w, http.StatusForbidden, fmt.Sprintf("pool %q is not available to this user", poolName))
+		return
+	}
 
 	// An image already on disk must not be downloaded a second time
 	// into a different pool. The download wrote wherever it was told

@@ -14,9 +14,12 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"webkvm/internal/appliances"
+	"webkvm/internal/auth"
 	"webkvm/internal/compute"
 	"webkvm/internal/config"
 	"webkvm/internal/models"
+	"webkvm/internal/user"
 )
 
 // imagePoolBackend answers the pool queries the base-image helpers make.
@@ -167,6 +170,52 @@ func TestResolveBaseImagePoolNoDiskPools(t *testing.T) {
 	b.pools = []models.StoragePool{{Name: "ISOS", Purpose: compute.PoolPurposeISO}}
 	if _, _, err := h.resolveBaseImagePool(""); err == nil {
 		t.Error("a host with no disk pool must fail loudly, not pick the ISO pool")
+	}
+}
+
+func TestPullBaseCloudImagePoolACL(t *testing.T) {
+	h, _, dirs := newImageHandler(t)
+	h.appStore = appliances.NewStore(filepath.Join(t.TempDir(), "appliances.json"))
+	t.Setenv("WEBKVM_ADMIN_PASSWORD", "Str0ng-Pass#2026")
+	var err error
+	h.userStore, err = user.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.userStore.Create(models.CreateUserRequest{
+		Username: "operator", Password: "Str0ng-Pass#2026", Role: models.RoleOperator,
+		AllowedPools: []string{"Lexar-Discos"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Cache a copy in each target so authorized requests exercise the
+	// handler without starting a download.
+	const id = "ubuntu-24.04"
+	for _, pool := range []string{"Lexar-Discos", "webkvm-disks"} {
+		writeImage(t, filepath.Join(dirs[pool], baseImageName(id)))
+	}
+
+	for _, tc := range []struct {
+		name, username, role, pool string
+		want                       int
+	}{
+		{"operator explicit forbidden", "operator", models.RoleOperator, "webkvm-disks", http.StatusForbidden},
+		{"operator default forbidden", "operator", models.RoleOperator, "", http.StatusForbidden},
+		{"operator explicit allowed", "operator", models.RoleOperator, "  Lexar-Discos  ", http.StatusOK},
+		{"admin default allowed", "admin", models.RoleAdmin, "", http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"id":%q,"pool":%q}`, id, tc.pool)
+			req := httptest.NewRequest(http.MethodPost, "/api/images/cloud-base/pull", strings.NewReader(body))
+			req.Header.Set(auth.HeaderUser, tc.username)
+			req.Header.Set(auth.HeaderRole, tc.role)
+			rec := httptest.NewRecorder()
+			h.PullBaseCloudImage(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, tc.want, rec.Body.String())
+			}
+		})
 	}
 }
 
