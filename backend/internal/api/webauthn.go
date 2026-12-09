@@ -99,7 +99,7 @@ func (h *Handler) WebAuthnRegisterFinish(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	cred, err := h.webauthn.FinishRegistration(u, sessionID, credName, credBytes, r)
+	cred, err := h.webauthn.FinishRegistration(u, sessionID, credName, credBytes)
 	if err != nil {
 		jsonErr(w, http.StatusBadRequest, "registration failed: "+err.Error())
 		return
@@ -282,7 +282,7 @@ func (h *Handler) WebAuthnLoginFinish(w http.ResponseWriter, r *http.Request) {
 		return u, nil
 	}
 
-	u, cred, err := h.webauthn.FinishLogin(sessionID, findUser, credBytes, r)
+	u, cred, err := h.webauthn.FinishLogin(sessionID, findUser, credBytes)
 	if err != nil {
 		ip, fromHeader := logging.ClientIPInfo(r)
 		if h.loginLimiter != nil {
