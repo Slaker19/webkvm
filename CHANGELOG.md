@@ -6,9 +6,14 @@ and [Semantic Versioning](https://semver.org/).
 
 Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
-## [Unreleased]
+## [0.1.20] — 2026-12-11
 
+- Backups to an NFS or SMB target now verify that the configured path really is that mount before writing a byte, so an unmounted share fails the job with the mount instruction instead of filling the system disk and reporting success.
+- Backup uploads keep a per-run inventory of the files they wrote: a failed SFTP or S3 upload removes its partial objects and leaves the job failed, and a restore refuses to run when any file of that run is missing instead of restoring fewer VMs and reporting success.
+- Incremental backups refuse to start when the selection contains containers, which incremental mode cannot capture, instead of producing a config-only archive with a successful status.
+- A backup that skips a disk (absent from the domain, or over the size limit) now records the VM, disk and reason in the job, and the restore rejects that incomplete archive.
 - 3D acceleration (egl-headless/virgl) now fails with an actionable message when the host cannot load `libEGL.so.1`, instead of accepting the VM and leaving one that dies with "Couldn't open libEGL.so.1"; the standalone installer, `.deb` and `.rpm` ship the graphics libraries (`libegl1` / `libglvnd-egl`) so it works out of the box.
+- The System status update card retries the release check a couple of times, so a slow first lookup against the GitHub API no longer leaves "Could not check for updates" on screen until Refresh is pressed.
 
 ## [0.1.17-fix01] — 2026-12-07
 

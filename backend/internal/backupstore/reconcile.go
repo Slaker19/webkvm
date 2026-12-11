@@ -193,7 +193,12 @@ func (s *Store) Reconcile(tgt Target, apply bool) (ReconcileReport, error) {
 		s.mu.Lock()
 		modified := false
 		for i := range s.jobs {
-			if s.jobs[i].TargetID != tgt.ID {
+			job := s.jobs[i]
+			if job.TargetID != tgt.ID {
+				continue
+			}
+			// Old remote jobs may hold the only record of a missing archive.
+			if (tgt.Type == TargetSFTP || tgt.Type == TargetS3) && hasRunInventory(job) {
 				continue
 			}
 			newFiles := make([]JobFile, 0, len(s.jobs[i].Files))

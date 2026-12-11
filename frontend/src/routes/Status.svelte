@@ -168,18 +168,30 @@
 
   function refreshAll() {
     loadDashboard();
-    if (auth.isAdmin()) loadStatus();
+    if (auth.isAdmin()) {
+      updateRetries = 0;
+      loadStatus();
+    }
   }
 
-  async function loadStatus() {
-    loading = true;
+  let updateRetries = 0;
+
+  async function loadStatus(background = false) {
+    if (!background) loading = true;
     error = '';
     try {
       status = await api.systemStatus();
+      // The release check runs with a 2s timeout inside /api/system/status, so
+      // a cold DNS/TLS lookup left the card saying "Could not check for
+      // updates" until the operator pressed Refresh. Retry quietly twice.
+      if (status?.update_check_ok !== true && updateRetries < 2 && auth.isAdmin()) {
+        updateRetries += 1;
+        later(() => loadStatus(true), 3000);
+      }
     } catch (e) {
       error = errText(e);
     } finally {
-      loading = false;
+      if (!background) loading = false;
     }
   }
 

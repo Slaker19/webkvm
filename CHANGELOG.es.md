@@ -6,9 +6,14 @@ y [Semantic Versioning](https://semver.org/lang/es/).
 
 Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
-## [Sin publicar]
+## [0.1.20] — 2026-12-11
 
+- Las copias a un destino NFS o SMB comprueban ahora que la ruta configurada sea realmente ese montaje antes de escribir nada: si la unidad no está montada, el trabajo falla indicando qué montar en vez de llenar el disco del sistema y reportar éxito.
+- Las subidas de copia guardan un inventario por ejecución: una subida SFTP o S3 fallida borra sus objetos parciales y deja el trabajo en error, y una restauración se niega a ejecutarse si falta algún fichero de esa ejecución, en vez de restaurar menos VMs y reportar éxito.
+- Las copias incrementales se niegan a arrancar si la selección contiene contenedores, que el modo incremental no puede capturar, en vez de generar un archivo con solo la configuración y estado correcto.
+- Una copia que omite un disco (ausente en el dominio o por encima del límite de tamaño) registra ahora la VM, el disco y el motivo en el trabajo, y la restauración rechaza ese archivo incompleto.
 - La aceleración 3D (egl-headless/virgl) falla ahora con un mensaje accionable cuando el host no puede cargar `libEGL.so.1`, en vez de aceptar la VM y dejar una que muere con "Couldn't open libEGL.so.1"; el instalador standalone, el `.deb` y el `.rpm` incluyen las librerías gráficas (`libegl1` / `libglvnd-egl`) para que funcione sin pasos extra.
+- La tarjeta de actualización de Estado del sistema reintenta un par de veces la comprobación de versión, así que una primera consulta lenta a la API de GitHub ya no deja "No se pudo comprobar" en pantalla hasta pulsar Actualizar.
 
 ## [0.1.17-fix01] — 2026-12-07
 

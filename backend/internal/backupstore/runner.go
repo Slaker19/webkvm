@@ -2,6 +2,7 @@ package backupstore
 
 import (
 	"archive/tar"
+	"bufio"
 	"compress/gzip"
 	"context"
 	cryptorand "crypto/rand"
@@ -486,6 +487,10 @@ func (r *Runner) runJob(ctx context.Context, tgt Target, job Job, scheduleID str
 	} else {
 		files, totalBytes, err = r.writeBackup(tgt, destDir, job, report)
 	}
+	remoteIndexed := tgt.Type == TargetSFTP || tgt.Type == TargetS3
+	if err == nil && remoteIndexed {
+		err = r.store.recordRemoteRun(tgt.ID, job.RunSuffix, files, false)
+	}
 	if err == nil {
 		switch tgt.Type {
 		case TargetPBS:
@@ -548,6 +553,9 @@ func (r *Runner) runJob(ctx context.Context, tgt Target, job Job, scheduleID str
 					r.logger.Info("backup_verify_ok", "target", tgt.ID, "file", primary)
 				}
 			}
+		}
+		if err == nil && remoteIndexed {
+			err = r.store.recordRemoteRun(tgt.ID, job.RunSuffix, files, true)
 		}
 		if staging != "" && (tgt.Type != TargetPBS || err == nil) {
 			_ = os.RemoveAll(staging)
@@ -701,7 +709,7 @@ func (p *byteProgressWriter) Write(b []byte) (int, error) {
 // backup; operators who actually want to skip huge disks
 // can lower the cap via `backup.max_file_size_mb` in
 // config.json (or the future Settings page).
-func (r *Runner) writeBackup(tgt Target, destDir string, job Job, onProgress ...func(int, string, map[string]any)) ([]JobFile, int64, error) {
+func (r *Runner) writeBackup(tgt Target, destDir string, job Job, onProgress ...func(int, string, map[string]any)) (_ []JobFile, _ int64, runErr error) {
 	var progress func(int, string, map[string]any)
 	if len(onProgress) > 0 {
 		progress = onProgress[0]
@@ -713,7 +721,14 @@ func (r *Runner) writeBackup(tgt Target, destDir string, job Job, onProgress ...
 	}
 	maxSize := int64(maxSizeMB) * 1024 * 1024
 
-	dir, err := openBackupOutputDir(destDir, r.dataDir)
+	var dir backupOutputDir
+	var err error
+	switch tgt.Type {
+	case TargetNFS, TargetSMB:
+		dir, err = openNetworkBackupDir(tgt, r.dataDir)
+	default:
+		dir, err = openBackupOutputDir(destDir, r.dataDir)
+	}
 	if err != nil {
 		r.logger.Error("backup_destination_failed", "target", tgt.ID, "path", destDir, "err", err)
 		return nil, 0, err
@@ -797,6 +812,12 @@ func (r *Runner) writeBackup(tgt Target, destDir string, job Job, onProgress ...
 	// 1) Per-VM archives.
 	var files []JobFile
 	var totalBytes int64
+	var omissions []error
+	defer func() {
+		if len(omissions) > 0 {
+			runErr = errors.Join(runErr, errors.Join(omissions...))
+		}
+	}()
 	vmTotal := len(scope)
 	if vmTotal == 0 {
 		vmTotal = 1
@@ -958,6 +979,9 @@ func (r *Runner) writeBackup(tgt Target, destDir string, job Job, onProgress ...
 			return err
 		})
 		cerr := f.Close()
+		if len(res.SkippedDisks) > 0 {
+			omissions = append(omissions, fmt.Errorf("VM %s: disks omitted: %s", vm.ID, strings.Join(res.SkippedDisks, "; ")))
+		}
 		if werr != nil || cerr != nil {
 			_ = dir.remove(filename)
 			err := werr
@@ -999,12 +1023,14 @@ func (r *Runner) writeBackup(tgt Target, destDir string, job Job, onProgress ...
 	})
 	totalBytes += cfgSize
 
-	r.logger.Info("backup_run_complete",
-		"target", tgt.ID,
-		"files", len(files),
-		"total_bytes", totalBytes,
-		"vms", len(scope),
-	)
+	if len(omissions) == 0 {
+		r.logger.Info("backup_run_complete",
+			"target", tgt.ID,
+			"files", len(files),
+			"total_bytes", totalBytes,
+			"vms", len(scope),
+		)
+	}
 	return files, totalBytes, nil
 }
 
@@ -1032,6 +1058,20 @@ func (r *Runner) writeIncrementalBackup(
 		progress = func(int, string, map[string]any) {}
 	}
 
+	scope, err := r.resolveScope(tgt)
+	if err != nil {
+		return nil, 0, err
+	}
+	var containers []string
+	for _, vm := range scope {
+		if vm.Hypervisor == "incus" || vm.Type == "container" {
+			containers = append(containers, vm.ID)
+		}
+	}
+	if len(containers) > 0 {
+		return nil, 0, fmt.Errorf("incremental backup does not support containers (%s); use a full backup", strings.Join(containers, ", "))
+	}
+
 	cfg := r.config()
 	maxSizeMB := cfg.MaxFileSizeMB
 	if maxSizeMB <= 0 {
@@ -1056,11 +1096,6 @@ func (r *Runner) writeIncrementalBackup(
 		tsNano, suffix = time.Now().UTC().Format("20060102T150405.000000000Z"), randHex(6)
 	}
 
-	scope, err := r.resolveScope(tgt)
-	if err != nil {
-		return nil, 0, err
-	}
-
 	if err := r.store.recordRunScope(tgt.ID, tsNano+"-"+suffix, job.ScopeVMID); err != nil {
 		return nil, 0, fmt.Errorf("record backup run scope: %w", err)
 	}
@@ -1082,13 +1117,6 @@ func (r *Runner) writeIncrementalBackup(
 		vmNextBase := ((i + 1) * 80) / vmTotal
 		vmVars := map[string]any{"vm": name}
 
-		// Containers (LXD/Incus) do not support libvirt checkpoints; skip them gracefully.
-		if vm.Hypervisor == "incus" || vm.Type == "container" {
-			r.logger.Warn("incremental_backup_skipped_container", "vm", vm.ID,
-				"hint", "containers do not support libvirt push checkpoints; use a full backup target")
-			continue
-		}
-
 		// Discover disks: prefer vm.Disks if populated, fallback to domain XML.
 		var parsedDisks []diskInfo
 		for _, d := range vm.Disks {
@@ -1099,14 +1127,9 @@ func (r *Runner) writeIncrementalBackup(
 			if targetDev == "" {
 				targetDev = d.Device
 			}
-			var sz int64
-			if fi, err := os.Stat(d.Source); err == nil {
-				sz = fi.Size()
-			}
 			parsedDisks = append(parsedDisks, diskInfo{
 				Device: targetDev,
 				Source: d.Source,
-				Size:   sz,
 			})
 		}
 		if len(parsedDisks) == 0 && r.xmlSource != nil {
@@ -1119,11 +1142,17 @@ func (r *Runner) writeIncrementalBackup(
 			continue
 		}
 
-		// Filter out oversized disks. External storage pools are fully supported.
 		var diskTargets []libvirtbackup.DiskTarget
 		var diskDevs []string
+		var unavailable []string
 		for _, d := range parsedDisks {
-			if maxSize > 0 && d.Size > maxSize {
+			fi, err := os.Stat(d.Source)
+			if err != nil {
+				unavailable = append(unavailable, fmt.Sprintf("%s: %v", d.Device, err))
+				continue
+			}
+			if fi.Size() > maxSize {
+				unavailable = append(unavailable, fmt.Sprintf("%s: %s (oversize: %d > %d bytes)", d.Device, d.Source, fi.Size(), maxSize))
 				continue
 			}
 			// Include the device name so multi-disk VMs don't collide on
@@ -1133,9 +1162,8 @@ func (r *Runner) writeIncrementalBackup(
 			diskDevs = append(diskDevs, d.Device)
 		}
 
-		if len(diskTargets) == 0 {
-			r.logger.Warn("backup_no_valid_disks", "vm", vm.ID, "name", name)
-			continue
+		if len(unavailable) > 0 {
+			return files, totalBytes, fmt.Errorf("VM %s: incremental backup cannot include disks: %s", vm.ID, strings.Join(unavailable, "; "))
 		}
 
 		// Do not append to an unreadable or partly deleted chain.
@@ -1418,7 +1446,6 @@ func (r *Runner) RestoreCheckpoint(
 type diskInfo struct {
 	Device string
 	Source string
-	Size   int64
 }
 
 // parseDomainDisks extracts disk devices from a domain XML string.
@@ -1440,9 +1467,6 @@ func parseDomainDisks(xmlStr string) []diskInfo {
 			di.Source = srcRe.FindStringSubmatch(m)[1]
 		}
 		if di.Device != "" && di.Source != "" {
-			if fi, err := os.Stat(di.Source); err == nil {
-				di.Size = fi.Size()
-			}
 			disks = append(disks, di)
 		}
 	}
@@ -2216,11 +2240,42 @@ func RestoreBackup(ctx context.Context, tgt Target, filename, dataDir string) (R
 	return RestoreRun(ctx, tgt /*runSuffix=*/, "", dataDir, []string{filename})
 }
 
+// RestoreIndexedRun uses the recorded inventory when restoring a whole run.
+func (s *Store) RestoreIndexedRun(ctx context.Context, tgt Target, suffix, dataDir string, onProgress func(int, string, map[string]any)) (RestoreResult, error) {
+	if !isRunSuffix(suffix) {
+		return RestoreResult{}, fmt.Errorf("restore: invalid run suffix %q", suffix)
+	}
+	if tgt.Type == TargetPBS {
+		return RestoreRun(ctx, tgt, suffix, dataDir, nil, onProgress)
+	}
+	index, err := s.expectedRestoreFiles(tgt, suffix)
+	if err != nil {
+		return RestoreResult{}, err
+	}
+	if !index.Complete {
+		failed := fmt.Errorf("restore: backup run %q did not complete successfully", suffix)
+		if len(index.Files) > 0 {
+			listed, err := ListBackupsOnTarget(tgt)
+			if err != nil {
+				return RestoreResult{}, errors.Join(failed, err)
+			}
+			names := make([]string, 0, len(listed))
+			for _, file := range listed {
+				names = append(names, file.Filename)
+			}
+			_, err = selectRemoteRestoreFiles(suffix, index.Files, names)
+			return RestoreResult{}, errors.Join(failed, err)
+		}
+		return RestoreResult{}, failed
+	}
+	return RestoreRun(ctx, tgt, suffix, dataDir, index.Files, onProgress)
+}
+
 // RestoreRun extracts every archive in the named run. The
 // run is identified either by a filename (legacy single-file
 // restore) or by a run-suffix ("<UTC>-<rand>") that names
 // every file produced by a single backup run. In the run
-// case, every file matching the suffix is extracted.
+// case, filenames is the expected inventory when supplied.
 //
 // The output layout is:
 //
@@ -2362,7 +2417,7 @@ type restoreFile struct {
 }
 
 func pickRestoreFiles(tgt Target, runSuffix string, filenames []string) ([]restoreFile, error) {
-	if runSuffix != "" {
+	if runSuffix != "" && len(filenames) == 0 {
 		// Sanitise the runSuffix. We accept only the
 		// "ts-rand" portion of a filename (the middle),
 		// matched by the same regex used elsewhere.
@@ -2395,17 +2450,99 @@ func pickRestoreFiles(tgt Target, runSuffix string, filenames []string) ([]resto
 	}
 	// filenames mode.
 	var out []restoreFile
+	var missing []string
 	for _, n := range filenames {
-		if !ValidBackupFilename(n) {
+		if !ValidBackupFilename(n) || (runSuffix != "" && runSuffixFromFilename(n) != runSuffix) {
 			return nil, fmt.Errorf("invalid filename %q", n)
 		}
 		info, err := os.Stat(filepath.Join(tgt.Path, n))
+		if errors.Is(err, os.ErrNotExist) || (err == nil && !info.Mode().IsRegular()) {
+			missing = append(missing, n)
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, restoreFile{name: n, size: info.Size()})
 	}
+	if len(missing) > 0 {
+		return nil, missingRestoreFiles(missing)
+	}
 	return out, nil
+}
+
+func missingRestoreFiles(missing []string) error {
+	sort.Strings(missing)
+	return fmt.Errorf("restore: missing backup files: %s", strings.Join(missing, ", "))
+}
+
+func selectRemoteRestoreFiles(runSuffix string, filenames, available []string) ([]string, error) {
+	if runSuffix != "" && !isRunSuffix(runSuffix) {
+		return nil, fmt.Errorf("restore: invalid run suffix %q", runSuffix)
+	}
+	present := make(map[string]bool, len(available))
+	for _, name := range available {
+		if ValidBackupFilename(name) && (runSuffix == "" || runSuffixFromFilename(name) == runSuffix) {
+			present[name] = true
+		}
+	}
+	picks := make([]string, 0, len(filenames))
+	if len(filenames) == 0 {
+		for name := range present {
+			picks = append(picks, name)
+		}
+	} else {
+		var missing []string
+		for _, name := range filenames {
+			if !ValidBackupFilename(name) || (runSuffix != "" && runSuffixFromFilename(name) != runSuffix) {
+				return nil, fmt.Errorf("invalid filename %q", name)
+			}
+			if present[name] {
+				picks = append(picks, name)
+			} else {
+				missing = append(missing, name)
+			}
+		}
+		if len(missing) > 0 {
+			return nil, missingRestoreFiles(missing)
+		}
+	}
+	if len(picks) == 0 {
+		return nil, errors.New("no files matched on remote target")
+	}
+	sort.Strings(picks)
+	return picks, nil
+}
+
+func uploadRemoteRun(localDir string, files []JobFile, put func(string, *os.File) (int64, error), remove func(string) error, publishLatest func() error) (total int64, err error) {
+	var attempted []string
+	defer func() {
+		if err == nil {
+			return
+		}
+		for _, name := range attempted {
+			if cleanupErr := remove(name); cleanupErr != nil && !errors.Is(cleanupErr, os.ErrNotExist) {
+				err = errors.Join(err, fmt.Errorf("clean up partial backup file %s: %w", name, cleanupErr))
+			}
+		}
+	}()
+	for _, file := range files {
+		src, err := os.Open(filepath.Join(localDir, file.Filename))
+		if err != nil {
+			return total, fmt.Errorf("open %s for upload: %w", file.Filename, err)
+		}
+		attempted = append(attempted, file.Filename)
+		n, putErr := put(file.Filename, src)
+		_ = src.Close()
+		if putErr != nil {
+			return total, fmt.Errorf("upload %s: %w", file.Filename, putErr)
+		}
+		total += n
+	}
+	if publishLatest != nil {
+		return total, publishLatest()
+	}
+	return total, nil
 }
 
 // restoreSubdirFor maps a filename to (subdir, kind, vm_id).
@@ -2616,6 +2753,10 @@ func readRestoreArchive(src, name string, validatePaths bool) error {
 	// but a later member written through one would land outside the
 	// extraction tree, so those are tracked and refused.
 	absoluteLinks := make(map[string]bool, 64)
+	diskMembers := make(map[string]bool)
+	var domainXML []byte
+	var vmManifest bool
+	var skipped []string
 	for {
 		before := counter.n
 		hdr, terr := tr.Next()
@@ -2623,11 +2764,43 @@ func readRestoreArchive(src, name string, validatePaths bool) error {
 			if !validatePaths && counter.n-before < 2*512 {
 				return fmt.Errorf("missing tar end marker: %w", io.ErrUnexpectedEOF)
 			}
+			if len(skipped) > 0 {
+				return fmt.Errorf("VM backup has omitted disks: %s", strings.Join(skipped, "; "))
+			}
+			if vmManifest && len(domainXML) > 0 {
+				if err := checkLegacyVMDisks(domainXML, diskMembers); err != nil {
+					return err
+				}
+			}
 			_, err := io.Copy(io.Discard, r)
 			return err
 		}
 		if terr != nil {
 			return fmt.Errorf("read tar entry: %w", terr)
+		}
+		if hdr.Typeflag == tar.TypeReg {
+			name := path.Clean(hdr.Name)
+			switch {
+			case name == "manifest.txt":
+				scan := bufio.NewScanner(tr)
+				vmManifest = scan.Scan() && strings.HasPrefix(scan.Text(), "name=")
+				for vmManifest && scan.Scan() {
+					if omittedDiskLine.MatchString(scan.Text()) {
+						skipped = append(skipped, scan.Text())
+					}
+				}
+				if err := scan.Err(); err != nil {
+					return fmt.Errorf("read backup manifest: %w", err)
+				}
+			case name == "domain.xml" && hdr.Size <= 8<<20:
+				var err error
+				domainXML, err = io.ReadAll(tr)
+				if err != nil {
+					return fmt.Errorf("read backup domain XML: %w", err)
+				}
+			case path.Dir(name) == "disks":
+				diskMembers[path.Base(name)] = true
+			}
 		}
 		if !validatePaths {
 			// Read the body here so the byte count at Next only covers the
@@ -2660,6 +2833,26 @@ func readRestoreArchive(src, name string, validatePaths bool) error {
 			}
 		}
 	}
+}
+
+var omittedDiskLine = regexp.MustCompile(`^disk[0-9]+=.+  SKIPPED \((missing|source is a directory|oversize: .+)\)$`)
+
+func checkLegacyVMDisks(domainXML []byte, members map[string]bool) error {
+	disks, err := parseRepackSources(string(domainXML))
+	if err != nil {
+		return fmt.Errorf("read backup domain disks: %w", err)
+	}
+	var missing []string
+	for source := range disks {
+		if !members[filepath.Base(source)] && !isISOAttachment(models.DiskInfo{Source: source, Pool: filepath.Base(filepath.Dir(source))}) {
+			missing = append(missing, source)
+		}
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		return fmt.Errorf("VM backup is missing disks referenced by domain.xml: %s", strings.Join(missing, ", "))
+	}
+	return nil
 }
 
 func isAbsoluteTarPath(name string) bool {

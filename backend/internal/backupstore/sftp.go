@@ -170,6 +170,9 @@ func sftpList(tgt Target) ([]BackupFile, error) {
 	defer conn.Close()
 
 	infos, err := client.ReadDir(tgt.Path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -353,50 +356,33 @@ func uploadSFTPRun(tgt Target, localDir string, files []JobFile) (int64, error) 
 	if err := client.MkdirAll(tgt.Path); err != nil {
 		return 0, fmt.Errorf("mkdir remote %s: %w", tgt.Path, err)
 	}
-	var total int64
-	for _, f := range files {
-		local := filepath.Join(localDir, f.Filename)
-		dst, err := client.Create(remoteJoin(tgt, f.Filename))
+	put := func(name string, src *os.File) (int64, error) {
+		dst, err := client.Create(remoteJoin(tgt, name))
 		if err != nil {
-			return total, fmt.Errorf("create remote %s: %w", f.Filename, err)
-		}
-		src, err := os.Open(local)
-		if err != nil {
-			_ = dst.Close()
-			return total, err
+			return 0, err
 		}
 		n, cErr := io.Copy(dst, src)
-		clErr := dst.Close()
-		_ = src.Close()
-		if cErr != nil || clErr != nil {
-			return total, fmt.Errorf("upload %s: %v", f.Filename, errOr(cErr, clErr))
-		}
-		total += n
+		return n, errOr(cErr, dst.Close())
 	}
-	// Also push the stable "latest config" snapshot if the staging
-	// dir contains one (written by copyConfigGlobal).
-	gLocal := filepath.Join(localDir, configGlobalRel)
-	if _, err := os.Stat(gLocal); err == nil {
+	return uploadRemoteRun(localDir, files, put, func(name string) error {
+		return client.Remove(remoteJoin(tgt, name))
+	}, func() error {
+		src, err := os.Open(filepath.Join(localDir, configGlobalRel))
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		defer src.Close()
 		if err := client.MkdirAll(tgt.Path + "/config"); err != nil {
-			return total, err
+			return err
 		}
-		dst, err := client.Create(remoteJoin(tgt, configGlobalRel))
-		if err != nil {
-			return total, fmt.Errorf("create remote config: %w", err)
+		if _, err := put(configGlobalRel, src); err != nil {
+			return fmt.Errorf("upload latest config: %w", err)
 		}
-		src, err := os.Open(gLocal)
-		if err != nil {
-			_ = dst.Close()
-			return total, err
-		}
-		_, cErr := io.Copy(dst, src)
-		clErr := dst.Close()
-		_ = src.Close()
-		if cErr != nil || clErr != nil {
-			return total, fmt.Errorf("upload config: %v", errOr(cErr, clErr))
-		}
-	}
-	return total, nil
+		return nil
+	})
 }
 
 func errOr(a, b error) error {
@@ -422,34 +408,19 @@ func stageSFTPFiles(tgt Target, runSuffix string, filenames []string, dataDir st
 	defer conn.Close()
 
 	infos, err := client.ReadDir(tgt.Path)
+	if err != nil && !os.IsNotExist(err) {
+		return "", nil, err
+	}
+	var available []string
+	for _, info := range infos {
+		if !info.IsDir() {
+			available = append(available, info.Name())
+		}
+	}
+	picks, err := selectRemoteRestoreFiles(runSuffix, filenames, available)
 	if err != nil {
 		return "", nil, err
 	}
-	want := map[string]bool{}
-	for _, n := range filenames {
-		if !ValidBackupFilename(n) {
-			return "", nil, fmt.Errorf("invalid filename %q", n)
-		}
-		want[n] = true
-	}
-	var picks []string
-	for _, info := range infos {
-		name := info.Name()
-		if info.IsDir() || !ValidBackupFilename(name) {
-			continue
-		}
-		if runSuffix != "" {
-			if runSuffixFromFilename(name) == runSuffix {
-				picks = append(picks, name)
-			}
-		} else if want[name] {
-			picks = append(picks, name)
-		}
-	}
-	if len(picks) == 0 {
-		return "", nil, fmt.Errorf("no files matched on remote target")
-	}
-	sort.Strings(picks)
 	staging := filepath.Join(dataDir, "backup-staging", tgt.ID+"-"+randHex(4))
 	if err := os.MkdirAll(staging, 0o755); err != nil {
 		return "", nil, err

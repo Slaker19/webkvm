@@ -5,6 +5,33 @@ import (
 	"testing"
 )
 
+func TestMatchesNetworkMount(t *testing.T) {
+	info := []byte(`30 20 0:40 / /backup\040share rw shared:3 - nfs4 host:/backup rw
+31 20 0:41 / /backup\040share rw - tmpfs tmpfs rw
+32 20 0:42 / /smb rw - cifs //host/backup rw
+33 20 0:43 / /nfs rw - nfs host:/backup rw
+34 20 0:44 / /smb3 rw - smb3 //host/backup rw
+`)
+	for _, tt := range []struct {
+		id   uint64
+		path string
+		kind TargetType
+		want bool
+	}{
+		{30, "/backup share", TargetNFS, true},
+		{30, "/backup share/child", TargetNFS, false},
+		{31, "/backup share", TargetNFS, false},
+		{32, "/smb", TargetNFS, false},
+		{32, "/smb", TargetSMB, true},
+		{33, "/nfs", TargetNFS, true},
+		{34, "/smb3", TargetSMB, true},
+	} {
+		if got := matchesNetworkMount(info, tt.id, tt.path, tt.kind); got != tt.want {
+			t.Errorf("mount %d at %q (%s) = %t, want %t", tt.id, tt.path, tt.kind, got, tt.want)
+		}
+	}
+}
+
 // These lines are the journal of a real failed mount on Debian 13
 // (cifs-utils 2:7.4, Samba 4.22) with a wrong password. Captured with
 // `journalctl -u <unit> -o cat`, systemd bookkeeping lines included.

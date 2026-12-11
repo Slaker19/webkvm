@@ -819,7 +819,7 @@ func (h *Handler) RestoreBackup(w http.ResponseWriter, r *http.Request) {
 			}
 			return backupstore.RestoreResult{Destination: restoredPath}, nil
 		case req.Run != "":
-			return backupstore.RestoreRun(context.Background(), t, req.Run, h.cfg.DataDir, nil, onProg)
+			return h.backupStore.RestoreIndexedRun(context.Background(), t, req.Run, h.cfg.DataDir, onProg)
 		case req.Config:
 			// Restore the stable config snapshot: extract from
 			// the config/ subdirectory using its basename.

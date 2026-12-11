@@ -164,8 +164,8 @@ func TestProduceVMArchiveSkipsMissingDisk(t *testing.T) {
 		t.Fatal("missing disk should not be in the archive")
 	}
 	manifest := string(entries["manifest.txt"])
-	if strings.Contains(manifest, "disk0="+filepath.Join(dir, "deleted.qcow2")) {
-		t.Fatalf("manifest should not list missing disk: %q", manifest)
+	if !strings.Contains(manifest, "disk0="+filepath.Join(dir, "deleted.qcow2")+"  SKIPPED (missing)") {
+		t.Fatalf("manifest should mark the missing disk as skipped: %q", manifest)
 	}
 }
 

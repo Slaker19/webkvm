@@ -1,13 +1,75 @@
 package backupstore
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+
+	"golang.org/x/sys/unix"
 )
+
+func openNetworkBackupDir(tgt Target, dataDir string) (backupOutputDir, error) {
+	cleaned := filepath.Clean(tgt.Path)
+	if !filepath.IsAbs(cleaned) {
+		return backupOutputDir{}, ValidateTargetPath(tgt.Path, dataDir)
+	}
+	resolved := resolveForCheck(cleaned)
+	if err := validateResolvedTargetPath(cleaned, resolved, dataDir); err != nil {
+		return backupOutputDir{}, err
+	}
+	mountError := func(detail any) error {
+		return fmt.Errorf("%w: mount %s at %q before running the backup: %v",
+			ErrTargetPathUnwritable, tgt.Type, tgt.Path, detail)
+	}
+	fd, err := unix.Open(resolved, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return backupOutputDir{}, mountError(err)
+	}
+	dir := backupOutputDir{os.NewFile(uintptr(fd), resolved)}
+	var stat unix.Statx_t
+	if err := unix.Statx(fd, "", unix.AT_EMPTY_PATH, unix.STATX_MNT_ID, &stat); err != nil {
+		_ = dir.Close()
+		return backupOutputDir{}, mountError(err)
+	}
+	if stat.Mask&unix.STATX_MNT_ID == 0 {
+		_ = dir.Close()
+		return backupOutputDir{}, mountError("kernel did not report the mount ID")
+	}
+	info, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		_ = dir.Close()
+		return backupOutputDir{}, mountError(err)
+	}
+	if !matchesNetworkMount(info, stat.Mnt_id, resolved, tgt.Type) {
+		_ = dir.Close()
+		return backupOutputDir{}, mountError("path is not an active mount point of the expected filesystem type")
+	}
+	return dir, nil
+}
+
+func matchesNetworkMount(info []byte, mountID uint64, mountpoint string, kind TargetType) bool {
+	id := strconv.FormatUint(mountID, 10)
+	unescape := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
+	for line := range bytes.SplitSeq(info, []byte{'\n'}) {
+		left, right, ok := strings.Cut(string(line), " - ")
+		fields, fs := strings.Fields(left), strings.Fields(right)
+		if !ok || len(fields) < 6 || len(fs) < 3 || fields[0] != id || unescape.Replace(fields[4]) != mountpoint {
+			continue
+		}
+		switch kind {
+		case TargetNFS:
+			return fs[0] == "nfs" || fs[0] == "nfs4"
+		case TargetSMB:
+			return fs[0] == "cifs" || fs[0] == "smb" || fs[0] == "smb3" || fs[0] == "smbfs"
+		}
+	}
+	return false
+}
 
 // WebKVM's own NFS/SMB mounting for backup targets — mirrors
 // internal/libvirt/smb_mount.go's approach (used for storage pools) for

@@ -44,6 +44,7 @@ afterEach(async () => {
   if (app) await unmount(app);
   app = null;
   target.remove();
+  api.systemStatus.mockReset();
   api.systemUpdate.mockReset();
   setLocale('en');
 });
@@ -87,6 +88,27 @@ describe.each([
     expect(api.systemUpdate).not.toHaveBeenCalled();
   });
 });
+
+it('retries a slow release check instead of leaving the failure on screen', async () => {
+  // The backend check runs with a 2s timeout, so a cold GitHub lookup made the
+  // card read "Could not check" until the operator pressed Refresh.
+  const base = {
+    backend: { version: '0.1.20' },
+    host: { hostname: 'test' },
+    disk: {},
+    load: {},
+    platform: { nested_virt: {}, iommu: {} },
+    update_mode: 'release',
+    update_available: false,
+  };
+  api.systemStatus
+    .mockResolvedValueOnce({ ...base, update_check_ok: false })
+    .mockResolvedValue({ ...base, update_check_ok: true });
+  document.body.appendChild(target);
+  app = mount(Status, { target });
+  await vi.waitFor(() => expect(target.textContent).toContain('Up to date'), { timeout: 9000 });
+  expect(api.systemStatus.mock.calls.length).toBeGreaterThan(1);
+}, 12000);
 
 it('shows only the release tag and asks for confirmation before starting the update', async () => {
   showStatus({

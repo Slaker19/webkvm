@@ -1153,6 +1153,37 @@ Límites: no se ejecutó un corte de laboratorio nuevo porque las rutas HA no
 cambian; el último corte real sigue siendo el §10.10 (v0.1.17-fix01). El
 failover automático sigue **sin validar**.
 
+### 10.14 Alcance de v0.1.20 (2026-12-11)
+
+Alcance: no se toca ninguna ruta HA. La 0.1.20 hace que las copias dejen de
+reportar éxito por trabajo que no hicieron (destino NFS/SMB cuya unidad no está
+montada, subida SFTP/S3 parcial, restauración a la que le faltan ficheros de la
+ejecución, ejecución incremental que descartaba contenedores en silencio, VM
+cuyo disco se omitía), rechaza la aceleración 3D cuando el host no puede cargar
+`libEGL.so.1` y reintenta la comprobación de versión de la tarjeta de
+actualización del panel. `git diff` sobre `backend/internal/ha`,
+`backend/internal/hainstall` y `backend/internal/hostsched` está vacío.
+
+Entorno: host de desarrollo (Debian 13, Go 1.26.9, Node 20.19.2) y la instancia
+desechable `pw-ui-020` (contenedor Incus en `192.168.1.4`, construida desde este
+árbol con `make build VERSION=0.1.20`).
+
+| Comprobación | Resultado | Evidencia |
+|---|---|---|
+| Tests de backend | **PASS** | `go test -p 1 -race ./...` ok en todos los paquetes; `go vet` limpio |
+| Tests unitarios y DOM del frontend | **PASS** | 452 unitarios, 472 DOM; ESLint, Prettier, i18n, cadenas en español incrustadas y componentes indefinidos limpios |
+| Comprobaciones de instalador y actualizador | **PASS** | `test-installer.sh`, `test-updater.sh` y `test-ha-stack.sh` |
+| Despliegue en el host de laboratorio | **PASS** | health y SPA responden 200 por TLS; Estado del sistema informa `v0.1.20` |
+| Guardarraíl del destino de copia (B-07) | **PASS** | un destino NFS sobre una ruta sin montar falla el trabajo con `mount nfs at "…" before running the backup` |
+| Actualizador del panel (modo release) | **PASS** | `v0.1.17-fix01` publicada → `POST /api/system/update` → `0.1.19` con el SHA-256 publicado; rollback con `webkvm.previous` y re-actualización; un `SHA256SUMS` falseado aborta sin tocar el binario |
+| Puerta de release HA | **PASS** | `check-ha-evidence.sh 0.1.20` encuentra esta sección en los dos runbooks |
+
+Límites: no se ejecutó un corte de laboratorio nuevo porque las rutas HA no
+cambian; el último corte real sigue siendo el §10.10 (v0.1.17-fix01). El
+failover automático sigue **sin validar**. SFTP, S3 y PBS no se han probado
+contra servidores reales en esta versión; sus caminos quedan cubiertos por tests
+con clientes falsos.
+
 ## 11. Resolución de problemas
 
 | Síntoma | Causa | Solución |

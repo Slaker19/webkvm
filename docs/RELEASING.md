@@ -3,7 +3,7 @@
 [**English**](RELEASING.md) • [**Español**](RELEASING.es.md)
 
 Maintainer checklist for a public release. The current target is
-**`v0.1.19`**; the release and Docker workflows trigger on `v*` tags.
+**`v0.1.20`**; the release and Docker workflows trigger on `v*` tags.
 
 > The commands below are documentation. Do not run the commit, tag or push
 > steps until the release has been reviewed and approved.
@@ -58,9 +58,9 @@ git diff --check
 
 ## 3. Version and changelog
 
-All of these must say `0.1.19` (the git tag keeps the `v`):
+All of these must say `0.1.20` (the git tag keeps the `v`):
 
-- `CHANGELOG.md` / `CHANGELOG.es.md` — section `[0.1.19]`, dated and with the
+- `CHANGELOG.md` / `CHANGELOG.es.md` — section `[0.1.20]`, dated and with the
   security round (the bot's 58 pull requests), the KVM snapshot/backup fixes,
   the Proxmox Backup Server target and the container-restore fixes.
 - `frontend/package.json` and `package-lock.json`.
@@ -86,20 +86,20 @@ The staged set must not contain ignored internal artifacts. Commit with a
 release message, for example:
 
 ```bash
-git commit -m "chore(release): v0.1.19"
-git tag -a v0.1.19 -m "WebKVM v0.1.19"
+git commit -m "chore(release): v0.1.20"
+git tag -a v0.1.20 -m "WebKVM v0.1.20"
 git push origin main --follow-tags
 ```
 
 ## 5. GitHub release and assets
 
-Pushing the `v0.1.19` tag runs `.github/workflows/release.yml`, which builds:
+Pushing the `v0.1.20` tag runs `.github/workflows/release.yml`, which builds:
 
-- `webkvm-0.1.19-linux_amd64`
-- `webkvm-cli-0.1.19-linux_amd64`
-- `webkvm-0.1.19.tar.gz`
-- `webkvm_0.1.19_amd64.deb`
-- `webkvm-0.1.19-1.x86_64.rpm`
+- `webkvm-0.1.20-linux_amd64`
+- `webkvm-cli-0.1.20-linux_amd64`
+- `webkvm-0.1.20.tar.gz`
+- `webkvm_0.1.20_amd64.deb`
+- `webkvm-0.1.20-1.x86_64.rpm`
 - `SHA256SUMS`
 
 Mark the release as **latest**. The in-app updater and `install.sh` read
@@ -109,11 +109,11 @@ Mark the release as **latest**. The in-app updater and `install.sh` read
 
 On a 0.1.11 native install:
 
-1. Open `/#/status` as admin; the Update card must offer `v0.1.19`.
-2. Run the update. Release mode downloads `webkvm-0.1.19-linux_amd64`, verifies
+1. Open `/#/status` as admin; the Update card must offer `v0.1.20`.
+2. Run the update. Release mode downloads `webkvm-0.1.20-linux_amd64`, verifies
    the entry in `SHA256SUMS`, keeps `webkvm.previous`, restarts the service and
    health-checks it. Source mode pulls the checkout and rebuilds.
-3. Confirm `webkvm version` reports `0.1.19` and `/api/health` is OK.
+3. Confirm `webkvm version` reports `0.1.20` and `/api/health` is OK.
 4. Start or delete a snapshot on an existing VM: the AppArmor label is added
    lazily; no manual XML edit.
 5. Rollback test: use `webkvm.previous` (or `make rollback`) and confirm the

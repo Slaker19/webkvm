@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
@@ -137,22 +138,14 @@ func s3UploadRun(ctx context.Context, tgt Target, localDir string, files []JobFi
 	if err != nil {
 		return 0, err
 	}
-	var total int64
-	for _, f := range files {
-		local := filepath.Join(localDir, f.Filename)
-		src, err := os.Open(local)
-		if err != nil {
-			return total, fmt.Errorf("open %s for s3 upload: %w", f.Filename, err)
-		}
-		key := s3ObjectKey(tgt, f.Filename)
-		_, uerr := cli.PutObject(ctx, tgt.Bucket, key, src, srcStatSize(src), minio.PutObjectOptions{})
-		src.Close()
-		if uerr != nil {
-			return total, fmt.Errorf("s3 put %s: %w", key, uerr)
-		}
-		total += f.Size
-	}
-	return total, nil
+	return uploadRemoteRun(localDir, files, func(name string, src *os.File) (int64, error) {
+		info, err := cli.PutObject(ctx, tgt.Bucket, s3ObjectKey(tgt, name), src, srcStatSize(src), minio.PutObjectOptions{})
+		return info.Size, err
+	}, func(name string) error {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		return cli.RemoveObject(cleanupCtx, tgt.Bucket, s3ObjectKey(tgt, name), minio.RemoveObjectOptions{})
+	}, nil)
 }
 
 // srcStatSize returns the file size for PutObject, or -1 if it can't be
@@ -357,34 +350,17 @@ func stageS3Files(tgt Target, runSuffix string, filenames []string, dataDir stri
 	if prefix != "" {
 		prefix += "/"
 	}
-	want := map[string]bool{}
-	for _, n := range filenames {
-		if !ValidBackupFilename(n) {
-			return "", nil, fmt.Errorf("invalid filename %q", n)
-		}
-		want[n] = true
-	}
-	var picks []string
+	var available []string
 	for obj := range cli.ListObjects(context.Background(), tgt.Bucket, minio.ListObjectsOptions{Prefix: prefix}) {
 		if obj.Err != nil {
 			return "", nil, fmt.Errorf("s3 list: %w", obj.Err)
 		}
-		name := strings.TrimPrefix(obj.Key, prefix)
-		if name == "" || !ValidBackupFilename(name) {
-			continue
-		}
-		if runSuffix != "" {
-			if runSuffixFromFilename(name) == runSuffix {
-				picks = append(picks, name)
-			}
-		} else if want[name] {
-			picks = append(picks, name)
-		}
+		available = append(available, strings.TrimPrefix(obj.Key, prefix))
 	}
-	if len(picks) == 0 {
-		return "", nil, fmt.Errorf("no files matched on remote target")
+	picks, err := selectRemoteRestoreFiles(runSuffix, filenames, available)
+	if err != nil {
+		return "", nil, err
 	}
-	sort.Strings(picks)
 
 	dir := filepath.Join(dataDir, "backup-staging", tgt.ID+"-"+randHex(4))
 	if err := os.MkdirAll(dir, 0o700); err != nil {

@@ -1103,6 +1103,36 @@ Limitations: no new live HA slice was run for this version because the HA paths
 are untouched; the last live cluster run remains §10.10 (v0.1.17-fix01).
 Automatic failover is still **not validated**.
 
+### 10.14 Scope of v0.1.20 (2026-12-11)
+
+Scope: no HA code paths are touched. 0.1.20 makes backups stop reporting
+success for work they did not do (an NFS/SMB target whose share is not mounted,
+a partial SFTP/S3 upload, a restore missing files of the run, an incremental run
+that silently dropped containers, a VM whose disk was skipped), refuses 3D
+acceleration when the host cannot load `libEGL.so.1`, and retries the release
+check behind the System status update card. `git diff` over
+`backend/internal/ha`, `backend/internal/hainstall` and
+`backend/internal/hostsched` is empty.
+
+Environment: development host (Debian 13, Go 1.26.9, Node 20.19.2) and the
+disposable lab instance `pw-ui-020` (Incus container on `192.168.1.4`, built
+from this tree with `make build VERSION=0.1.20`).
+
+| Check | Result | Evidence |
+|---|---|---|
+| Backend tests | **PASS** | `go test -p 1 -race ./...` ok for every package; `go vet` clean |
+| Frontend unit and DOM tests | **PASS** | 452 unit, 472 DOM; ESLint, Prettier, i18n, hardcoded-Spanish and undefined-components checks clean |
+| Installer and updater checks | **PASS** | `test-installer.sh`, `test-updater.sh` and `test-ha-stack.sh` |
+| Deployment on the lab host | **PASS** | health and SPA answer 200 over TLS; System status reports `v0.1.20` |
+| Backup target guard (B-07) | **PASS** | an NFS target pointing at an unmounted path fails the job with `mount nfs at "…" before running the backup` |
+| In-app updater (release mode) | **PASS** | published `v0.1.17-fix01` → `POST /api/system/update` → `0.1.19` with the published SHA-256; rollback via `webkvm.previous` and re-update; a forged `SHA256SUMS` aborts and leaves the binary untouched |
+| HA release gate | **PASS** | `check-ha-evidence.sh 0.1.20` finds this section in both runbooks |
+
+Limitations: no new live HA slice was run because the HA paths are untouched;
+the last live cluster run remains §10.10 (v0.1.17-fix01). Automatic failover is
+still **not validated**. SFTP, S3 and PBS were not exercised against real
+servers in this version; their paths are covered by tests with fake clients.
+
 ## 11. Troubleshooting
 
 | Symptom | Cause | Fix |

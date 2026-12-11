@@ -138,11 +138,7 @@ func TestWriteBackupConfigOnlyWhenNoVMs(t *testing.T) {
 	}
 }
 
-// TestWriteBackupSkipsOversizeViaProducer covers the size
-// filter in the new producer path. A single oversize disk
-// doesn't fail the run; the VM tar is written with the
-// manifest noting the skip.
-func TestWriteBackupSkipsOversizeViaProducer(t *testing.T) {
+func TestBackupAndRestoreReportOmittedDisks(t *testing.T) {
 	dir := t.TempDir()
 	pool := filepath.Join(dir, "pools", "webkvm-disks")
 	if err := os.MkdirAll(pool, 0o755); err != nil {
@@ -159,23 +155,147 @@ func TestWriteBackupSkipsOversizeViaProducer(t *testing.T) {
 
 	target := t.TempDir()
 	r := &Runner{
-		store:     newRetentionTestStore(t, dir),
-		dataDir:   dir,
-		vms:       stubVMSource([]models.VM{{ID: "vm-1", Disks: []models.DiskInfo{{Device: "disk", Source: filepath.Join(pool, "big.qcow2")}}}}),
+		store:   newRetentionTestStore(t, dir),
+		dataDir: dir,
+		vms: stubVMSource([]models.VM{{ID: "vm-1", Disks: []models.DiskInfo{
+			{Device: "disk", Source: filepath.Join(pool, "big.qcow2")},
+			{Device: "disk", Source: filepath.Join(pool, "missing.qcow2")},
+		}}}),
 		xmlSource: stubXMLSource("<d/>"),
 		// Cap at 1 MiB — the 100 MiB file is dropped.
 		config: func() BackupConfig { return BackupConfig{MaxFileSizeMB: 1} },
 		logger: discardLogger(),
 	}
-	tgt := Target{ID: "t1", Path: target, VMFilter: "all", Enabled: true}
-	files, _, err := r.writeBackup(tgt, tgt.Path, Job{})
+	job, err := r.store.RecordJob(Job{TargetID: "t1", Status: "running"})
 	if err != nil {
-		t.Fatalf("writeBackup should not fail on oversize skip: %v", err)
+		t.Fatal(err)
 	}
-	// The VM tar is still written, but the manifest notes SKIPPED.
-	vmPath := filepath.Join(target, files[0].Filename)
+	tgt := Target{ID: "t1", Path: target, VMFilter: "all", Enabled: true}
+	job, err = r.runJob(context.Background(), tgt, job, "")
+	if err == nil || job.Status != "error" {
+		t.Fatalf("expected failed backup, got %+v, %v", job, err)
+	}
+	for _, want := range []string{"vm-1", "big.qcow2", "oversize", "missing.qcow2", "(missing)"} {
+		if !strings.Contains(job.Error, want) {
+			t.Errorf("job error %q does not include %q", job.Error, want)
+		}
+	}
+	if len(job.Files) != 2 {
+		t.Fatalf("expected VM and config archives, got %+v", job.Files)
+	}
+	name := job.Files[0].Filename
+	vmPath := filepath.Join(target, name)
 	verifyPhaseIIArchiveContains(t, vmPath, []string{"manifest.txt"})
 	verifyPhaseIIArchiveExcludes(t, vmPath, []string{"disks/big.qcow2"})
+	if err := CheckRestoreArchive(vmPath, name); err == nil || !strings.Contains(err.Error(), "missing.qcow2") {
+		t.Fatalf("restore as VM accepted an incomplete archive: %v", err)
+	}
+	if _, err := RestoreBackup(context.Background(), tgt, name, dir); err == nil || !strings.Contains(err.Error(), "missing.qcow2") {
+		t.Fatalf("extract restore accepted an incomplete archive: %v", err)
+	}
+	r.beginBackup = func(context.Context, string, string, string) error {
+		t.Fatal("incremental backup would create a checkpoint with incomplete disks")
+		return nil
+	}
+	if _, _, err := r.writeIncrementalBackup(context.Background(), tgt, target, Job{}, nil); err == nil ||
+		!strings.Contains(err.Error(), "vm-1") || !strings.Contains(err.Error(), "oversize") || !strings.Contains(err.Error(), "missing.qcow2") {
+		t.Fatalf("incremental backup did not report both unavailable disks: %v", err)
+	}
+}
+
+func TestIncrementalBackupRejectsContainersBeforeWriting(t *testing.T) {
+	dir := t.TempDir()
+	store := newRetentionTestStore(t, dir)
+	targetPath := filepath.Join(t.TempDir(), "backup")
+	target, err := store.CreateTarget("local", targetPath, TargetLocal, "all", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schedule, err := store.CreateSchedule("incremental", "0 1 * * *", target.ID, "incremental")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{
+		store: store, dataDir: dir, logger: discardLogger(),
+		config: func() BackupConfig { return BackupConfig{} },
+		vms:    stubVMSource([]models.VM{{ID: "ct1", Hypervisor: "incus"}, {ID: "ct2", Type: "container"}}),
+		beginBackup: func(context.Context, string, string, string) error {
+			t.Fatal("unexpected libvirt backup")
+			return nil
+		},
+	}
+	job, err := r.RunOnce(context.Background(), target.ID, schedule.ID)
+	if err == nil || job.Status != "error" || !strings.Contains(job.Error, "ct1, ct2") || !strings.Contains(job.Error, "full backup") || len(job.Files) != 0 {
+		t.Fatalf("incremental backup did not report both skipped containers: %+v, %v", job, err)
+	}
+}
+
+func TestBackupRejectsUnmountedNetworkTargetBeforeWriting(t *testing.T) {
+	for _, typ := range []TargetType{TargetNFS, TargetSMB} {
+		t.Run(string(typ), func(t *testing.T) {
+			dir := t.TempDir()
+			store := newRetentionTestStore(t, dir)
+			target := Target{ID: "network", Name: "network", Path: filepath.Join(t.TempDir(), "backup"), Type: typ}
+			job, err := store.RecordJob(Job{TargetID: target.ID, Status: "running"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := &Runner{
+				store: store, dataDir: dir, logger: discardLogger(),
+				config: func() BackupConfig { return BackupConfig{} },
+				vms:    stubVMSource(nil),
+			}
+			job, err = r.runJob(context.Background(), target, job, "")
+			if err == nil || job.Status != "error" || !strings.Contains(job.Error, "mount") {
+				t.Fatalf("unmounted target accepted: %+v, %v", job, err)
+			}
+			if _, err := os.Stat(target.Path); !os.IsNotExist(err) {
+				t.Fatalf("unexpected output directory: %v", err)
+			}
+			if err := os.Mkdir(target.Path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			job, err = r.runJob(context.Background(), target, job, "")
+			if err == nil || job.Status != "error" {
+				t.Fatalf("existing local directory accepted as a network mount: %+v, %v", job, err)
+			}
+			entries, err := os.ReadDir(target.Path)
+			if err != nil || len(entries) != 0 {
+				t.Fatalf("unmounted output directory changed: %v, %v", entries, err)
+			}
+		})
+	}
+}
+
+func TestCheckRestoreArchiveRejectsLegacyMissingDisk(t *testing.T) {
+	name := "webkvm-host-20260625T120000.000000000Z-deadbe-vm-1.tar.gz"
+	archive := filepath.Join(t.TempDir(), name)
+	f, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz := gzip.NewWriter(f)
+	tw := tar.NewWriter(gz)
+	for _, entry := range []struct{ name, content string }{
+		{"domain.xml", `<domain><devices>
+<disk type="file" device="disk"><source file="/pool/missing.qcow2"/></disk>
+<disk type="file" device="disk"><source file="/pool/good.qcow2"/></disk>
+<disk type="file" device="cdrom"><source file="/media/installer.img"/></disk>
+</devices></domain>`},
+		{"disks/good.qcow2", "disk"},
+		{"manifest.txt", "name=vm-1\ndisk1=/pool/good.qcow2\n"},
+	} {
+		if err := writeTarEntry(tw, entry.name, []byte(entry.content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(tw.Close(), gz.Close(), f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckRestoreArchive(archive, name); err == nil || !strings.Contains(err.Error(), "missing.qcow2") ||
+		strings.Contains(err.Error(), "good.qcow2") || strings.Contains(err.Error(), "installer.img") {
+		t.Fatalf("unexpected restore validation: %v", err)
+	}
 }
 
 // TestWriteBackupRunSuffixShared verifies that all files in
