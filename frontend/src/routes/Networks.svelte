@@ -1393,18 +1393,21 @@
             </p>
           </div>
         </div>
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
           {#if auth.isAdmin()}
             <Button
               size="xs"
               variant="outline"
+              class="h-auto max-w-full py-1"
               onclick={() => {
                 bondSlaves = [];
                 showBondModal = true;
               }}
             >
-              <Icon name="plus" size={12} class="mr-1" />
-              {t('networks.createBondTitle')}
+              <Icon name="plus" size={12} class="mr-1 shrink-0" />
+              <span class="min-w-0 whitespace-normal text-left"
+                >{t('networks.createBondTitle')}</span
+              >
             </Button>
           {/if}
           <span class="text-xs font-mono px-2 py-0.5 rounded-full bg-muted text-muted-foreground">
@@ -1417,7 +1420,7 @@
       <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 pt-1">
         {#each hostInterfaces as iface (iface.name)}
           <div
-            class="p-4 rounded-xl border border-border/80 bg-background/50 hover:border-border transition-all flex flex-col justify-between space-y-3"
+            class="p-4 rounded-xl border border-border/80 bg-background/50 hover:border-border transition flex flex-col justify-between space-y-3"
           >
             <div>
               <div class="flex items-center justify-between gap-2 mb-2">
@@ -1540,7 +1543,7 @@
               {/if}
 
               {#if iface.type === 'bond' && auth.isAdmin()}
-                <div class="flex items-center gap-1.5 ml-auto">
+                <div class="flex flex-wrap items-center gap-1.5 ml-auto">
                   {#if iface.master}
                     <span class="text-[11px] text-muted-foreground flex items-center gap-1">
                       <Icon name="check" size={12} class="text-success" />
@@ -1551,15 +1554,17 @@
                     size="xs"
                     variant="outline"
                     onclick={() => deleteBond(iface.name)}
-                    class="text-[11px] h-7 px-2 text-destructive hover:bg-destructive/10"
+                    class="text-[11px] h-auto py-1 px-2 max-w-full text-destructive hover:bg-destructive/10"
                     title={t('networks.deleteBond')}
                   >
-                    <Icon name="trash" size={12} class="mr-1" />
-                    {t('networks.deleteBond')}
+                    <Icon name="trash" size={12} class="mr-1 shrink-0" />
+                    <span class="min-w-0 whitespace-normal text-left"
+                      >{t('networks.deleteBond')}</span
+                    >
                   </Button>
                 </div>
               {:else if iface.master}
-                <div class="flex items-center gap-1 ml-auto">
+                <div class="flex flex-wrap items-center gap-1 ml-auto">
                   <span class="text-[11px] text-muted-foreground flex items-center gap-1">
                     <Icon name="check" size={12} class="text-success" />
                     {iface.master}
@@ -1578,7 +1583,7 @@
                   {/if}
                 </div>
               {:else if auth.isAdmin()}
-                <div class="flex items-center gap-1.5 ml-auto">
+                <div class="flex flex-wrap items-center gap-1.5 ml-auto">
                   <Button
                     size="xs"
                     variant="outline"

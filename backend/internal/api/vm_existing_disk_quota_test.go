@@ -34,13 +34,14 @@ func TestExistingDiskQuota(t *testing.T) {
 		want          int
 	}{
 		{"oversized", 20, false, models.Quota{MaxDiskGB: 10}, false, http.StatusConflict},
-		{"fits", 5, false, models.Quota{MaxDiskGB: 10}, false, http.StatusCreated},
+		{"fits without double charge", 5, false, models.Quota{MaxDiskGB: 5}, false, http.StatusCreated},
 		{"already counted", 5, true, models.Quota{MaxDiskGB: 10}, false, http.StatusCreated},
 		{"pool limit", 20, false, models.Quota{PoolQuotas: map[string]int{"webkvm-disks": 10}}, false, http.StatusConflict},
 		{"attachment lookup fails", 5, false, models.Quota{MaxDiskGB: 10}, true, http.StatusConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, base := newCreateContainerHarness(t, tc.quota)
+			h.reservations = newQuotaReservations()
 			allowed := []string{"webkvm-disks"}
 			if _, err := h.userStore.Update("carol", models.UpdateUserRequest{AllowedPools: &allowed}); err != nil {
 				t.Fatal(err)

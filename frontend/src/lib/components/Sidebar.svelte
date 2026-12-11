@@ -170,6 +170,18 @@
       ],
     },
     {
+      labelKey: 'nav.migrationGroup',
+      items: [
+        {
+          id: 'migration',
+          path: '/migration',
+          labelKey: 'nav.migration',
+          icon: 'server',
+          roles: ['admin'],
+        },
+      ],
+    },
+    {
       labelKey: 'nav.system',
       items: [
         {
@@ -248,15 +260,17 @@
   let dragOverAfter = $state(false);
 
   const customizeGroups = $derived(
-    groups.map((g) => ({
-      labelKey: g.labelKey,
-      label: t(g.labelKey),
-      items: applySidebarOrder(
-        g.items
-          .filter((it) => it.roles.includes(auth.role || ''))
-          .map((it) => ({ ...it, label: t(it.labelKey), group: t(g.labelKey) }))
-      ),
-    }))
+    groups
+      .map((g) => ({
+        labelKey: g.labelKey,
+        label: t(g.labelKey),
+        items: applySidebarOrder(
+          g.items
+            .filter((it) => it.roles.includes(auth.role || ''))
+            .map((it) => ({ ...it, label: t(it.labelKey), group: t(g.labelKey) }))
+        ),
+      }))
+      .filter((g) => g.items.length > 0)
   );
 
   function onItemDragStart(e, id, groupKey) {
@@ -366,7 +380,8 @@
     {#each visibleGroups as group, gi (group.labelKey)}
       {#if showLabels}
         <div
-          class="px-2.5 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
+          data-sidebar-group={group.labelKey}
+          class="px-2.5 pt-3 pb-1 text-[11px] font-semibold text-muted-foreground"
         >
           {group.label}
         </div>
@@ -395,14 +410,14 @@
               <span class="truncate min-w-0 flex-1 text-left">{item.label}</span>
               {#if item.id === 'vms' && runningCount > 0}
                 <span
-                  class="px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold bg-success/15 text-success border border-success/30 shrink-0"
+                  class="px-1.5 py-0.2 rounded-full text-[11px] font-mono font-bold bg-success/15 text-success border border-success/30 shrink-0"
                 >
                   {runningCount}
                 </span>
               {/if}
               {#if item.id === 'storage' && storageWarning}
                 <span
-                  class="px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold bg-destructive/15 text-destructive border border-destructive/30 shrink-0"
+                  class="px-1.5 py-0.2 rounded-full text-[11px] font-mono font-bold bg-destructive/15 text-destructive border border-destructive/30 shrink-0"
                   title="Storage high: {storageUsedPct}%"
                 >
                   {storageUsedPct}%
@@ -512,9 +527,7 @@
     <div class="max-h-[360px] overflow-y-auto -mx-1 px-1 space-y-1">
       {#each customizeGroups as group (group.labelKey)}
         {@const groupIds = group.items.map((it) => it.id)}
-        <div
-          class="px-1.5 pt-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
-        >
+        <div class="px-1.5 pt-2.5 pb-1 text-[11px] font-semibold text-muted-foreground">
           {group.label}
         </div>
         {#each group.items as item (item.id)}

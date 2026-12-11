@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -141,10 +142,149 @@ func TestToInt(t *testing.T) {
 	}
 }
 
-func TestTokenConfigPath(t *testing.T) {
-	p := tokenConfigPath()
-	if !strings.HasSuffix(p, filepath.Join(".config", "webkvm", "token")) {
-		t.Errorf("unexpected token config path: %s", p)
+func TestCachedTokensByOrigin(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir, err := tokenConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(dir, "token")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacy, []byte("old-session"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	for server, token := range map[string]string{
+		"https://FIRST.example:443/": "first-session",
+		"https://second.example":     "second-session",
+	} {
+		key, err := serverOrigin(server)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path, err := tokenConfigPath(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cacheToken(path, token); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm()&0077 != 0 {
+			t.Error("cached session is accessible to other users")
+		}
+	}
+	for _, tc := range []struct{ server, explicit, want string }{
+		{"https://first.example/subpath", "", "first-session"},
+		{"https://second.example/", "", "second-session"},
+		{"https://third.example", "", ""},
+		{"https://first.example:444", "", ""},
+		{"http://first.example", "", ""},
+		{"https://first.example", "explicit-token", "explicit-token"},
+	} {
+		if got := resolveToken(tc.server, tc.explicit); got != tc.want {
+			t.Errorf("resolveToken(%q) = %q, want %q", tc.server, got, tc.want)
+		}
+	}
+	if err := clearCachedTokens(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+		t.Errorf("logout did not remove the legacy token: %v", err)
+	}
+	for _, server := range []string{"https://first.example", "https://second.example"} {
+		if resolveToken(server, "") != "" {
+			t.Errorf("logout left a cached session for %s", server)
+		}
+	}
+}
+
+func TestLoginCachesSessionCookie(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/auth/login" {
+			t.Errorf("unexpected login request: %s %s", r.Method, r.URL.Path)
+		}
+		http.SetCookie(w, &http.Cookie{Name: "webkvm_session", Value: "example-session"})
+		_, _ = io.WriteString(w, "{}")
+	}))
+	defer srv.Close()
+	if err := runLogin(srv.URL, false, []string{"test-user", "test-password"}); err != nil {
+		t.Fatal(err)
+	}
+	key, err := serverOrigin(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := tokenConfigPath(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "example-session" {
+		t.Fatalf("session cookie was not saved in the server's cache: %v", err)
+	}
+}
+
+func TestHealthOmitsAuthorization(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("public health request carried Authorization")
+		}
+		_, _ = io.WriteString(w, "{}")
+	}))
+	defer srv.Close()
+	if _, err := newClient(srv.URL, "test-token", false).get("/api/health"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestClientRedirectOrigin(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("client followed a redirect to a different origin")
+	}))
+	defer other.Close()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/same":
+			http.Redirect(w, r, "/authorized", http.StatusTemporaryRedirect)
+		case "/authorized":
+			if r.Header.Get("Authorization") != "Bearer test-token" {
+				t.Error("same-origin redirect lost Authorization")
+			}
+		case "/api/auth/login", "/other":
+			http.Redirect(w, r, other.URL, http.StatusTemporaryRedirect)
+		}
+	}))
+	defer srv.Close()
+
+	c := newClient(srv.URL, "test-token", false)
+	if _, err := c.get("/same"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.get("/other"); err == nil || !strings.Contains(err.Error(), "different server origin") {
+		t.Fatalf("expected cross-origin redirect to be rejected, got %v", err)
+	}
+	t.Setenv("HOME", t.TempDir())
+	if err := runLogin(srv.URL, false, []string{"test-user", "test-password"}); err == nil || !strings.Contains(err.Error(), "different server origin") {
+		t.Fatalf("expected cross-origin login redirect to be rejected, got %v", err)
+	}
+}
+
+func TestAuthenticatedClientDoesNotDowngrade(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("authenticated client retried over plain HTTP")
+	}))
+	defer srv.Close()
+	c := newClient("https://"+strings.TrimPrefix(srv.URL, "http://"), "test-token", true)
+	if _, err := c.get("/api/host"); err == nil {
+		t.Fatal("expected HTTPS request to fail without retrying over HTTP")
 	}
 }
 
@@ -161,10 +301,46 @@ func TestNewClient(t *testing.T) {
 	}
 }
 
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestClientPreservesHTTPSOnSchemeMismatch(t *testing.T) {
+	const server = "https://webkvm.example"
+	for _, tc := range []struct {
+		name     string
+		insecure bool
+	}{
+		{name: "strict"},
+		{name: "skip certificate verification", insecure: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newClient(server, "test-token", tc.insecure)
+			c.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Scheme != "https" {
+					t.Fatalf("unexpected request scheme: %s", req.URL.Scheme)
+				}
+				return nil, http.ErrSchemeMismatch
+			})
+			for range 2 {
+				_, err := c.post("/api/settings", map[string]string{"key": "value"})
+				if !errors.Is(err, http.ErrSchemeMismatch) {
+					t.Fatalf("expected scheme mismatch error, got %v", err)
+				}
+			}
+			if c.server != server {
+				t.Errorf("server changed to %q, want %q", c.server, server)
+			}
+		})
+	}
+}
+
 // TestClient_SchemeFlipRetry is a regression test for GitHub issue #5: a
 // plain-HTTP backend guessed as https made every request die with
-// "http: server gave HTTP response to HTTPS client". The client must flip
-// the scheme once and remember it.
+// "http: server gave HTTP response to HTTPS client". A client without
+// credentials may flip the scheme once and remember it.
 func TestClient_SchemeFlipRetry(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"ok":true}`))
@@ -180,6 +356,52 @@ func TestClient_SchemeFlipRetry(t *testing.T) {
 	}
 	if !strings.HasPrefix(c.server, "http://") {
 		t.Errorf("expected remembered scheme http://, got %q", c.server)
+	}
+}
+
+func TestClient_DoesNotRetryHTTPSOverHTTP(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected plaintext request: %s %s", r.Method, r.URL.Path)
+	}))
+	defer srv.Close()
+	c := newClient("https://"+strings.TrimPrefix(srv.URL, "http://"), "test-token", false)
+	if _, err := c.get("/api/health"); err == nil {
+		t.Fatal("expected an HTTPS request to a plain HTTP listener to fail")
+	}
+}
+
+func TestClientRejectsHTTPSDowngradeRedirect(t *testing.T) {
+	c := newClient("https://webkvm.example", "test-token", false)
+	c.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Scheme != "https" {
+			t.Fatalf("unexpected request scheme: %s", req.URL.Scheme)
+		}
+		return &http.Response{
+			StatusCode: http.StatusTemporaryRedirect,
+			Header:     http.Header{"Location": {"http://webkvm.example/api/settings"}},
+			Body:       http.NoBody,
+		}, nil
+	})
+	_, err := c.post("/api/settings", map[string]string{"key": "value"})
+	if err == nil || !strings.Contains(err.Error(), "refusing redirect from HTTPS to HTTP") {
+		t.Fatalf("expected downgrade redirect error, got %v", err)
+	}
+}
+
+func TestClient_RejectsHTTPSRedirectToHTTP(t *testing.T) {
+	plain := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected plaintext request: %s %s", r.Method, r.URL.Path)
+	}))
+	defer plain.Close()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plain.URL, http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+
+	// Exercise the shared redirect policy even when TLS verification is disabled.
+	if err := runLogin(srv.URL, true, []string{"test-user", "test-password"}); err == nil ||
+		!strings.Contains(err.Error(), "refusing redirect from HTTPS to HTTP") {
+		t.Fatalf("expected login to reject the downgrade, got %v", err)
 	}
 }
 

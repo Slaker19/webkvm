@@ -1,0 +1,346 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mount, unmount, flushSync } from 'svelte';
+
+const fx = vi.hoisted(() => ({
+  listBackupTargets: vi.fn(),
+  listBackupSchedules: vi.fn(),
+  listBackupJobs: vi.fn(),
+  listBackupsOnTarget: vi.fn(),
+  listBackupChains: vi.fn(),
+  createBackupTarget: vi.fn(),
+  updateBackupTarget: vi.fn(),
+  testBackupTarget: vi.fn(),
+  listVMs: vi.fn(),
+  listGroups: vi.fn(),
+  listPools: vi.fn(),
+  listNetworks: vi.fn(),
+}));
+
+vi.mock('$lib/stores/auth.svelte.js', () => ({
+  api: new Proxy(
+    {
+      listBackupTargets: (...args) => fx.listBackupTargets(...args),
+      listBackupSchedules: (...args) => fx.listBackupSchedules(...args),
+      listBackupJobs: (...args) => fx.listBackupJobs(...args),
+      listBackupsOnTarget: (...args) => fx.listBackupsOnTarget(...args),
+      listBackupChains: (...args) => fx.listBackupChains(...args),
+      createBackupTarget: (...args) => fx.createBackupTarget(...args),
+      updateBackupTarget: (...args) => fx.updateBackupTarget(...args),
+      testBackupTarget: (...args) => fx.testBackupTarget(...args),
+      listVMs: (...args) => fx.listVMs(...args),
+      listGroups: (...args) => fx.listGroups(...args),
+      listPools: (...args) => fx.listPools(...args),
+      listNetworks: (...args) => fx.listNetworks(...args),
+    },
+    {
+      get(target, prop) {
+        if (prop in target) return target[prop];
+        if (typeof prop !== 'string') return undefined;
+        return () => Promise.resolve([]);
+      },
+    }
+  ),
+  auth: {
+    get status() {
+      return 'in';
+    },
+    get isLoggedIn() {
+      return true;
+    },
+    get user() {
+      return 'admin';
+    },
+    get role() {
+      return 'admin';
+    },
+    isAdmin: () => true,
+    isOperator: () => true,
+    isViewer: () => false,
+    canMutate: () => true,
+  },
+}));
+
+vi.mock('$lib/router.svelte.js', () => ({
+  navigate: vi.fn(),
+  getRoute: () => ({ name: 'backup', path: '/backup', params: {}, query: {} }),
+}));
+
+import Backup from '../routes/Backup.svelte';
+import AddScheduleDialog from './components/AddScheduleDialog.svelte';
+import { setLocale } from './i18n.svelte.js';
+import { getToasts, dismiss } from './stores/toast.svelte.js';
+
+const settle = async () => {
+  for (let i = 0; i < 6; i++) {
+    await new Promise((r) => setTimeout(r, 0));
+    flushSync();
+  }
+};
+
+function setInput(el, value) {
+  el.value = value;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  flushSync();
+}
+
+function setSelect(el, value) {
+  const opt = Array.from(el.options).find((o) => o.value === value);
+  if (opt) opt.selected = true;
+  el.value = value;
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  flushSync();
+}
+
+function findButtonByText(root, text) {
+  return Array.from(root.querySelectorAll('button')).find((b) =>
+    b.textContent.trim().includes(text)
+  );
+}
+
+let target;
+let app;
+
+async function mountComp(Comp, props = {}) {
+  target = document.createElement('div');
+  document.body.appendChild(target);
+  app = mount(Comp, { target, props });
+  await settle();
+  return target;
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  localStorage.setItem('webkvm.locale', 'en');
+  setLocale('en');
+
+  Object.values(fx).forEach((fn) => fn.mockReset());
+  fx.listBackupTargets.mockResolvedValue({ targets: [] });
+  fx.listBackupSchedules.mockResolvedValue({ schedules: [] });
+  fx.listBackupJobs.mockResolvedValue({ jobs: [] });
+  fx.listBackupsOnTarget.mockResolvedValue({ backups: [], config: null });
+  fx.listBackupChains.mockResolvedValue({ chains: [] });
+  fx.createBackupTarget.mockResolvedValue({ id: 'pbs-1' });
+  fx.updateBackupTarget.mockResolvedValue({ id: 'pbs-1' });
+  fx.testBackupTarget.mockResolvedValue({ ok: true, message: 'PBS reachable' });
+  fx.listVMs.mockResolvedValue([]);
+  fx.listGroups.mockResolvedValue({ groups: [] });
+  fx.listPools.mockResolvedValue([]);
+  fx.listNetworks.mockResolvedValue([]);
+});
+
+afterEach(async () => {
+  if (app) await unmount(app);
+  app = null;
+  target?.remove();
+  document.body.innerHTML = '';
+  for (const t of getToasts()) dismiss(t.id);
+  vi.unstubAllGlobals();
+});
+
+describe('Backup PBS target UI', () => {
+  it('shows PBS fields, hides path, tests and submits payload with type pbs and no path', async () => {
+    await mountComp(Backup);
+
+    findButtonByText(target, 'Create Target').click();
+    await settle();
+
+    const typeSelect = document.body.querySelector('#add-tgt-type');
+    expect(typeSelect).not.toBeNull();
+    expect(
+      Array.from(typeSelect.options).some(
+        (o) => o.value === 'pbs' && o.textContent.trim() === 'Proxmox Backup Server'
+      )
+    ).toBe(true);
+
+    setSelect(typeSelect, 'pbs');
+    await settle();
+
+    expect(document.body.querySelector('#add-tgt-path')).toBeNull();
+    expect(document.body.querySelector('#add-tgt-pbs-repo')).not.toBeNull();
+    expect(document.body.querySelector('#add-tgt-pbs-ns')).not.toBeNull();
+    expect(document.body.querySelector('#add-tgt-pbs-fp')).not.toBeNull();
+    expect(document.body.querySelector('#add-tgt-pbs-auth-id')).not.toBeNull();
+    expect(document.body.querySelector('#add-tgt-pbs-backup-id')).not.toBeNull();
+    expect(document.body.querySelector('#add-tgt-pbs-pass')).not.toBeNull();
+    expect(document.body.querySelector('#add-tgt-pbs-enc-key')).not.toBeNull();
+
+    setInput(document.body.querySelector('#add-tgt-name'), 'pbs-main');
+    setInput(document.body.querySelector('#add-tgt-pbs-repo'), 'backup@pbs@pbs.local:store');
+    setInput(document.body.querySelector('#add-tgt-pbs-ns'), 'prod');
+    setInput(document.body.querySelector('#add-tgt-pbs-fp'), 'aa:bb:cc');
+    setInput(document.body.querySelector('#add-tgt-pbs-auth-id'), 'backup@pbs!tok');
+    setInput(document.body.querySelector('#add-tgt-pbs-backup-id'), 'host-1');
+    setInput(document.body.querySelector('#add-tgt-pbs-pass'), 's3cr3t');
+    setInput(document.body.querySelector('#add-tgt-pbs-enc-key'), 'enc-key-val');
+
+    findButtonByText(document.body, 'Test connection').click();
+    await settle();
+
+    expect(fx.testBackupTarget).toHaveBeenCalledOnce();
+    const testPayload = fx.testBackupTarget.mock.calls[0][0];
+    expect(testPayload.type).toBe('pbs');
+    expect('path' in testPayload).toBe(false);
+    expect(testPayload.repository).toBe('backup@pbs@pbs.local:store');
+    expect(testPayload.namespace).toBe('prod');
+    expect(testPayload.fingerprint).toBe('aa:bb:cc');
+    expect(testPayload.auth_id).toBe('backup@pbs!tok');
+    expect(testPayload.backup_id).toBe('host-1');
+    expect(testPayload.password).toBe('s3cr3t');
+    expect(testPayload.encryption_key).toBe('enc-key-val');
+    expect(testPayload.enabled).toBe(true);
+    expect(document.body.textContent).toContain('PBS reachable');
+
+    const submitBtn = Array.from(document.body.querySelectorAll('button')).find(
+      (b) => b.textContent.trim() === 'Create Target' && b.closest('[role="dialog"]')
+    );
+    expect(submitBtn).not.toBeUndefined();
+    submitBtn.click();
+    await settle();
+
+    expect(fx.createBackupTarget).toHaveBeenCalledOnce();
+    const createPayload = fx.createBackupTarget.mock.calls[0][0];
+    expect(createPayload.type).toBe('pbs');
+    expect('path' in createPayload).toBe(false);
+    expect(createPayload.repository).toBe('backup@pbs@pbs.local:store');
+    expect(createPayload.backup_id).toBe('host-1');
+    expect(createPayload.password).toBe('s3cr3t');
+    expect(createPayload.encryption_key).toBe('enc-key-val');
+  });
+
+  it('validates repository and backup_id on PBS targets, renders repository on cards, masks secrets on edit, and disables verify in Files', async () => {
+    fx.listBackupTargets.mockResolvedValue({
+      targets: [
+        {
+          id: 'pbs-1',
+          name: 'pbs-main',
+          type: 'pbs',
+          repository: 'backup@pbs@pbs.local:store',
+          namespace: 'prod',
+          backup_id: 'wk1',
+          enabled: true,
+          retention: { keep_last: 3 },
+        },
+      ],
+    });
+    fx.listBackupsOnTarget.mockResolvedValue({
+      backups: [
+        {
+          filename: 'webkvm-host-20261210T010000.000000000Z-abc123-vm1.tar.zst',
+          size: 1024,
+          modified: '2026-12-10T01:00:00Z',
+        },
+      ],
+      config: {
+        filename: 'config/webkvm-config-latest.tar.zst',
+        size: 512,
+        modified: '2026-12-10T01:00:00Z',
+      },
+    });
+
+    await mountComp(Backup);
+
+    expect(target.textContent).toContain('backup@pbs@pbs.local:store');
+
+    // Edit masks write-only secrets and omits empty secrets on save
+    findButtonByText(target, 'Edit').click();
+    await settle();
+
+    const passInput = document.body.querySelector('#add-tgt-pbs-pass');
+    const encInput = document.body.querySelector('#add-tgt-pbs-enc-key');
+    expect(passInput.placeholder).toBe('••••••••');
+    expect(encInput.placeholder).toBe('••••••••');
+
+    setInput(document.body.querySelector('#add-tgt-pbs-backup-id'), 'bad id!');
+    findButtonByText(document.body, 'Save').click();
+    await settle();
+    expect(fx.updateBackupTarget).not.toHaveBeenCalled();
+
+    setInput(document.body.querySelector('#add-tgt-pbs-backup-id'), 'wk1_ok');
+    findButtonByText(document.body, 'Save').click();
+    await settle();
+
+    expect(fx.updateBackupTarget).toHaveBeenCalledOnce();
+    const updatePayload = fx.updateBackupTarget.mock.calls[0][1];
+    expect(updatePayload.type).toBe('pbs');
+    expect('path' in updatePayload).toBe(false);
+    expect('password' in updatePayload).toBe(false);
+    expect('encryption_key' in updatePayload).toBe(false);
+    expect(updatePayload.enabled).toBe(true);
+    expect(updatePayload.retention.keep_last).toBe(3);
+
+    // Files tab disables Verify for PBS targets
+    findButtonByText(target, 'Files').click();
+    await settle();
+    expect(target.textContent).toContain('Verification is executed by the PBS server');
+    const verifyBtns = Array.from(target.querySelectorAll('button')).filter(
+      (b) => b.textContent.trim() === 'Verify'
+    );
+    expect(verifyBtns.length).toBeGreaterThan(0);
+    for (const btn of verifyBtns) {
+      expect(btn.disabled).toBe(true);
+    }
+  });
+
+  it('disables incremental mode in AddScheduleDialog for PBS targets', async () => {
+    await mountComp(AddScheduleDialog, {
+      open: true,
+      targets: [{ id: 'pbs-1', name: 'pbs-main', type: 'pbs' }],
+    });
+
+    const targetSelect = document.body.querySelector('#add-sched-target');
+    const modeSelect = document.body.querySelector('#add-sched-mode');
+    setSelect(modeSelect, 'incremental');
+    expect(modeSelect.value).toBe('incremental');
+
+    setSelect(targetSelect, 'pbs-1');
+    await settle();
+
+    const incOpt = Array.from(modeSelect.options).find((o) => o.value === 'incremental');
+    expect(incOpt.disabled).toBe(true);
+    expect(modeSelect.value).toBe('full');
+    expect(document.body.textContent).toContain(
+      'Incremental mode is not available for PBS targets'
+    );
+  });
+
+  it('calls /api/backup/targets/test with the full PBS payload', async () => {
+    const actual = await vi.importActual('$lib/stores/auth.svelte.js');
+    const calls = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url, opts) => {
+        calls.push({ url: String(url), method: opts?.method || 'GET', body: opts?.body || '' });
+        return Promise.resolve(
+          new Response(JSON.stringify({ ok: true, message: 'ok' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      })
+    );
+
+    const payload = {
+      name: 'pbs-main',
+      type: 'pbs',
+      repository: 'backup@pbs@pbs.local:store',
+      namespace: 'prod',
+      fingerprint: 'aa:bb',
+      auth_id: 'backup@pbs!tok',
+      backup_id: 'wk',
+      password: 'pw',
+      encryption_key: 'ek',
+      enabled: true,
+      retention: { keep_last: 5, keep_days: 0, keep_daily: 0, keep_weekly: 0, keep_monthly: 0 },
+    };
+    await actual.api.testBackupTarget(payload);
+
+    expect(calls).toEqual([
+      {
+        url: '/api/backup/targets/test',
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ]);
+  });
+});

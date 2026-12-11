@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	libvirt "libvirt.org/go/libvirt"
 	"webkvm/internal/backupstore"
+	"webkvm/internal/fsutil"
 	"webkvm/internal/imgsafe"
 	"webkvm/internal/models"
 	"webkvm/internal/sysutil"
@@ -42,6 +43,8 @@ var cloneNames sync.Map
 //   - req.Linked=false (default): a fully independent copy via
 //     qemu-img convert. Slower, uses full disk space, no dependency.
 func (c *Connector) CloneDomain(id string, req models.CloneVMRequest) (_ models.VM, retErr error) {
+	seedReferencesMu.RLock()
+	defer seedReferencesMu.RUnlock()
 	if c.isRemote() {
 		return models.VM{}, fmt.Errorf("KVM cloning is only supported on the WebKVM server managing the source disks")
 	}
@@ -261,7 +264,7 @@ func autostartEnabledOrFalse(dom *libvirt.Domain) bool {
 type ExportBackupOptions struct {
 	Compress    string // "gzip" (legacy) or "zstd" (default for new exports)
 	ZstdLevel   int    // 1..22, default 19
-	RepackDisks bool   // if true, run qemu-img convert -c on each disk first
+	RepackDisks bool   // if true, compress qcow2 disks; keep raw disks unchanged
 }
 
 // ExportDomain streams a backup of the domain (XML + disk files) to w.
@@ -269,21 +272,11 @@ type ExportBackupOptions struct {
 // gzip); pass opts.Compress="gzip" for backward compatibility with
 // archives produced by older versions of WebKVM.
 //
-// The output is a tar containing domain.xml, optional re-packed
-// qcow2 files in disks/, and a manifest.txt. When opts.RepackDisks
-// is true, each disk is re-packed with `qemu-img convert -c -O qcow2`
-// (cluster packing) which usually shrinks the backup by 20-50%.
-// qemu-img writes to stdout and the bytes are piped straight into the
-// tar — no temporary file is ever created on disk.
+// The output is a tar containing domain.xml, disks/, and manifest.txt.
+// When opts.RepackDisks is true, the producer compresses and flattens
+// qcow2 disks into standalone images. Raw disks retain their original format.
 //
-// Phase II: this function is now a thin shim over the shared
-// producer in internal/backupstore. The bytes it produces are
-// byte-for-byte identical to what the backup runner stores
-// for a per-VM tar (the runner and the browser export use the
-// same ProduceVMArchive). The libvirt-specific glue — domain
-// lookup, XML fetch, disk validation, repack-via-qemu-img —
-// stays here; only the tar+compress step moved.
-//
+// Export and scheduled backup share the archive producer.
 // The VM must be shut off before exporting.
 func (c *Connector) ExportDomain(ctx context.Context, id string, opts ExportBackupOptions, w io.Writer) (backupstore.ProducerResult, error) {
 	if err := c.ensureConnected(); err != nil {
@@ -295,7 +288,20 @@ func (c *Connector) ExportDomain(ctx context.Context, id string, opts ExportBack
 	}
 	defer dom.Free()
 
-	xmlDesc, err := dom.GetXMLDesc(0)
+	var xmlFlags libvirt.DomainXMLFlags
+	if opts.RepackDisks {
+		state, _, err := dom.GetState()
+		if err != nil {
+			return backupstore.ProducerResult{}, fmt.Errorf("get VM state: %w", err)
+		}
+		if state != libvirt.DOMAIN_SHUTOFF {
+			return backupstore.ProducerResult{}, errors.New("VM must be shut off before repacking disks")
+		}
+		// Use the configured disk graph, not backing paths discovered by a
+		// running QEMU process.
+		xmlFlags = libvirt.DOMAIN_XML_INACTIVE
+	}
+	xmlDesc, err := dom.GetXMLDesc(xmlFlags)
 	if err != nil {
 		return backupstore.ProducerResult{}, fmt.Errorf("get xml: %w", err)
 	}
@@ -433,6 +439,9 @@ type ImportOpts struct {
 	// code (restore_copying, restore_define, done...) and its
 	// interpolation vars as the import progresses. Optional.
 	OnProgress func(pct int, stage string, vars map[string]any)
+	// OnArtifacts receives the files created by a successful KVM import and
+	// a cleanup function to call only after deleting the imported domain.
+	OnArtifacts func(pool string, names []string, cleanup func() error)
 }
 
 func (o ImportOpts) report(pct int, stage string, vars map[string]any) {
@@ -630,6 +639,14 @@ func (c *Connector) ImportDomain(tarPath, newName, poolName string, opts ImportO
 	}
 	tr2 := tar.NewReader(raw2)
 	diskWritten := map[string]string{} // arcName -> dst path
+	extractionComplete := false
+	defer func() {
+		if !extractionComplete {
+			removeImportedDisks(diskWritten)
+		}
+	}()
+	var artifacts importedFiles
+	var firstDiskPath string
 
 	// The destination basename is the new VM name, with a
 	// counter suffix on collision. The first disk lands as
@@ -639,6 +656,7 @@ func (c *Connector) ImportDomain(tarPath, newName, poolName string, opts ImportO
 	// XML rewrite can map each <source file='...'> reference
 	// to its new on-disk path.
 	diskCounter := 0
+	var activePath string // actual destination of the first imported disk
 	budget := newDiskBudget(poolPath)
 
 	for {
@@ -689,21 +707,19 @@ func (c *Connector) ImportDomain(tarPath, newName, poolName string, opts ImportO
 		if err := budget.take(hdr.Size); err != nil {
 			return "", "", nil, err
 		}
-		f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
-		if err != nil {
-			return "", "", nil, fmt.Errorf("create disk %s: %w", dst, err)
+		if err := writeArchiveBody(tr2, dst, hdr.Size); err != nil {
+			return "", "", nil, fmt.Errorf("extract disk %s: %w", dst, err)
 		}
-		if _, err := copyLimited(f, tr2, hdr.Size); err != nil {
-			f.Close()
-			return "", "", nil, fmt.Errorf("write disk %s: %w", dst, err)
+		if diskCounter == 0 {
+			activePath = dst
 		}
-		if err := f.Close(); err != nil {
-			return "", "", nil, fmt.Errorf("close disk %s: %w", dst, err)
+		artifacts.record(dst)
+		if firstDiskPath == "" {
+			firstDiskPath = dst
 		}
 		diskWritten[hdr.Name] = dst
 		diskCounter++
 	}
-
 	// Re-register the new files with libvirt. We wrote them directly
 	// to the pool directory (to avoid a multi-GB []byte allocation),
 	// which bypasses the volume registry. Without a refresh, the
@@ -799,6 +815,7 @@ func (c *Connector) ImportDomain(tarPath, newName, poolName string, opts ImportO
 		}
 		return "", "", nil, fmt.Errorf("define domain: %w", err)
 	}
+	extractionComplete = true
 	defer dom.Free()
 	uuid, err := dom.GetUUIDString()
 	if err != nil {
@@ -828,7 +845,7 @@ func (c *Connector) ImportDomain(tarPath, newName, poolName string, opts ImportO
 	// but do not abort the import (the VM is already defined and the
 	// active disk is usable without the snapshot history).
 	opts.report(95, "restore_define", nil)
-	snapWarn := c.restoreSnapshots(tarPath, resolvedName, poolPath, dom)
+	snapWarn := c.restoreSnapshots(tarPath, resolvedName, poolName, poolPath, activePath, dom, &artifacts)
 	if snapWarn != "" {
 		warnings = append(warnings, snapWarn)
 	}
@@ -842,6 +859,7 @@ func (c *Connector) ImportDomain(tarPath, newName, poolName string, opts ImportO
 		}
 		return "", "", nil, fmt.Errorf("imported disk rejected: %w", cerr)
 	}
+	artifacts.report(c, poolName, opts.OnArtifacts)
 	opts.report(100, "done", nil)
 
 	return uuid, resolvedName, warnings, nil
@@ -910,25 +928,102 @@ func verifyImportedDisks(dom *libvirt.Domain, poolPath string, written map[strin
 // writeArchiveBody streams an archive entry (r) straight to path
 // without buffering it in memory. Snapshot overlays / base disks can
 // be gigabytes; io.ReadAll on them would OOM the backend.
+func removeImportedDisks(disks map[string]string) {
+	for _, path := range disks {
+		_ = os.Remove(path)
+	}
+}
+
 func writeArchiveBody(r io.Reader, path string, max int64) error {
+	// A pool may contain unrelated volumes or symlinks, and a path
+	// selected by VMDiskPath is only a candidate until this open.
 	cleaned := filepath.Clean(path)
 	if !filepath.IsAbs(cleaned) || strings.Contains(cleaned, "..") {
 		return fmt.Errorf("invalid archive path %q", path)
 	}
-	f, err := os.Create(cleaned)
+	f, err := fsutil.CreateExclusive(filepath.Dir(cleaned), filepath.Base(cleaned), 0644)
 	if err != nil {
 		return err
 	}
 	if _, cerr := copyLimited(f, r, max); cerr != nil {
 		_ = f.Close()
-		_ = os.Remove(cleaned)
+		_ = os.Remove(path)
 		return cerr
 	}
 	if cerr := f.Close(); cerr != nil {
-		_ = os.Remove(cleaned)
+		_ = os.Remove(path)
 		return cerr
 	}
 	return nil
+}
+
+// importedFiles records the exact files created in the selected pool,
+// including snapshot layers that are absent from the active domain XML.
+type importedFiles []struct {
+	path string
+	info os.FileInfo
+}
+
+func (files *importedFiles) record(path string) {
+	if files == nil {
+		return
+	}
+	info, _ := os.Lstat(path)
+	*files = append(*files, struct {
+		path string
+		info os.FileInfo
+	}{path, info})
+}
+
+func (files importedFiles) report(c *Connector, pool string, onArtifacts func(string, []string, func() error)) {
+	if onArtifacts == nil {
+		return
+	}
+	names := make([]string, 0, len(files))
+	for _, f := range files {
+		names = append(names, filepath.Base(f.path))
+	}
+	onArtifacts(pool, names, func() error {
+		if len(files) == 0 {
+			return nil
+		}
+		if err := c.ensureConnected(); err != nil {
+			return err
+		}
+		sources, err := c.diskSourcesInUse()
+		if err != nil {
+			return err
+		}
+		for i, f := range files {
+			if sources.contains(models.StorageVolume{Pool: pool, Name: names[i], Path: f.path}) {
+				return fmt.Errorf("imported disk %q is still in use", f.path)
+			}
+		}
+		cleanupErr := files.cleanup()
+		if err := c.RefreshPool(pool); err != nil {
+			slog.Warn("import_rollback_pool_refresh_failed", "pool", pool, "err", err)
+		}
+		return cleanupErr
+	})
+}
+
+func (files importedFiles) cleanup() error {
+	var errs []error
+	for _, f := range files {
+		current, err := os.Lstat(f.path)
+		switch {
+		case os.IsNotExist(err):
+			continue
+		case err == nil && (f.info == nil || !current.Mode().IsRegular() || !os.SameFile(current, f.info)):
+			err = fmt.Errorf("imported file identity changed")
+		case err == nil:
+			err = os.Remove(f.path)
+		}
+		if err != nil && !os.IsNotExist(err) {
+			errs = append(errs, fmt.Errorf("remove imported disk %q: %w", f.path, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // restoreSnapshots reads snapshot entries from a backup archive,
@@ -936,7 +1031,7 @@ func writeArchiveBody(r io.Reader, path string, max int64) error {
 // and recreates each snapshot via DomainSnapshotCreateXML with the
 // REDEFINE flag. Returns a non-fatal warning string, or empty string
 // on success.
-func (c *Connector) restoreSnapshots(tarPath, resolvedName, poolPath string, dom *libvirt.Domain) string {
+func (c *Connector) restoreSnapshots(tarPath, resolvedName, poolName, poolPath, activePath string, dom *libvirt.Domain, artifacts *importedFiles) string {
 	raw3, cleanup3, err := openOVAStream(tarPath)
 	if err != nil {
 		return fmt.Sprintf("restore snapshots: open archive: %v", err)
@@ -945,16 +1040,43 @@ func (c *Connector) restoreSnapshots(tarPath, resolvedName, poolPath string, dom
 
 	tr3 := tar.NewReader(raw3)
 	snapBudget := newDiskBudget(poolPath)
+	var allocated []string
+	keepVolumes := false
+	defer func() {
+		if !keepVolumes {
+			for _, path := range allocated {
+				_ = os.Remove(path)
+			}
+		}
+	}()
+	// Export locates snapshot volumes by these filenames. Reserve each
+	// name exclusively and stop snapshot restoration if it is occupied.
+	writeVolume := func(suffix string, size int64) (string, error) {
+		path := filepath.Join(poolPath, resolvedName+suffix)
+		if !filepath.IsAbs(path) || strings.Contains(path, "..") {
+			return "", fmt.Errorf("invalid archive path %q", path)
+		}
+		if err := snapBudget.take(size); err != nil {
+			return "", err
+		}
+		if err := writeArchiveBody(tr3, path, size); err != nil {
+			if errors.Is(err, os.ErrExist) {
+				return "", fmt.Errorf("%s: %w", path, err)
+			}
+			return "", err
+		}
+		allocated = append(allocated, path)
+		return path, nil
+	}
 
 	// Collect snapshot data from the archive.
 	type snapRestore struct {
-		xmlBytes      []byte
-		volumeArcName string // archive entry name for the overlay file
-		snapName      string // snapshot name (e.g. "snap1")
+		xmlBytes   []byte
+		volumePath string
 	}
 	snapshots := map[string]*snapRestore{} // snapName → restore data
-	var baseVolumeArc string               // "_base" volume archive entry
-	var restoreOrder []string              // snapshot names in archive order
+	var basePath string
+	var restoreOrder []string // snapshot names in archive order
 
 	for {
 		hdr, err := tr3.Next()
@@ -983,14 +1105,18 @@ func (c *Connector) restoreSnapshots(tarPath, resolvedName, poolPath string, dom
 		if snapName == "_base" {
 			// Root base disk of the backing chain.
 			if len(parts) == 2 {
-				basePath := filepath.Join(poolPath, resolvedName+".base")
-				if werr := snapBudget.take(hdr.Size); werr != nil {
-					return fmt.Sprintf("restore snapshots: %v", werr)
+				if basePath != "" {
+					return "restore snapshots: duplicate _base volume"
 				}
-				if werr := writeArchiveBody(tr3, basePath, hdr.Size); werr != nil {
+				var werr error
+				basePath, werr = writeVolume(".base", hdr.Size)
+				if werr != nil {
+					if errors.Is(werr, os.ErrExist) {
+						return fmt.Sprintf("restore snapshots: %v; existing volume preserved", werr)
+					}
 					return fmt.Sprintf("restore snapshots: write _base: %v", werr)
 				}
-				baseVolumeArc = basePath
+				artifacts.record(basePath)
 			}
 			continue
 		}
@@ -1003,7 +1129,7 @@ func (c *Connector) restoreSnapshots(tarPath, resolvedName, poolPath string, dom
 			}
 			name := strings.TrimSuffix(snapName, ".xml")
 			if _, ok := snapshots[name]; !ok {
-				snapshots[name] = &snapRestore{snapName: name}
+				snapshots[name] = &snapRestore{}
 				restoreOrder = append(restoreOrder, name)
 			}
 			snapshots[name].xmlBytes = body
@@ -1012,22 +1138,26 @@ func (c *Connector) restoreSnapshots(tarPath, resolvedName, poolPath string, dom
 			// pool — io.ReadAll here OOMs the backend on VMs with
 			// multi-GB snapshots (the overlay bodies are GBs).
 			if _, ok := snapshots[snapName]; !ok {
-				snapshots[snapName] = &snapRestore{snapName: snapName}
+				snapshots[snapName] = &snapRestore{}
 				restoreOrder = append(restoreOrder, snapName)
 			}
-			snapshots[snapName].volumeArcName = hdr.Name
-			// Write the overlay to the pool.
-			volPath := filepath.Join(poolPath, resolvedName+"."+snapName)
-			if werr := snapBudget.take(hdr.Size); werr != nil {
-				return fmt.Sprintf("restore snapshots: %v", werr)
+			sr := snapshots[snapName]
+			if sr.volumePath != "" {
+				return fmt.Sprintf("restore snapshots: duplicate %s volume", snapName)
 			}
-			if werr := writeArchiveBody(tr3, volPath, hdr.Size); werr != nil {
+			var werr error
+			sr.volumePath, werr = writeVolume("."+snapName, hdr.Size)
+			if werr != nil {
+				if errors.Is(werr, os.ErrExist) {
+					return fmt.Sprintf("restore snapshots: %v; existing volume preserved", werr)
+				}
 				return fmt.Sprintf("restore snapshots: write %s: %v", snapName, werr)
 			}
+			artifacts.record(sr.volumePath)
 		}
 	}
 
-	if len(snapshots) == 0 && baseVolumeArc == "" {
+	if len(snapshots) == 0 && basePath == "" {
 		return "" // no snapshot data in archive
 	}
 
@@ -1038,9 +1168,11 @@ func (c *Connector) restoreSnapshots(tarPath, resolvedName, poolPath string, dom
 	// original source, which doesn't exist on this machine. We
 	// rebase each overlay to point to the correct file in the pool.
 	//
-	// The active disk (from disks/) is already at
-	// pool/<resolvedName>.qcow2 — its backing file needs to point
-	// to the last snapshot overlay (or the base if no snapshots).
+	// The active disk from disks/ needs to point to the last snapshot
+	// overlay (or the base if there are no overlays).
+	if len(allocated) != 0 && activePath == "" {
+		return "restore snapshots: archive has no imported active disk"
+	}
 	qemuImg, qerr := exec.LookPath("qemu-img")
 	if qerr != nil {
 		return "restore snapshots: qemu-img not found, snapshots not restored"
@@ -1048,16 +1180,13 @@ func (c *Connector) restoreSnapshots(tarPath, resolvedName, poolPath string, dom
 
 	// Walk in archive order (oldest → newest). Each overlay's
 	// backing file should be the previous file in the chain.
-	var prevPath string
-	if baseVolumeArc != "" {
-		prevPath = baseVolumeArc // pool/<resolvedName>.base
-	}
+	prevPath := basePath
 	for _, name := range restoreOrder {
 		sr := snapshots[name]
-		if sr.volumeArcName == "" {
+		if sr.volumePath == "" {
 			continue // no overlay volume for this snapshot
 		}
-		volPath := filepath.Join(poolPath, resolvedName+"."+name)
+		volPath := sr.volumePath
 		if prevPath != "" {
 			// Fix the backing file reference.
 			cmd := exec.Command(qemuImg, "rebase", "-u", "-b", prevPath, volPath)
@@ -1072,19 +1201,18 @@ func (c *Connector) restoreSnapshots(tarPath, resolvedName, poolPath string, dom
 		prevPath = volPath
 	}
 
+	// From here on the active disk or snapshot metadata may reference
+	// the restored volumes, even if a later operation fails.
+	keepVolumes = true
 	// Rebase the active disk (pool/<resolvedName>.qcow2) to point
 	// to the last overlay in the chain (or the base if no overlays).
-	activePath := filepath.Join(poolPath, resolvedName+".qcow2")
+	if prevPath != "" && activePath == "" {
+		return "restore snapshots: archive has no active disk"
+	}
 	if prevPath != "" {
 		cmd := exec.Command(qemuImg, "rebase", "-u", "-b", prevPath, activePath)
 		if output, rerr := cmd.CombinedOutput(); rerr != nil {
 			return fmt.Sprintf("restore snapshots: rebase active disk: %v: %s", rerr, string(output))
-		}
-	} else if baseVolumeArc != "" {
-		// Only the base exists — rebase active to base.
-		cmd := exec.Command(qemuImg, "rebase", "-u", "-b", baseVolumeArc, activePath)
-		if output, rerr := cmd.CombinedOutput(); rerr != nil {
-			return fmt.Sprintf("restore snapshots: rebase active to base: %v: %s", rerr, string(output))
 		}
 	}
 
@@ -1096,14 +1224,10 @@ func (c *Connector) restoreSnapshots(tarPath, resolvedName, poolPath string, dom
 		if len(sr.xmlBytes) == 0 {
 			continue
 		}
-		overlay := ""
-		if sr.volumeArcName != "" {
-			overlay = filepath.Join(poolPath, resolvedName+"."+name)
-		}
 		// Untrusted metadata: validated and re-serialised; the embedded
 		// <domain> is dropped so a later revert cannot install a
 		// definition chosen by the archive (audit #2).
-		cleanXML, verr := SanitizeSnapshotXML(string(sr.xmlBytes), overlay)
+		cleanXML, verr := SanitizeSnapshotXML(string(sr.xmlBytes), sr.volumePath)
 		if verr != nil {
 			return fmt.Sprintf("restore snapshots: snapshot %s rejected: %v", name, verr)
 		}
@@ -1114,7 +1238,7 @@ func (c *Connector) restoreSnapshots(tarPath, resolvedName, poolPath string, dom
 	}
 
 	// Refresh the pool so libvirt discovers the new snapshot volumes.
-	if pool, perr := c.conn.LookupStoragePoolByName(c.DiskPoolName()); perr == nil {
+	if pool, perr := c.conn.LookupStoragePoolByName(poolName); perr == nil {
 		_ = pool.Refresh(0)
 		pool.Free()
 	}

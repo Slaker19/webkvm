@@ -144,7 +144,7 @@
 
 <div
   bind:this={containerEl}
-  class="flex flex-col rounded-xl border border-border/80 bg-card overflow-hidden shadow-xs transition-all {isFullscreen
+  class="flex flex-col rounded-xl border border-border/80 bg-card overflow-hidden shadow-xs transition {isFullscreen
     ? 'fixed inset-0 z-50 rounded-none border-none bg-black'
     : 'min-h-[560px] h-[calc(100vh-280px)]'}"
 >

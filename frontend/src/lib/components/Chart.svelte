@@ -43,6 +43,7 @@
   {height}
   preserveAspectRatio="none"
   class="overflow-hidden"
+  aria-hidden="true"
 >
   {#if path.d}
     <path d={path.fill} fill={color} fill-opacity={fillOpacity} stroke="none" />

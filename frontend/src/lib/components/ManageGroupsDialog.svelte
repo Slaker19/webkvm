@@ -94,7 +94,7 @@
             <button
               type="button"
               onclick={() => (newGroupColor = c)}
-              class="w-5 h-5 rounded-full border-2 transition-all {newGroupColor === c
+              class="w-5 h-5 rounded-full border-2 transition {newGroupColor === c
                 ? 'border-foreground scale-110'
                 : 'border-transparent'}"
               style="background-color: {c}"
@@ -152,6 +152,7 @@
                       stroke="currentColor"
                       stroke-width="2"
                       viewBox="0 0 24 24"
+                      aria-hidden="true"
                       ><polyline points="3 6 5 6 21 6" /><path
                         d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"
                       /></svg

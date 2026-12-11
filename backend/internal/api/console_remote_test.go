@@ -19,6 +19,7 @@ import (
 	"github.com/gorilla/websocket"
 	"golang.org/x/crypto/ssh"
 
+	"webkvm/internal/auth"
 	"webkvm/internal/compute"
 	"webkvm/internal/config"
 	"webkvm/internal/libvirt"
@@ -417,6 +418,8 @@ func TestRemoteGraphicsReadsRemoteDomainXML(t *testing.T) {
 
 func TestConsoleTicketsBoundToNodeAndVM(t *testing.T) {
 	f := newRemoteConsoleFixture(t, true)
+	authMgr := auth.NewManager("console-scope-test-secret", nil)
+	t.Cleanup(authMgr.Close)
 	other := *f.h
 	other.remote = &remoteTarget{node: nodes.Node{ID: "other-node", Name: "other"}}
 	local := *f.h
@@ -441,11 +444,13 @@ func TestConsoleTicketsBoundToNodeAndVM(t *testing.T) {
 		return s[:strings.Index(s, `"`)]
 	}
 	check := func(h *Handler, tk, vm string) int {
-		req := httptest.NewRequest(http.MethodGet, "/x?vt="+tk, nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/vms/"+vm+"/vnc?vt="+tk, nil)
 		w := httptest.NewRecorder()
-		if h.checkConsoleTicket(w, req, vm) {
-			return 200
-		}
+		authMgr.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if h.checkConsoleTicket(w, r, vm) {
+				w.WriteHeader(http.StatusOK)
+			}
+		})).ServeHTTP(w, req)
 		return w.Code
 	}
 	tk := issue(f.h, "v1")
@@ -458,7 +463,7 @@ func TestConsoleTicketsBoundToNodeAndVM(t *testing.T) {
 	if c := check(&local, tk, "v1"); c != 403 {
 		t.Errorf("remote ticket on local: %d", c)
 	}
-	if c := check(f.h, tk, "v2"); c != 403 {
+	if c := check(f.h, tk, "v2"); c != 401 {
 		t.Errorf("other vm: %d", c)
 	}
 	ltk := issue(&local, "v1")
@@ -468,11 +473,15 @@ func TestConsoleTicketsBoundToNodeAndVM(t *testing.T) {
 	if c := check(f.h, ltk, "v1"); c != 403 {
 		t.Errorf("local ticket replayed on remote: %d", c)
 	}
-	if c := check(f.h, "never-minted", "v1"); c != 403 {
-		t.Errorf("unknown ticket on remote: %d", c)
+	unbound, err := auth.IssueVNCTicket("admin", models.RoleAdmin, "v1", 0)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if c := check(&local, "never-minted", "v1"); c != 200 {
-		t.Errorf("unknown ticket on local must keep legacy behaviour: %d", c)
+	if c := check(f.h, unbound, "v1"); c != 403 {
+		t.Errorf("unbound authenticated ticket on remote: %d", c)
+	}
+	if c := check(&local, unbound, "v1"); c != 403 {
+		t.Errorf("unbound authenticated ticket on local: %d", c)
 	}
 }
 

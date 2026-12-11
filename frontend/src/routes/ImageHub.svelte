@@ -518,7 +518,7 @@
     <div class="mt-5 flex items-center gap-2 overflow-x-auto border-b border-border/50 text-xs">
       <button
         onclick={() => (activeTab = 'containers')}
-        class="flex items-center gap-2 px-3.5 py-2.5 font-medium border-b-2 -mb-px transition-all shrink-0 whitespace-nowrap {activeTab ===
+        class="flex items-center gap-2 px-3.5 py-2.5 font-medium border-b-2 -mb-px transition shrink-0 whitespace-nowrap {activeTab ===
         'containers'
           ? 'border-accent text-accent font-bold'
           : 'border-transparent text-muted-foreground hover:text-foreground'}"
@@ -534,7 +534,7 @@
 
       <button
         onclick={() => (activeTab = 'cloud-base')}
-        class="flex items-center gap-2 px-3.5 py-2.5 font-medium border-b-2 -mb-px transition-all shrink-0 whitespace-nowrap {activeTab ===
+        class="flex items-center gap-2 px-3.5 py-2.5 font-medium border-b-2 -mb-px transition shrink-0 whitespace-nowrap {activeTab ===
         'cloud-base'
           ? 'border-accent text-accent font-bold'
           : 'border-transparent text-muted-foreground hover:text-foreground'}"
@@ -550,7 +550,7 @@
 
       <button
         onclick={() => (activeTab = 'isos')}
-        class="flex items-center gap-2 px-3.5 py-2.5 font-medium border-b-2 -mb-px transition-all shrink-0 whitespace-nowrap {activeTab ===
+        class="flex items-center gap-2 px-3.5 py-2.5 font-medium border-b-2 -mb-px transition shrink-0 whitespace-nowrap {activeTab ===
         'isos'
           ? 'border-accent text-accent font-bold'
           : 'border-transparent text-muted-foreground hover:text-foreground'}"
@@ -566,7 +566,7 @@
 
       <button
         onclick={() => (activeTab = 'cloud-init')}
-        class="flex items-center gap-2 px-3.5 py-2.5 font-medium border-b-2 -mb-px transition-all shrink-0 whitespace-nowrap {activeTab ===
+        class="flex items-center gap-2 px-3.5 py-2.5 font-medium border-b-2 -mb-px transition shrink-0 whitespace-nowrap {activeTab ===
         'cloud-init'
           ? 'border-accent text-accent font-bold'
           : 'border-transparent text-muted-foreground hover:text-foreground'}"
@@ -663,7 +663,7 @@
                must never be able to blank a page again. -->
           {#each filteredContainerImages as img (img.fingerprint || img.ref)}
             <div
-              class="flex flex-col justify-between rounded-2xl border bg-card p-4 transition-all duration-200 {img.is_local
+              class="flex flex-col justify-between rounded-2xl border bg-card p-4 transition duration-200 {img.is_local
                 ? 'border-success/30 bg-success/[0.02] shadow-sm'
                 : 'border-border'}"
             >
@@ -838,7 +838,7 @@
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {#each filteredBaseCloudImages as b (b.id)}
             <div
-              class="flex flex-col justify-between rounded-2xl border bg-card p-4 transition-all duration-200 {b.is_cached
+              class="flex flex-col justify-between rounded-2xl border bg-card p-4 transition duration-200 {b.is_cached
                 ? 'border-accent/40 bg-accent/[0.02] shadow-sm'
                 : 'border-border'}"
             >
@@ -971,7 +971,7 @@
             <label class="cursor-pointer">
               <input type="file" accept=".iso" onchange={handleIsoUpload} class="hidden" />
               <span
-                class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-card border border-border hover:bg-muted text-xs font-semibold text-foreground shadow-sm transition-all"
+                class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-card border border-border hover:bg-muted text-xs font-semibold text-foreground shadow-sm transition"
               >
                 <Icon name="upload" size={13} />
                 <span>{t('imagehub.uploadISOButton')}</span>
@@ -998,7 +998,7 @@
             </div>
             <div class="w-full h-2 rounded-full bg-muted overflow-hidden">
               <div
-                class="h-full bg-accent transition-all duration-200"
+                class="h-full bg-accent transition duration-200"
                 style="width: {uploadIsoProgress}%"
               ></div>
             </div>
@@ -1018,7 +1018,7 @@
           <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {#each filteredISOs as iso (iso.name + (iso.pool || ''))}
               <div
-                class="flex flex-col justify-between rounded-2xl border border-border bg-card p-4 hover:border-accent/40 transition-all"
+                class="flex flex-col justify-between rounded-2xl border border-border bg-card p-4 hover:border-accent/40 transition"
               >
                 <div>
                   <div class="flex items-start justify-between gap-2 mb-2">

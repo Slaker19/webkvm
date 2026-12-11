@@ -223,7 +223,7 @@ func TestMiddleware_ValidBearer_AllowsRequest(t *testing.T) {
 // proves only the password, not the second factor.
 func TestMiddleware_RejectsMFATokenAsSession(t *testing.T) {
 	m := newTestManager(t)
-	mfa, err := m.GenerateMFAToken("alice")
+	mfa, err := m.GenerateMFAToken("alice", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -643,5 +643,30 @@ func TestMiddleware_LiveRole_APITokenNotDuplicated(t *testing.T) {
 	}
 	if roleLookupCalls != 0 {
 		t.Fatalf("api token called roleLookup %d times, want 0", roleLookupCalls)
+	}
+}
+
+func TestValidateMFAToken_RequiresExplicitEpoch(t *testing.T) {
+	m := newTestManager(t)
+	legacy, err := jwt.NewWithClaims(jwt.SigningMethodHS256, Claims{
+		Username: "alice",
+		Role:     "mfa_pending",
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    "webkvm_mfa",
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Minute)),
+		},
+	}).SignedString(m.secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.ValidateMFAToken(legacy); err == nil {
+		t.Fatal("accepted legacy MFA token with no epoch")
+	}
+	pending, err := m.GenerateMFAToken("alice", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if username, epoch, err := m.ValidateMFAToken(pending); err != nil || username != "alice" || epoch != 0 {
+		t.Fatalf("explicit zero epoch: username = %q, epoch = %d, err = %v", username, epoch, err)
 	}
 }

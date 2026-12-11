@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -56,7 +57,7 @@ func TestInspect_RejectsBackingFile(t *testing.T) {
 	}
 	// Convert must refuse it too and must not leave an output behind.
 	dst := filepath.Join(dir, "out.qcow2")
-	if err := Convert(context.Background(), bad, dst, "qcow2", time.Minute); err == nil {
+	if err := Convert(context.Background(), bad, dst, "qcow2", 0o666, time.Minute); err == nil {
 		t.Fatal("Convert accepted a backing file")
 	}
 	if _, err := os.Stat(dst); err == nil {
@@ -114,7 +115,7 @@ func TestConvert_NeverOverwrites(t *testing.T) {
 	mk(t, "create", "-f", "raw", src, "1M")
 	dst := filepath.Join(dir, "out.qcow2")
 	os.WriteFile(dst, []byte("precious"), 0o600)
-	err := Convert(context.Background(), src, dst, "raw", time.Minute)
+	err := Convert(context.Background(), src, dst, "raw", 0o666, time.Minute)
 	if !errors.Is(err, os.ErrExist) {
 		t.Fatalf("expected ErrExist, got %v", err)
 	}
@@ -122,7 +123,7 @@ func TestConvert_NeverOverwrites(t *testing.T) {
 		t.Fatal("existing file overwritten")
 	}
 	dst2 := filepath.Join(dir, "new.qcow2")
-	if err := Convert(context.Background(), src, dst2, "raw", time.Minute); err != nil {
+	if err := Convert(context.Background(), src, dst2, "raw", 0o666, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Inspect(context.Background(), dst2, "qcow2"); err != nil {
@@ -147,5 +148,33 @@ func TestCheckChainInside(t *testing.T) {
 	mk(t, "create", "-f", "qcow2", "-b", hostfile, "-F", "raw", evil)
 	if err := CheckChainInside(context.Background(), evil, "qcow2", pool); err == nil {
 		t.Fatal("chain leaving the pool accepted")
+	}
+}
+
+func TestInspectRejectsQCOW2ReferencesBeforeInvokingQEMU(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	for _, tt := range []struct {
+		name   string
+		offset int
+		value  byte
+		reason string
+	}{
+		{"backing", 15, 80, "backing file"},
+		{"external data", 79, 1 << 2, "external data-file"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// A header only, with no filename or usable disk contents.
+			header := make([]byte, 80)
+			copy(header, "QFI\xfb")
+			header[7] = 3
+			header[tt.offset] = tt.value
+			path := filepath.Join(t.TempDir(), "image.download")
+			if err := os.WriteFile(path, header, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Inspect(context.Background(), path, "qcow2"); err == nil || !strings.Contains(err.Error(), tt.reason) {
+				t.Fatalf("Inspect error = %v, want %q before invoking qemu-img", err, tt.reason)
+			}
+		})
 	}
 }

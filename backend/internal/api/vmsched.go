@@ -83,13 +83,11 @@ func (h *Handler) PowerVMNow(w http.ResponseWriter, r *http.Request) {
 	action := chi.URLParam(r, "action")
 	switch action {
 	case "start":
-		if !h.isRemote() {
-			if err := h.checkStartQuota(id); err != nil {
-				jsonErr(w, http.StatusConflict, err.Error())
-				return
-			}
+		start := h.workloadStarter.Start
+		if h.isRemote() {
+			start = h.compute.StartDomain
 		}
-		if err := h.compute.StartDomain(id); err != nil {
+		if err := start(id); err != nil {
 			h.vmActionErr(w, err, humanizeStartError)
 			return
 		}

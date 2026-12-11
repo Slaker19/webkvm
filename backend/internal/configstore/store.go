@@ -166,15 +166,7 @@ func (s *Store) load() error {
 	return nil
 }
 
-// save writes to disk, locking internally. Used by Load and the public API.
-func (s *Store) save() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.saveLocked()
-}
-
-// saveLocked writes to disk assuming the caller already holds the lock
-// (write or read).
+// saveLocked writes to disk assuming the caller already holds the lock.
 func (s *Store) saveLocked() error {
 	values := make(Set, len(s.values))
 	for k, v := range s.values {
@@ -329,15 +321,6 @@ func (s *Store) PendingRestart() []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-func equalDefault(f Field, v interface{}) bool {
-	if v == nil && f.Default == nil {
-		return true
-	}
-	a, _ := json.Marshal(v)
-	b, _ := json.Marshal(f.Default)
-	return string(a) == string(b)
 }
 
 // SetMany validates and applies a batch of changes. Returns the list of

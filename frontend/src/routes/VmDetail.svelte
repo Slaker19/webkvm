@@ -19,6 +19,7 @@
   import { isContainer } from '$lib/utils/computeType.js';
   import { networkOptionLabel } from '$lib/utils/networkLabel.js';
   import { vmIps } from '$lib/utils/vmIps.js';
+  import { motionDuration } from '$lib/utils/motion.js';
   import { events } from '$lib/stores/events.svelte.js';
   import { navigate, getRoute } from '$lib/router.svelte.js';
   import { toast } from '$lib/components/ui/toast';
@@ -1761,7 +1762,14 @@
         class="p-1.5 rounded-md hover:bg-muted text-muted-foreground hover:text-foreground transition-colors shrink-0"
         aria-label="Back"
       >
-        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+        <svg
+          class="w-4 h-4"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          viewBox="0 0 24 24"
+          aria-hidden="true"
+        >
           <polyline points="15 18 9 12 15 6" />
         </svg>
       </button>
@@ -2153,7 +2161,7 @@
             </h2>
             <div class="space-y-2">
               {#key vm.state}
-                <div transition:fade={{ duration: 150 }}>
+                <div transition:fade={{ duration: motionDuration(150) }}>
                   {#if vm.state === 'shutoff' && vmMeta?.template}
                     <p class="text-xs text-muted-foreground text-center py-2">
                       {t('vmDetail.templateStartBlocked')}
@@ -3267,6 +3275,7 @@
                 stroke="currentColor"
                 stroke-width="1.5"
                 viewBox="0 0 24 24"
+                aria-hidden="true"
                 ><rect x="3" y="3" width="18" height="18" rx="2" /><circle
                   cx="8.5"
                   cy="8.5"
@@ -3355,6 +3364,7 @@
               stroke="currentColor"
               stroke-width="2"
               viewBox="0 0 24 24"
+              aria-hidden="true"
               ><path d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" /></svg
             >
             <span>{t('vmDetail.networkHotChangeHint')}</span>
@@ -3456,7 +3466,8 @@
                 fill="none"
                 stroke="currentColor"
                 stroke-width="2.5"
-                viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12" /></svg
+                viewBox="0 0 24 24"
+                aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg
               >
               <span class="text-success">{t('vmDetail.notesSaved')}</span>
             {:else if notesStatus === 'error'}
@@ -3466,6 +3477,7 @@
                 stroke="currentColor"
                 stroke-width="2"
                 viewBox="0 0 24 24"
+                aria-hidden="true"
                 ><circle cx="12" cy="12" r="10" /><line x1="12" y1="8" x2="12" y2="12" /><line
                   x1="12"
                   y1="16"

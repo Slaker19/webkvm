@@ -368,7 +368,7 @@
     <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
       {#each filtered as item (item.id)}
         <div
-          class="group rounded-xl border bg-card overflow-hidden flex flex-col transition-all hover:shadow-md {item.is_system
+          class="group rounded-xl border bg-card overflow-hidden flex flex-col transition hover:shadow-md {item.is_system
             ? 'border-warning/30'
             : 'border-border'}"
         >

@@ -30,7 +30,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 2,
     recommended_ram_mb: 2048,
     recommended_disk_gb: 20,
-    color: 'from-orange-500/20 to-orange-600/10 border-orange-500/30 text-orange-400',
   },
   {
     // NOTE: intentionally "images:ubuntu/24.04", NOT the legacy
@@ -49,7 +48,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 2,
     recommended_ram_mb: 2048,
     recommended_disk_gb: 20,
-    color: 'from-orange-500/20 to-orange-600/10 border-orange-500/30 text-orange-400',
   },
   {
     label: 'Ubuntu 22.04 LTS (Jammy)',
@@ -62,7 +60,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 2,
     recommended_ram_mb: 2048,
     recommended_disk_gb: 20,
-    color: 'from-orange-500/20 to-orange-600/10 border-orange-500/30 text-orange-400',
   },
   {
     label: 'Debian 14 (Forky)',
@@ -75,7 +72,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 2,
     recommended_ram_mb: 2048,
     recommended_disk_gb: 15,
-    color: 'from-rose-500/20 to-rose-600/10 border-rose-500/30 text-rose-400',
   },
   {
     label: 'Debian 13 (Trixie)',
@@ -88,7 +84,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 2,
     recommended_ram_mb: 2048,
     recommended_disk_gb: 20,
-    color: 'from-rose-500/20 to-rose-600/10 border-rose-500/30 text-rose-400',
   },
   {
     label: 'Debian 12 (Bookworm)',
@@ -101,7 +96,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 2,
     recommended_ram_mb: 2048,
     recommended_disk_gb: 20,
-    color: 'from-rose-500/20 to-rose-600/10 border-rose-500/30 text-rose-400',
   },
   {
     label: 'Debian 11 (Bullseye)',
@@ -114,7 +108,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 1,
     recommended_ram_mb: 1024,
     recommended_disk_gb: 10,
-    color: 'from-rose-500/20 to-rose-600/10 border-rose-500/30 text-rose-400',
   },
   {
     label: 'Debian Sid (Unstable)',
@@ -127,7 +120,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 2,
     recommended_ram_mb: 2048,
     recommended_disk_gb: 15,
-    color: 'from-rose-500/20 to-rose-600/10 border-rose-500/30 text-rose-400',
   },
 
   // Ligeras / Minimalistas
@@ -142,7 +134,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 1,
     recommended_ram_mb: 512,
     recommended_disk_gb: 5,
-    color: 'from-sky-500/20 to-sky-600/10 border-sky-500/30 text-sky-400',
   },
   {
     label: 'Alpine Linux 3.23',
@@ -155,7 +146,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 1,
     recommended_ram_mb: 512,
     recommended_disk_gb: 5,
-    color: 'from-sky-500/20 to-sky-600/10 border-sky-500/30 text-sky-400',
   },
   {
     label: 'Alpine Linux 3.22',
@@ -168,7 +158,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 1,
     recommended_ram_mb: 512,
     recommended_disk_gb: 5,
-    color: 'from-sky-500/20 to-sky-600/10 border-sky-500/30 text-sky-400',
   },
   {
     label: 'Alpine Linux 3.21',
@@ -181,7 +170,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 1,
     recommended_ram_mb: 512,
     recommended_disk_gb: 5,
-    color: 'from-sky-500/20 to-sky-600/10 border-sky-500/30 text-sky-400',
   },
   {
     label: 'Alpine Linux 3.20',
@@ -194,7 +182,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 1,
     recommended_ram_mb: 512,
     recommended_disk_gb: 5,
-    color: 'from-sky-500/20 to-sky-600/10 border-sky-500/30 text-sky-400',
   },
   {
     label: 'Alpine Linux Edge',
@@ -207,7 +194,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 1,
     recommended_ram_mb: 512,
     recommended_disk_gb: 5,
-    color: 'from-sky-500/20 to-sky-600/10 border-sky-500/30 text-sky-400',
   },
   {
     label: 'Void Linux (glibc)',
@@ -220,7 +206,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 1,
     recommended_ram_mb: 512,
     recommended_disk_gb: 10,
-    color: 'from-emerald-500/20 to-emerald-600/10 border-emerald-500/30 text-emerald-400',
   },
   {
     label: 'Void Linux (musl)',
@@ -233,7 +218,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 1,
     recommended_ram_mb: 512,
     recommended_disk_gb: 10,
-    color: 'from-emerald-500/20 to-emerald-600/10 border-emerald-500/30 text-emerald-400',
   },
   {
     label: 'OpenWrt 23.05',
@@ -246,7 +230,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 1,
     recommended_ram_mb: 256,
     recommended_disk_gb: 2,
-    color: 'from-teal-500/20 to-cyan-600/10 border-teal-500/30 text-teal-400',
   },
   {
     label: 'Devuan 5 (Daedalus)',
@@ -259,7 +242,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 1,
     recommended_ram_mb: 1024,
     recommended_disk_gb: 10,
-    color: 'from-purple-500/20 to-indigo-600/10 border-purple-500/30 text-purple-400',
   },
 
   // Enterprise / RHEL
@@ -274,7 +256,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 2,
     recommended_ram_mb: 2048,
     recommended_disk_gb: 20,
-    color: 'from-emerald-500/20 to-teal-600/10 border-emerald-500/30 text-emerald-400',
   },
   {
     label: 'Rocky Linux 9 (images:)',
@@ -287,7 +268,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 2,
     recommended_ram_mb: 2048,
     recommended_disk_gb: 20,
-    color: 'from-emerald-500/20 to-teal-600/10 border-emerald-500/30 text-emerald-400',
   },
   {
     label: 'Rocky Linux 8',
@@ -300,7 +280,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 2,
     recommended_ram_mb: 2048,
     recommended_disk_gb: 20,
-    color: 'from-emerald-500/20 to-teal-600/10 border-emerald-500/30 text-emerald-400',
   },
   {
     label: 'AlmaLinux 9 (images:)',
@@ -313,7 +292,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 2,
     recommended_ram_mb: 2048,
     recommended_disk_gb: 20,
-    color: 'from-blue-500/20 to-indigo-600/10 border-blue-500/30 text-blue-400',
   },
   {
     label: 'AlmaLinux 8',
@@ -326,7 +304,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 2,
     recommended_ram_mb: 2048,
     recommended_disk_gb: 20,
-    color: 'from-blue-500/20 to-indigo-600/10 border-blue-500/30 text-blue-400',
   },
   {
     label: 'CentOS Stream 10',
@@ -339,7 +316,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 2,
     recommended_ram_mb: 2048,
     recommended_disk_gb: 20,
-    color: 'from-purple-500/20 to-purple-600/10 border-purple-500/30 text-purple-400',
   },
   {
     label: 'CentOS Stream 9',
@@ -352,7 +328,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 2,
     recommended_ram_mb: 2048,
     recommended_disk_gb: 20,
-    color: 'from-purple-500/20 to-purple-600/10 border-purple-500/30 text-purple-400',
   },
   {
     label: 'Oracle Linux 10',
@@ -365,7 +340,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 2,
     recommended_ram_mb: 2048,
     recommended_disk_gb: 20,
-    color: 'from-red-500/20 to-red-600/10 border-red-500/30 text-red-400',
   },
   {
     label: 'Oracle Linux 9',
@@ -378,7 +352,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 2,
     recommended_ram_mb: 2048,
     recommended_disk_gb: 20,
-    color: 'from-red-500/20 to-red-600/10 border-red-500/30 text-red-400',
   },
   {
     label: 'Amazon Linux 2023',
@@ -391,7 +364,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 2,
     recommended_ram_mb: 2048,
     recommended_disk_gb: 15,
-    color: 'from-amber-500/20 to-orange-600/10 border-amber-500/30 text-amber-400',
   },
   {
     label: 'openSUSE 16.0',
@@ -404,7 +376,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 2,
     recommended_ram_mb: 2048,
     recommended_disk_gb: 20,
-    color: 'from-lime-500/20 to-green-600/10 border-lime-500/30 text-lime-400',
   },
   {
     label: 'openSUSE Leap 15.6',
@@ -417,7 +388,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 2,
     recommended_ram_mb: 2048,
     recommended_disk_gb: 20,
-    color: 'from-lime-500/20 to-green-600/10 border-lime-500/30 text-lime-400',
   },
 
   // Desarrollo / Rolling
@@ -432,7 +402,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 2,
     recommended_ram_mb: 2048,
     recommended_disk_gb: 20,
-    color: 'from-cyan-500/20 to-blue-600/10 border-cyan-500/30 text-cyan-400',
   },
   {
     label: 'Fedora 44 (Rawhide/Next)',
@@ -445,7 +414,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 2,
     recommended_ram_mb: 2048,
     recommended_disk_gb: 20,
-    color: 'from-blue-500/20 to-indigo-600/10 border-blue-500/30 text-blue-400',
   },
   {
     label: 'Fedora 43',
@@ -458,7 +426,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 2,
     recommended_ram_mb: 2048,
     recommended_disk_gb: 20,
-    color: 'from-blue-500/20 to-indigo-600/10 border-blue-500/30 text-blue-400',
   },
   {
     label: 'Fedora 41',
@@ -471,7 +438,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 2,
     recommended_ram_mb: 2048,
     recommended_disk_gb: 20,
-    color: 'from-blue-500/20 to-indigo-600/10 border-blue-500/30 text-blue-400',
   },
   {
     label: 'Fedora 40',
@@ -484,7 +450,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 2,
     recommended_ram_mb: 2048,
     recommended_disk_gb: 20,
-    color: 'from-blue-500/20 to-indigo-600/10 border-blue-500/30 text-blue-400',
   },
   {
     label: 'NixOS 26.05',
@@ -497,7 +462,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 2,
     recommended_ram_mb: 2048,
     recommended_disk_gb: 20,
-    color: 'from-sky-500/20 to-blue-600/10 border-sky-500/30 text-sky-400',
   },
   {
     label: 'openSUSE Tumbleweed',
@@ -510,7 +474,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 2,
     recommended_ram_mb: 2048,
     recommended_disk_gb: 20,
-    color: 'from-lime-500/20 to-green-600/10 border-lime-500/30 text-lime-400',
   },
   {
     label: 'Kali Linux',
@@ -523,7 +486,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 2,
     recommended_ram_mb: 4096,
     recommended_disk_gb: 25,
-    color: 'from-blue-600/20 to-cyan-600/10 border-blue-500/30 text-blue-400',
   },
   {
     label: 'Gentoo Linux',
@@ -536,7 +498,6 @@ export const INCUS_IMAGE_PRESETS = [
     recommended_vcpu: 4,
     recommended_ram_mb: 4096,
     recommended_disk_gb: 30,
-    color: 'from-purple-500/20 to-pink-600/10 border-purple-500/30 text-purple-400',
   },
 ];
 

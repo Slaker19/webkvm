@@ -19,7 +19,6 @@ import (
 type mockZVolBackend struct {
 	compute.Backend
 	attached     []models.AttachDiskRequest
-	zvols        []models.HostZVol
 	zvolAtts     map[string][]models.VolumeAttachment
 	domainDisks  map[string][]models.DiskInfo
 	domainOwners map[string]string

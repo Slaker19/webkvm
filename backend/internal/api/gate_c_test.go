@@ -113,14 +113,14 @@ func TestConvertToQcow2_RefusesBackingAndOverwrite(t *testing.T) {
 	os.WriteFile(host, make([]byte, 4096), 0o600)
 	bad := filepath.Join(dir, "bad.qcow2")
 	os.WriteFile(bad, []byte(backedQcow2(t, host)), 0o600)
-	if convertToQcow2(bad, filepath.Join(dir, "out.qcow2")) {
+	if convertToQcow2(bad, filepath.Join(dir, "out.qcow2"), uploadedDiskMode) {
 		t.Fatal("converted an image with a backing file")
 	}
 	src := filepath.Join(dir, "in.raw")
 	exec.Command("qemu-img", "create", "-f", "raw", src, "1M").Run()
 	existing := filepath.Join(dir, "taken.qcow2")
 	os.WriteFile(existing, []byte("precious"), 0o600)
-	if convertToQcow2(src, existing) {
+	if convertToQcow2(src, existing, uploadedDiskMode) {
 		t.Fatal("overwrote an existing file")
 	}
 	if b, _ := os.ReadFile(existing); string(b) != "precious" {

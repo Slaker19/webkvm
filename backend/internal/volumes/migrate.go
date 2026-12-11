@@ -19,20 +19,22 @@ type Report struct {
 	Unassigned     int
 	UnassignedList []string
 	Removed        int
+	Backfilled     int
 }
 
-func (s *Store) Migrate(poolVols map[string][]string, attachments func(string, string) ([]models.VolumeAttachment, error), vms func(string) (VMInfo, error)) (Report, error) {
+func (s *Store) Migrate(poolVols map[string][]models.StorageVolume, attachments func(string, string) ([]models.VolumeAttachment, error), vms func(string) (VMInfo, error)) (Report, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	report := Report{}
 	inventory := make(map[string]bool)
 	knownPools := make(map[string]bool)
-	for pool, names := range poolVols {
+	for pool, vols := range poolVols {
 		if !valid(pool) {
 			return report, errors.New("invalid pool")
 		}
 		knownPools[pool] = true
-		for _, name := range names {
+		for _, vol := range vols {
+			name := vol.Name
 			if !valid(name) {
 				return report, errors.New("invalid volume name")
 			}
@@ -61,10 +63,16 @@ func (s *Store) Migrate(poolVols map[string][]string, attachments func(string, s
 		delete(s.vols, key)
 		report.Removed++
 	}
-	for pool, names := range poolVols {
-		for _, name := range names {
+	for pool, vols := range poolVols {
+		for _, vol := range vols {
+			name := vol.Name
 			key := pool + "/" + name
-			if _, ok := s.vols[key]; ok {
+			if owner, ok := s.vols[key]; ok {
+				if owner.Capacity <= 0 && vol.Capacity > 0 {
+					owner.Capacity = vol.Capacity
+					s.vols[key] = owner
+					report.Backfilled++
+				}
 				continue
 			}
 			links, err := attachments(pool, name)
@@ -125,13 +133,14 @@ func (s *Store) Migrate(poolVols map[string][]string, attachments func(string, s
 				report.UnassignedList = append(report.UnassignedList, key)
 				continue
 			}
+			owner.Capacity = max(0, vol.Capacity)
 			owner.CreatedAt = time.Now().UTC()
 			s.vols[key] = owner
 			report.Assigned++
 		}
 	}
 	sort.Strings(report.UnassignedList)
-	if report.Assigned > 0 || report.Removed > 0 {
+	if report.Assigned > 0 || report.Removed > 0 || report.Backfilled > 0 {
 		if err := s.save(); err != nil {
 			s.vols = previous
 			return report, err

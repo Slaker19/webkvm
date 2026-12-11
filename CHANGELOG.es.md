@@ -10,7 +10,54 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 - Evita que la ausencia de `/etc/webkvm` o de los directorios de libvirt bloquee el arranque y recrea el directorio de configuración antes de actualizar instalaciones standalone.
 
-## [Sin publicar]
+## [0.1.19] — 2026-12-11
+
+- "Backup now" de una VM KVM resuelve ahora el ID canónico antes de ejecutar, así que respalda la máquina de verdad en vez de terminar con éxito con solo el archivo de config; el historial de backups por VM casa por el mismo ID.
+- Borrar una VM con sus discos elimina ahora toda la cadena de backing qcow2, incluido el disco base que dejaba atrás un snapshot externo, sin tocar bases compartidas o ajenas.
+- Borrar un snapshot que aún tiene snapshots más nuevos falla ahora con 409 en vez de borrar toda la cadena, y la retención programada deja de arrastrarlos; borrar una VM elimina también los volúmenes overlay de sus snapshots.
+- Un restore fallido ya no deja discos extraídos sueltos, una ejecución de backup fallida no puede desalojar puntos de restauración buenos en la retención, y un job con panic se marca como fallido en vez de quedarse en `running` para siempre; una ejecución programada ya no puede tumbar el servidor.
+- Proxmox Backup Server pasa a ser un destino de backup (`pbs`): repositorio, namespace, fingerprint y cifrado opcional, mediante `proxmox-backup-client` para subir, listar, restaurar y borrar snapshots sueltos (`snapshot forget`), nunca un prune de grupo. La verificación la hace el servidor PBS y el modo incremental se rechaza.
+- Restaurar desde PBS asocia ahora el nombre de snapshot que expone el listado (`webkvm-pbs-<run>.pxar`) con su ejecución; elegirlo fallaba con "PBS restore file not found" después de descargar el snapshot entero.
+- Restaurar un archivo de contenedor ya no falla la comprobación de seguridad por los enlaces simbólicos que tiene un sistema de ficheros real (`/etc/alternatives`, `/etc/ssl/certs`): se aceptan los absolutos y los relativos que se quedan dentro, y se siguen rechazando los miembros escritos a través de un enlace absoluto, los hardlinks con destino absoluto y las rutas que escapan del directorio de extracción.
+- Importar un backup de contenedor exportado con el formato `.tar.zst` por defecto vuelve a funcionar: la capa zstd se expande antes de la restauración de Incus, que solo acepta gzip.
+- Importar un backup de contenedor cuyo nombre ya existe responde 409 con un mensaje claro en vez de un 500 de la restauración, y un `name` explícito se comprueba antes de tocar el backend.
+- Los tokens de API exigen ahora el rol de operador: un viewer ya no puede acuñar una credencial de larga duración desde la sesión web.
+- Un login web fallido ya no bloquea la IP de origen en todo el host: el jail web solo cierra el puerto del panel, así que cinco contraseñas malas detrás de un NAT compartido ya no dejan sin SSH ni sin el resto del plano de gestión durante 15 minutos. Los bans de SSH mantienen el bloqueo total.
+- Exportar un contenedor a Proxmox escribe `limits.memory` como el número en MB que espera `pct.conf` (`512MiB` ya no se convierte en `512MIB`, que Proxmox y el importador rechazan), así que un export de WebKVM se puede volver a importar.
+- Cierra el repaso de seguridad pendiente: el login exige cuerpo JSON y origen de confianza, el MFA pendiente queda atado a la época de sesión y los códigos de un solo uso solo se consumen tras una escritura durable, se persisten los contadores de firma de passkeys, la revocación de sesión se sincroniza a disco y logout/refresh fallan en vez de aceptar una revocación no durable, y el refresh tiene límite. Los tickets de consola quedan atados al nodo y la VM resueltos (también el portapapeles), la ejecución de invitado y el historial de métricas autorizan el workload canónico, y la actualización de VM resuelve el backend una sola vez.
+- Endurece almacenamiento y cuotas de punta a punta: mover discos e ISOs, subir, adjuntar y reemplazar prueba propiedad e identidad exacta del volumen; un ISO compartido solo se adjunta como CD-ROM de solo lectura; los discos subidos son solo del dueño; los volúmenes sueltos cuentan en la cuota; la importación reserva cuota antes de publicar propiedad y solo borra los ficheros que creó; las copias verifican host keys por SFTP, conservan los bytes crudos y escriben archivos acotados, y la retención ignora ámbitos desconocidos.
+- Acota el manejo de peticiones: los cuerpos que no son subidas se limitan a 1 MiB con 60 s de lectura, mientras las subidas amplían el plazo por lectura; las plantillas de cloud-init usan sustitución de un solo paso con tope de 1 MiB y 32 snippets; el listado de auditoría tolera registros de más de 1 MiB; y los discos de appliances se preparan y publican de forma atómica con la propiedad registrada antes de adjuntar. La CLI verifica TLS por defecto, rechaza degradaciones HTTPS→HTTP y guarda las sesiones por origen del servidor.
+- Desviación deliberada del conjunto de parches original: la cuota de un clon KVM se cobra a quien lo pide, no al dueño de la VM origen, para que un usuario sin cuota no pueda clonar una VM compartida y gastar la de otro. Se elimina el test obsoleto del barrido por nombre, sustituido por la limpieza por volumen exacto.
+
+- Añade la migración desde Proxmox VE en su propio apartado **Migración**, solo para administradores: una VM QEMU o un contenedor LXC se extraen por SSH y el resultado entra por la misma ruta de importación endurecida que una restauración. El asistente del nodo tiene cuatro pasos y tres formas de conectar (contraseña de root, un token propio o preparar el nodo a mano con los comandos `pveum` y la clave del clúster), y al terminar muestra qué ha creado: rol, usuario, token, clave autorizada y huellas fijadas. *Desconectar* lo retira todo, incluida la clave de `authorized_keys` del nodo. Cada nodo conectado permanece en la lista, con su propia comprobación y desconexión.
+- Comprueba antes de migrar: cada invitado pasa una comprobación previa de espacio, herramientas del nodo, pool, nombre y red, e Importar sigue deshabilitado mientras una línea falle. Se pueden marcar varios invitados y se importan de uno en uno; un fallo no detiene a los demás y se puede reintentar. Un informe separa lo creado, lo que no se migró (snapshots, variables EFI, TPM) y los fallos.
+- Explora las carpetas del nodo Proxmox desde el asistente de migración y la tarjeta de exportación: el selector recorre subcarpetas por la conexión SSH ya fijada, muestra el espacio libre y es de solo lectura. Las rutas se validan en el servidor (absolutas, sin `..`, sin caracteres de control, con `/proc`, `/sys` y `/dev` denegados), el listado se corta a 500 entradas y cada llamada expira a los 5 segundos.
+- Exporta un contenedor Incus a un nodo Proxmox en sentido inverso: la tarjeta elige nodo guardado, contenedor, carpeta destino y un VMID opcional; el servidor pide al nodo un VMID libre, convierte la exportación a un archivo `vzdump`, comprueba el espacio, la sube por SFTP, verifica el tamaño remoto y borra todo temporal si falla. El contenedor de origen no se para ni se arranca, y las VMs KVM siguen deshabilitadas porque Proxmox necesita VMA, que no está implementado.
+- Los snapshots aparecen con su nombre en el inventario y el preflight, y el informe de importación dice claramente que no viajan: ni `vzdump` ni una copia de Incus los incluyen.
+- La casilla de importación pasa a llamarse «Arrancar al reiniciar el nodo», porque solo pone `boot.autostart` y no arranca la copia.
+- Deja elegir la carpeta temporal del nodo en vez de asumir `/var/tmp`, para nodos con la raíz pequeña; la comprobación mira el espacio libre de esa ruta.
+- Busca nodos Proxmox en la red local del servidor desde la página o con `webkvm-cli pve discover`; `webkvm-cli pve preflight` hace las mismas comprobaciones y termina con código 1 si alguna falla.
+- Los pools de contenedores (Incus) de tipo directorio ahora miden su propia carpeta, así su tarjeta muestra el contenido y la disponibilidad como los de KVM e ISO en vez de "uso no reportado". El recorrido tiene presupuesto y caché, y un pool que no termina de recorrerse sigue apareciendo como desconocido en lugar de con una cifra parcial.
+- Muestra el explorador de carpetas locales al crear un pool de almacenamiento para contenedores (Incus) como directorio, igual que en los pools de KVM, ISO y backup.
+- Sube los bordes de los campos a 3:1 en los tres temas, hace accesible por teclado el cajón móvil (`aria-expanded`, Escape, foco retenido dentro), mantiene el orden de los encabezados y deja que las descripciones de página y los pasos del asistente envuelvan en vez de cortarse.
+- Sube a 11 px el texto funcional de 10 px, pone las etiquetas de grupo de la barra lateral en minúscula, anima propiedades concretas en vez de `transition-all`, oculta los iconos decorativos a los lectores de pantalla, aplana tarjetas anidadas y borra los degradados sin uso.
+- Exige apagar un contenedor Incus en marcha antes de eliminarlo y explica cuándo un cambio de vCPU KVM requiere apagar y arrancar la VM.
+- Corrige los contadores de alertas y opciones de CPU, y da a la barra de MultiView títulos traducidos, nombres accesibles y estados pulsados en sus controles de icono y alternancia.
+- Elimina el historial y los agregados de métricas locales al borrar una instancia.
+
+- Cierra cuatro formas de saltarse un rol: el `mode` de la migración es ahora una opción fija y no un fragmento de shell, la pertenencia a un equipo de un volumen sale del almacén de equipos (un equipo borrado ya no da acceso), `UpdateDisk` demuestra la propiedad del disco igual que `CreateDisk`, y guardar nodos Proxmox a la vez conserva todos (escritura con cerrojo y fichero temporal único).
+- Aplica las cuotas de disco a copias y movimientos entre pools, cobra el clon al usuario que lo pide y traslada los registros de propiedad junto con los discos al cambiar una VM de pool.
+- Corrige el pánico con una huella de nodo malformada, entrecomilla el puerto SSH no estándar en `known_hosts`, admite nodos IPv6, guarda la ruta de la clave SSH de un nodo adoptado y evita que un preflight diga OK cuando una comprobación no pudo ejecutarse.
+- Importa con el nombre que indica el archivo cuando no se da uno, valida nombre y propósito del pool antes de lanzar `vzdump`, y da ruta por defecto solo a los pools de contenedores respaldados por un directorio.
+- Muestra «uso no reportado» cuando falta la carpeta de un pool de contenedores, en vez de un 0 B seguro de sí mismo.
+- Mantiene el acento brillante en los temas oscuros para que el texto siga legible, mientras los botones rellenos usan un tono oscurecido que cumple AA; cada chip, pestaña y botón relleno que aún pintaba texto blanco sobre el acento brillante pasa a ese tono. Un test de tokens falla si un tema baja de 4,5:1 o si un componente vuelve a poner texto blanco sobre el acento. Además restaura un único foco de 3:1, hace visible el interruptor apagado, devuelve el hover al botón principal y convierte la tira de pestañas de almacenamiento en pestañas reales.
+- Mantiene visible la acción principal del asistente de migración a 390 px, deja de repetir los botones de primer uso con la lista de VMs vacía, encaja los pools en una fila mostrando el espacio libre y alinea System status con sus tarjetas.
+- Detiene el sondeo de descarga de ISO cuando falla, muestra el error al listar volúmenes en vez de un pool vacío, bloquea el segundo envío de contraseña y muestra fechas en vez del prefijo del fichero en las últimas copias.
+- Deja elegir la red de la copia en los diálogos de importación: mantener la IP del contenedor, pasar la primera NIC a DHCP o poner una IP estática nueva (escrita dentro de `/etc/network/interfaces`). Se añade un aviso cuando esa IP ya responde en la LAN (ARP, ICMP o TCP), y la copia recibe una MAC nueva salvo que marques *conservar MAC*. También corrige la actualización de Incus que fallaba en silencio con «Volatile idmap keys can't be deleted», que impedía aplicar la red elegida y el autostart.
+- Conserva la red de un contenedor LXC migrado: el importador de vzdump lee `net0…netN` y crea la NIC correspondiente (nombre de interfaz, MAC, bridge con `vmbr0 → br0`), además de `unprivileged`, `nesting` y `onboot`. La dirección se queda en el `/etc/network/interfaces` del propio contenedor, porque Incus rechaza una IP estática sobre un bridge no gestionado. La exportación de vuelta a Proxmox vuelve a escribir `net0`, así que el viaje de ida y vuelta ya no pierde la NIC.
+- Endurece las cuentas locales: las contraseñas necesitan 12 caracteres (16+ no exige mezcla), bcrypt pasa a coste 12 con rehash transparente en el siguiente inicio de sesión, los códigos de respaldo se guardan solo como hash bcrypt y se migran al cargar un fichero antiguo, y las cuentas inexistentes o desactivadas ya no responden más rápido que las reales.
+- Muestra un comando de huella que el nodo acepta: `ssh-keygen` admite un solo `-f` por ejecución, así que el paso manual recorre todas las claves del host en vez de fallar con «Too many arguments».
+- Hace que las ventanas estrechas aguanten: las etiquetas largas de bond envuelven en vez de salirse, las acciones por interfaz y las tarjetas de nodo reciben espacio antes de partirse en dos, y la tira de pestañas de almacenamiento cabe a 1440 px y solo hace scroll por debajo.
 
 ## [0.1.18-fix01] — 2026-12-07
 
@@ -641,6 +688,20 @@ virtualización Linux.
 
 [0.1.11]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.11
 [0.1.12]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.12
+[0.1.19]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.19
+[0.1.18-fix01]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.18-fix01
+[0.1.18]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.18
+[0.1.17-fix01]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.17-fix01
+[0.1.16-fix01]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.16-fix01
+[0.1.16]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.16
+[0.1.15]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.15
+[0.1.14]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.14
+[0.1.9]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.9
+[0.1.8-fix01]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.8-fix01
+[0.1.8]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.8
+[0.1.7]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.7
+[0.1.6]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.6
+[0.1.5]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.5
 [0.1.13]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.13
 [0.1.12-fix02]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.12-fix02
 [0.1.12-fix01]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.12-fix01

@@ -99,7 +99,7 @@ func (h *Handler) WebAuthnRegisterFinish(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	cred, err := h.webauthn.FinishRegistration(u, sessionID, credName, credBytes, r)
+	cred, err := h.webauthn.FinishRegistration(u, sessionID, credName, credBytes)
 	if err != nil {
 		jsonErr(w, http.StatusBadRequest, "registration failed: "+err.Error())
 		return
@@ -228,6 +228,10 @@ func (h *Handler) WebAuthnLoginBegin(w http.ResponseWriter, r *http.Request) {
 
 // WebAuthnLoginFinish completes authentication via Passkey.
 func (h *Handler) WebAuthnLoginFinish(w http.ResponseWriter, r *http.Request) {
+	if !h.requireLoginRequest(w, r) {
+		return
+	}
+
 	if h.webauthn == nil {
 		jsonErr(w, http.StatusServiceUnavailable, "webauthn not initialized")
 		return
@@ -282,7 +286,17 @@ func (h *Handler) WebAuthnLoginFinish(w http.ResponseWriter, r *http.Request) {
 		return u, nil
 	}
 
-	u, cred, err := h.webauthn.FinishLogin(sessionID, findUser, credBytes, r)
+	u, cred, err := h.webauthn.FinishLogin(sessionID, findUser, credBytes)
+	if err == nil && u != nil && u.Active {
+		recorded, saveErr := h.userStore.RecordWebAuthnUsage(u.Username, cred.ID, cred.SignCount)
+		if saveErr != nil {
+			jsonErr(w, http.StatusInternalServerError, "failed to record passkey usage")
+			return
+		}
+		if !recorded {
+			err = errors.New("passkey no longer valid or sign counter did not advance")
+		}
+	}
 	if err != nil {
 		ip, fromHeader := logging.ClientIPInfo(r)
 		if h.loginLimiter != nil {
@@ -308,10 +322,6 @@ func (h *Handler) WebAuthnLoginFinish(w http.ResponseWriter, r *http.Request) {
 	if !u.Active {
 		jsonErr(w, http.StatusForbidden, "user not active")
 		return
-	}
-
-	if cred != nil {
-		_ = h.userStore.RecordWebAuthnUsage(u.Username, cred.ID, cred.SignCount)
 	}
 
 	if h.loginLimiter != nil {

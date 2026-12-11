@@ -76,7 +76,11 @@
         <p class="text-sm text-destructive">{error}</p>
       {/if}
       {#if importing}
-        <div class="bg-muted/30 rounded-md p-3 border border-border">
+        <div
+          role="status"
+          aria-live="polite"
+          class="bg-muted/30 rounded-md p-3 border border-border"
+        >
           <ProgressBar value={progress} label={phase || t('vms.uploading')} showValue size="sm" />
         </div>
       {/if}

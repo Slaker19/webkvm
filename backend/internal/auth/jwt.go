@@ -26,6 +26,7 @@ type SettingsProvider interface {
 type Manager struct {
 	secret    []byte
 	blacklist *TokenBlacklist
+	refresh   refreshLimiter
 	// settings is consulted for hot-reloadable values: token TTL and
 	// the API-tokens allow flag. nil is safe (a zero-value behaves as
 	// "no settings": use the hardcoded defaults). Tests that don't
@@ -102,10 +103,9 @@ func NewManager(secret string, settings SettingsProvider) *Manager {
 }
 
 // NewManagerWithPath is NewManager with a persistent token blacklist
-// backed by revokedPath (expected: cfg.RevokedFile()). The file is
-// missing on first boot (normal); corrupt files are quarantined and the
-// blacklist starts empty (fail-open). Tests that don't care about
-// persistence keep using NewManager.
+// with a legacy snapshot at revokedPath and new records in revokedPath + ".d".
+// Missing files are normal on first boot; corrupt files are quarantined.
+// Tests that do not need persistence keep using NewManager.
 func NewManagerWithPath(secret string, settings SettingsProvider, revokedPath string) *Manager {
 	return &Manager{
 		secret:    []byte(secret),
@@ -216,13 +216,23 @@ func (m *Manager) GenerateTokenWithJTI(username, role, jti string) (string, int6
 	return m.GenerateTokenFull(username, role, jti, false, 0)
 }
 
-// GenerateMFAToken creates a short-lived (5 min) token indicating successful password check, pending 2FA.
-func (m *Manager) GenerateMFAToken(username string) (string, error) {
+// mfaClaims requires an explicit epoch, even for accounts at epoch zero.
+type mfaClaims struct {
+	Username     string `json:"username"`
+	Role         string `json:"role"`
+	JTI          string `json:"jti,omitempty"`
+	SessionEpoch *int   `json:"epoch"`
+	jwt.RegisteredClaims
+}
+
+// GenerateMFAToken creates a short-lived (5 min) token bound to the password check's epoch.
+func (m *Manager) GenerateMFAToken(username string, epoch int) (string, error) {
 	expiresAt := time.Now().Add(5 * time.Minute)
-	claims := Claims{
-		Username: username,
-		Role:     "mfa_pending",
-		JTI:      m.newJTI(),
+	claims := mfaClaims{
+		Username:     username,
+		Role:         "mfa_pending",
+		JTI:          m.newJTI(),
+		SessionEpoch: &epoch,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(expiresAt),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
@@ -233,16 +243,16 @@ func (m *Manager) GenerateMFAToken(username string) (string, error) {
 	return token.SignedString(m.secret)
 }
 
-// ValidateMFAToken validates a pending MFA token and returns the username.
-func (m *Manager) ValidateMFAToken(tokenStr string) (string, error) {
-	claims, err := m.parseAndCheck(tokenStr)
-	if err != nil {
-		return "", err
+// ValidateMFAToken returns the account and epoch authenticated by the password step.
+func (m *Manager) ValidateMFAToken(tokenStr string) (string, int, error) {
+	var claims mfaClaims
+	if err := m.parseSignedClaims(tokenStr, &claims); err != nil {
+		return "", 0, err
 	}
-	if claims.Role != "mfa_pending" || claims.Issuer != "webkvm_mfa" {
-		return "", fmt.Errorf("invalid mfa token")
+	if claims.Role != "mfa_pending" || claims.Issuer != "webkvm_mfa" || claims.SessionEpoch == nil {
+		return "", 0, fmt.Errorf("invalid mfa token")
 	}
-	return claims.Username, nil
+	return claims.Username, *claims.SessionEpoch, nil
 }
 
 func (m *Manager) ValidateToken(tokenStr string) (*Claims, error) {
@@ -259,22 +269,27 @@ func (m *Manager) ValidateToken(tokenStr string) (*Claims, error) {
 // parseAndCheck is the JWT-only validation (signature, alg, exp). It
 // does NOT consult the blacklist; use ValidateToken for that.
 func (m *Manager) parseAndCheck(tokenStr string) (*Claims, error) {
-	token, err := jwt.ParseWithClaims(tokenStr, &Claims{}, func(t *jwt.Token) (interface{}, error) {
+	var claims Claims
+	if err := m.parseSignedClaims(tokenStr, &claims); err != nil {
+		return nil, err
+	}
+	return &claims, nil
+}
+
+func (m *Manager) parseSignedClaims(tokenStr string, claims jwt.Claims) error {
+	token, err := jwt.ParseWithClaims(tokenStr, claims, func(t *jwt.Token) (interface{}, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
 		}
 		return m.secret, nil
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
-
-	claims, ok := token.Claims.(*Claims)
-	if !ok || !token.Valid {
-		return nil, fmt.Errorf("invalid token")
+	if !token.Valid {
+		return fmt.Errorf("invalid token")
 	}
-
-	return claims, nil
+	return nil
 }
 
 // Revoke adds a token to the blacklist for the remaining lifetime.
@@ -288,8 +303,7 @@ func (m *Manager) Revoke(tokenStr string) error {
 	if claims.ExpiresAt != nil {
 		exp = claims.ExpiresAt.Time
 	}
-	m.blacklist.Revoke(claims.JTI, tokenStr, exp)
-	return nil
+	return m.blacklist.Revoke(claims.JTI, tokenStr, exp)
 }
 
 func (m *Manager) Middleware(next http.Handler) http.Handler {
@@ -335,11 +349,18 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 			isVNCConsolePath(path) || isRDPConsolePath(path) || isSPICEConsolePath(path) ||
 			strings.HasSuffix(path, "/serial") || path == "/api/host/terminal"
 
+		query := r.URL.Query()
+		tickets, vncTickets := query["ticket"], query["vt"]
+		if len(tickets) > 1 || len(vncTickets) > 1 || (len(tickets) > 0 && len(vncTickets) > 0) {
+			http.Error(w, `{"error":"ambiguous ticket parameters"}`, http.StatusBadRequest)
+			return
+		}
+
 		// Embedded terminals (VM serial / host PTY) authenticate with
 		// short-lived single-use tickets minted by an authenticated API
 		// call — no long-lived credentials travel in URLs. The host PTY
 		// re-checks the role the ticket was issued with.
-		if tk := r.URL.Query().Get("ticket"); tk != "" {
+		if tk := query.Get("ticket"); tk != "" {
 			// A terminal ticket is scoped to terminal endpoints only. Without
 			// this check it authenticated ANY /api/* route for its 30s
 			// lifetime, turning a console ticket into a general-purpose
@@ -374,7 +395,7 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 			r.Header.Set("X-User", user)
 			r.Header.Set("X-Role", role)
 			r.Header.Set(HeaderTokenEpoch, strconv.Itoa(epoch))
-			next.ServeHTTP(w, r)
+			next.ServeHTTP(w, withAuthenticatedTicket(r, tk))
 			return
 		}
 
@@ -385,7 +406,7 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 		// ticket can't cover it. Scoped to one VM ID and a short endpoint
 		// allowlist (see vncTicketAllowedPath) — never a stand-in for the
 		// full session JWT.
-		if vt := r.URL.Query().Get("vt"); vt != "" {
+		if vt := query.Get("vt"); vt != "" {
 			vmID, allowed := vncTicketAllowedPath(path)
 			if !allowed {
 				http.Error(w, `{"error":"ticket not valid for this endpoint"}`, http.StatusForbidden)
@@ -407,7 +428,7 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 			r.Header.Set("X-User", user)
 			r.Header.Set("X-Role", role)
 			r.Header.Set(HeaderTokenEpoch, strconv.Itoa(epoch))
-			next.ServeHTTP(w, r)
+			next.ServeHTTP(w, withAuthenticatedTicket(r, vt))
 			return
 		}
 
@@ -538,15 +559,6 @@ func isSPICEConsolePath(path string) bool {
 	}
 	rest := strings.TrimPrefix(path, "/api/vms/")
 	return len(rest) > 0 && strings.Count(rest, "/") == 1 && strings.HasSuffix(rest, "/spice")
-}
-
-// isClipboardPath returns true if path is exactly /api/vms/{id}/clipboard.
-func isClipboardPath(path string) bool {
-	if !strings.HasPrefix(path, "/api/vms/") {
-		return false
-	}
-	rest := strings.TrimPrefix(path, "/api/vms/")
-	return len(rest) > 0 && strings.Count(rest, "/") == 1 && strings.HasSuffix(rest, "/clipboard")
 }
 
 // vncTicketAllowedPath reports whether path is one a VNC console

@@ -48,3 +48,58 @@ it.each([{}, { secure_boot: false, tpm_enabled: false, serial_port: false }])(
     }
   }
 );
+
+it('warns after saving a running KVM CPU change', async () => {
+  updateVM.mockClear();
+  const target = document.createElement('div');
+  document.body.appendChild(target);
+  const app = mount(VmHardwareTab, {
+    target,
+    props: { vm: { name: 'web', state: 'running', vcpus: 1, ram_mb: 1024 }, vmId: 'web' },
+  });
+  try {
+    app.openEdit('cpu');
+    flushSync();
+    const input = target.querySelector('#edit-vcpus');
+    input.value = '2';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    [...target.querySelectorAll('button')]
+      .find((button) => /Save/.test(button.textContent))
+      .click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    flushSync();
+    expect(target.textContent).toMatch(/shut down and start/i);
+    expect(target.textContent).not.toMatch(/was saved|persisted/i);
+  } finally {
+    await unmount(app);
+    target.remove();
+  }
+});
+
+it('does not show the running-VM vCPU restart notice when the KVM VM is shut off', async () => {
+  updateVM.mockClear();
+  const target = document.createElement('div');
+  document.body.appendChild(target);
+  const app = mount(VmHardwareTab, {
+    target,
+    props: { vm: { name: 'web', state: 'shutoff', vcpus: 1, ram_mb: 1024 }, vmId: 'web' },
+  });
+  try {
+    app.openEdit('cpu');
+    flushSync();
+    const input = target.querySelector('#edit-vcpus');
+    input.value = '2';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    [...target.querySelectorAll('button')]
+      .find((button) => /Save/.test(button.textContent))
+      .click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    flushSync();
+    expect(target.textContent).not.toMatch(/shut down and start/i);
+  } finally {
+    await unmount(app);
+    target.remove();
+  }
+});

@@ -28,8 +28,8 @@
           type="button"
           aria-current={isActive ? 'true' : undefined}
           onclick={() => onselect?.(s.id)}
-          class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-all cursor-pointer {isActive
-            ? 'bg-accent text-accent-foreground border-accent shadow-xs'
+          class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition cursor-pointer {isActive
+            ? 'bg-primary-strong text-primary-foreground border-accent shadow-xs'
             : s.hasError
               ? 'bg-destructive/10 text-destructive border-destructive/40'
               : 'bg-muted/40 text-muted-foreground border-border hover:text-foreground hover:bg-muted'}"
@@ -66,7 +66,7 @@
             type="button"
             aria-current={isActive ? 'true' : undefined}
             onclick={() => onselect?.(s.id)}
-            class="w-full text-left text-xs font-medium px-3 py-2 rounded-lg transition-all flex items-center justify-between gap-2 cursor-pointer {isActive
+            class="w-full text-left text-xs font-medium px-3 py-2 rounded-lg transition flex items-center justify-between gap-2 cursor-pointer {isActive
               ? 'bg-accent/15 text-accent border border-accent/30 font-semibold shadow-xs'
               : s.hasError
                 ? 'bg-destructive/10 text-destructive border border-destructive/30 hover:bg-destructive/15'
@@ -75,7 +75,7 @@
             <span class="flex items-center gap-2 truncate">
               <span
                 class="w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 {isActive
-                  ? 'bg-accent text-accent-foreground'
+                  ? 'bg-primary-strong text-primary-foreground'
                   : 'bg-muted text-muted-foreground'}"
                 aria-hidden="true"
               >

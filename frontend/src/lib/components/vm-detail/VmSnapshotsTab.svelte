@@ -94,7 +94,8 @@
           fill="none"
           stroke="currentColor"
           stroke-width="2"
-          viewBox="0 0 24 24"><polyline points="9 6 15 12 9 18" /></svg
+          viewBox="0 0 24 24"
+          aria-hidden="true"><polyline points="9 6 15 12 9 18" /></svg
         >
       {/if}
       <div class="min-w-0">

@@ -208,22 +208,6 @@ func extractPoolFormatFromXML(xml string) string {
 	return xml[i : i+j]
 }
 
-// extractAuthUsernameFromXML returns the username from the pool's
-// <auth type='cifs' username='...'> block. Returns "" if absent.
-func extractAuthUsernameFromXML(xml string) string {
-	const marker = "username='"
-	i := strings.Index(xml, marker)
-	if i < 0 {
-		return ""
-	}
-	i += len(marker)
-	j := strings.Index(xml[i:], "'")
-	if j < 0 {
-		return ""
-	}
-	return xml[i : i+j]
-}
-
 // extractAutostartFromXML returns true if the pool XML has
 // <pool ... autostart='yes'> or <autostart>yes</autostart> in the
 // newer style. Used so we can re-apply the flag after a redefine.

@@ -146,6 +146,7 @@ func (h *Handler) GetStorageBreakdown(w http.ResponseWriter, r *http.Request) {
 			out = append(out, b)
 			continue
 		}
+		var volumeBytes int64
 		for _, v := range vols {
 			if v.IsSnapshot {
 				continue
@@ -166,6 +167,13 @@ func (h *Handler) GetStorageBreakdown(w http.ResponseWriter, r *http.Request) {
 			default:
 				b.OtherBytes += size
 			}
+			volumeBytes += size
+		}
+		// Incus reports no per-volume usage for dir pools. The pool's walked
+		// content is the same figure the card shows, so the bar can split it
+		// against free space instead of drawing an empty pool.
+		if volumeBytes == 0 && p.Allocated > 0 && compute.HasPurpose(p.Purpose, compute.PoolPurposeContainer) {
+			b.DiskBytes = p.Allocated
 		}
 		out = append(out, b)
 	}
@@ -201,7 +209,11 @@ func (h *Handler) CreatePool(w http.ResponseWriter, r *http.Request) {
 	// The container-pool form says the path is optional and defaults to the
 	// data dir. Enforce that promise: an empty path used to reach the libvirt
 	// XML validator and fail with `invalid target path "" (must be absolute)`.
-	if isContainerPool && req.Path == "" &&
+	// Only a directory-backed container pool takes a folder. A zfs, btrfs or
+	// lvm pool names a dataset or a device, and inventing a path there sent
+	// that path as the pool's source.
+	if isContainerPool && (req.Type == "" || req.Type == "dir" || req.Type == "incus-dir") &&
+		req.Path == "" &&
 		!strings.Contains(req.Name, "/") && !strings.Contains(req.Name, "..") {
 		req.Path = filepath.Join(h.cfg.DataDir, "pools", req.Name)
 	}

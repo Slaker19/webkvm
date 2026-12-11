@@ -76,6 +76,18 @@ func (h *Handler) BackupVMNow(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "vm id is required")
 		return
 	}
+	if h.compute != nil {
+		vm, err := h.compute.GetDomain(vmID)
+		if err != nil {
+			if isNotFoundError(err) {
+				jsonErr(w, http.StatusNotFound, err.Error())
+			} else {
+				jsonErr(w, http.StatusServiceUnavailable, err.Error())
+			}
+			return
+		}
+		vmID = vm.ID
+	}
 
 	var req vmBackupRunRequest
 	if r.Body != nil {
@@ -120,6 +132,11 @@ func (h *Handler) ListVMBackupJobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	vmID := chiURLParam(r, "id")
+	if h.compute != nil {
+		if vm, err := h.compute.GetDomain(vmID); err == nil {
+			vmID = vm.ID
+		}
+	}
 	jobs := h.backupStore.ListJobs(200)
 	out := make([]backupstore.Job, 0, 8)
 	for _, j := range jobs {

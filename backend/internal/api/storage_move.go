@@ -139,9 +139,47 @@ func (h *Handler) MoveVMStorage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, role, ip := audit.FromRequest(r)
+	// A cross-pool move keeps the user's bytes, so only the destination
+	// pool's cap applies; the global disk cap is unchanged by a move.
+	if role != models.RoleAdmin {
+		if gb := vmTotalDiskGB(vm); gb > 0 {
+			if qerr := h.checkPoolQuota(user, destPool, gb); qerr != nil {
+				jsonErr(w, http.StatusConflict, qerr.Error())
+				return
+			}
+		}
+	}
+	// Ownership follows the disk: leaving the entry behind in the source
+	// pool left the moved volume ownerless (ownerless means admin-only).
+	type carriedOwner struct {
+		srcPool, name string
+		owner         volumes.Owner
+	}
+	var carried []carriedOwner
+	if h.volumeOwners != nil {
+		for _, d := range vm.Disks {
+			if d.Device != "disk" || d.Pool == "" || d.Name == "" {
+				continue
+			}
+			if o, ok := h.volumeOwners.Get(d.Pool, d.Name); ok {
+				carried = append(carried, carriedOwner{srcPool: d.Pool, name: d.Name, owner: o})
+			}
+		}
+	}
 	job := submitJobWithPool(jobOwner(r), fmt.Sprintf("move %s → %s", id, destPool), destPool, func(progress func(float64, string)) (any, error) {
-		if err := h.compute.MoveDomainStorage(id, destPool, progress); err != nil {
+		var commit func([]models.VolumeRelocation) error
+		if h.volumeOwners != nil && h.remote == nil && !isContainerVM(vm) {
+			state := h.deployState()
+			state.storageMoveMu.Lock()
+			defer state.storageMoveMu.Unlock()
+			commit = h.volumeOwners.Relocate
+		}
+		if err := h.compute.MoveDomainStorage(id, destPool, progress, commit); err != nil {
 			return nil, err
+		}
+		for _, ov := range carried {
+			_ = h.volumeOwners.Set(destPool, ov.name, ov.owner)
+			_ = h.volumeOwners.Delete(ov.srcPool, ov.name)
 		}
 		return map[string]any{"vm": id, "pool": destPool}, nil
 	})
@@ -201,27 +239,25 @@ func (h *Handler) MoveVolume(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A disk carries no owner metadata: only a VM attachment can prove the
-	// caller may move it, so a detached disk or the shared base image is
-	// admin-only (WK-02 containment). Copying leaves the source in place, so
-	// only a real move has to prove nothing still backs onto it.
-	if kind == "disk" {
-		ok, err := h.requireVolumeAccess(r, srcPool, volName)
-		if err != nil {
-			if errors.Is(err, compute.ErrVolumeNotFound) {
-				jsonErr(w, http.StatusNotFound, err.Error())
-			} else {
-				jsonErr(w, http.StatusBadGateway, "could not verify volume attachments")
-			}
-			return
+	// Authorize the source independently of the requested kind. Pools may
+	// serve both disks and ISOs, and a media filename does not prove sharing.
+	ok, err := h.requireVolumeAccess(r, srcPool, volName)
+	if err != nil {
+		if errors.Is(err, compute.ErrVolumeNotFound) {
+			jsonErr(w, http.StatusNotFound, err.Error())
+		} else {
+			jsonErr(w, http.StatusBadGateway, "could not verify volume attachments")
 		}
-		if !ok {
-			jsonErr(w, http.StatusForbidden, "access denied: the volume belongs to another user, or it is not attached to a VM you can access")
-			return
-		}
-		if !req.Copy && h.assertNoBackingDependents(w, fmt.Sprintf("volume %s/%s", srcPool, volName), srcPool, volName) {
-			return
-		}
+		return
+	}
+	if !ok {
+		jsonErr(w, http.StatusForbidden, "access denied: the volume belongs to another user, or it is not attached to a VM you can access")
+		return
+	}
+
+	// Copying leaves the source and its backing relationships in place.
+	if kind == "disk" && !req.Copy && h.assertNoBackingDependents(w, fmt.Sprintf("volume %s/%s", srcPool, volName), srcPool, volName) {
+		return
 	}
 
 	// An ISO belongs in an ISO pool and a disk in a disk pool. Mixing
@@ -260,6 +296,26 @@ func (h *Handler) MoveVolume(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, role, ip := audit.FromRequest(r)
+	// A copy creates new bytes and must fit the user's disk quota; a move
+	// keeps the same bytes, so only the destination pool's own cap applies.
+	if role != models.RoleAdmin && kind == "disk" {
+		if v, verr := h.compute.GetStorageVolume(srcPool, volName); verr == nil && v.Capacity > 0 {
+			gb := v.Capacity >> 30
+			if gb < 1 {
+				gb = 1
+			}
+			var qerr error
+			if req.Copy {
+				qerr = h.checkDiskQuota(user, map[string]int64{destPool: gb})
+			} else {
+				qerr = h.checkPoolQuota(user, destPool, gb)
+			}
+			if qerr != nil {
+				jsonErr(w, http.StatusConflict, qerr.Error())
+				return
+			}
+		}
+	}
 	verb := "move"
 	if req.Copy {
 		verb = "copy"
@@ -271,6 +327,18 @@ func (h *Handler) MoveVolume(w http.ResponseWriter, r *http.Request) {
 				imageID := strings.TrimSuffix(strings.TrimPrefix(volName, "base-"), ".qcow2")
 				release := h.acquireDeployLock("base-image:" + imageID)
 				defer release()
+			}
+			if kind == "disk" {
+				state := h.deployState()
+				state.storageMoveMu.RLock()
+				defer state.storageMoveMu.RUnlock()
+				ok, err := h.requireVolumeAccess(r, srcPool, volName)
+				if err != nil {
+					return nil, fmt.Errorf("recheck source volume access: %w", err)
+				}
+				if !ok {
+					return nil, errors.New("access to the source volume is no longer allowed")
+				}
 			}
 			err := h.compute.MoveVolume(srcPool, volName, destPool, compute.MoveVolumeOpts{
 				Kind:       kind,

@@ -192,9 +192,6 @@ var allowedUnguarded = map[string]string{
 	"Post /api/push/subscribe":             "self-service Web Push subscription for the calling account",
 	"Delete /api/push/subscribe":           "self-service Web Push subscription for the calling account",
 	"Post /api/push/test":                  "self-service Web Push test notification to the calling account",
-	"Post /api/tokens/":                    "self-service API token mint; the store scopes it to the caller",
-	"Post /api/tokens/{id}/revoke":         "self-service API token revoke; the store scopes it to the caller",
-	"Delete /api/tokens/{id}":              "self-service API token delete; the store scopes it to the caller",
 	"Put /api/users/me/password":           "self-service password change for the calling account",
 }
 

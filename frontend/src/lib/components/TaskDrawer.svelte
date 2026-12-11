@@ -192,12 +192,12 @@
 
 <!-- Docked Bottom Bar -->
 <div
-  class="shrink-0 border-t border-border bg-card text-card-foreground select-none transition-all duration-150 z-30"
+  class="shrink-0 border-t border-border bg-card text-card-foreground select-none transition duration-150 z-30"
   style="height: {taskDrawer.open ? `${taskDrawer.height}px` : '32px'}"
 >
   <!-- Collapsed / Header Bar (32px) -->
   <div
-    class="h-8 px-3 flex items-center justify-between gap-3 text-xs bg-card border-b border-border/50"
+    class="h-8 px-3 flex items-center justify-between gap-3 text-xs bg-muted/40 border-b border-border/50"
   >
     <!-- Left: Status pill & active task summary -->
     <div class="flex items-center gap-2.5 min-w-0">
@@ -230,7 +230,7 @@
           <span class="truncate font-mono text-[11px] text-foreground">{runningTask.title}</span>
           <div class="w-16 h-1.5 bg-muted rounded-full overflow-hidden shrink-0">
             <div
-              class="h-full bg-accent transition-all duration-300 rounded-full"
+              class="h-full bg-accent transition duration-300 rounded-full"
               style="width: {runningTask.pct}%"
             ></div>
           </div>
@@ -312,7 +312,7 @@
               onclick={() => (taskDrawer.filter = key)}
               class="px-2 py-0.5 rounded text-[11px] font-medium transition-colors shrink-0 {taskDrawer.filter ===
               key
-                ? 'bg-accent text-accent-foreground shadow-sm'
+                ? 'bg-primary-strong text-primary-foreground shadow-sm'
                 : 'text-muted-foreground hover:text-foreground hover:bg-muted'}"
             >
               {label}
@@ -392,7 +392,7 @@
                   {#if task.status === 'running'}
                     <div class="w-full bg-muted h-1.5 rounded-full overflow-hidden mb-1">
                       <div
-                        class="bg-accent h-full transition-all duration-300 rounded-full"
+                        class="bg-accent h-full transition duration-300 rounded-full"
                         style="width: {task.pct}%"
                       ></div>
                     </div>

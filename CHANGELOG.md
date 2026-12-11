@@ -10,7 +10,54 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 - Prevent missing `/etc/webkvm` or libvirt directories from blocking service startup, and recreate the configuration directory before standalone updates.
 
-## [Unreleased]
+## [0.1.19] — 2026-12-11
+
+- "Backup now" on a KVM VM now resolves the VM's canonical ID before the run, so it actually backs up the machine instead of finishing successfully with only the config archive; the per-VM backup history matches by the same ID.
+- Deleting a VM with its disks now removes the whole qcow2 backing chain, including the base left behind by an external snapshot, while keeping shared or foreign bases untouched.
+- Deleting a snapshot that still has newer snapshots now fails with 409 instead of deleting the whole chain, and scheduled snapshot retention no longer cascades through it; deleting a VM also removes its snapshot overlay volumes.
+- A failed restore no longer leaves extracted disks behind, a failed backup run can no longer displace good restore points in retention, and a panicking job is marked failed instead of staying `running` forever; scheduled backup runs can no longer take the server down.
+- Proxmox Backup Server becomes a backup target (`pbs`): repository, namespace, fingerprint and optional encryption, driven by `proxmox-backup-client` for upload, listing, restore and per-snapshot removal (`snapshot forget`), never a group prune. Verification is performed by the PBS server and incremental mode is rejected.
+- Restoring from PBS now maps the snapshot name the listing exposes (`webkvm-pbs-<run>.pxar`) back to its run; picking it used to fail with "PBS restore file not found" after downloading the whole snapshot.
+- Restoring a container archive no longer fails the safety check on the symlinks a real root filesystem contains (`/etc/alternatives`, `/etc/ssl/certs`): absolute symlinks and relative ones that stay inside are accepted, while members written through an absolute symlink, absolute hardlink targets and paths that escape the extraction directory are still rejected.
+- Importing a container backup exported with the default `.tar.zst` format works again: the zstd wrapper is expanded before the Incus restore, which only accepts gzip.
+- Importing a container backup whose name is already taken now answers 409 with a clear message instead of a 500 from the restore step, and an explicit `name` is checked before the backend is touched.
+- API tokens now require the operator role: a viewer can no longer mint a long-lived credential from the web session.
+- A failed web login no longer bans the source IP host-wide: the web jail drops only the panel port, so five bad passwords behind a shared NAT no longer take SSH and the rest of the management plane down for 15 minutes. SSH bans keep the blanket drop.
+- Exporting a container to Proxmox writes `limits.memory` in the MB number `pct.conf` expects (`512MiB` no longer becomes `512MIB`, which Proxmox and the importer reject), so a WebKVM export can be imported back.
+- Close the security review backlog: logins now require a JSON body and a trusted origin, pending MFA is bound to the session epoch and one-time codes are only consumed after a durable write, passkey sign counters are persisted, session revocation is fsynced and logout/refresh fail instead of acknowledging a non-durable revoke, and refresh is rate-limited. Console tickets are bound to the resolved node and VM (clipboard included), guest execution and metrics history authorize the canonical workload, and VM updates resolve the backend once.
+- Harden storage and quotas end to end: disk and ISO moves, uploads, attachments and replacements prove volume ownership and exact identity; shared ISOs only attach as read-only optical media; uploaded disks are owner-only; detached volumes count toward quotas; imports reserve quota before publishing ownership and roll back only the files they created; backups verify host keys over SFTP, preserve raw bytes and bounded archive writes, and retention ignores unknown scopes.
+- Bound request handling: non-upload bodies are capped at 1 MiB with a 60 s read timeout while bulk uploads extend the deadline per read, cloud-init templates use single-pass placeholder substitution capped at 1 MiB and 32 snippet references, audit listing tolerates records above 1 MiB, and appliance disks are staged and published atomically with ownership recorded before attach. The CLI verifies TLS by default, refuses HTTPS-to-HTTP downgrades and scopes cached sessions to the server origin.
+- Deliberate deviation from the upstream patch set: KVM clone quota is charged to the caller, not the source VM owner, so a user without quota cannot clone a shared VM and spend someone else's allowance. The obsolete filename-sweep test was dropped with the exact-volume cleanup it covered.
+
+- Add migration from Proxmox VE in its own admin-only **Migración** section: a QEMU VM or an LXC container is pulled over SSH and enters the same hardened import path as a restore. The node wizard walks through four steps and three ways to connect (root password, an existing token, or preparing the node by hand with the exact `pveum` commands and the cluster key), then lists what it created: role, user, token, authorised key and pinned fingerprints. *Disconnect* removes all of it, including the key in the node's `authorized_keys`. Every connected node stays in the list with its own test and disconnect.
+- Check before migrating: each guest gets a preflight of space, node tools, pool, name and network, and Import stays disabled while a line fails. Several guests can be ticked and are imported one at a time; a failure does not stop the rest and can be retried. A report separates what was created, what was not migrated (snapshots, EFI variables, TPM) and the failures.
+- Browse the Proxmox node's folders from the migration wizard and the export card: the picker walks subfolders over the pinned SSH connection, shows free space, and stays read-only. Paths are validated server-side (absolute, no `..`, no control characters, `/proc`, `/sys` and `/dev` denied), the listing is capped at 500 entries and every call times out after 5 seconds.
+- Export an Incus container to a Proxmox node in the opposite direction: the card picks a saved node, a container, a destination folder and an optional VMID; the server asks the node for a free VMID, converts the export to a `vzdump` archive, checks free space, uploads it over SFTP, verifies the remote size and removes every temporary on failure. The source container is never stopped or started, and KVM guests stay disabled because Proxmox needs VMA, which is not implemented.
+- Snapshots are now listed by name in the inventory and the preflight, and the import report says plainly that they do not travel: neither `vzdump` nor an Incus backup carries them.
+- Rename the import checkbox to "Start on node reboot", because it only sets `boot.autostart` and does not start the copy.
+- Let the operator choose the node's temporary directory instead of assuming `/var/tmp`, for nodes with a small root filesystem; the preflight checks free space there.
+- Find Proxmox nodes on the server's local network from the page or with `webkvm-cli pve discover`; `webkvm-cli pve preflight` runs the same checks and exits 1 when one fails.
+- Container (Incus) directory pools now measure their own directory, so their card shows pool contents and availability like the KVM and ISO pools instead of "usage not reported". The walk is bounded and cached, and a pool it cannot finish is still reported as unknown rather than with a partial number.
+- Show the local folder picker when creating a container (Incus) storage pool as a directory, as the KVM, ISO and backup pools already do.
+- Raise form field borders to 3:1 in all three themes, make the mobile drawer keyboard accessible (`aria-expanded`, Escape, focus kept inside), keep heading levels in order, and let page descriptions and wizard steps wrap instead of being cut.
+- Lift functional 10px text to 11px, set the sidebar group labels in sentence case, animate named properties instead of `transition-all`, hide decorative icons from screen readers, flatten nested cards, and remove the unused gradient data.
+- Require a running Incus container to be stopped before deletion, and explain when a KVM vCPU change needs a shutdown and start.
+- Fix alert and CPU flag count text, and give the MultiView toolbar localized titles plus accessible names and pressed states for its icon and toggle controls.
+- Remove local metric history and rollups when an instance is deleted.
+
+- Close four ways past a role: the migration `mode` is now a fixed choice instead of a shell fragment, a volume's team membership comes from the teams store (a removed team no longer grants access), `UpdateDisk` proves disk ownership the way `CreateDisk` does, and concurrent Proxmox source saves keep every node (locked write plus a unique temporary file).
+- Apply disk quotas to copies and cross-pool moves, charge a clone to the user who asks for it, and move the volume-owner records with the disks when a VM changes pool.
+- Fix a panic on a malformed node fingerprint, bracket a non-default SSH port in `known_hosts`, support IPv6 node hosts, save the SSH key path of an adopted node, and stop a preflight from reporting OK when a check could not run.
+- Import a guest under the name the archive reports when no name is given, validate the name and the pool purpose before `vzdump` runs, and give a default path only to dir-backed container pools.
+- Report a container pool whose directory is missing as "usage not reported" instead of a confident 0 B.
+- Keep the accent bright on the dark themes so accent text stays legible, while filled buttons use a darkened shade that passes AA; every filled chip, tab and button that still painted white text on the bright accent was moved to that shade. A token test now fails if a theme drops below 4.5:1 or a component puts white text on the accent again. Also restore one 3:1 focus outline, make the off switch visible, restore the primary button's hover, and turn the storage tab strip into real tabs.
+- Keep the migration wizard's primary action visible at 390 px, stop repeating the first-run buttons on an empty VM list, fit the storage pools in one row with free space shown, and align System status with its stat cards.
+- Stop the ISO download polling from spinning forever, show volume-listing errors instead of an empty pool, block a second password submit, and show dates instead of file prefixes in the last backups.
+- Let the import dialogs choose the copy's network: keep the container's address, switch the first NIC to DHCP, or set a new static IP (written inside `/etc/network/interfaces`). A warning is added when that IP already answers on the LAN (ARP, ICMP or TCP), and the copy gets a new MAC unless you tick *keep MAC*. This also fixes the Incus update that silently failed with "Volatile idmap keys can't be deleted", which had been preventing the chosen network and autostart from applying.
+- Keep a migrated LXC container's network: the vzdump importer now reads `net0…netN` and creates the matching NIC (interface name, MAC, bridge with `vmbr0 → br0`), plus `unprivileged`, `nesting` and `onboot`. The address stays in the container's own `/etc/network/interfaces`, because Incus rejects a static IP on an unmanaged bridge. Exporting back to Proxmox writes `net0` again, so the round trip no longer loses the NIC.
+- Harden local accounts: passwords need 12 characters (16+ needs no mix), bcrypt moves to cost 12 with a transparent rehash on the next login, backup codes are stored only as bcrypt hashes and migrated when an older file is loaded, and missing or disabled accounts no longer answer faster than real ones.
+- Show a fingerprint command the node actually accepts: `ssh-keygen` takes one `-f` per run, so the manual step now loops over every host key instead of failing with "Too many arguments".
+- Make the narrow layouts hold: long bond labels wrap instead of running past the edge, the per-interface actions and node cards get room before splitting in two, and the storage tab strip fits at 1440 px and scrolls only below that.
 
 ## [0.1.18-fix01] — 2026-12-07
 
@@ -667,6 +714,20 @@ virtualisation host.
 
 [0.1.11]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.11
 [0.1.12]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.12
+[0.1.19]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.19
+[0.1.18-fix01]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.18-fix01
+[0.1.18]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.18
+[0.1.17-fix01]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.17-fix01
+[0.1.16-fix01]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.16-fix01
+[0.1.16]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.16
+[0.1.15]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.15
+[0.1.14]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.14
+[0.1.9]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.9
+[0.1.8-fix01]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.8-fix01
+[0.1.8]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.8
+[0.1.7]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.7
+[0.1.6]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.6
+[0.1.5]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.5
 [0.1.13]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.13
 [0.1.12-fix02]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.12-fix02
 [0.1.12-fix01]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.12-fix01

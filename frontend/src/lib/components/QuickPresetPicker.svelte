@@ -41,7 +41,7 @@
         if (onselect) onselect(optVal);
       }}
       class="px-2 py-0.5 rounded transition-colors cursor-pointer {isSelected
-        ? 'bg-accent text-accent-foreground font-medium shadow-xs'
+        ? 'bg-primary-strong text-primary-foreground font-medium shadow-xs'
         : 'text-muted-foreground hover:text-foreground'}"
     >
       {getLabel(opt)}

@@ -96,15 +96,15 @@
       >
         <button
           onclick={() => (lxcFilter = 'all')}
-          class="px-2.5 py-1 rounded-md transition-all {lxcFilter === 'all'
-            ? 'bg-accent text-accent-foreground font-bold'
+          class="px-2.5 py-1 rounded-md transition {lxcFilter === 'all'
+            ? 'bg-primary-strong text-primary-foreground font-bold'
             : 'text-muted-foreground'}"
         >
           {t('storage.filterAll')}
         </button>
         <button
           onclick={() => (lxcFilter = 'local')}
-          class="px-2.5 py-1 rounded-md transition-all {lxcFilter === 'local'
+          class="px-2.5 py-1 rounded-md transition {lxcFilter === 'local'
             ? 'bg-success text-success-foreground font-bold'
             : 'text-muted-foreground'}"
         >
@@ -112,8 +112,8 @@
         </button>
         <button
           onclick={() => (lxcFilter = 'official')}
-          class="px-2.5 py-1 rounded-md transition-all {lxcFilter === 'official'
-            ? 'bg-accent text-accent-foreground font-bold'
+          class="px-2.5 py-1 rounded-md transition {lxcFilter === 'official'
+            ? 'bg-primary-strong text-primary-foreground font-bold'
             : 'text-muted-foreground'}"
         >
           {t('storage.filterOfficial')}
@@ -142,7 +142,7 @@
     <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
       {#each filteredTemplates as img (img.ref || img.fingerprint)}
         <div
-          class="flex flex-col justify-between rounded-xl border bg-background p-3.5 transition-all duration-150 {img.is_local
+          class="flex flex-col justify-between rounded-xl border bg-background p-3.5 transition duration-150 {img.is_local
             ? 'border-success/30 bg-success/[0.02]'
             : 'border-border'}"
         >

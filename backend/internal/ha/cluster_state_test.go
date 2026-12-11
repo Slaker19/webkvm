@@ -70,21 +70,6 @@ func (b *obsBuilder) services(coro, pm string) *obsBuilder {
 	return b
 }
 
-func (b *obsBuilder) transition(kind, jobID, host string, interrupted bool) *obsBuilder {
-	b.obs.Transition = &ActiveTransition{Kind: kind, JobID: jobID, Host: host, Interrupted: interrupted}
-	return b
-}
-
-func (b *obsBuilder) blockers(bl ...string) *obsBuilder {
-	b.obs.Pacemaker.Blockers = append(b.obs.Pacemaker.Blockers, bl...)
-	return b
-}
-
-func (b *obsBuilder) staleAfter(d time.Duration) *obsBuilder {
-	b.obs.StaleAfter = d
-	return b
-}
-
 func (b *obsBuilder) build() ClusterObservations { return b.obs }
 
 // absenceObs returns a fully-absent observation: no corosync.conf, no CIB,

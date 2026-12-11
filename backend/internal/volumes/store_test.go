@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"webkvm/internal/models"
 )
 
 func TestStorePersistenceAndValidation(t *testing.T) {
@@ -39,5 +41,33 @@ func TestStorePersistenceAndValidation(t *testing.T) {
 	s3, err := New(dir)
 	if err == nil || s3 == nil || len(s3.List()) != 0 {
 		t.Fatalf("corrupt: %#v %v", s3, err)
+	}
+}
+
+func TestRelocatePreservesRegistrationsOnSaveFailure(t *testing.T) {
+	dir := t.TempDir()
+	s, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Set("original", "disk", Owner{Owner: "owner"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Set("target", "disk", Owner{Owner: "stale"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "volumes.json.tmp"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Relocate([]models.VolumeRelocation{
+		{SourcePool: "original", SourceName: "disk", DestPool: "target", DestName: "disk"},
+	}); err == nil {
+		t.Fatal("expected persistence failure")
+	}
+	if o, _ := s.Get("original", "disk"); o.Owner != "owner" {
+		t.Fatalf("source changed on failure: %+v", o)
+	}
+	if o, _ := s.Get("target", "disk"); o.Owner != "stale" {
+		t.Fatalf("destination changed on failure: %+v", o)
 	}
 }

@@ -59,15 +59,14 @@ func (h *Handler) CloneVM(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	// Quota: a clone counts against the source VM's owner (an admin
-	// cloning their own infra stays exempt). All checks stay synchronous
+	// Quota: a clone is charged to whoever asks for it (an admin stays
+	// exempt); charging the source owner let a user without quota clone
+	// a shared VM and dodge their own limits. All checks stay synchronous
 	// so a quota/ACL violation fails fast with 4xx; only the actual
 	// (slow) clone runs in the background job.
-	owner, role, _ := audit.FromRequest(r)
+	caller, role, _ := audit.FromRequest(r)
+	owner := caller
 	if role != models.RoleAdmin {
-		if o := h.ownerOf(id); o != "" {
-			owner = o
-		}
 		diskGB := vmTotalDiskGB(src)
 		if err := h.checkQuota(owner, 1, int64(src.VCPUs), src.RAMMB, diskGB); err != nil {
 			jsonErr(w, http.StatusConflict, err.Error())
@@ -89,7 +88,8 @@ func (h *Handler) CloneVM(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		u, uerr := h.userStore.Get(owner)
+		// Source access does not grant the owner's placement permissions.
+		u, uerr := h.userStore.Get(caller)
 		if uerr != nil {
 			jsonErr(w, http.StatusUnauthorized, "user not found")
 			return

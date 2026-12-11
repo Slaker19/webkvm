@@ -37,6 +37,10 @@ func (h *Handler) userAllowedGroups(username string) map[string]bool {
 	if err != nil {
 		return nil
 	}
+	return h.effectiveGroups(u)
+}
+
+func (h *Handler) effectiveGroups(u *models.User) map[string]bool {
 	out := make(map[string]bool, len(u.AllowedGroups))
 	for _, g := range u.AllowedGroups {
 		// A name that exists as a team is governed by the team: the legacy
@@ -53,53 +57,11 @@ func (h *Handler) userAllowedGroups(username string) map[string]bool {
 		out[g] = true
 	}
 	if h.teams != nil {
-		for _, g := range h.teams.MembersOf(username) {
+		for _, g := range h.teams.MembersOf(u.Username) {
 			out[g] = true
 		}
 	}
 	return out
-}
-
-// vmHasAnyTag reports whether the VM's metadata tags intersect the given set.
-func (h *Handler) vmHasAnyTag(vmID string, allowed map[string]bool) bool {
-	if len(allowed) == 0 || h.compute == nil {
-		return false
-	}
-	meta, err := h.compute.GetVMMeta(vmID)
-	if err != nil {
-		return false
-	}
-	for _, t := range meta.Tags {
-		if allowed[t] {
-			return true
-		}
-	}
-	return false
-}
-
-// vmHasAnyGroup reports whether the VM's metadata groups intersect the given set.
-func (h *Handler) vmHasAnyGroup(vmID string, allowed map[string]bool) bool {
-	if len(allowed) == 0 || h.compute == nil {
-		return false
-	}
-	meta, err := h.compute.GetVMMeta(vmID)
-	if err != nil {
-		return false
-	}
-	for _, g := range meta.Groups {
-		if allowed[g] {
-			return true
-		}
-	}
-	return false
-}
-
-func (h *Handler) userCanAccessTag(username, vmID string) bool {
-	return h.vmHasAnyTag(vmID, h.userAllowedTags(username))
-}
-
-func (h *Handler) userCanAccessGroup(username, vmID string) bool {
-	return h.vmHasAnyGroup(vmID, h.userAllowedGroups(username))
 }
 
 // filterVMsByACL filters the VM fleet for the caller:

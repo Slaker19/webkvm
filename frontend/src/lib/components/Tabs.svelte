@@ -27,13 +27,15 @@
   const variantClass = $derived(
     variant === 'pill' ? 'border border-border rounded-lg p-0.5 bg-card' : 'border-b border-border'
   );
+  const hasActive = $derived(tabs.some((t) => t.id === active));
 
   // Keyboard navigation per the ARIA tabs pattern: ArrowLeft/Right move
   // (wrapping), Home/End jump to the ends, and focus follows selection.
   // Roving tabindex keeps only the active tab in the tab order.
   function onKeydown(e) {
-    const i = tabs.findIndex((t) => t.id === active);
-    if (i === -1) return;
+    if (!tabs.length) return;
+    const idx = tabs.findIndex((t) => t.id === active);
+    const i = idx === -1 ? 0 : idx;
     let next = i;
     switch (e.key) {
       case 'ArrowRight':
@@ -53,18 +55,16 @@
     }
     e.preventDefault();
     active = tabs[next].id;
-    const btn = e.currentTarget.querySelectorAll('[role="tab"]')[next];
+    const btn = e.currentTarget.closest('[role="tablist"]')?.querySelectorAll('[role="tab"]')[next];
     btn?.focus();
   }
 </script>
 
 <div
   role="tablist"
-  tabindex="0"
-  onkeydown={onKeydown}
   class={cn('flex items-center gap-0.5 overflow-x-auto', variantClass, className)}
 >
-  {#each tabs as tab (tab.id)}
+  {#each tabs as tab, idx (tab.id)}
     {@const isActive = active === tab.id}
     <button
       type="button"
@@ -72,8 +72,9 @@
       id="{idPrefix}-{tab.id}"
       aria-controls="{idPrefix}-panel-{tab.id}"
       aria-selected={isActive}
-      tabindex={isActive ? 0 : -1}
+      tabindex={isActive || (!hasActive && idx === 0) ? 0 : -1}
       onclick={() => (active = tab.id)}
+      onkeydown={onKeydown}
       class={cn(
         'px-3 py-1.5 text-sm font-medium transition-colors whitespace-nowrap',
         variant === 'pill'

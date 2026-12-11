@@ -127,6 +127,37 @@ func TestMigrationV3_PreservesScriptOverride(t *testing.T) {
 	}
 }
 
+func TestLoadOdooProvision(t *testing.T) {
+	const storedScript = "#!/bin/bash\necho stored script\n"
+	for _, tc := range []struct {
+		name       string
+		builtin    bool
+		customized bool
+		override   bool
+		want       string
+	}{
+		{name: "seeded", builtin: true, want: provisionScripts["odoo"]},
+		{name: "edited catalog fields", builtin: true, customized: true, want: provisionScripts["odoo"]},
+		{name: "explicit override", builtin: true, override: true, want: storedScript},
+		{name: "custom appliance with same ID", want: storedScript},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "appliances.json")
+			writeStoreFile(t, path, layoutVersion, []Appliance{{
+				ID: "odoo", Name: "Stored Odoo", Builtin: tc.builtin,
+				Customized: tc.customized, BuiltinOverride: tc.override, ProvisionScript: storedScript,
+			}})
+			store := NewStore(path)
+			if got, ok := store.GetProvision("odoo"); !ok || got != tc.want {
+				t.Fatalf("loaded wrong Odoo provision script (found: %t)", ok)
+			}
+			if got, _, _, ok := store.ProvisionInfo("odoo"); !ok || got != tc.want {
+				t.Fatalf("reported wrong Odoo provision script (found: %t)", ok)
+			}
+		})
+	}
+}
+
 // TestMigrationV3_KeepsNonBuiltinUntouched: entries no-builtin (custom)
 // jamás se tocan.
 func TestMigrationV3_KeepsNonBuiltinUntouched(t *testing.T) {
@@ -190,5 +221,43 @@ func TestUpdateMarksCustomized(t *testing.T) {
 	got, _ := s.Get("debian-13")
 	if !got.Customized {
 		t.Error("Update did not mark Customized")
+	}
+}
+
+func TestCredentialComposeDefaultsRefreshWithoutReplacingCustomScripts(t *testing.T) {
+	for _, id := range []string{"pihole", "openvpn-ui"} {
+		t.Run(id, func(t *testing.T) {
+			const stored = "#!/bin/bash\necho stored\n"
+			for _, tc := range []struct {
+				name         string
+				builtin      bool
+				customized   bool
+				override     bool
+				wantEmbedded bool
+			}{
+				{name: "cached default", builtin: true, wantEmbedded: true},
+				{name: "customized", builtin: true, customized: true},
+				{name: "override", builtin: true, override: true},
+				{name: "custom entry"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					path := filepath.Join(t.TempDir(), "appliances.json")
+					writeStoreFile(t, path, 3, []Appliance{{
+						ID: id, Builtin: tc.builtin, Customized: tc.customized,
+						BuiltinOverride: tc.override, ProvisionScript: stored,
+					}})
+					s := NewStore(path)
+					want := stored
+					if tc.wantEmbedded {
+						want = provisionScripts[id]
+					}
+					script, ok := s.GetProvision(id)
+					resolved, _, _, found := s.ProvisionInfo(id)
+					if !ok || !found || script != want || resolved != want {
+						t.Fatal("VM and container callers must resolve the expected script")
+					}
+				})
+			}
+		})
 	}
 }

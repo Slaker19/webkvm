@@ -72,7 +72,7 @@ func newHAContractRouter(t *testing.T, runner sysutil.CommandRunner, clusterHA b
 		&config.Config{DataDir: dir},
 		nil, nil, authMgr, nil, nil, nil, us, nil,
 		nil, nil, nil, settings, nil, nil, nil, nil, nil, nil, nil, nil,
-		nil, nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil,
 	)
 	return r, settings, dir, token
 }

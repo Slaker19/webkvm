@@ -51,10 +51,13 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -155,14 +158,33 @@ func IsVzdumpLXC(tarPath string) (bool, error) {
 //
 // newName is used as the instance name in backup.yaml (Incus will set it
 // again on import if the caller passes a name; we put it here as a hint).
-// poolName is the Incus storage pool the converted archive declares.
-// Empty falls back to "default".
-//
-// This used to be hardcoded to "default" in both YAML files, which only
-// worked on an Incus installation that happened to have a pool by that
-// name. WebKVM names its pool after the volume backing it, so on a
-// typical install there IS no "default" pool and the import landed on a
-// pool that did not exist.
+// NetMode selects what happens to the first NIC's addressing on import.
+type NetMode string
+
+const (
+	// NetKeep leaves the container's own configuration untouched.
+	NetKeep NetMode = "keep"
+	// NetDHCP rewrites a static stanza to dhcp.
+	NetDHCP NetMode = "dhcp"
+	// NetStatic rewrites the address (and gateway) of the first NIC.
+	NetStatic NetMode = "static"
+)
+
+// NetPlan is what the operator chose in the import dialog.
+type NetPlan struct {
+	Mode    NetMode
+	Address string // CIDR, only for NetStatic
+	Gateway string // optional
+}
+
+// NetReport says what was found and whether the inside config was rewritten.
+type NetReport struct {
+	Interface   string
+	Addresses   []string // addresses found in the container before any change
+	Changed     bool
+	Unsupported string // reason the inside config could not be rewritten
+}
+
 func ImportFromProxmox(srcPath, destPath, newName, poolName string) error {
 	// --- open source ---
 	sf, err := os.Open(srcPath)
@@ -348,6 +370,246 @@ func ImportFromProxmox(srcPath, destPath, newName, poolName string) error {
 	return tw.Close()
 }
 
+// ImportFromProxmoxWithNet is ImportFromProxmox plus the operator's network
+// choice. The address is rewritten inside the container's own
+// /etc/network/interfaces: Incus refuses ipv4.address on an unmanaged parent
+// bridge, and a Proxmox container configures its address there anyway.
+func ImportFromProxmoxWithNet(srcPath, destPath, newName, poolName string, plan NetPlan) (NetReport, error) {
+	if plan.Mode == "" {
+		plan.Mode = NetKeep
+	}
+	if plan.Mode == NetStatic {
+		if _, _, err := net.ParseCIDR(plan.Address); err != nil {
+			return NetReport{}, fmt.Errorf("vzdump: invalid static address %q", plan.Address)
+		}
+		if plan.Gateway != "" && net.ParseIP(plan.Gateway) == nil {
+			return NetReport{}, fmt.Errorf("vzdump: invalid gateway %q", plan.Gateway)
+		}
+	}
+	if err := ImportFromProxmox(srcPath, destPath, newName, poolName); err != nil {
+		return NetReport{}, err
+	}
+	if plan.Mode == NetKeep {
+		return detectConvertedAddresses(destPath)
+	}
+	return rewriteConvertedInterfaces(destPath, plan)
+}
+
+// firstNICName reads the converted backup.yaml and returns the first NIC's
+// interface name, so the rewrite touches the same interface the operator saw.
+func firstNICName(data []byte) string {
+	var meta incusBackupMeta
+	if yaml.Unmarshal(data, &meta) != nil || meta.Container == nil {
+		return ""
+	}
+	names := make([]string, 0, len(meta.Container.Devices))
+	for dev := range meta.Container.Devices {
+		names = append(names, dev)
+	}
+	sort.Strings(names)
+	for _, dev := range names {
+		d := meta.Container.Devices[dev]
+		if d["type"] != "nic" {
+			continue
+		}
+		if n := d["name"]; n != "" {
+			return n
+		}
+		return dev
+	}
+	return ""
+}
+
+// detectConvertedAddresses reports the addresses the container configures,
+// without touching the archive. It is what feeds the collision warning.
+func detectConvertedAddresses(path string) (NetReport, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return NetReport{}, err
+	}
+	defer f.Close()
+	tr := tar.NewReader(f)
+	nic := ""
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			return NetReport{Unsupported: "no /etc/network/interfaces in the archive"}, nil
+		}
+		if err != nil {
+			return NetReport{}, err
+		}
+		if hdr.Name == "backup/container/backup.yaml" {
+			raw, _ := io.ReadAll(tr)
+			nic = firstNICName(raw)
+			continue
+		}
+		if hdr.Name == "backup/container/rootfs/etc/network/interfaces" {
+			raw, _ := io.ReadAll(tr)
+			_, addrs, _ := rewriteInterfaces(string(raw), nic, NetPlan{Mode: NetKeep})
+			return NetReport{Interface: nic, Addresses: addrs}, nil
+		}
+	}
+}
+
+// rewriteConvertedInterfaces rewrites the single interfaces entry in the
+// converted tar. It streams, so a multi-gigabyte rootfs is never held in RAM.
+func rewriteConvertedInterfaces(path string, plan NetPlan) (NetReport, error) {
+	src, err := os.Open(path)
+	if err != nil {
+		return NetReport{}, err
+	}
+	defer src.Close()
+	tmp, err := os.CreateTemp(filepath.Dir(path), "vzdump-net-*.tar")
+	if err != nil {
+		return NetReport{}, err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	tw := tar.NewWriter(tmp)
+	tr := tar.NewReader(src)
+	report := NetReport{}
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			_ = tw.Close()
+			tmp.Close()
+			return NetReport{}, err
+		}
+		var data []byte
+		if hdr.Typeflag == tar.TypeReg {
+			data, _ = io.ReadAll(tr)
+		}
+		if hdr.Name == "backup/container/backup.yaml" {
+			report.Interface = firstNICName(data)
+		}
+		if hdr.Name == "backup/container/rootfs/etc/network/interfaces" {
+			out, addrs, changed := rewriteInterfaces(string(data), report.Interface, plan)
+			report.Addresses = addrs
+			report.Changed = changed
+			data = []byte(out)
+			hdr.Size = int64(len(data))
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			_ = tw.Close()
+			tmp.Close()
+			return NetReport{}, err
+		}
+		if len(data) > 0 {
+			if _, err := tw.Write(data); err != nil {
+				_ = tw.Close()
+				tmp.Close()
+				return NetReport{}, err
+			}
+		}
+	}
+	if err := tw.Close(); err != nil {
+		tmp.Close()
+		return NetReport{}, err
+	}
+	if err := tmp.Close(); err != nil {
+		return NetReport{}, err
+	}
+	if !report.Changed && report.Interface == "" {
+		report.Unsupported = "no /etc/network/interfaces or NIC in the archive"
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return NetReport{}, err
+	}
+	return report, nil
+}
+
+// rewriteInterfaces applies the plan to one interface stanza. It returns the
+// original addresses it found, so the caller can warn about a live conflict.
+func rewriteInterfaces(content, ifname string, plan NetPlan) (string, []string, bool) {
+	if ifname == "" {
+		return content, nil, false
+	}
+	lines := strings.Split(content, "\n")
+	start, end := -1, len(lines)
+	for i, line := range lines {
+		f := strings.Fields(strings.TrimSpace(line))
+		if len(f) >= 4 && f[0] == "iface" && f[1] == ifname && f[2] == "inet" {
+			start = i
+			for j := i + 1; j < len(lines); j++ {
+				ff := strings.Fields(strings.TrimSpace(lines[j]))
+				if len(ff) > 0 && (ff[0] == "iface" || ff[0] == "auto" || ff[0] == "source" || ff[0] == "mapping" || ff[0] == "allow-hotplug") {
+					end = j
+					break
+				}
+			}
+			break
+		}
+	}
+	if start < 0 {
+		if plan.Mode == NetKeep {
+			return content, nil, false
+		}
+		block := "\nauto " + ifname + "\niface " + ifname + " inet dhcp\n"
+		if plan.Mode == NetStatic {
+			block = "\nauto " + ifname + "\niface " + ifname + " inet static\n\taddress " + plan.Address + "\n"
+			if plan.Gateway != "" {
+				block += "\tgateway " + plan.Gateway + "\n"
+			}
+		}
+		return strings.TrimRight(content, "\n") + "\n" + block, nil, true
+	}
+	var addrs []string
+	for _, line := range lines[start+1 : end] {
+		f := strings.Fields(strings.TrimSpace(line))
+		if len(f) >= 2 && f[0] == "address" {
+			addrs = append(addrs, f[1])
+		}
+	}
+	if plan.Mode == NetKeep {
+		return content, addrs, false
+	}
+	changed := false
+	out := make([]string, 0, len(lines)+2)
+	for i := 0; i < start; i++ {
+		out = append(out, lines[i])
+	}
+	method := "static"
+	if plan.Mode == NetDHCP {
+		method = "dhcp"
+	}
+	out = append(out, "iface "+ifname+" inet "+method)
+	if plan.Mode == NetStatic {
+		out = append(out, "\taddress "+plan.Address)
+	}
+	changed = true
+	wroteGW := false
+	for _, line := range lines[start+1 : end] {
+		f := strings.Fields(strings.TrimSpace(line))
+		if len(f) == 0 {
+			out = append(out, line)
+			continue
+		}
+		switch f[0] {
+		case "address", "netmask", "broadcast":
+			continue
+		case "gateway":
+			if plan.Mode == NetStatic && plan.Gateway != "" && !wroteGW {
+				out = append(out, "\tgateway "+plan.Gateway)
+				wroteGW = true
+			}
+			if plan.Mode == NetStatic && plan.Gateway == "" {
+				out = append(out, line) // preserve the existing gateway
+			}
+			continue
+		default:
+			out = append(out, line)
+		}
+	}
+	if plan.Mode == NetStatic && plan.Gateway != "" && !wroteGW {
+		out = append(out, "\tgateway "+plan.Gateway)
+	}
+	out = append(out, lines[end:]...)
+	return strings.Join(out, "\n"), addrs, changed
+}
+
 // ExportToProxmox converts a raw Incus backup stream (srcReader) into a
 // Proxmox-compatible vzdump LXC tar.zst file written to w.
 //
@@ -428,9 +690,10 @@ func ExportToProxmox(srcReader io.Reader, w io.Writer, zstdLevel int) error {
 			if meta.Container == nil {
 				var cfg struct {
 					Container *struct {
-						Name   string            `yaml:"name"`
-						Config map[string]string `yaml:"config"`
-						Arch   string            `yaml:"architecture"`
+						Name    string                       `yaml:"name"`
+						Config  map[string]string            `yaml:"config"`
+						Arch    string                       `yaml:"architecture"`
+						Devices map[string]map[string]string `yaml:"devices"`
 					} `yaml:"container"`
 				}
 				if err := yaml.Unmarshal(raw, &cfg); err == nil && cfg.Container != nil {
@@ -593,11 +856,21 @@ func VzdumpFilename(name string, ts time.Time) string {
 
 // pctInfo holds the fields we extract from a vzdump pct.conf.
 type pctInfo struct {
-	name   string
-	cores  string
-	memory string // in MB
-	arch   string
-	ostype string
+	name    string
+	cores   string
+	memory  string // in MB
+	arch    string
+	ostype  string
+	nets    []pctNet
+	priv    bool // unprivileged: 0
+	nesting bool // features: nesting=1
+	onboot  bool
+}
+
+// pctNet is one Proxmox netN entry. The importer used to drop these, which
+// is why an imported container came up with no NIC at all.
+type pctNet struct {
+	name, bridge, hwaddr, ip, gw, ip6, gw6, mtu, vlan string
 }
 
 // parsePctConf parses Proxmox's pct.conf key: value format.
@@ -625,9 +898,70 @@ func parsePctConf(raw string) pctInfo {
 			info.arch = v
 		case "ostype":
 			info.ostype = v
+		case "unprivileged":
+			info.priv = strings.TrimSpace(v) == "0"
+		case "onboot":
+			info.onboot = strings.TrimSpace(v) == "1"
+		case "features":
+			info.nesting = strings.Contains(strings.ReplaceAll(v, " ", ""), "nesting=1")
+		default:
+			if strings.HasPrefix(k, "net") && len(k) > 3 {
+				if n, ok := parsePctNet(v); ok {
+					info.nets = append(info.nets, n)
+				}
+			}
 		}
 	}
 	return info
+}
+
+// parsePctNet reads "name=eth0,bridge=vmbr0,ip=192.168.1.3/24,gw=..." and
+// keeps only what Incus can apply to a NIC device.
+func parsePctNet(raw string) (pctNet, bool) {
+	var n pctNet
+	for _, part := range strings.Split(raw, ",") {
+		k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		switch strings.TrimSpace(k) {
+		case "name":
+			n.name = v
+		case "bridge":
+			n.bridge = v
+		case "hwaddr":
+			n.hwaddr = v
+		case "ip":
+			n.ip = v
+		case "gw":
+			n.gw = v
+		case "ip6":
+			n.ip6 = v
+		case "gw6":
+			n.gw6 = v
+		case "mtu":
+			n.mtu = v
+		case "tag":
+			n.vlan = v
+		}
+	}
+	if n.name == "" {
+		return n, false
+	}
+	return n, true
+}
+
+// bridgeForWebKVM maps a Proxmox bridge onto the name WebKVM uses on its
+// own host: vmbr0 -> br0, vmbr1 -> br1. An identically named bridge is kept.
+func bridgeForWebKVM(bridge string) string {
+	if strings.HasPrefix(bridge, "vmbr") {
+		suffix := strings.TrimPrefix(bridge, "vmbr")
+		if suffix != "" && reDigits.MatchString(suffix) {
+			return "br" + suffix
+		}
+	}
+	return bridge
 }
 
 // resolvePool normalizes the target pool name for the generated YAML.
@@ -642,10 +976,12 @@ func resolvePool(poolName string) string {
 }
 
 var (
-	reCT     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,62}$`)
-	reDigits = regexp.MustCompile(`^[0-9]{1,7}$`)
-	reWord   = regexp.MustCompile(`^[a-z0-9_]{1,32}$`)
-	rePool   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$`)
+	reCT      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,62}$`)
+	reNetName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$`)
+	reMAC     = regexp.MustCompile(`^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$`)
+	reDigits  = regexp.MustCompile(`^[0-9]{1,7}$`)
+	reWord    = regexp.MustCompile(`^[a-z0-9_]{1,32}$`)
+	rePool    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$`)
 )
 
 var knownArch = map[string]bool{
@@ -697,6 +1033,59 @@ func (p *pctInfo) sanitize(poolName string) error {
 	if pn := strings.TrimSpace(poolName); pn != "" && !rePool.MatchString(pn) {
 		return fmt.Errorf("invalid pool name %q", pn)
 	}
+	seen := map[string]bool{}
+	for _, n := range p.nets {
+		if seen[n.name] {
+			return fmt.Errorf("duplicate network interface %q", n.name)
+		}
+		seen[n.name] = true
+		for _, v := range []string{n.name, n.bridge, n.hwaddr, n.ip, n.gw, n.ip6, n.gw6, n.mtu, n.vlan} {
+			if hasControl(v) {
+				return fmt.Errorf("control characters are not allowed in the network configuration")
+			}
+		}
+		if !reNetName.MatchString(n.name) {
+			return fmt.Errorf("invalid network interface name %q", n.name)
+		}
+		if n.bridge != "" && !rePool.MatchString(n.bridge) {
+			return fmt.Errorf("invalid bridge name %q", n.bridge)
+		}
+		if n.hwaddr != "" && !reMAC.MatchString(n.hwaddr) {
+			return fmt.Errorf("invalid MAC address %q", n.hwaddr)
+		}
+		if n.mtu != "" && !reDigits.MatchString(n.mtu) {
+			return fmt.Errorf("invalid MTU %q", n.mtu)
+		}
+		if n.vlan != "" && !reDigits.MatchString(n.vlan) {
+			return fmt.Errorf("invalid VLAN id %q", n.vlan)
+		}
+		if err := validateNetIP(n.ip); err != nil {
+			return err
+		}
+		if err := validateNetIP(n.ip6); err != nil {
+			return err
+		}
+		if n.gw != "" && net.ParseIP(n.gw) == nil {
+			return fmt.Errorf("invalid gateway %q", n.gw)
+		}
+		if n.gw6 != "" && net.ParseIP(n.gw6) == nil {
+			return fmt.Errorf("invalid IPv6 gateway %q", n.gw6)
+		}
+	}
+	return nil
+}
+
+// validateNetIP accepts the Proxmox spellings (dhcp, auto, manual, none) and
+// a real CIDR address; anything else is rejected rather than passed to Incus.
+func validateNetIP(v string) error {
+	v = strings.TrimSpace(v)
+	switch v {
+	case "", "dhcp", "auto", "manual", "none":
+		return nil
+	}
+	if _, _, err := net.ParseCIDR(v); err != nil {
+		return fmt.Errorf("invalid network address %q", v)
+	}
 	return nil
 }
 
@@ -742,19 +1131,49 @@ func buildBackupYAML(info pctInfo, poolName string) string {
 	if info.memory != "" {
 		mem = info.memory
 	}
-	root := func() map[string]map[string]string {
-		return map[string]map[string]string{"root": {"path": "/", "pool": pool, "type": "disk"}}
+	config := map[string]string{"limits.cpu": cpu, "limits.memory": mem + "MB"}
+	if info.nesting {
+		config["security.nesting"] = "true"
+	}
+	if info.priv {
+		config["security.privileged"] = "true"
+	}
+	if info.onboot {
+		config["boot.autostart"] = "true"
+	}
+	devices := map[string]map[string]string{
+		"root": {"path": "/", "pool": pool, "type": "disk"},
+	}
+	for _, n := range info.nets {
+		dev := map[string]string{"type": "nic", "nictype": "bridged", "name": n.name}
+		if parent := bridgeForWebKVM(n.bridge); parent != "" {
+			dev["parent"] = parent
+		}
+		if n.hwaddr != "" {
+			dev["hwaddr"] = n.hwaddr
+		}
+		// Addresses are intentionally NOT copied onto the NIC: Incus refuses
+		// ipv4.address on an unmanaged parent bridge, and a Proxmox container
+		// already carries its addressing in /etc/network/interfaces. Proxmox
+		// net0 values kept the NIC identity; the address lives inside the CT.
+		if n.mtu != "" {
+			dev["mtu"] = n.mtu
+		}
+		if n.vlan != "" {
+			dev["vlan.id"] = n.vlan
+		}
+		devices[n.name] = dev
 	}
 	doc := backupYAMLDoc{
 		Container: backupContainerYAML{
 			Architecture:    info.arch,
-			Config:          map[string]string{"limits.cpu": cpu, "limits.memory": mem + "MB"},
-			Devices:         root(),
+			Config:          config,
+			Devices:         devices,
 			Name:            info.name,
 			Profiles:        []string{"default"},
 			Description:     "Imported from Proxmox vzdump",
-			ExpandedConfig:  map[string]string{"limits.cpu": cpu, "limits.memory": mem + "MB"},
-			ExpandedDevices: root(),
+			ExpandedConfig:  config,
+			ExpandedDevices: devices,
 			Status:          "Stopped",
 		},
 		Volume: backupVolumeYAML{
@@ -764,7 +1183,7 @@ func buildBackupYAML(info pctInfo, poolName string) string {
 	}
 	out, err := yaml.Marshal(doc)
 	if err != nil {
-		return "" // unreachable for these types; an empty file makes Incus refuse the import
+		return ""
 	}
 	return string(out)
 }
@@ -789,10 +1208,51 @@ func buildIndexYAML(info pctInfo, poolName string) string {
 // incusBackupMeta is the subset of Incus backup.yaml we need.
 type incusBackupMeta struct {
 	Container *struct {
-		Name   string            `yaml:"name"`
-		Config map[string]string `yaml:"config"`
-		Arch   string            `yaml:"architecture"`
+		Name    string                       `yaml:"name"`
+		Config  map[string]string            `yaml:"config"`
+		Arch    string                       `yaml:"architecture"`
+		Devices map[string]map[string]string `yaml:"devices"`
 	} `yaml:"container"`
+}
+
+// bridgeForProxmox maps WebKVM's bridge names back to Proxmox's: br0 ->
+// vmbr0. Unrelated names are kept so a deliberate shared bridge still works.
+func bridgeForProxmox(bridge string) string {
+	if strings.HasPrefix(bridge, "br") && !strings.HasPrefix(bridge, "br-") {
+		if suffix := strings.TrimPrefix(bridge, "br"); suffix != "" && reDigits.MatchString(suffix) {
+			return "vmbr" + suffix
+		}
+	}
+	return bridge
+}
+
+// memoryMB converts an Incus limits.memory value ("512MiB", "2GiB",
+// "1024MB", or bare bytes) into the whole MB pct.conf expects. Incus
+// reports MiB/GiB, so trimming only "MB"/"GB" left "512MIB" behind and
+// the importer rejected the archive it had just exported.
+func memoryMB(v string) (int, bool) {
+	s := strings.ToUpper(strings.TrimSpace(v))
+	for _, u := range []struct {
+		suffix string
+		factor int
+	}{
+		{"TIB", 1 << 20}, {"TB", 1 << 20},
+		{"GIB", 1 << 10}, {"GB", 1 << 10},
+		{"MIB", 1}, {"MB", 1},
+	} {
+		if strings.HasSuffix(s, u.suffix) {
+			n, err := strconv.Atoi(strings.TrimSuffix(s, u.suffix))
+			if err != nil || n <= 0 {
+				return 0, false
+			}
+			return n * u.factor, true
+		}
+	}
+	n, err := strconv.Atoi(s) // bare bytes
+	if err != nil || n < 1<<20 {
+		return 0, false
+	}
+	return n / (1 << 20), true
 }
 
 // buildPctConf generates a minimal Proxmox pct.conf from Incus metadata.
@@ -814,15 +1274,13 @@ func buildPctConf(meta incusBackupMeta) string {
 			cores = v
 		}
 		if v := cfg["limits.memory"]; v != "" {
-			// strip units (MB/GB) — pct.conf wants raw MB number
-			v = strings.ToUpper(v)
-			v = strings.TrimSuffix(v, "MB")
-			v = strings.TrimSuffix(v, "GB") // rough; pct.conf uses MB
-			memory = v
+			if mb, ok := memoryMB(v); ok {
+				memory = strconv.Itoa(mb)
+			}
 		}
 	}
 
-	return fmt.Sprintf(`# Exported by WebKVM from Incus container %s
+	base := fmt.Sprintf(`# Exported by WebKVM from Incus container %s
 # %s
 arch: %s
 cores: %s
@@ -831,6 +1289,64 @@ memory: %s
 ostype: unmanaged
 rootfs: local:subvol-%s-disk-0,size=8G
 `, name, time.Now().UTC().Format(time.RFC3339), arch, cores, name, memory, name)
+
+	if meta.Container == nil {
+		return base
+	}
+	cfg := meta.Container.Config
+	// Without these the round trip loses the network device, the same gap
+	// the import side had.
+	var nets []string
+	devNames := make([]string, 0, len(meta.Container.Devices))
+	for dev := range meta.Container.Devices {
+		devNames = append(devNames, dev)
+	}
+	sort.Strings(devNames)
+	for _, dev := range devNames {
+		d := meta.Container.Devices[dev]
+		if d["type"] != "nic" {
+			continue
+		}
+		ifname := d["name"]
+		if ifname == "" {
+			ifname = dev
+		}
+		parent := d["parent"]
+		if parent == "" {
+			parent = d["network"]
+		}
+		parts := []string{"name=" + ifname}
+		if parent != "" {
+			parts = append(parts, "bridge="+bridgeForProxmox(parent))
+		}
+		if mac := d["hwaddr"]; mac != "" {
+			parts = append(parts, "hwaddr="+mac)
+		}
+		if ip := d["ipv4.address"]; ip != "" {
+			parts = append(parts, "ip="+ip)
+			if gw := d["ipv4.gateway"]; gw != "" {
+				parts = append(parts, "gw="+gw)
+			}
+		}
+		parts = append(parts, "type=veth")
+		nets = append(nets, fmt.Sprintf("net%d: %s", len(nets), strings.Join(parts, ",")))
+	}
+	if len(nets) > 0 {
+		base += strings.Join(nets, "\n") + "\n"
+	}
+	// Proxmox defaults to privileged; Incus defaults to unprivileged.
+	if cfg["security.privileged"] == "true" {
+		base += "unprivileged: 0\n"
+	} else {
+		base += "unprivileged: 1\n"
+	}
+	if cfg["security.nesting"] == "true" {
+		base += "features: nesting=1\n"
+	}
+	if cfg["boot.autostart"] == "true" {
+		base += "onboot: 1\n"
+	}
+	return base
 }
 
 // writeTarString adds a single regular file entry to tw.

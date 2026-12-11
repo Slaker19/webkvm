@@ -732,6 +732,11 @@ Full evidence: `/tmp/opencode/phase0-evidence.md`.
 
 ### 10.2 Phase 1 lab results (API `pcs host auth` + node join, 2026-11-27)
 
+All three nodes ran on a **NAT network created on purpose for this test**
+(`10.0.0.0/24`, gateway `10.0.0.1` on the PVE host), isolated from the house LAN
+and with its own addressing; the validation passed on it. The
+addresses below are that test network, not the production topology.
+
 Same 3-VM Ubuntu 24.04 lab (`node1`, `node2`, `node3`,
 `pcs 0.12.1`, `corosync 3.1.9`, `pacemaker 3.0.1`), with `auto_tie_breaker=1`
 enabled in `corosync.conf` (required by SBD when shrinking from 3 to 2 nodes)
@@ -1072,6 +1077,31 @@ for the deployment.
 Limitations: a real Incus dir usage needs a filesystem walk and is not
 implemented; the card says "usage not reported" instead of guessing. HA
 behaviour is unchanged and automatic failover remains **not validated**.
+
+### 10.13 Scope of v0.1.19 (2026-12-09)
+
+Scope: no HA code paths are touched. 0.1.19 lands the security-review backlog
+(auth/session durability, storage and quota ownership, request limits, cloud-init
+substitution, appliance staging, CLI TLS), the Proxmox VE migration section and
+the UI/accessibility pass. Nothing in `backend/internal/ha`,
+`backend/internal/hainstall` or `backend/internal/hostsched` changed
+(`git diff --stat` over those paths is empty); the only HA-adjacent edit is the
+router contract test that follows the new handler wiring.
+
+Environment: development host (Debian 13, Go 1.26.9, Node 20.19.2) and the lab
+host `192.168.1.4` running the 0.1.19 build.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Backend tests | **PASS** | `go test ./...` ok for every package; `go vet` clean; `golangci-lint` 0 issues |
+| Frontend unit and DOM tests | **PASS** | 452 unit, 468 DOM; ESLint, Prettier, i18n and undefined components clean |
+| Deployment on the lab host | **PASS** | health, SPA, `/api/vms` and `/api/storage/browse` answer 200; `webkvm version` reports 0.1.19 |
+| Auth flows against the lab host | **PASS** | 22/22 API checks: login origin/JSON rules, TOTP and backup-code login with replay rejection, refresh rate limit, password change invalidating pending MFA, logout revocation |
+| HA release gate | **PASS** | `check-ha-evidence.sh 0.1.19` finds this section in both runbooks |
+
+Limitations: no new live HA slice was run for this version because the HA paths
+are untouched; the last live cluster run remains §10.10 (v0.1.17-fix01).
+Automatic failover is still **not validated**.
 
 ## 11. Troubleshooting
 

@@ -20,6 +20,7 @@ import { SvelteURLSearchParams } from 'svelte/reactivity';
  *   "/vms/:id"                 → "vm-detail"
  *   "/storage"                 → "storage"
  *   "/networks"                → "networks"
+ *   "/migration"               → "migration"  (admin only)
  *   "/backup"                  → "backup"     (admin only)
  *   "/users"                   → "users"   (admin only)
  *   "/nodes"                   → "nodes"     (admin only)
@@ -56,6 +57,7 @@ const ROUTES = [
   { pattern: 'storage', name: 'storage' },
   { pattern: 'media', name: 'media' },
   { pattern: 'networks', name: 'networks' },
+  { pattern: 'migration', name: 'migration', roles: ['admin'] },
   { pattern: 'backup', name: 'backup', roles: ['admin'] },
   { pattern: 'firewall', name: 'firewall', roles: ['admin'] },
   { pattern: 'audit', name: 'audit', roles: ['admin'] },

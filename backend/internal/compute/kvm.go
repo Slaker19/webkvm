@@ -178,8 +178,8 @@ func (b *KVMBackend) DetachDiskConfigOnly(id, target string) error {
 func (b *KVMBackend) ChangeDiskBus(id, target, newBus string) error {
 	return b.lv.ChangeDiskBus(id, target, newBus)
 }
-func (b *KVMBackend) UpdateDiskSource(id, target, source string) error {
-	return b.lv.UpdateDiskSource(id, target, source)
+func (b *KVMBackend) UpdateDiskSource(id, target, source string, mediaOnly bool) error {
+	return b.lv.UpdateDiskSource(id, target, source, mediaOnly)
 }
 func (b *KVMBackend) ResizeDomainDisk(ctx context.Context, id, target string, newSizeGB int64) (int64, error) {
 	return b.lv.ResizeDomainDisk(ctx, id, target, newSizeGB)
@@ -252,10 +252,28 @@ func (b *KVMBackend) CreateSnapshot(domainID string, req models.CreateSnapshotRe
 	return s, kvmErr(err)
 }
 func (b *KVMBackend) DeleteSnapshot(domainID, snapID string) (int64, error) {
-	return b.lv.DeleteSnapshot(domainID, snapID)
+	n, err := b.lv.DeleteSnapshot(domainID, snapID)
+	if errors.Is(err, libvirt.ErrSnapshotHasChildren) {
+		return 0, ErrSnapshotHasChildren
+	}
+	return n, err
 }
+
+func (b *KVMBackend) SnapshotDiskVolumes(domainID string) ([]models.DiskVolumeRef, error) {
+	return b.lv.SnapshotDiskVolumes(domainID)
+}
+
+// CanonicalDomainID provides the same identity for requests using a name or UUID.
+func (b *KVMBackend) CanonicalDomainID(id string) (string, error) {
+	return b.lv.CanonicalDomainID(id)
+}
+
 func (b *KVMBackend) RevertSnapshot(domainID, snapID string) error {
-	return b.lv.RevertSnapshot(domainID, snapID)
+	err := b.lv.RevertSnapshot(domainID, snapID)
+	if errors.Is(err, libvirt.ErrSnapshotAccessPolicy) {
+		return ErrSnapshotAccessPolicy
+	}
+	return err
 }
 func (b *KVMBackend) ExportSnapshots(domainID string) ([]backupstore.SnapshotBackup, error) {
 	return b.lv.ExportSnapshots(domainID)
@@ -314,6 +332,10 @@ func (b *KVMBackend) DeleteStorageVolume(poolName, volName string) error {
 func (b *KVMBackend) VolumeExists(poolName, volName string) (bool, error) {
 	return b.lv.VolumeExists(poolName, volName)
 }
+func (b *KVMBackend) StoragePathInUse(poolName, volName, path string) (bool, error) {
+	return b.lv.StoragePathInUse(poolName, volName, path)
+}
+
 func (b *KVMBackend) FindVolumeAttachments(poolName, volName string) ([]models.VolumeAttachment, error) {
 	return b.lv.FindVolumeAttachments(poolName, volName)
 }
@@ -349,11 +371,15 @@ func (b *KVMBackend) DeleteISO(name, poolName string) error {
 	}
 	return nil
 }
-func (b *KVMBackend) DeleteVMDiskFiles(vmName string, exact ...string) (deleted []string, skipped []string, err error) {
-	return b.lv.DeleteVMDiskFiles(vmName, exact...)
+func (b *KVMBackend) RemoveUnusedSeedISO(path string) (bool, error) {
+	return b.lv.RemoveUnusedSeedISO(path)
 }
-func (b *KVMBackend) MoveDomainStorage(id, destPool string, onProgress func(pct float64, stage string)) error {
-	return kvmErr(b.lv.MoveDomainStorage(id, destPool, onProgress))
+
+func (b *KVMBackend) DeleteVMDiskFiles(volumes []models.DiskVolumeRef) (deleted []string, skipped []string, err error) {
+	return b.lv.DeleteVMDiskFiles(volumes)
+}
+func (b *KVMBackend) MoveDomainStorage(id, destPool string, onProgress func(pct float64, stage string), commit func([]models.VolumeRelocation) error) error {
+	return kvmErr(b.lv.MoveDomainStorage(id, destPool, onProgress, commit))
 }
 func (b *KVMBackend) MoveVolume(srcPool, volName, destPool string, opts MoveVolumeOpts) error {
 	return kvmErr(b.lv.MoveVolume(srcPool, volName, destPool, libvirt.MoveVolumeOpts{
@@ -606,17 +632,18 @@ func (b *KVMBackend) EstimateOVASize(ctx context.Context, id string, target OVAT
 }
 func (b *KVMBackend) ImportDomain(tarPath, newName, poolName string, opts ImportOpts) (string, string, []string, error) {
 	return b.lv.ImportDomain(tarPath, newName, poolName, libvirt.ImportOpts{
-		Network:    opts.Network,
-		VCPUs:      opts.VCPUs,
-		RAMMB:      opts.RAMMB,
-		Autostart:  opts.Autostart,
-		SourceSize: opts.SourceSize,
-		Admin:      opts.Admin,
-		OnProgress: opts.OnProgress,
+		Network:     opts.Network,
+		VCPUs:       opts.VCPUs,
+		RAMMB:       opts.RAMMB,
+		Autostart:   opts.Autostart,
+		SourceSize:  opts.SourceSize,
+		Admin:       opts.Admin,
+		OnProgress:  opts.OnProgress,
+		OnArtifacts: opts.OnArtifacts,
 	})
 }
-func (b *KVMBackend) ImportOVA(ovaPath, newName, poolName string) (string, string, error) {
-	return b.lv.ImportOVA(ovaPath, newName, poolName)
+func (b *KVMBackend) ImportOVA(ovaPath, newName, poolName string, opts ImportOpts) (string, string, error) {
+	return b.lv.ImportOVA(ovaPath, newName, poolName, opts.OnArtifacts)
 }
 
 // Capabilities reports the KVM feature set (everything is supported).

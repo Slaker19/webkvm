@@ -189,3 +189,35 @@ func readLines(t *testing.T, path string) []string {
 	}
 	return out
 }
+
+func TestScopedHistoryIgnoresLegacyBuckets(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Now().Add(-2 * time.Hour)
+	legacy := NewTimeSeriesStore(dir)
+	legacy.Record("kvm-shared", at, vmMetrics(100, 0, 0, 0, 0, 0))
+	if err := legacy.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	store := NewWorkloadTimeSeriesStore(dir)
+	store.RecordWorkload("kvm", "shared", at, vmMetrics(10, 0, 0, 0, 0, 0))
+	store.RecordWorkload("incus", "shared", at, vmMetrics(20, 0, 0, 0, 0, 0))
+	if err := store.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := NewWorkloadTimeSeriesStore(dir)
+	if err := reloaded.Load(); err != nil {
+		t.Fatal(err)
+	}
+	for hv, want := range map[string]float64{"kvm": 10, "incus": 20} {
+		for _, window := range []time.Duration{MinuteRetention, 7 * 24 * time.Hour} {
+			got, err := reloaded.WorkloadHistory(hv, "shared", window)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.VMID != "shared" || len(got.CPU.Points) != 1 || got.CPU.Points[0].V != want {
+				t.Fatalf("%s %s: got %+v, want CPU %v", hv, window, got.CPU.Points, want)
+			}
+		}
+	}
+}

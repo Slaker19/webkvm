@@ -205,6 +205,17 @@ func (s *Store) load() error {
 		if staleV1 && a.Builtin && !a.BuiltinOverride {
 			a.ProvisionScript = ""
 		}
+		// Refresh cached copies of the affected defaults on upgrade.
+		// Customized entries can contain administrator-owned scripts.
+		if a.Builtin && !a.Customized && !a.BuiltinOverride &&
+			(a.ID == "pihole" || a.ID == "openvpn-ui") {
+			a.ProvisionScript = ""
+		}
+		// Seeded Odoo entries may still contain the old unauthenticated
+		// installer. Refresh the script unless an admin explicitly replaced it.
+		if a.ID == "odoo" && a.Builtin && !a.BuiltinOverride {
+			a.ProvisionScript = ""
+		}
 		if a.ProvisionScript == "" {
 			if scr, ok := provisionScripts[a.ID]; ok {
 				a.ProvisionScript = scr
@@ -213,8 +224,7 @@ func (s *Store) load() error {
 		// For builtins, re-apply immutable + (if not customized) mutable
 		// defaults from the compiled Defaults so a stale persistent store
 		// can't freeze broken URLs/sizes forever (layout v3).
-		// A Customized or BuiltinOverride builtin is admin-owned: keep the
-		// stored values verbatim, including its provision script.
+		// Keep admin-owned catalog fields and explicit script overrides.
 		if a.Builtin && !a.Customized && !a.BuiltinOverride {
 			for _, d := range Defaults {
 				if d.ID == a.ID {

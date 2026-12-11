@@ -453,16 +453,6 @@ func unsetCHAPSecret(ctx context.Context, c *Connector, poolName string) error {
 	return removeCHAPSecretRef(c.cfg.DataDir, poolName)
 }
 
-func lookupCHAPSecretRef(dataDir, poolName string) (*SecretRef, error) {
-	chapSecretsMu.RLock()
-	if r, ok := chapSecrets[poolName]; ok {
-		chapSecretsMu.RUnlock()
-		return &r, nil
-	}
-	chapSecretsMu.RUnlock()
-	return readCHAPSecretRef(dataDir, poolName)
-}
-
 func loadCHAPSecretsFromDisk(dataDir string) error {
 	if dataDir == "" {
 		return nil

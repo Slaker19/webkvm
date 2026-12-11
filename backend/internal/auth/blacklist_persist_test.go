@@ -1,7 +1,6 @@
 package auth
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,49 +9,50 @@ import (
 	"time"
 )
 
-// TestBlacklistPersistsAcrossInstances: revoke → fichero válido → nueva
-// instancia cargada del fichero sigue viendo el token revocado.
+// Both the legacy snapshot and new records must survive a restart.
 func TestBlacklistPersistsAcrossInstances(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "revoked.json")
+	if err := os.WriteFile(path, []byte(fmt.Sprintf(`{"version":1,"entries":{"legacy":%q}}`, time.Now().Add(time.Hour).Format(time.RFC3339Nano))), 0600); err != nil {
+		t.Fatal(err)
+	}
 	bl := NewTokenBlacklistWithPath(path)
 	defer bl.Close()
 	bl.Revoke("jti-abc", "", time.Now().Add(1*time.Hour))
 	if !bl.IsRevoked("jti-abc", "") {
 		t.Fatalf("just-revoked token reports not revoked")
 	}
-	raw, err := os.ReadFile(path)
+	first, err := os.Stat(bl.entryPath("jti-abc"))
 	if err != nil {
-		t.Fatalf("revoked.json not written: %v", err)
+		t.Fatal(err)
 	}
-	var rf revokedFile
-	if err := json.Unmarshal(raw, &rf); err != nil {
-		t.Fatalf("revoked.json not valid json: %v", err)
-	}
-	if rf.Version != revokedFileVersion {
-		t.Fatalf("version = %d, want %d", rf.Version, revokedFileVersion)
+	bl.Revoke("jti-def", "", time.Now().Add(time.Hour))
+	after, err := os.Stat(bl.entryPath("jti-abc"))
+	if err != nil || !os.SameFile(first, after) {
+		t.Fatalf("unrelated revocation replaced its record: %v", err)
 	}
 	bl2 := NewTokenBlacklistWithPath(path)
 	defer bl2.Close()
-	if !bl2.IsRevoked("jti-abc", "") {
-		t.Fatalf("fresh instance loaded from disk does not see revoked token")
+	for _, key := range []string{"legacy", "jti-abc", "jti-def"} {
+		if !bl2.IsRevoked(key, "") {
+			t.Fatalf("revocation lost on restart: %s", key)
+		}
 	}
 }
 
 // Entradas expiradas NO reviven al cargar.
-func TestBlacklistLoadDropsExpired(t *testing.T) {
+func TestBlacklistCleanupRemovesExpiredRecord(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "revoked.json")
 	bl := NewTokenBlacklistWithPath(path)
 	defer bl.Close()
-	bl.Revoke("old", "", time.Now().Add(-1*time.Minute))
-	if bl.IsRevoked("old", "") {
-		t.Fatalf("expired entry reported as revoked")
-	}
+	expiry := time.Now().Add(time.Hour)
+	bl.Revoke("old", "", expiry)
+	bl.cleanup(expiry)
 	bl2 := NewTokenBlacklistWithPath(path)
 	defer bl2.Close()
 	if bl2.IsRevoked("old", "") {
-		t.Fatalf("expired entry resurrected by load")
+		t.Fatal("cleanup did not remove the expired record from disk")
 	}
 }
 
@@ -103,12 +103,12 @@ func TestBlacklistSaveIsAtomic(t *testing.T) {
 	bl := NewTokenBlacklistWithPath(path)
 	defer bl.Close()
 	bl.Revoke("x1", "", time.Now().Add(time.Hour))
-	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
+	if _, err := os.Stat(bl.entryPath("x1") + ".tmp"); !os.IsNotExist(err) {
 		t.Fatalf("tmp file left behind after save")
 	}
-	fi, statErr := os.Stat(path)
+	fi, statErr := os.Stat(bl.entryPath("x1"))
 	if statErr != nil {
-		t.Fatalf("revoked.json missing: %v", statErr)
+		t.Fatalf("revocation record missing: %v", statErr)
 	}
 	if fi.Mode().Perm() != 0600 {
 		t.Fatalf("perms = %v, want 0600", fi.Mode().Perm())
@@ -122,7 +122,7 @@ func TestBlacklistCloseIdempotent(t *testing.T) {
 	bl.Close()
 }
 
-// 100 revocaciones simultáneas: JSON válido, ninguna clave perdida.
+// Concurrent revocations all survive a restart.
 func TestBlacklistConcurrentRevocations(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "revoked.json")
@@ -138,13 +138,10 @@ func TestBlacklistConcurrentRevocations(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
-	var rf revokedFile
-	if err := json.Unmarshal(readTmpFile(t, path), &rf); err != nil {
-		t.Fatalf("file corrupted under concurrency: %v", err)
-	}
 	bl2 := NewTokenBlacklistWithPath(path)
 	defer bl2.Close()
-	for _, k := range []string{"c0", "c50", "c99"} {
+	for i := 0; i < n; i++ {
+		k := fmt.Sprintf("c%d", i)
 		if !bl2.IsRevoked(k, "") {
 			t.Fatalf("revoked key %s lost across persist", k)
 		}
@@ -195,5 +192,28 @@ func TestBlacklistNoPathWorks(t *testing.T) {
 	bl.Revoke("x", "", time.Now().Add(time.Hour))
 	if !bl.IsRevoked("x", "") {
 		t.Fatalf("in-memory revocation lost")
+	}
+}
+
+func TestBlacklistRetriesFailedPersistence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "revoked.json")
+	bl := NewTokenBlacklistWithPath(path)
+	defer bl.Close()
+	// A file at the record-directory path makes the first write fail.
+	if err := os.WriteFile(path+".d", nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	bl.Revoke("retry", "", time.Now().Add(time.Hour))
+	if !bl.IsRevoked("retry", "") {
+		t.Fatal("failed write bypassed in-memory revocation")
+	}
+	if err := os.Remove(path + ".d"); err != nil {
+		t.Fatal(err)
+	}
+	bl.Close()
+	again := NewTokenBlacklistWithPath(path)
+	defer again.Close()
+	if !again.IsRevoked("retry", "") {
+		t.Fatal("shutdown did not retry the failed revocation")
 	}
 }

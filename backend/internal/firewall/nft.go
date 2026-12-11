@@ -304,6 +304,13 @@ func (m *Manager) buildRulesetWith(host HostFirewall, all []VMFirewall) string {
 	b.WriteString("\t\ttype ipv4_addr\n")
 	b.WriteString("\t\tflags timeout\n")
 	b.WriteString("\t}\n")
+	// Web-jail bans close only the panel. A failed web login must not take
+	// SSH (or libvirt/Incus) down with it: on a shared NAT that turns five
+	// bad passwords into a remote lockout of the administrator.
+	b.WriteString("\tset jail_blacklist_web {\n")
+	b.WriteString("\t\ttype ipv4_addr\n")
+	b.WriteString("\t\tflags timeout\n")
+	b.WriteString("\t}\n")
 	mgmt := managementCIDRs(m.mgmtCIDRs)
 	if len(mgmt) > 0 {
 		b.WriteString("\tset mgmt {\n")
@@ -322,6 +329,7 @@ func (m *Manager) buildRulesetWith(host HostFirewall, all []VMFirewall) string {
 	b.WriteString("\t\ttype filter hook input priority filter; policy accept;\n")
 	b.WriteString("\t\tiifname \"lo\" accept\n")
 	b.WriteString("\t\tip saddr @jail_blacklist drop\n")
+	fmt.Fprintf(&b, "\t\tip saddr @jail_blacklist_web tcp dport %d drop\n", m.webPort)
 	for _, fw := range all {
 		for _, r := range fw.Rules {
 			if r.Disabled {

@@ -340,19 +340,6 @@ func streamDiskToTar(ctx context.Context, tw *tar.Writer, srcPath, arcName strin
 	return streamFileToTar(tw, tmpPath, arcName, declaredSize)
 }
 
-// streamRepackedDisk is the same idea as streamDiskToTar but without
-// the SHA256 hashing (used for the WebKVM backup format which doesn't
-// have a manifest of checksums).
-func streamRepackedDisk(ctx context.Context, tw *tar.Writer, srcPath, arcName string, target OVATarget) error {
-	tmpPath, cleanup, err := convertToTempFile(ctx, srcPath, target)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	_, _, err = streamFileToTar(tw, tmpPath, arcName, 0)
-	return err
-}
-
 // convertToTempFile runs qemu-img on srcPath and returns the path of
 // a temporary file containing the result. The caller MUST call the
 // returned cleanup function to remove the file.
@@ -682,31 +669,6 @@ func qcow2VirtualSize(path string) (int64, error) {
 	return info.VirtualSize, nil
 }
 
-// newCompressor wraps w in the configured compression layer. Returns
-// the wrapped writer and a close function the caller must invoke to
-// flush the compressed stream.
-func newCompressor(w io.Writer, kind OVACompress, zstdLevel int) (io.Writer, func() error, error) {
-	if kind == "" {
-		kind = OVACompressZstd
-	}
-	if zstdLevel <= 0 {
-		zstdLevel = 19
-	}
-	if zstdLevel > 22 {
-		zstdLevel = 22
-	}
-	switch kind {
-	case OVACompressZstd:
-		zw, err := zstd.NewWriter(w, zstd.WithEncoderLevel(zstd.EncoderLevelFromZstd(zstdLevel)))
-		if err != nil {
-			return nil, nil, err
-		}
-		return zw, zw.Close, nil
-	default:
-		return nil, nil, fmt.Errorf("unknown compression: %s", kind)
-	}
-}
-
 // extractField returns the content of the first XML element whose
 // opening tag contains the given substring, or "" if not found.
 // Example: extractField("<memory unit='KiB'>4194304</memory>", "<memory>")
@@ -738,7 +700,7 @@ func extractField(xml, openTag string) string {
 // as-is if it's already qcow2). Path references in the OVF are
 // rewritten to point at the new disk locations before the domain is
 // defined.
-func (c *Connector) ImportOVA(ovaPath, newName, poolName string) (string, string, error) {
+func (c *Connector) ImportOVA(ovaPath, newName, poolName string, onArtifacts func(string, []string, func() error)) (string, string, error) {
 	if err := c.ensureConnected(); err != nil {
 		return "", "", err
 	}
@@ -864,7 +826,8 @@ func (c *Connector) ImportOVA(ovaPath, newName, poolName string) (string, string
 	// disk files are named after resolvedName (the unique VM
 	// name), with a counter suffix on collision — see
 	// vmDiskPath for the full policy.
-	ovfStr, convertedDisks, err := rewriteOVFDisks(ovfStr, diskFiles, poolPath, resolvedName)
+	var artifacts importedFiles
+	ovfStr, convertedDisks, err := rewriteOVFDisks(ovfStr, diskFiles, poolPath, resolvedName, artifacts.record)
 	if err != nil {
 		return "", "", err
 	}
@@ -915,6 +878,7 @@ func (c *Connector) ImportOVA(ovaPath, newName, poolName string) (string, string
 	if err != nil {
 		return "", "", err
 	}
+	artifacts.report(c, poolName, onArtifacts)
 	return uuid, resolvedName, nil
 }
 
@@ -970,7 +934,7 @@ func openOVAStream(ovaPath string) (io.Reader, func(), error) {
 // The returned set holds the base names of the disks written by THIS import;
 // ovfToLibvirtXML only accepts those, so an OVF can never reference another
 // file that already lives in the pool (audit #5).
-func rewriteOVFDisks(ovf string, diskFiles map[string][]byte, poolPath, vmName string) (string, map[string]bool, error) {
+func rewriteOVFDisks(ovf string, diskFiles map[string][]byte, poolPath, vmName string, record func(string)) (string, map[string]bool, error) {
 	var convErr error
 	converted := map[string]bool{}
 	// Match both ovf:href="disks/..." and bare ovf:href="..."
@@ -1036,9 +1000,12 @@ func rewriteOVFDisks(ovf string, diskFiles map[string][]byte, poolPath, vmName s
 			convErr = fmt.Errorf("disk %s has an unsupported image format", filepath.Base(arcName))
 			return match
 		}
-		if err := imgsafe.Convert(context.Background(), tmpPath, qcow2Path, declared, 2*time.Hour); err != nil {
+		if err := imgsafe.Convert(context.Background(), tmpPath, qcow2Path, declared, 0o666, 2*time.Hour); err != nil {
 			convErr = fmt.Errorf("convert %s to qcow2: %v", filepath.Base(arcName), err)
 			return match
+		}
+		if record != nil {
+			record(qcow2Path)
 		}
 		diskCounter++
 		converted[filepath.Base(qcow2Path)] = true

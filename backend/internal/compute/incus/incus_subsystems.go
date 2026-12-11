@@ -107,9 +107,18 @@ func (b *IncusBackend) CreateSnapshot(domainID string, req models.CreateSnapshot
 }
 
 // DeleteSnapshot removes a snapshot and returns the size it occupied.
+func (b *IncusBackend) SnapshotDiskVolumes(string) ([]models.DiskVolumeRef, error) {
+	return nil, nil
+}
+
 func (b *IncusBackend) DeleteSnapshot(domainID, snapID string) (int64, error) {
 	if b.client == nil {
 		return 0, compute.ErrNotImplemented
+	}
+	// Incus leaves dot segments intact when escaping the name for the URL.
+	// Require a single, unencoded segment before either request.
+	if snapID == "" || snapID == "." || snapID == ".." || strings.ContainsAny(snapID, `/\%`) {
+		return 0, fmt.Errorf("%w: invalid snapshot ID", compute.ErrInvalidInput)
 	}
 	snap, _, err := b.client.GetInstanceSnapshot(domainID, snapID)
 	if err != nil {
@@ -135,7 +144,22 @@ func (b *IncusBackend) RevertSnapshot(domainID, snapID string) error {
 	if err != nil {
 		return snapshotErr(err)
 	}
-	op, err := b.client.UpdateInstance(domainID, api.InstancePut{Restore: snapID, Stateful: snap.Stateful}, "")
+	inst, etag, err := b.client.GetInstance(domainID)
+	if err != nil {
+		return mapLXErr(err)
+	}
+	// Incus restores the snapshot's local config, including our access
+	// metadata. Refuse before issuing the restore if the policy differs.
+	if !lxdMetaToModel(snap.Config).SameAccessPolicy(lxdMetaToModel(inst.Config)) {
+		return compute.ErrSnapshotAccessPolicy
+	}
+	// Use the name returned by the checked lookup. Incus also accepts a
+	// qualified restore name, which can refer to another instance.
+	name := shortSnapshotName(snap.Name)
+	if name == "" {
+		return errors.New("snapshot has no verifiable name")
+	}
+	op, err := b.client.UpdateInstance(domainID, api.InstancePut{Restore: name, Stateful: snap.Stateful}, etag)
 	if err != nil {
 		return mapLXErr(err)
 	}
@@ -605,11 +629,69 @@ func (b *IncusBackend) EstimateOVASize(ctx context.Context, id string, target co
 	return 0, compute.ErrNotImplemented
 }
 
+// incusRestorePath returns a file Incus can restore. WebKVM exports wrap the
+// Incus backup tarball (already gzip) in zstd, and Incus only unwraps gzip, so
+// the outer layer is expanded into a temporary file beside the source.
+func incusRestorePath(path string) (string, func(), error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", nil, err
+	}
+	var magic [4]byte
+	n, _ := io.ReadFull(f, magic[:])
+	f.Close()
+	if n < 4 || magic != [4]byte{0x28, 0xb5, 0x2f, 0xfd} {
+		return path, func() {}, nil
+	}
+
+	in, err := os.Open(path)
+	if err != nil {
+		return "", nil, err
+	}
+	defer in.Close()
+	zr, err := zstd.NewReader(in)
+	if err != nil {
+		return "", nil, err
+	}
+	defer zr.Close()
+
+	tmp, err := os.CreateTemp(filepath.Dir(path), "webkvm-restore-*.tar.gz")
+	if err != nil {
+		return "", nil, err
+	}
+	cleanup := func() { os.Remove(tmp.Name()) }
+	if _, err := io.Copy(tmp, zr); err != nil {
+		tmp.Close()
+		cleanup()
+		return "", nil, err
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	return tmp.Name(), cleanup, nil
+}
+
 func (b *IncusBackend) ImportDomain(tarPath, newName, poolName string, opts compute.ImportOpts) (string, string, []string, error) {
 	if b.client == nil {
 		return "", "", nil, errors.New("incus client not initialized")
 	}
-	f, err := os.Open(tarPath)
+	if newName != "" {
+		exists, err := b.DomainExists(newName)
+		if err != nil {
+			return "", "", nil, fmt.Errorf("check instance name: %w", err)
+		}
+		if exists {
+			return "", "", nil, fmt.Errorf("%w: %q", compute.ErrInstanceExists, newName)
+		}
+	}
+	restorePath, cleanup, err := incusRestorePath(tarPath)
+	if err != nil {
+		return "", "", nil, fmt.Errorf("prepare backup file: %w", err)
+	}
+	defer cleanup()
+
+	f, err := os.Open(restorePath)
 	if err != nil {
 		return "", "", nil, fmt.Errorf("open backup file: %w", err)
 	}
@@ -632,13 +714,31 @@ func (b *IncusBackend) ImportDomain(tarPath, newName, poolName string, opts comp
 	op, err := b.client.CreateInstanceFromBackup(args)
 	defer finish(err == nil)
 	if err != nil {
+		// shortcut: Incus exposes this collision as text; replace with backup.yaml name lookup before restore.
+		if newName == "" && strings.Contains(strings.ToLower(err.Error()), "already exists") {
+			return "", "", nil, fmt.Errorf("%w: import again with a different name", compute.ErrInstanceExists)
+		}
 		return "", "", nil, fmt.Errorf("create instance from backup: %w", err)
 	}
 	if err := waitOperationLong(op); err != nil {
+		if newName == "" && strings.Contains(strings.ToLower(err.Error()), "already exists") {
+			return "", "", nil, fmt.Errorf("%w: import again with a different name", compute.ErrInstanceExists)
+		}
 		return "", "", nil, fmt.Errorf("import backup: %w", err)
 	}
 
 	resolvedName := newName
+	if resolvedName == "" {
+		// Importing without a name used to return "" as both id and name,
+		// which left the new instance unreachable for later metadata and
+		// delete calls. The operation knows what it created.
+		for _, u := range op.Get().Resources["instances"] {
+			u = strings.TrimSuffix(u, "/")
+			if i := strings.LastIndex(u, "/"); i >= 0 && i+1 < len(u) {
+				resolvedName = u[i+1:]
+			}
+		}
+	}
 	if resolvedName != "" {
 		inst, curETag, gerr := b.client.GetInstance(resolvedName)
 		if gerr == nil {
@@ -657,6 +757,12 @@ func (b *IncusBackend) ImportDomain(tarPath, newName, poolName string, opts comp
 				}
 				changed = true
 			}
+			if !opts.KeepMAC {
+				if eth0, ok := inst.Devices["eth0"]; ok {
+					eth0["hwaddr"] = randomMAC()
+					changed = true
+				}
+			}
 			if opts.Network != "" {
 				if inst.Devices == nil {
 					inst.Devices = map[string]map[string]string{}
@@ -672,6 +778,17 @@ func (b *IncusBackend) ImportDomain(tarPath, newName, poolName string, opts comp
 			}
 			if changed {
 				put := inst.Writable()
+				// A PUT replaces config wholesale; Incus refuses to delete its
+				// own volatile.idmap keys, so carry the existing ones over
+				// unchanged instead of omitting them.
+				if put.Config == nil {
+					put.Config = map[string]string{}
+				}
+				for k, v := range inst.ExpandedConfig {
+					if strings.HasPrefix(k, "volatile.") {
+						put.Config[k] = v
+					}
+				}
 				put.Devices = inst.Devices
 				if uerr := b.updateInstance(resolvedName, put, curETag, waitOperation); uerr != nil {
 					slog.Warn("import: failed to update instance network", "name", resolvedName, "err", uerr)
@@ -687,7 +804,7 @@ func (b *IncusBackend) ImportDomain(tarPath, newName, poolName string, opts comp
 	return resolvedName, resolvedName, nil, nil
 }
 
-func (b *IncusBackend) ImportOVA(ovaPath, newName, poolName string) (string, string, error) {
+func (b *IncusBackend) ImportOVA(ovaPath, newName, poolName string, _ compute.ImportOpts) (string, string, error) {
 	return "", "", compute.ErrNotImplemented
 }
 

@@ -1,7 +1,9 @@
 package auth
 
 import (
+	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
 	"strconv"
@@ -17,6 +19,20 @@ import (
 // proxy logs and Referer headers.
 
 const TicketTTL = 30 * time.Second
+
+type authenticatedTicketKey struct{}
+
+func withAuthenticatedTicket(r *http.Request, ticket string) *http.Request {
+	ctx := context.WithValue(r.Context(), authenticatedTicketKey{}, sha256.Sum256([]byte(ticket)))
+	return r.WithContext(ctx)
+}
+
+// AuthenticatedTicketFingerprint identifies the ticket validated by Middleware.
+// It is absent for requests authenticated with a session or API token.
+func AuthenticatedTicketFingerprint(r *http.Request) ([32]byte, bool) {
+	key, ok := r.Context().Value(authenticatedTicketKey{}).([32]byte)
+	return key, ok
+}
 
 type ticketEntry struct {
 	user    string

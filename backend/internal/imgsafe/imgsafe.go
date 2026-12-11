@@ -17,9 +17,11 @@ package imgsafe
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -89,24 +91,105 @@ func Available() bool {
 	return err == nil
 }
 
+// CheckStandaloneQCOW2Header rejects on-disk references before invoking QEMU.
+// Older qemu-img versions may open an external data file even for info.
+// Offsets and feature bits are defined in QEMU's QCOW2 format specification.
+func CheckStandaloneQCOW2Header(r io.ReaderAt) error {
+	const externalDataFile = 1 << 2
+	var header [80]byte
+	if _, err := r.ReadAt(header[:20], 0); err != nil {
+		return fmt.Errorf("read qcow2 header: %w", err)
+	}
+	if string(header[:4]) != "QFI\xfb" {
+		return errors.New("invalid qcow2 magic")
+	}
+	if binary.BigEndian.Uint64(header[8:16]) != 0 || binary.BigEndian.Uint32(header[16:20]) != 0 {
+		return errors.New("image has a backing file, which is not allowed for untrusted images")
+	}
+	switch binary.BigEndian.Uint32(header[4:8]) {
+	case 2:
+		// Version 2 has no incompatible feature field.
+	case 3:
+		if _, err := r.ReadAt(header[72:80], 72); err != nil {
+			return fmt.Errorf("read qcow2 feature bits: %w", err)
+		}
+		if binary.BigEndian.Uint64(header[72:80])&externalDataFile != 0 {
+			return errors.New("qcow2 external data-file is not allowed")
+		}
+	default:
+		return errors.New("unsupported qcow2 version")
+	}
+	return nil
+}
+
 // Inspect runs qemu-img info on path forcing the declared format and rejects
 // every feature that references other host files.
 func Inspect(ctx context.Context, path, declared string) (*Info, error) {
-	if !okFormats[declared] {
-		return nil, fmt.Errorf("unsupported image format %q", declared)
+	if declared == "qcow2" {
+		real, err := fsutil.ResolveRegular(path)
+		if err != nil {
+			return nil, fmt.Errorf("image path: %w", err)
+		}
+		f, err := os.Open(real)
+		if err != nil {
+			return nil, fmt.Errorf("open image header: %w", err)
+		}
+		err = CheckStandaloneQCOW2Header(f)
+		f.Close()
+		if err != nil {
+			return nil, err
+		}
 	}
-	real, err := fsutil.ResolveRegular(path)
-	if err != nil {
-		return nil, fmt.Errorf("image path: %w", err)
-	}
-	ictx, cancel := context.WithTimeout(ctx, infoTimeout)
-	defer cancel()
-	// -U: do not take image locks (the file may be in use); -f: never probe.
-	out, err := run(ictx, "info", "--output=json", "-U", "-f", declared, "--", real)
+	real, out, err := readInfo(ctx, path, declared)
 	if err != nil {
 		return nil, err
 	}
 	return check(out, real, declared)
+}
+
+func readInfo(ctx context.Context, path, declared string) (string, []byte, error) {
+	if !okFormats[declared] {
+		return "", nil, fmt.Errorf("unsupported image format %q", declared)
+	}
+	real, err := fsutil.ResolveRegular(path)
+	if err != nil {
+		return "", nil, fmt.Errorf("image path: %w", err)
+	}
+	ictx, cancel := context.WithTimeout(ctx, infoTimeout)
+	defer cancel()
+	// -U skips image locks; without --backing-chain, info inspects only this image.
+	out, err := run(ictx, "info", "--output=json", "-U", "-f", declared, "--", real)
+	return real, out, err
+}
+
+// QCOW2Backing checks one qcow2 layer without opening its backing image or
+// external data file. The caller must authorize and pin any returned backing
+// path before opening the image for data I/O.
+func QCOW2Backing(ctx context.Context, path string) (string, error) {
+	real, out, err := readInfo(ctx, path, "qcow2")
+	if err != nil {
+		return "", err
+	}
+	var i Info
+	if err := json.Unmarshal(out, &i); err != nil {
+		return "", err
+	}
+	var spec struct {
+		DataFile string `json:"data-file"`
+	}
+	if err := json.Unmarshal(i.Spec.Data, &spec); err != nil {
+		return "", err
+	}
+	if spec.DataFile != "" {
+		return "", errors.New("qcow2 external data-file is not allowed")
+	}
+	if i.Backing != "" && !filepath.IsAbs(i.Backing) {
+		if strings.Contains(i.Backing, ":") {
+			return "", errors.New("qcow2 backing file must be a local path")
+		}
+		return filepath.Join(filepath.Dir(real), i.Backing), nil
+	}
+	return i.Backing, nil
 }
 
 // check validates the JSON produced by qemu-img info. Split out for tests.
@@ -150,11 +233,11 @@ func sameFile(a, b string) bool {
 // Convert validates src (declared format) and converts it to a qcow2 file at
 // dst. dst is created exclusively: an existing file is never overwritten
 // (the returned error wraps os.ErrExist). On failure dst is removed.
-func Convert(ctx context.Context, src, dst, declared string, timeout time.Duration) error {
+func Convert(ctx context.Context, src, dst, declared string, perm os.FileMode, timeout time.Duration) error {
 	if _, err := Inspect(ctx, src, declared); err != nil {
 		return err
 	}
-	f, err := fsutil.CreateExclusive(filepath.Dir(dst), filepath.Base(dst), 0o666)
+	f, err := fsutil.CreateExclusive(filepath.Dir(dst), filepath.Base(dst), perm)
 	if err != nil {
 		return err
 	}

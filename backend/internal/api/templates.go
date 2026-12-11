@@ -16,6 +16,12 @@ import (
 // must be shut off (a running VM cannot be safely used as a template).
 func (h *Handler) MakeVMTemplate(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	unlock, err := h.lockSnapshotPolicy(id)
+	if err != nil {
+		h.vmActionErr(w, err, nil)
+		return
+	}
+	defer unlock()
 	vm, err := h.compute.GetDomain(id)
 	if err != nil {
 		if isNotFoundError(err) {
@@ -46,6 +52,12 @@ func (h *Handler) MakeVMTemplate(w http.ResponseWriter, r *http.Request) {
 // normal VM.
 func (h *Handler) UnsetVMTemplate(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	unlock, err := h.lockSnapshotPolicy(id)
+	if err != nil {
+		h.vmActionErr(w, err, nil)
+		return
+	}
+	defer unlock()
 	f := false
 	// Sharing only makes sense for templates: clear it too, so a VM that
 	// is later re-templated does not silently come back shared.
@@ -250,7 +262,10 @@ func (h *Handler) InstantiateTemplate(w http.ResponseWriter, r *http.Request) {
 
 	// Drop snippet references the caller may not read before any
 	// path (validation, seed build, Incus user-data) resolves them.
-	h.scrubCloudInitSnippets(r, req.CloudInit)
+	if err := h.scrubCloudInitSnippets(r, req.CloudInit); err != nil {
+		jsonErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	// Fail fast on invalid cloud-init payloads before cloning/creating.
 	if req.CloudInit != nil {
@@ -303,7 +318,7 @@ func (h *Handler) InstantiateTemplate(w http.ResponseWriter, r *http.Request) {
 			_, _ = h.compute.UpdateVMMeta(vm.ID, models.VMMetaUpdate{CiUser: &u})
 			createdPassword = req.CloudInit.Password
 		}
-		if err := h.applyCloudInit(vm.ID, vm.Name, req.CloudInit); err != nil {
+		if err := h.applyCloudInit(vm.ID, req.CloudInit); err != nil {
 			// Provisioning failed: still return the VM but warn.
 			jsonResp(w, http.StatusCreated, map[string]any{
 				"id":       vm.ID,

@@ -341,7 +341,7 @@
               <div class="flex items-center gap-1.5">
                 <div class="h-1 flex-1 rounded-full bg-muted overflow-hidden">
                   <div
-                    class="h-full rounded-full transition-all {strength.score >= 3
+                    class="h-full rounded-full transition {strength.score >= 3
                       ? 'bg-emerald-500'
                       : strength.score === 2
                         ? 'bg-amber-500'

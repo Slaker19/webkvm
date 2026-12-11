@@ -70,7 +70,10 @@
   });
 
   onDestroy(() => {
-    if (downloadInterval) clearInterval(downloadInterval);
+    if (downloadInterval) {
+      clearInterval(downloadInterval);
+      downloadInterval = null;
+    }
   });
 
   async function loadIsos(pool) {
@@ -164,6 +167,7 @@
     downloadProgress = 0;
     downloadMessage = t('storage.startingDownload');
     let taskId = null;
+    let completed = false;
     try {
       const data = await api.downloadISO(downloadURL, downloadName || undefined, isoTargetPool);
       const jobId = data.job_id;
@@ -179,10 +183,22 @@
       });
 
       await new Promise((resolve) => {
+        let consecutiveErrors = 0;
+        let pollInFlight = false;
+        const stopPolling = () => {
+          if (downloadInterval) {
+            clearInterval(downloadInterval);
+            downloadInterval = null;
+          }
+        };
+
         downloadInterval = setInterval(async () => {
+          if (pollInFlight) return;
+          pollInFlight = true;
           try {
             const job = await api.getDownloadJob(jobId);
             if (!job) return;
+            consecutiveErrors = 0;
             if (job.status === 'queued') {
               downloadMessage = t('storage.waitingInQueue');
             } else if (job.status === 'downloading') {
@@ -190,15 +206,14 @@
               downloadMessage = `${t('storage.downloadingButton')}... ${Math.round(downloadProgress)}%`;
               updateTask(taskId, { pct: downloadProgress, message: downloadMessage });
             } else if (job.status === 'completed') {
-              clearInterval(downloadInterval);
-              downloadInterval = null;
+              completed = true;
+              stopPolling();
               finishTask(taskId, 'success', t('storage.downloadComplete'), 100);
               toast.success(t('storage.downloadComplete'));
               loadIsos(selectedISOPool);
               resolve();
             } else if (job.status === 'error') {
-              clearInterval(downloadInterval);
-              downloadInterval = null;
+              stopPolling();
               finishTask(
                 taskId,
                 'error',
@@ -208,8 +223,18 @@
               toast.error(job.error || t('storage.downloadFailed'));
               resolve();
             }
-          } catch {
-            // keep polling
+          } catch (err) {
+            consecutiveErrors += 1;
+            const isNotFound = err?.status === 404 || /\b404\b|not found/i.test(err?.message || '');
+            if (isNotFound || consecutiveErrors >= 3) {
+              stopPolling();
+              const msg = err?.message || t('storage.downloadFailed');
+              finishTask(taskId, 'error', msg, downloadProgress);
+              toast.error(msg);
+              resolve();
+            }
+          } finally {
+            pollInFlight = false;
           }
         }, 1000);
       });
@@ -218,9 +243,11 @@
       toast.error(e.message);
     } finally {
       downloading = false;
-      showDownloadISO = false;
-      downloadURL = '';
-      downloadName = '';
+      if (completed) {
+        showDownloadISO = false;
+        downloadURL = '';
+        downloadName = '';
+      }
     }
   }
 

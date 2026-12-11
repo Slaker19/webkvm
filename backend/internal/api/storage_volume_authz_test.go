@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"webkvm/internal/compute"
 	"webkvm/internal/models"
 	"webkvm/internal/user"
+	"webkvm/internal/volumes"
 )
 
 // volumeAuthBackend answers the storage-volume handlers: pool purposes for the
@@ -24,6 +26,7 @@ type volumeAuthBackend struct {
 	attachments map[string][]models.VolumeAttachment
 	dependents  map[string][]string
 	owners      map[string]string
+	vms         []models.VM
 	capacity    int64
 	resized     []string
 	moved       []string
@@ -39,6 +42,8 @@ func (b *volumeAuthBackend) FindVolumeAttachments(pool, name string) ([]models.V
 func (b *volumeAuthBackend) BackingDependents(pool, name string) ([]string, error) {
 	return b.dependents[pool+"/"+name], nil
 }
+
+func (b *volumeAuthBackend) ListDomains() ([]models.VM, error) { return b.vms, nil }
 
 func (b *volumeAuthBackend) GetStorageVolume(pool, name string) (models.StorageVolume, error) {
 	return models.StorageVolume{Name: name, Pool: pool, Capacity: b.capacity}, nil
@@ -61,7 +66,7 @@ func (b *volumeAuthBackend) MoveVolume(srcPool, volName, destPool string, _ comp
 }
 
 func (b *volumeAuthBackend) GetVMMeta(id string) (models.VMMeta, error) {
-	return models.VMMeta{OwnerID: b.owners[id]}, nil
+	return models.VMMeta{OwnerID: b.owners[id], Groups: []string{"team"}}, nil
 }
 
 // newVolumeAuthHandler builds a handler with two operators ("op", "other") and
@@ -156,6 +161,9 @@ func TestResizeVolumeRequiresVerifiableOwnership(t *testing.T) {
 				dependents:  map[string][]string{pool + "/" + name: c.dependents},
 				owners:      map[string]string{"vm-op": "op", "vm-other": "other"},
 				capacity:    1 << 30,
+				vms: []models.VM{{ID: "vm-op", OwnerID: "op", Disks: []models.DiskInfo{
+					{Pool: pool, Source: "/disks/" + name, SizeGB: 1},
+				}}},
 			}
 			h := newVolumeAuthHandler(t, b)
 			rec := volumeRequest(h, http.MethodPatch,
@@ -166,6 +174,61 @@ func TestResizeVolumeRequiresVerifiableOwnership(t *testing.T) {
 			}
 			if c.wantCall != (len(b.resized) == 1) {
 				t.Errorf("backend resize called = %v, want %v", len(b.resized) == 1, c.wantCall)
+			}
+		})
+	}
+}
+
+func TestResizeVolumeEnforcesAccountingOwnerQuota(t *testing.T) {
+	const pool, name = "webkvm-disks", "data.qcow2"
+	global := models.Quota{MaxDiskGB: 3}
+	perPool := models.Quota{PoolQuotas: map[string]int{pool: 3}}
+
+	for _, tc := range []struct {
+		name, registeredOwner   string
+		attached                bool
+		ownerQuota, callerQuota models.Quota
+		want                    int
+	}{
+		{"standalone global cap", "other", false, global, models.Quota{}, http.StatusConflict},
+		{"standalone pool cap", "other", false, perPool, models.Quota{}, http.StatusConflict},
+		{"attached unregistered pool cap", "", true, perPool, models.Quota{}, http.StatusConflict},
+		{"attached registry owner differs", "op", true, global, models.Quota{}, http.StatusConflict},
+		{"caller cap does not apply", "other", false, models.Quota{}, global, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &volumeAuthBackend{capacity: 2 << 30}
+			if tc.attached {
+				b.attachments = map[string][]models.VolumeAttachment{pool + "/" + name: {{VMID: "vm-other"}}}
+				b.owners = map[string]string{"vm-other": "other"}
+				b.vms = []models.VM{{ID: "vm-other", OwnerID: "other", Disks: []models.DiskInfo{
+					{Pool: pool, Source: "/disks/" + name, SizeGB: 2},
+				}}}
+			}
+			h := newVolumeAuthHandler(t, b)
+			for account, quota := range map[string]models.Quota{"op": tc.callerQuota, "other": tc.ownerQuota} {
+				groups := []string{"team"}
+				if _, err := h.userStore.Update(account, models.UpdateUserRequest{Quota: &quota, AllowedGroups: &groups}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			entries := map[string]volumes.Owner{}
+			if tc.registeredOwner != "" {
+				entries[pool+"/"+name] = volumes.Owner{Owner: tc.registeredOwner, Groups: []string{"team"}, Capacity: b.capacity}
+			}
+			h.volumeOwners = volumeStore(t, entries)
+			rec := volumeRequest(h, http.MethodPatch, "/", pool, name, "op", models.RoleOperator, `{"capacity":4}`)
+			if rec.Code != tc.want || (len(b.resized) == 1) != (tc.want == http.StatusOK) {
+				t.Fatalf("status=%d, want %d; resize calls=%v; body=%s", rec.Code, tc.want, b.resized, rec.Body.String())
+			}
+			if entry, ok := h.volumeOwners.Get(pool, name); ok {
+				wantCapacity := b.capacity
+				if tc.want == http.StatusOK {
+					wantCapacity = 4 << 30
+				}
+				if entry.Owner != tc.registeredOwner || entry.Capacity != wantCapacity {
+					t.Fatalf("unexpected ownership record after resize: %+v", entry)
+				}
 			}
 		})
 	}
@@ -242,6 +305,58 @@ func TestMoveVolumeRequiresVerifiableOwnership(t *testing.T) {
 			case <-b.movedCh:
 			case <-time.After(2 * time.Second):
 				t.Fatal("move job never reached the backend")
+			}
+		})
+	}
+}
+
+// Media moves use the same source ACL as disk moves, including when the
+// source is in a legacy mixed-purpose pool or has a boot media filename.
+func TestMoveVolumeMediaSourceAccess(t *testing.T) {
+	const src, dest = "source", "destination"
+	users := newVolumeAuthHandler(t, nil).userStore
+	for _, tc := range []struct {
+		name, volume, purpose, owner string
+		copy                         bool
+		want                         int
+	}{
+		{"foreign disk", "disk.qcow2", "disk,iso", "other", true, http.StatusForbidden},
+		{"foreign raw image", "boot.img", "disk,iso", "other", false, http.StatusForbidden},
+		{"unassigned ISO", "boot.iso", "iso", "", true, http.StatusForbidden},
+		{"owned ISO", "boot.iso", "iso", "op", true, http.StatusAccepted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &volumeAuthBackend{
+				pools: []models.StoragePool{
+					{Name: src, Purpose: tc.purpose},
+					{Name: dest, Purpose: compute.PoolPurposeISO},
+				},
+				movedCh: make(chan struct{}, 1),
+			}
+			entries := map[string]volumes.Owner{}
+			if tc.owner != "" {
+				entries[src+"/"+tc.volume] = volumes.Owner{Owner: tc.owner}
+			}
+			handler := &Handler{userStore: users, compute: b, volumeOwners: volumeStore(t, entries)}
+			body := `{"pool":"destination","kind":"iso","copy":` + strconv.FormatBool(tc.copy) + `}`
+			rec := volumeRequest(handler, http.MethodPost,
+				"/api/storage/volumes/"+src+"/"+tc.volume+"/move", src, tc.volume,
+				"op", string(models.RoleOperator), body)
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d, want %d (body %s)", rec.Code, tc.want, rec.Body.String())
+			}
+			if tc.want == http.StatusAccepted {
+				select {
+				case <-b.movedCh:
+				case <-time.After(2 * time.Second):
+					t.Fatal("authorized move job never reached the backend")
+				}
+			} else {
+				select {
+				case <-b.movedCh:
+					t.Fatal("denied move reached the backend")
+				default:
+				}
 			}
 		})
 	}

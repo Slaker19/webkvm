@@ -100,6 +100,19 @@ describe('sidebarOrder store', () => {
     expect(result.map((i) => i.id)).toEqual(['storage', 'apps', 'vms']);
   });
 
+  it('applySidebarOrder preserves newly added groups and items when persisted order omits them', () => {
+    sidebarOrder.order = ['storage', 'apps', 'vms'];
+    setSidebarMode('custom');
+    const mainResult = applySidebarOrder([
+      { id: 'vms', label: 'VMs' },
+      { id: 'apps', label: 'Apps' },
+      { id: 'storage', label: 'Storage' },
+    ]);
+    const migrationResult = applySidebarOrder([{ id: 'migration', label: 'Migration' }]);
+    expect(mainResult.map((i) => i.id)).toEqual(['storage', 'apps', 'vms']);
+    expect(migrationResult.map((i) => i.id)).toEqual(['migration']);
+  });
+
   it('resetSidebarOrder clears mode, order and hidden', () => {
     setSidebarMode('alpha');
     toggleSidebarHidden('media');

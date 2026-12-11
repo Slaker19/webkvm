@@ -167,13 +167,24 @@ type GuestExecResult struct {
 	Exited   bool   `json:"exited"`
 }
 
-// GuestExec executes a command inside the guest via qemu-guest-agent and awaits its result.
+// GuestExec executes a command inside the guest via qemu-guest-agent and awaits its result. id is the authorized domain UUID.
 func (c *Connector) GuestExec(id, path string, args []string, timeoutSec int) (GuestExecResult, error) {
-	dom, err := c.lookupDomain(id)
+	if err := c.ensureConnected(); err != nil {
+		return GuestExecResult{}, err
+	}
+	// Use UUID-only lookup and keep the handle for every agent call. A
+	// missing UUID must never fall back to another domain's name.
+	c.mu.RLock()
+	if c.conn == nil {
+		c.mu.RUnlock()
+		return GuestExecResult{}, fmt.Errorf("libvirt connection lost")
+	}
+	dom, err := c.conn.LookupDomainByUUIDString(id)
+	c.mu.RUnlock()
 	if err != nil {
 		return GuestExecResult{}, fmt.Errorf("lookup domain: %w", err)
 	}
-	dom.Free()
+	defer dom.Free()
 
 	if path == "" {
 		path = "/bin/sh"
@@ -184,9 +195,10 @@ func (c *Connector) GuestExec(id, path string, args []string, timeoutSec int) (G
 		return GuestExecResult{}, err
 	}
 
-	out, err := c.runVirshCmd("qemu-agent-command", id, "--cmd", qcmd)
+	const agentTimeoutSeconds = 15
+	out, err := dom.QemuAgentCommand(qcmd, agentTimeoutSeconds, 0)
 	if err != nil {
-		return GuestExecResult{}, fmt.Errorf("virsh: %w (out: %s)", err, string(out))
+		return GuestExecResult{}, fmt.Errorf("guest agent command: %w", err)
 	}
 
 	var resp struct {
@@ -197,7 +209,7 @@ func (c *Connector) GuestExec(id, path string, args []string, timeoutSec int) (G
 			Message string `json:"desc"`
 		} `json:"error,omitempty"`
 	}
-	if err := json.Unmarshal(out, &resp); err != nil {
+	if err := json.Unmarshal([]byte(out), &resp); err != nil {
 		return GuestExecResult{}, fmt.Errorf("parse: %w (out: %s)", err, string(out))
 	}
 	if resp.Error.Message != "" {
@@ -219,9 +231,9 @@ func (c *Connector) GuestExec(id, path string, args []string, timeoutSec int) (G
 	statusCmd := fmt.Sprintf(`{"execute":"guest-exec-status","arguments":{"pid":%d}}`, pid)
 
 	for time.Now().Before(deadline) {
-		outStatus, errStatus := c.runVirshCmd("qemu-agent-command", id, "--cmd", statusCmd)
+		outStatus, errStatus := dom.QemuAgentCommand(statusCmd, agentTimeoutSeconds, 0)
 		if errStatus != nil {
-			return GuestExecResult{}, fmt.Errorf("virsh status: %w (out: %s)", errStatus, string(outStatus))
+			return GuestExecResult{}, fmt.Errorf("guest agent status: %w", errStatus)
 		}
 
 		var sr struct {
@@ -235,7 +247,7 @@ func (c *Connector) GuestExec(id, path string, args []string, timeoutSec int) (G
 				Message string `json:"desc"`
 			} `json:"error,omitempty"`
 		}
-		if err := json.Unmarshal(outStatus, &sr); err != nil {
+		if err := json.Unmarshal([]byte(outStatus), &sr); err != nil {
 			return GuestExecResult{}, fmt.Errorf("parse status: %w (out: %s)", err, string(outStatus))
 		}
 		if sr.Error.Message != "" {

@@ -25,6 +25,7 @@
   import Icon from '$lib/components/Icon.svelte';
   import { Loader2 } from '@lucide/svelte';
   import PageHeader from '$lib/components/PageHeader.svelte';
+  import Alert from '$lib/components/Alert.svelte';
   import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
   import AddScheduleDialog from '$lib/components/AddScheduleDialog.svelte';
   import Switch from '$lib/components/Switch.svelte';
@@ -51,6 +52,7 @@
   let chainsByTarget = $state({});
   let vms = $state([]);
   let loading = $state(true);
+  let loadError = $state('');
   let activeTab = $state('targets');
 
   // Add target form (also reused for Edit, driven by editingTarget)
@@ -77,6 +79,13 @@
   let newTargetRegion = $state('');
   let newTargetAccessKey = $state('');
   let newTargetSecretKey = $state('');
+  // PBS (Proxmox Backup Server)
+  let newTargetRepository = $state('');
+  let newTargetNamespace = $state('');
+  let newTargetFingerprint = $state('');
+  let newTargetAuthID = $state('');
+  let newTargetBackupID = $state('');
+  let newTargetEncryptionKey = $state('');
   // SFTP strict host-key allowlist (V13-BCK-05): one fingerprint per
   // line, e.g. "ssh-ed25519 SHA256:ABC…".
   let newTargetKnownHosts = $state('');
@@ -283,6 +292,7 @@
   });
 
   async function load() {
+    loadError = '';
     try {
       // allSettled, not all: these back four INDEPENDENT panels. A
       // failure in any one (e.g. listVMs while libvirt is restarting)
@@ -302,8 +312,13 @@
       jobs = jobsRes.status === 'fulfilled' ? jobsRes.value?.jobs || [] : jobs;
       if (vmsRes.status === 'fulfilled') vms = vmsRes.value || [];
       if (groupsRes.status === 'fulfilled') availableGroups = groupsRes.value?.groups || [];
-      if ([targetsRes, schedulesRes, jobsRes, vmsRes].some((r) => r.status === 'rejected')) {
-        toast.error(t('backup.partialLoadFailed'));
+      const coreResults = [targetsRes, schedulesRes, jobsRes, vmsRes];
+      const failedCore = coreResults.filter((r) => r.status === 'rejected');
+      if (failedCore.length === coreResults.length) {
+        const firstErr = failedCore[0].reason;
+        loadError = t('backup.loadFailed', { error: firstErr?.message || String(firstErr) });
+      } else if (failedCore.length > 0) {
+        loadError = t('backup.partialLoadFailed');
       }
       // Re-attach any in-flight backup so the per-target progress bar
       // survives navigation (activeBackup is component-local).
@@ -321,7 +336,7 @@
         }
       }
     } catch (err) {
-      toast.error(t('backup.loadFailed', { error: err.message }));
+      loadError = t('backup.loadFailed', { error: err?.message || String(err) });
     } finally {
       loading = false;
     }
@@ -331,7 +346,6 @@
     const body = {
       name: newTargetName.trim(),
       type: newTargetType,
-      path: newTargetPath.trim(),
       vm_filter: newTargetVMFilter,
       vm_ids: newTargetVMIDs,
       vm_tags: newTargetVMGroups,
@@ -346,6 +360,9 @@
         keep_monthly: newTargetRetentionKeepMonthly || 0,
       },
     };
+    if (newTargetType !== 'pbs') {
+      body.path = newTargetPath.trim();
+    }
     if (newTargetType === 'sftp') {
       body.host = newTargetHost.trim();
       body.port = newTargetPort || 22;
@@ -378,15 +395,40 @@
       if (newTargetAccessKey.trim()) body.access_key = newTargetAccessKey.trim();
       if (newTargetSecretKey.trim()) body.secret_key = newTargetSecretKey.trim();
       body.verify_on_write = newTargetVerifyOnWrite;
+    } else if (newTargetType === 'pbs') {
+      body.repository = newTargetRepository.trim();
+      body.namespace = newTargetNamespace.trim();
+      body.fingerprint = newTargetFingerprint.trim();
+      body.auth_id = newTargetAuthID.trim();
+      body.backup_id = newTargetBackupID.trim();
+      if (newTargetPassword) body.password = newTargetPassword;
+      if (newTargetEncryptionKey) body.encryption_key = newTargetEncryptionKey;
     }
     return body;
   }
 
+  function validatePbsTarget() {
+    const repo = newTargetRepository.trim();
+    if (!repo || /\s/.test(repo)) {
+      toast.error(t('backup.pbsRepositoryRequired'));
+      return false;
+    }
+    const backupID = newTargetBackupID.trim();
+    if (backupID && !/^[A-Za-z0-9._-]{1,64}$/.test(backupID)) {
+      toast.error(t('backup.pbsBackupIdInvalid'));
+      return false;
+    }
+    return true;
+  }
+
   async function testTarget() {
     const body = buildTargetBody();
-    // S3 targets treat the path as an optional object-key prefix.
-    if (!body.path && body.type !== 's3') {
+    // S3 targets treat the path as an optional object-key prefix; PBS uses repository instead of path.
+    if (!body.path && body.type !== 's3' && body.type !== 'pbs') {
       toast.error(t('backup.pathRequired'));
+      return;
+    }
+    if (body.type === 'pbs' && !validatePbsTarget()) {
       return;
     }
     testing = true;
@@ -413,10 +455,17 @@
   // addTarget handles both the Add and the Edit submit. The mode
   // is dictated by editingTarget: null = add, otherwise = update.
   async function addTarget() {
-    // S3 targets treat the path as an optional object-key prefix, so
-    // only name is mandatory for them.
+    // S3 targets treat the path as an optional object-key prefix, and
+    // PBS targets use repository instead of path.
     const s3 = newTargetType === 's3';
-    if (!newTargetName.trim() || (!s3 && !newTargetPath.trim())) {
+    const pbs = newTargetType === 'pbs';
+    if (pbs) {
+      if (!newTargetName.trim()) {
+        toast.error(t('backup.nameRequired'));
+        return;
+      }
+      if (!validatePbsTarget()) return;
+    } else if (!newTargetName.trim() || (!s3 && !newTargetPath.trim())) {
       toast.error(t('backup.namePathRequired'));
       return;
     }
@@ -483,6 +532,12 @@
     newTargetRegion = target.region || '';
     newTargetAccessKey = '';
     newTargetSecretKey = '';
+    newTargetRepository = target.repository || '';
+    newTargetNamespace = target.namespace || '';
+    newTargetFingerprint = target.fingerprint || '';
+    newTargetAuthID = target.auth_id || '';
+    newTargetBackupID = target.backup_id || '';
+    newTargetEncryptionKey = '';
     newTargetKnownHosts = Array.isArray(target.known_hosts)
       ? target.known_hosts.join('\n')
       : target.known_hosts || '';
@@ -503,8 +558,7 @@
     showAddTarget = true;
   }
 
-  function resetAddTarget() {
-    showAddTarget = false;
+  function clearTargetFormFields() {
     editingTarget = null;
     newTargetName = '';
     newTargetPath = '';
@@ -520,6 +574,12 @@
     newTargetRegion = '';
     newTargetAccessKey = '';
     newTargetSecretKey = '';
+    newTargetRepository = '';
+    newTargetNamespace = '';
+    newTargetFingerprint = '';
+    newTargetAuthID = '';
+    newTargetBackupID = '';
+    newTargetEncryptionKey = '';
     newTargetKnownHosts = '';
     newTargetVerifyOnWrite = false;
     newTargetVMFilter = 'all';
@@ -537,6 +597,11 @@
     testResult = null;
   }
 
+  function resetAddTarget() {
+    showAddTarget = false;
+    clearTargetFormFields();
+  }
+
   // resetAddTarget covers the Confirm + Cancel paths, but the X
   // button and ESC key close the dialog through the underlying
   // bits-ui Dialog without firing onCancel. Watch the open flag
@@ -545,36 +610,7 @@
   let prevAddTargetOpen = false;
   $effect(() => {
     if (prevAddTargetOpen && !showAddTarget) {
-      editingTarget = null;
-      newTargetName = '';
-      newTargetPath = '';
-      newTargetType = 'local';
-      newTargetHost = '';
-      newTargetPort = 22;
-      newTargetUsername = '';
-      newTargetPassword = '';
-      newTargetSSHKeyPath = '';
-      newTargetSourceDir = '';
-      newTargetEndpoint = '';
-      newTargetBucket = '';
-      newTargetRegion = '';
-      newTargetAccessKey = '';
-      newTargetSecretKey = '';
-      newTargetKnownHosts = '';
-      newTargetVerifyOnWrite = false;
-      newTargetVMFilter = 'all';
-      newTargetVMIDs = [];
-      newTargetVMGroups = [];
-      newTargetEnabled = true;
-      newTargetCompression = 'zstd';
-      newTargetZstdLevel = 0;
-      newTargetRetentionKeepLast = 0;
-      newTargetRetentionKeepDays = 0;
-      newTargetRetentionKeepDaily = 0;
-      newTargetRetentionKeepWeekly = 0;
-      newTargetRetentionKeepMonthly = 0;
-      vmSearch = '';
-      testResult = null;
+      clearTargetFormFields();
     }
     prevAddTargetOpen = showAddTarget;
   });
@@ -1241,6 +1277,10 @@
     return targets.find((x) => x.id === id)?.name || id;
   }
 
+  function targetLocation(target) {
+    return target?.type === 'pbs' ? target.repository || '' : target?.path || '';
+  }
+
   // jobVms lists the VMs backed up by a job, from the job's non-config
   // archives. Each entry keeps the archive filename as a stable, always
   // unique key alongside the display name — two VMs can share a display
@@ -1260,12 +1300,37 @@
   <PageHeader title={t('backup.title')} subtitle={t('backup.subtitle')}>
     {#snippet actions()}
       {#if activeTab === 'targets'}
-        <Button onclick={() => (showAddTarget = true)}>{t('backup.addTarget')}</Button>
+        <Button onclick={() => (showAddTarget = true)}>
+          <Icon name="plus" size={14} class="mr-1.5" />
+          {t('backup.addTarget')}
+        </Button>
       {:else if activeTab === 'schedules'}
         <Button onclick={() => (showAddSchedule = true)}>{t('backup.addSchedule')}</Button>
       {/if}
     {/snippet}
   </PageHeader>
+
+  {#if loadError}
+    <Alert variant="error" class="mb-4">
+      <div class="flex items-center justify-between gap-3 flex-wrap">
+        <span>{loadError}</span>
+        <Button
+          size="sm"
+          variant="outline"
+          onclick={() => {
+            loading = true;
+            void load();
+          }}
+        >
+          {t('common.retry')}
+        </Button>
+      </div>
+    </Alert>
+  {/if}
+
+  <Alert variant="info" dismissible class="mb-4">
+    {t('backup.retentionNotice')}
+  </Alert>
 
   <div class="flex gap-1 mb-4 border-b border-border">
     <button
@@ -1313,162 +1378,184 @@
       {/each}
     </div>
   {:else if activeTab === 'targets'}
-    <div class="space-y-3">
-      {#each targets as target (target.id)}
-        {@const last = lastJobFor(target.id)}
-        <Card class="p-4">
-          <!-- Wraps on a phone: the name + badges and the three action
+    {#if targets.length === 0 && !loadError}
+      <Card class="p-0">
+        <EmptyState
+          icon="archive"
+          title={t('backup.noTargets')}
+          description={t('backup.noTargetsYet')}
+        >
+          {#snippet action()}
+            <Button onclick={() => (showAddTarget = true)}>
+              <Icon name="plus" size={14} class="mr-1.5" />
+              {t('backup.addTarget')}
+            </Button>
+          {/snippet}
+        </EmptyState>
+      </Card>
+    {:else if targets.length > 0}
+      <div class="space-y-3">
+        {#each targets as target (target.id)}
+          {@const last = lastJobFor(target.id)}
+          <Card class="p-4">
+            <!-- Wraps on a phone: the name + badges and the three action
                buttons don't fit side by side at ~400px, and the buttons
                used to be squeezed until "Eliminar" read as "E". -->
-          <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
-            <div class="flex flex-wrap items-center gap-2 min-w-0">
-              <span class="font-medium break-all">{target.name}</span>
-              <span
-                class="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground uppercase"
-                >{target.type}</span
-              >
-              {#if !target.enabled}
-                <span class="text-[10px] px-1.5 py-0.5 rounded bg-destructive/10 text-destructive"
-                  >{t('backup.disabledBadge')}</span
-                >
-              {:else if last && last.status === 'success'}
-                <span class="text-[10px] px-1.5 py-0.5 rounded bg-success/10 text-success uppercase"
-                  >{t('backup.lastOk')}</span
-                >
-              {:else if last && last.status === 'error'}
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+              <div class="flex flex-wrap items-center gap-2 min-w-0">
+                <span class="font-medium break-all">{target.name}</span>
                 <span
-                  class="text-[10px] px-1.5 py-0.5 rounded bg-destructive/10 text-destructive uppercase"
-                  >{t('backup.lastFailed')}</span
+                  class="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground uppercase"
+                  >{target.type}</span
                 >
-              {:else if last && last.status === 'running'}
-                <span class="text-[10px] px-1.5 py-0.5 rounded bg-warning/10 text-warning uppercase"
-                  >{t('backup.running')}</span
-                >
-              {/if}
-            </div>
-            <div class="flex flex-wrap gap-1 shrink-0">
-              <Button
-                size="xs"
-                onclick={() => runBackup(target)}
-                disabled={runningBackups[target.id] || activeBackup?.targetId === target.id}
-              >
-                {activeBackup?.targetId === target.id ? t('backup.running') : t('backup.backupNow')}
-              </Button>
-              {#if target.retention && (target.retention.keep_last > 0 || target.retention.keep_days > 0 || target.retention.keep_daily > 0 || target.retention.keep_weekly > 0 || target.retention.keep_monthly > 0)}
+                {#if !target.enabled}
+                  <span class="text-[10px] px-1.5 py-0.5 rounded bg-destructive/10 text-destructive"
+                    >{t('backup.disabledBadge')}</span
+                  >
+                {:else if last && last.status === 'success'}
+                  <span
+                    class="text-[10px] px-1.5 py-0.5 rounded bg-success/10 text-success uppercase"
+                    >{t('backup.lastOk')}</span
+                  >
+                {:else if last && last.status === 'error'}
+                  <span
+                    class="text-[10px] px-1.5 py-0.5 rounded bg-destructive/10 text-destructive uppercase"
+                    >{t('backup.lastFailed')}</span
+                  >
+                {:else if last && last.status === 'running'}
+                  <span
+                    class="text-[10px] px-1.5 py-0.5 rounded bg-warning/10 text-warning uppercase"
+                    >{t('backup.running')}</span
+                  >
+                {/if}
+              </div>
+              <div class="flex flex-wrap gap-1 shrink-0">
                 <Button
                   size="xs"
-                  variant="outline"
-                  onclick={() => pruneTarget(target)}
-                  disabled={pruningTargets[target.id]}
-                  title={t('backup.pruneTooltip')}
+                  onclick={() => runBackup(target)}
+                  disabled={runningBackups[target.id] || activeBackup?.targetId === target.id}
                 >
-                  {#if pruningTargets[target.id]}
-                    <Spinner size="xs" />
-                  {:else}
-                    <Icon name="trash-2" size={12} class="mr-1" />
-                    {t('backup.pruneBtn')}
-                  {/if}
+                  {activeBackup?.targetId === target.id
+                    ? t('backup.running')
+                    : t('backup.backupNow')}
                 </Button>
-              {/if}
-              {#if target.id !== 'default'}
-                <Button size="xs" variant="outline" onclick={() => editTarget(target)}
-                  >{t('common.edit')}</Button
-                >
-                <Button size="xs" variant="destructive" onclick={() => deleteTarget(target)}>
-                  {t('backup.remove')}
-                </Button>
+                {#if target.retention && (target.retention.keep_last > 0 || target.retention.keep_days > 0 || target.retention.keep_daily > 0 || target.retention.keep_weekly > 0 || target.retention.keep_monthly > 0)}
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onclick={() => pruneTarget(target)}
+                    disabled={pruningTargets[target.id]}
+                    title={t('backup.pruneTooltip')}
+                  >
+                    {#if pruningTargets[target.id]}
+                      <Spinner size="xs" />
+                    {:else}
+                      <Icon name="trash-2" size={12} class="mr-1" />
+                      {t('backup.pruneBtn')}
+                    {/if}
+                  </Button>
+                {/if}
+                {#if target.id !== 'default'}
+                  <Button size="xs" variant="outline" onclick={() => editTarget(target)}
+                    >{t('common.edit')}</Button
+                  >
+                  <Button size="xs" variant="destructive" onclick={() => deleteTarget(target)}>
+                    {t('backup.remove')}
+                  </Button>
+                {/if}
+              </div>
+            </div>
+            {#if activeBackup?.targetId === target.id}
+              <ProgressBar
+                value={activeBackup.pct}
+                label={progressLabel(
+                  activeBackup.stage,
+                  activeBackup.stage_vars,
+                  activeBackup.message || t('backup.running'),
+                  t
+                )}
+                showValue
+                size="sm"
+                class="mb-2"
+              />
+            {/if}
+            <p class="text-xs text-muted-foreground font-mono mb-2">{targetLocation(target)}</p>
+            <div class="flex items-center justify-between gap-2">
+              <p class="text-xs text-muted-foreground">
+                <span class="font-medium text-foreground/70">{t('backup.backsUp')}</span>
+                {vmFilterSummary(target)}
+              </p>
+              {#if last}
+                <span class="text-xs text-muted-foreground tnum shrink-0">
+                  {t('backup.lastRun', { date: fmtDate(last.started_at) })}
+                </span>
+              {:else}
+                <span class="text-xs text-muted-foreground shrink-0">{t('backup.neverRun')}</span>
               {/if}
             </div>
-          </div>
-          {#if activeBackup?.targetId === target.id}
-            <ProgressBar
-              value={activeBackup.pct}
-              label={progressLabel(
-                activeBackup.stage,
-                activeBackup.stage_vars,
-                activeBackup.message || t('backup.running'),
-                t
-              )}
-              showValue
-              size="sm"
-              class="mb-2"
-            />
-          {/if}
-          <p class="text-xs text-muted-foreground font-mono mb-2">{target.path}</p>
-          <div class="flex items-center justify-between gap-2">
-            <p class="text-xs text-muted-foreground">
-              <span class="font-medium text-foreground/70">{t('backup.backsUp')}</span>
-              {vmFilterSummary(target)}
-            </p>
-            {#if last}
-              <span class="text-xs text-muted-foreground tnum shrink-0">
-                {t('backup.lastRun', { date: fmtDate(last.started_at) })}
-              </span>
-            {:else}
-              <span class="text-xs text-muted-foreground shrink-0">{t('backup.neverRun')}</span>
-            {/if}
-          </div>
-          <!-- Incremental backup chains -->
-          {@const chains = chainsByTarget[target.id] ?? []}
-          {#if chains.length > 0}
-            <div class="mt-3 pt-3 border-t">
-              <div class="flex items-center justify-between mb-2">
-                <span class="text-xs font-medium text-muted-foreground">{t('backup.chains')}</span>
-              </div>
-              <div class="space-y-2">
-                {#each chains as chain (chain.vm_id)}
-                  <div class="text-xs">
-                    <div class="flex items-center gap-2 mb-1">
-                      <span class="font-medium">{chain.vm_name || chain.vm_id}</span>
-                      <span class="text-muted-foreground">
-                        {chain.entries.length}
-                        {t('backup.chainCheckpoints')}
-                      </span>
-                    </div>
-                    <div class="flex flex-wrap gap-1">
-                      {#each chain.entries as entry, idx (entry.name)}
-                        <span
-                          class="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full {idx ===
-                          0
-                            ? 'bg-success/10 text-success'
-                            : 'bg-blue-500/10 text-blue-500'} font-mono"
-                        >
-                          {idx === 0 ? t('backup.chainBase') : t('backup.chainIncremental')}
-                          {entry.name}
+            <!-- Incremental backup chains -->
+            {@const chains = chainsByTarget[target.id] ?? []}
+            {#if chains.length > 0}
+              <div class="mt-3 pt-3 border-t">
+                <div class="flex items-center justify-between mb-2">
+                  <span class="text-xs font-medium text-muted-foreground">{t('backup.chains')}</span
+                  >
+                </div>
+                <div class="space-y-2">
+                  {#each chains as chain (chain.vm_id)}
+                    <div class="text-xs">
+                      <div class="flex items-center gap-2 mb-1">
+                        <span class="font-medium">{chain.vm_name || chain.vm_id}</span>
+                        <span class="text-muted-foreground">
+                          {chain.entries.length}
+                          {t('backup.chainCheckpoints')}
                         </span>
-                      {/each}
-                    </div>
-                    <div class="flex flex-wrap gap-1 mt-1.5">
-                      {#each chain.entries as entry, idx (entry.name)}
+                      </div>
+                      <div class="flex flex-wrap gap-1">
+                        {#each chain.entries as entry, idx (entry.name)}
+                          <span
+                            class="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full {idx ===
+                            0
+                              ? 'bg-success/10 text-success'
+                              : 'bg-blue-500/10 text-blue-500'} font-mono"
+                          >
+                            {idx === 0 ? t('backup.chainBase') : t('backup.chainIncremental')}
+                            {entry.name}
+                          </span>
+                        {/each}
+                      </div>
+                      <div class="flex flex-wrap gap-1 mt-1.5">
+                        {#each chain.entries as entry, idx (entry.name)}
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            onclick={() => restoreCheckpoint(target, chain, entry)}
+                            title="{t('backup.chainRestore')} {entry.name}"
+                          >
+                            {t('backup.chainRestore')} #{idx + 1}
+                          </Button>
+                        {/each}
                         <Button
                           size="xs"
-                          variant="outline"
-                          onclick={() => restoreCheckpoint(target, chain, entry)}
-                          title="{t('backup.chainRestore')} {entry.name}"
+                          variant="destructive"
+                          onclick={() => deleteChain(target, chain)}
                         >
-                          {t('backup.chainRestore')} #{idx + 1}
+                          {t('backup.chainDelete')}
                         </Button>
-                      {/each}
-                      <Button
-                        size="xs"
-                        variant="destructive"
-                        onclick={() => deleteChain(target, chain)}
-                      >
-                        {t('backup.chainDelete')}
-                      </Button>
+                      </div>
                     </div>
-                  </div>
-                {/each}
+                  {/each}
+                </div>
               </div>
-            </div>
-          {/if}
-        </Card>
-      {/each}
-    </div>
+            {/if}
+          </Card>
+        {/each}
+      </div>
+    {/if}
   {:else if activeTab === 'files'}
-    {#if targets.length === 0}
+    {#if targets.length === 0 && !loadError}
       <EmptyState compact icon="archive" title={t('backup.noTargetsYet')} />
-    {:else}
+    {:else if targets.length > 0}
       <div class="space-y-4">
         {#each targets as target (target.id)}
           {@const files = filesByTarget[target.id]}
@@ -1476,7 +1563,7 @@
             <div class="flex items-center justify-between mb-3">
               <div>
                 <div class="font-medium">{target.name}</div>
-                <p class="text-xs text-muted-foreground font-mono">{target.path}</p>
+                <p class="text-xs text-muted-foreground font-mono">{targetLocation(target)}</p>
               </div>
               <div class="flex gap-1.5">
                 <Button
@@ -1498,6 +1585,10 @@
               </div>
             </div>
 
+            {#if target.type === 'pbs'}
+              <p class="text-xs text-muted-foreground mb-2">{t('backup.pbsVerifyDisabled')}</p>
+            {/if}
+
             <!-- Stable "latest configuration" snapshot -->
             <div class="border border-border rounded-md bg-background overflow-hidden mb-3">
               <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-muted/40">
@@ -1509,6 +1600,7 @@
                       stroke="currentColor"
                       stroke-width="2"
                       viewBox="0 0 24 24"
+                      aria-hidden="true"
                       ><path
                         d="M12 15v2m-6 4h12a2 2 0 0 0 2-2v-6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2zm10-10V7a4 4 0 0 0-8 0v4h8z"
                       /></svg
@@ -1529,7 +1621,8 @@
                       size="xs"
                       variant="outline"
                       onclick={() => verifyConfig(target)}
-                      disabled={configVerifying[target.id]}
+                      disabled={target.type === 'pbs' || configVerifying[target.id]}
+                      title={target.type === 'pbs' ? t('backup.pbsVerifyDisabled') : undefined}
                     >
                       {configVerifying[target.id] ? '…' : t('backup.verify')}
                     </Button>
@@ -1628,7 +1721,11 @@
                               size="xs"
                               variant="outline"
                               onclick={() => verifyFile(target.id, f.filename)}
-                              disabled={verifying[`${target.id}/${f.filename}`]}
+                              disabled={target.type === 'pbs' ||
+                                verifying[`${target.id}/${f.filename}`]}
+                              title={target.type === 'pbs'
+                                ? t('backup.pbsVerifyDisabled')
+                                : undefined}
                             >
                               {verifying[`${target.id}/${f.filename}`] ? '…' : t('backup.verify')}
                             </Button>
@@ -1678,7 +1775,11 @@
                             size="xs"
                             variant="outline"
                             onclick={() => verifyFile(target.id, f.filename)}
-                            disabled={verifying[`${target.id}/${f.filename}`]}
+                            disabled={target.type === 'pbs' ||
+                              verifying[`${target.id}/${f.filename}`]}
+                            title={target.type === 'pbs'
+                              ? t('backup.pbsVerifyDisabled')
+                              : undefined}
                           >
                             {verifying[`${target.id}/${f.filename}`] ? '…' : t('backup.verify')}
                           </Button>
@@ -1708,141 +1809,150 @@
       </div>
     {/if}
   {:else if activeTab === 'schedules'}
-    <div class="space-y-3">
-      {#each schedules as s (s.id)}
-        <Card class="p-4 flex-row items-center justify-between">
-          <div>
-            <div class="flex items-center gap-2">
-              <span class="font-medium">{s.name}</span>
-              {#if s.mode}
-                <span
-                  class="inline-flex items-center text-[10px] px-1.5 py-0.5 rounded-full {s.mode ===
-                  'incremental'
-                    ? 'bg-blue-500/10 text-blue-500'
-                    : 'bg-muted text-muted-foreground'} font-medium"
-                >
-                  {s.mode === 'incremental'
-                    ? t('backup.jobModeIncremental')
-                    : t('backup.jobModeFull')}
-                </span>
-              {/if}
-              {#if !s.enabled}
-                <span class="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground"
-                  >{t('backup.disabledBadge')}</span
-                >
-              {/if}
-              {#if s.last_status === 'success'}
-                <span class="text-[10px] px-1.5 py-0.5 rounded bg-success/10 text-success"
-                  >{t('backup.lastOk')}</span
-                >
-              {:else if s.last_status === 'error'}
-                <span class="text-[10px] px-1.5 py-0.5 rounded bg-destructive/10 text-destructive"
-                  >{t('backup.lastFailed')}</span
-                >
-              {/if}
-            </div>
-            <p class="text-xs text-muted-foreground mt-1">
-              <span class="font-mono">{s.cron}</span> · {t('backup.target')}
-              <span class="font-mono">{s.target_id}</span> · {t('backup.lastRun', {
-                date: fmtDate(s.last_run_at),
-              })}
-            </p>
-            {#if s.last_error}
-              <p class="text-xs text-destructive mt-1">{s.last_error}</p>
-            {/if}
-          </div>
-          <div class="flex gap-1">
-            <Button size="xs" variant="outline" onclick={() => toggleSchedule(s)}>
-              {s.enabled ? t('backup.disable') : t('backup.enable')}
-            </Button>
-            <Button size="xs" variant="destructive" onclick={() => deleteSchedule(s)}
-              >{t('backup.remove')}</Button
-            >
-          </div>
-        </Card>
-      {/each}
-    </div>
-  {:else if activeTab === 'jobs'}
-    <div class="space-y-1">
-      {#each jobs as j (j.id)}
-        <Card class="p-3 flex-row items-center justify-between text-sm">
-          <div class="flex items-center gap-3">
-            <span
-              class="w-2 h-2 rounded-full {j.status === 'success'
-                ? 'bg-success'
-                : j.status === 'error'
-                  ? 'bg-destructive'
-                  : 'bg-warning'}"
-            ></span>
+    {#if schedules.length === 0 && !loadError}
+      <EmptyState compact icon="clock" title={t('backup.noSchedules')} />
+    {:else if schedules.length > 0}
+      <div class="space-y-3">
+        {#each schedules as s (s.id)}
+          <Card class="p-4 flex-row items-center justify-between">
             <div>
-              <div class="font-medium flex items-center gap-2">
-                {j.schedule_id
-                  ? t('backup.schedulePrefix', { id: j.schedule_id })
-                  : t('backup.manual')}
-                · {t('backup.targetPrefix', { id: targetName(j.target_id) })}
-                {#if j.mode}
+              <div class="flex items-center gap-2">
+                <span class="font-medium">{s.name}</span>
+                {#if s.mode}
                   <span
-                    class="inline-flex items-center text-[10px] px-1.5 py-0.5 rounded-full {j.mode ===
+                    class="inline-flex items-center text-[10px] px-1.5 py-0.5 rounded-full {s.mode ===
                     'incremental'
                       ? 'bg-blue-500/10 text-blue-500'
                       : 'bg-muted text-muted-foreground'} font-medium"
                   >
-                    {j.mode === 'incremental'
+                    {s.mode === 'incremental'
                       ? t('backup.jobModeIncremental')
                       : t('backup.jobModeFull')}
                   </span>
                 {/if}
-                {#if j.checkpoint_id}
-                  <span
-                    class="inline-flex items-center text-[10px] px-1.5 py-0.5 rounded-full bg-accent/10 text-accent font-mono"
+                {#if !s.enabled}
+                  <span class="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground"
+                    >{t('backup.disabledBadge')}</span
                   >
-                    {j.checkpoint_id}
-                  </span>
                 {/if}
-                {#if j.message === 'incremental_unavailable_fallback_full'}
-                  <span
-                    class="inline-flex items-center text-[10px] px-1.5 py-0.5 rounded-full bg-warning/10 text-warning font-medium"
+                {#if s.last_status === 'success'}
+                  <span class="text-[10px] px-1.5 py-0.5 rounded bg-success/10 text-success"
+                    >{t('backup.lastOk')}</span
                   >
-                    {t('backup.incrementalFallbackFull')}
-                  </span>
+                {:else if s.last_status === 'error'}
+                  <span class="text-[10px] px-1.5 py-0.5 rounded bg-destructive/10 text-destructive"
+                    >{t('backup.lastFailed')}</span
+                  >
                 {/if}
               </div>
-              <div class="text-xs text-muted-foreground">
-                {fmtDate(j.started_at)}{j.ended_at ? ` → ${fmtDate(j.ended_at)}` : ''}
-                · {fmtBytes(j.size)}
-              </div>
-              {#if jobVms(j).length > 0}
-                <div class="flex flex-wrap gap-1 mt-1.5">
-                  {#each jobVms(j) as vm (vm.key)}
-                    <span
-                      class="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-accent/10 text-accent font-medium"
-                    >
-                      <svg
-                        class="w-2.5 h-2.5"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="2"
-                        viewBox="0 0 24 24"
-                        ><rect x="2" y="3" width="20" height="14" rx="2" /><line
-                          x1="8"
-                          y1="21"
-                          x2="16"
-                          y2="21"
-                        /><line x1="12" y1="17" x2="12" y2="21" /></svg
-                      >
-                      {vm.name}
-                    </span>
-                  {/each}
-                </div>
-              {/if}
-              {#if j.error}
-                <div class="text-xs text-destructive mt-1">{j.error}</div>
+              <p class="text-xs text-muted-foreground mt-1">
+                <span class="font-mono">{s.cron}</span> · {t('backup.target')}
+                <span class="font-mono">{s.target_id}</span> · {t('backup.lastRun', {
+                  date: fmtDate(s.last_run_at),
+                })}
+              </p>
+              {#if s.last_error}
+                <p class="text-xs text-destructive mt-1">{s.last_error}</p>
               {/if}
             </div>
-          </div>
-        </Card>
-      {/each}
-    </div>
+            <div class="flex gap-1">
+              <Button size="xs" variant="outline" onclick={() => toggleSchedule(s)}>
+                {s.enabled ? t('backup.disable') : t('backup.enable')}
+              </Button>
+              <Button size="xs" variant="destructive" onclick={() => deleteSchedule(s)}
+                >{t('backup.remove')}</Button
+              >
+            </div>
+          </Card>
+        {/each}
+      </div>
+    {/if}
+  {:else if activeTab === 'jobs'}
+    {#if jobs.length === 0 && !loadError}
+      <EmptyState compact icon="archive" title={t('backup.noJobs')} />
+    {:else if jobs.length > 0}
+      <div class="space-y-1">
+        {#each jobs as j (j.id)}
+          <Card class="p-3 flex-row items-center justify-between text-sm">
+            <div class="flex items-center gap-3">
+              <span
+                class="w-2 h-2 rounded-full {j.status === 'success'
+                  ? 'bg-success'
+                  : j.status === 'error'
+                    ? 'bg-destructive'
+                    : 'bg-warning'}"
+              ></span>
+              <div>
+                <div class="font-medium flex items-center gap-2">
+                  {j.schedule_id
+                    ? t('backup.schedulePrefix', { id: j.schedule_id })
+                    : t('backup.manual')}
+                  · {t('backup.targetPrefix', { id: targetName(j.target_id) })}
+                  {#if j.mode}
+                    <span
+                      class="inline-flex items-center text-[10px] px-1.5 py-0.5 rounded-full {j.mode ===
+                      'incremental'
+                        ? 'bg-blue-500/10 text-blue-500'
+                        : 'bg-muted text-muted-foreground'} font-medium"
+                    >
+                      {j.mode === 'incremental'
+                        ? t('backup.jobModeIncremental')
+                        : t('backup.jobModeFull')}
+                    </span>
+                  {/if}
+                  {#if j.checkpoint_id}
+                    <span
+                      class="inline-flex items-center text-[10px] px-1.5 py-0.5 rounded-full bg-accent/10 text-accent font-mono"
+                    >
+                      {j.checkpoint_id}
+                    </span>
+                  {/if}
+                  {#if j.message === 'incremental_unavailable_fallback_full'}
+                    <span
+                      class="inline-flex items-center text-[10px] px-1.5 py-0.5 rounded-full bg-warning/10 text-warning font-medium"
+                    >
+                      {t('backup.incrementalFallbackFull')}
+                    </span>
+                  {/if}
+                </div>
+                <div class="text-xs text-muted-foreground">
+                  {fmtDate(j.started_at)}{j.ended_at ? ` → ${fmtDate(j.ended_at)}` : ''}
+                  · {fmtBytes(j.size)}
+                </div>
+                {#if jobVms(j).length > 0}
+                  <div class="flex flex-wrap gap-1 mt-1.5">
+                    {#each jobVms(j) as vm (vm.key)}
+                      <span
+                        class="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-accent/10 text-accent font-medium"
+                      >
+                        <svg
+                          class="w-2.5 h-2.5"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="2"
+                          viewBox="0 0 24 24"
+                          aria-hidden="true"
+                          ><rect x="2" y="3" width="20" height="14" rx="2" /><line
+                            x1="8"
+                            y1="21"
+                            x2="16"
+                            y2="21"
+                          /><line x1="12" y1="17" x2="12" y2="21" /></svg
+                        >
+                        {vm.name}
+                      </span>
+                    {/each}
+                  </div>
+                {/if}
+                {#if j.error}
+                  <div class="text-xs text-destructive mt-1">{j.error}</div>
+                {/if}
+              </div>
+            </div>
+          </Card>
+        {/each}
+      </div>
+    {/if}
   {/if}
 </div>
 
@@ -1863,7 +1973,11 @@
       <label class="text-sm font-medium block mb-1" for="add-tgt-type">{t('backup.type')}</label>
       <select
         id="add-tgt-type"
-        bind:value={newTargetType}
+        value={newTargetType}
+        onchange={(e) => {
+          newTargetType = e.currentTarget.value;
+          testResult = null;
+        }}
         class="w-full h-8 rounded-lg border border-border bg-background px-2 text-sm"
       >
         <option value="local">{t('backup.localDir')}</option>
@@ -1871,6 +1985,7 @@
         <option value="smb">{t('backup.smbMounted')}</option>
         <option value="sftp">{t('backup.sftpType')}</option>
         <option value="s3">{t('backup.s3Type')}</option>
+        <option value="pbs">{t('backup.pbsType')}</option>
       </select>
     </div>
     {#if newTargetType === 'sftp'}
@@ -2041,31 +2156,115 @@
       </div>
       <p class="text-xs text-muted-foreground">{t('backup.s3Hint')}</p>
     {/if}
-    <div>
-      <label class="text-sm font-medium block mb-1" for="add-tgt-path">
-        {newTargetType === 'sftp'
-          ? t('backup.remoteDir')
-          : newTargetType === 's3'
-            ? t('backup.s3Prefix')
-            : t('backup.path')}
-        {#if editingTarget && editingTarget.id === 'default'}
-          <span class="text-xs text-muted-foreground font-normal"
-            >{t('backup.pinnedByBackend')}</span
+    {#if newTargetType === 'pbs'}
+      <div>
+        <label class="text-sm font-medium block mb-1" for="add-tgt-pbs-repo"
+          >{t('backup.pbsRepository')}</label
+        >
+        <Input
+          id="add-tgt-pbs-repo"
+          bind:value={newTargetRepository}
+          placeholder="user@pbs!token@pbs.example.com:datastore"
+          class="font-mono"
+        />
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label class="text-sm font-medium block mb-1" for="add-tgt-pbs-ns"
+            >{t('backup.pbsNamespace')}
+            <span class="font-normal text-muted-foreground">({t('backup.optional')})</span></label
           >
-        {/if}
-      </label>
-      <Input
-        id="add-tgt-path"
-        bind:value={newTargetPath}
-        placeholder={newTargetType === 'sftp'
-          ? '/backups/webkvm'
-          : newTargetType === 's3'
-            ? 'optional-prefix'
-            : '/mnt/backups'}
-        class="font-mono"
-        disabled={!!(editingTarget && editingTarget.id === 'default')}
-      />
-    </div>
+          <Input id="add-tgt-pbs-ns" bind:value={newTargetNamespace} placeholder="prod/vms" />
+        </div>
+        <div>
+          <label class="text-sm font-medium block mb-1" for="add-tgt-pbs-backup-id"
+            >{t('backup.pbsBackupId')}
+            <span class="font-normal text-muted-foreground">({t('backup.optional')})</span></label
+          >
+          <Input id="add-tgt-pbs-backup-id" bind:value={newTargetBackupID} placeholder="webkvm" />
+        </div>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label class="text-sm font-medium block mb-1" for="add-tgt-pbs-auth-id"
+            >{t('backup.pbsAuthId')}
+            <span class="font-normal text-muted-foreground">({t('backup.optional')})</span></label
+          >
+          <Input
+            id="add-tgt-pbs-auth-id"
+            bind:value={newTargetAuthID}
+            placeholder="user@pbs!token"
+          />
+        </div>
+        <div>
+          <label class="text-sm font-medium block mb-1" for="add-tgt-pbs-fp"
+            >{t('backup.pbsFingerprint')}
+            <span class="font-normal text-muted-foreground">({t('backup.optional')})</span></label
+          >
+          <Input
+            id="add-tgt-pbs-fp"
+            bind:value={newTargetFingerprint}
+            placeholder="aa:bb:cc:..."
+            class="font-mono"
+          />
+        </div>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label class="text-sm font-medium block mb-1" for="add-tgt-pbs-pass"
+            >{t('backup.password')}</label
+          >
+          <Input
+            id="add-tgt-pbs-pass"
+            bind:value={newTargetPassword}
+            type="password"
+            placeholder={editingTarget ? '••••••••' : ''}
+            autocomplete="new-password"
+          />
+        </div>
+        <div>
+          <label class="text-sm font-medium block mb-1" for="add-tgt-pbs-enc-key"
+            >{t('backup.pbsEncryptionKey')}
+            <span class="font-normal text-muted-foreground">({t('backup.optional')})</span></label
+          >
+          <Input
+            id="add-tgt-pbs-enc-key"
+            bind:value={newTargetEncryptionKey}
+            type="password"
+            placeholder={editingTarget ? '••••••••' : ''}
+            autocomplete="new-password"
+          />
+        </div>
+      </div>
+      <p class="text-xs text-muted-foreground">{t('backup.pbsHint')}</p>
+    {/if}
+    {#if newTargetType !== 'pbs'}
+      <div>
+        <label class="text-sm font-medium block mb-1" for="add-tgt-path">
+          {newTargetType === 'sftp'
+            ? t('backup.remoteDir')
+            : newTargetType === 's3'
+              ? t('backup.s3Prefix')
+              : t('backup.path')}
+          {#if editingTarget && editingTarget.id === 'default'}
+            <span class="text-xs text-muted-foreground font-normal"
+              >{t('backup.pinnedByBackend')}</span
+            >
+          {/if}
+        </label>
+        <Input
+          id="add-tgt-path"
+          bind:value={newTargetPath}
+          placeholder={newTargetType === 'sftp'
+            ? '/backups/webkvm'
+            : newTargetType === 's3'
+              ? 'optional-prefix'
+              : '/mnt/backups'}
+          class="font-mono"
+          disabled={!!(editingTarget && editingTarget.id === 'default')}
+        />
+      </div>
+    {/if}
     <div class="flex items-center gap-2">
       <Button size="sm" variant="outline" onclick={testTarget} disabled={testing}>
         {testing ? t('backup.testing') : t('backup.test')}
@@ -2164,7 +2363,7 @@
                     newTargetVMGroups = [...newTargetVMGroups, g.name];
                   }
                 }}
-                class="text-xs px-3 py-1.5 rounded-full border transition-all cursor-pointer font-medium select-none {active
+                class="text-xs px-3 py-1.5 rounded-full border transition cursor-pointer font-medium select-none {active
                   ? 'border-transparent text-white shadow-sm ring-1 ring-white/20'
                   : 'hover:bg-muted/60 opacity-85 hover:opacity-100'}"
                 style={active
@@ -2229,6 +2428,15 @@
           bind:checked={newTargetVerifyOnWrite}
           label={t('backup.verifyOnWrite')}
           description={t('backup.verifyOnWriteDesc')}
+        />
+      </div>
+    {:else if newTargetType === 'pbs'}
+      <div class="pt-1 border-t border-border">
+        <Switch
+          checked={false}
+          disabled
+          label={t('backup.verifyOnWrite')}
+          description={t('backup.pbsVerifyDisabled')}
         />
       </div>
     {/if}
@@ -2324,7 +2532,7 @@
           />
         </div>
       </div>
-      <p class="text-xs text-muted-foreground">{t('backup.retentionHint')}</p>
+      <Alert variant="info" class="text-xs">{t('backup.retentionHint')}</Alert>
     </div>
 
     {#if editingTarget}
@@ -2421,7 +2629,8 @@
             fill="none"
             stroke="currentColor"
             stroke-width="2.5"
-            viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12" /></svg
+            viewBox="0 0 24 24"
+            aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg
           >
           {t('backup.verifyOkText')}
         </div>

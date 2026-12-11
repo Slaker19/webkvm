@@ -1,6 +1,7 @@
 package libvirt
 
 import (
+	"archive/tar"
 	"errors"
 	"fmt"
 	"os"
@@ -14,6 +15,108 @@ import (
 	"webkvm/internal/config"
 	"webkvm/internal/models"
 )
+
+func TestWriteArchiveBodyPreservesExistingDestination(t *testing.T) {
+	dir := t.TempDir()
+	existing := filepath.Join(dir, "existing")
+	if err := os.WriteFile(existing, []byte("existing data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "symlink")
+	if err := os.Symlink(existing, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{existing, link} {
+		if err := writeArchiveBody(strings.NewReader("new data"), path, 8); !errors.Is(err, os.ErrExist) {
+			t.Fatalf("write to %s: got %v, want os.ErrExist", path, err)
+		}
+	}
+	if got, err := os.ReadFile(existing); err != nil || string(got) != "existing data" {
+		t.Fatalf("existing volume changed: %q, %v", got, err)
+	}
+}
+
+func TestRestoreSnapshotsPreservesExistingVolumes(t *testing.T) {
+	for _, tc := range []struct {
+		name, existing, entry string
+	}{
+		{"base", "vm.base", "snapshots/_base/root"},
+		{"overlay", "vm.snap", "snapshots/snap/overlay"},
+		{"active disk", "vm.qcow2", "snapshots/qcow2/overlay"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			existing := filepath.Join(dir, tc.existing)
+			if err := os.WriteFile(existing, []byte("existing volume"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			archive := filepath.Join(t.TempDir(), "backup.tar")
+			f, err := os.Create(archive)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			tw := tar.NewWriter(f)
+			for _, name := range []string{"snapshots/first/overlay", tc.entry} {
+				if err := writeTarEntry(tw, name, []byte("snapshot data"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := tw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			var c Connector
+			warning := c.restoreSnapshots(archive, "vm", "pool", dir, filepath.Join(dir, "vm.qcow2"), nil, nil)
+			if !strings.Contains(warning, existing) {
+				t.Fatalf("expected collision warning for %s, got %q", existing, warning)
+			}
+			if got, err := os.ReadFile(existing); err != nil || string(got) != "existing volume" {
+				t.Fatalf("existing volume changed: %q, %v", got, err)
+			}
+			if _, err := os.Lstat(filepath.Join(dir, "vm.first")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("expected newly extracted overlay to be removed, got %v", err)
+			}
+		})
+	}
+}
+
+func TestRestoreSnapshotsRebasesAllocatedActiveDisk(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "backup.tar")
+	f, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	tw := tar.NewWriter(f)
+	if err := writeTarEntry(tw, "snapshots/_base/root", []byte("base"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Stop after recording the rebase arguments, before libvirt metadata.
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "qemu-img"), []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	var c Connector
+	activePath := filepath.Join(dir, "vm-2.qcow2")
+	warning := c.restoreSnapshots(archive, "vm", "pool", dir, activePath, nil, nil)
+	want := strings.Join([]string{"rebase", "-u", "-b", filepath.Join(dir, "vm.base"), activePath}, "\n")
+	if !strings.Contains(warning, want) {
+		t.Fatalf("expected rebase of the allocated active disk, got %q", warning)
+	}
+}
 
 func TestLegacyBaseImageKeepsPersistentBackingPath(t *testing.T) {
 	if _, err := exec.LookPath("qemu-img"); err != nil {
@@ -625,5 +728,40 @@ func TestPrepareBaseImageDiskKeepsExistingDiskAndRollsBackNewOverlay(t *testing.
 	}
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 2 {
 		t.Fatalf("failed provisioning left artifacts: %v, err=%v", entries, err)
+	}
+}
+
+func TestImportedFilesCleanupPreservesUnrelatedFiles(t *testing.T) {
+	pool, otherPool := t.TempDir(), t.TempDir()
+	disk := filepath.Join(pool, "vm.qcow2")
+	layer := filepath.Join(pool, "vm.base")
+	other := filepath.Join(otherPool, "vm.qcow2")
+	var artifacts importedFiles
+	for _, path := range []string{disk, layer, other} {
+		if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	artifacts.record(disk)
+	artifacts.record(layer)
+	replacement := filepath.Join(pool, "replacement")
+	if err := os.WriteFile(replacement, []byte("replacement"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, layer); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := artifacts.cleanup(); err == nil {
+		t.Fatal("cleanup did not report the replaced layer")
+	}
+	if _, err := os.Stat(disk); !os.IsNotExist(err) {
+		t.Fatalf("imported disk remains: %v", err)
+	}
+	for path, want := range map[string]string{layer: "replacement", other: "original"} {
+		got, err := os.ReadFile(path)
+		if err != nil || string(got) != want {
+			t.Fatalf("unrelated artifact %s changed: %q, %v", path, got, err)
+		}
 	}
 }

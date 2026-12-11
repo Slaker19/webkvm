@@ -20,7 +20,7 @@ func TestRewriteOVFDisks_RejectsBackingFile(t *testing.T) {
 	}
 	pool := t.TempDir()
 	ovf := `<Envelope><References><File ovf:id="f1" ovf:href="disks/disk1.qcow2"/></References></Envelope>`
-	_, converted, err := rewriteOVFDisks(ovf, map[string][]byte{"disks/disk1.qcow2": []byte(bad)}, pool, "vm")
+	_, converted, err := rewriteOVFDisks(ovf, map[string][]byte{"disks/disk1.qcow2": []byte(bad)}, pool, "vm", nil)
 	if err == nil {
 		t.Fatal("backing-file image accepted")
 	}
@@ -45,7 +45,7 @@ func TestOVFToLibvirtXML_RejectsForeignDiskHref(t *testing.T) {
 
 func TestRewriteOVFDisks_MissingDiskInArchive(t *testing.T) {
 	ovf := `<Envelope><References><File ovf:id="f1" ovf:href="disks/ghost.vmdk"/></References></Envelope>`
-	if _, _, err := rewriteOVFDisks(ovf, map[string][]byte{}, t.TempDir(), "vm"); err == nil {
+	if _, _, err := rewriteOVFDisks(ovf, map[string][]byte{}, t.TempDir(), "vm", nil); err == nil {
 		t.Fatal("href without extracted disk accepted")
 	}
 }

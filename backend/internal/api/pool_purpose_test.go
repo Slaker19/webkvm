@@ -22,8 +22,9 @@ type fakePoolBackend struct {
 	poolPath string
 	// volumes is the fake libvirt volume registry: a name present here is
 	// "known to libvirt"; anything else is a ghost file on disk.
-	volumes     map[string]bool
-	attachments map[string][]models.VolumeAttachment // "pool/vol" -> attachments
+	volumes      map[string]bool
+	attachments  map[string][]models.VolumeAttachment // "pool/vol" -> attachments
+	pathCheckErr error
 }
 
 func (f *fakePoolBackend) ListStoragePools() ([]models.StoragePool, error) {
@@ -44,6 +45,10 @@ func (f *fakePoolBackend) GetStorageVolume(pool, vol string) (models.StorageVolu
 		return models.StorageVolume{Name: vol, Pool: pool}, nil
 	}
 	return models.StorageVolume{}, fmt.Errorf("%w: %s", compute.ErrVolumeNotFound, vol)
+}
+
+func (f *fakePoolBackend) StoragePathInUse(pool, vol, _ string) (bool, error) {
+	return len(f.attachments[pool+"/"+vol]) > 0, f.pathCheckErr
 }
 
 func (f *fakePoolBackend) FindVolumeAttachments(pool, vol string) ([]models.VolumeAttachment, error) {

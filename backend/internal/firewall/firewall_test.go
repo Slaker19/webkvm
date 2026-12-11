@@ -45,7 +45,13 @@ func TestBuildRulesetAlwaysCreatesJailSet(t *testing.T) {
 	if rs == "" {
 		t.Fatal("the ruleset must exist even with no per-VM rules")
 	}
-	for _, want := range []string{"set jail_blacklist", "ip saddr @jail_blacklist drop", "policy accept;"} {
+	for _, want := range []string{
+		"set jail_blacklist",
+		"ip saddr @jail_blacklist drop",
+		"set jail_blacklist_web",
+		"ip saddr @jail_blacklist_web tcp dport 8080 drop",
+		"policy accept;",
+	} {
 		if !strings.Contains(rs, want) {
 			t.Fatalf("ruleset missing %q:\n%s", want, rs)
 		}

@@ -2,6 +2,8 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -64,69 +66,51 @@ func TestLimitRequestBodyAllowsNormalPayloads(t *testing.T) {
 	}
 }
 
-// TestLimitRequestBodySkipsBulkUploads: ISO/disk/media/VM-import
-// streams are gigabytes by nature and install their own, much larger
-// MaxBytesReader. Applying the 1 MB cap to them would break every
-// upload in the product.
-func TestLimitRequestBodySkipsBulkUploads(t *testing.T) {
-	for _, path := range bulkUploadPrefixes {
-		read := 0
-		h := limitRequestBody(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			buf := make([]byte, 64)
-			for {
-				n, err := r.Body.Read(buf)
-				read += n
-				if err != nil {
-					return
+func TestLimitRequestBodyUploadRoutes(t *testing.T) {
+	size := defaultMaxBodyBytes + 1
+	for _, tc := range []struct {
+		method string
+		path   string
+		upload bool
+	}{
+		{http.MethodPost, "/api/storage/upload-iso", true},
+		{http.MethodPost, "/api/storage/upload-iso/raw?name=test.iso", true},
+		{http.MethodPost, "/api/storage/upload-disk", true},
+		{http.MethodPost, "/api/media/upload", true},
+		{http.MethodPost, "/api/vms/import", true},
+		{http.MethodPost, "/api/vms/import-ova", true},
+		{http.MethodPost, "/api/vms/abc-123/cover", true},
+		{http.MethodPatch, "/api/vms/import", false},
+		{http.MethodPatch, "/api/vms/import-ova", false},
+		{http.MethodPatch, "/api/vms/import-test", false},
+		{http.MethodPost, "/api/vms/import-test/disks", false},
+		{http.MethodPost, "/api/vms/%69mport", false},
+		{http.MethodPost, "/api/storage/upload-iso/raw/extra", false},
+		{http.MethodPost, "/api/media/upload-extra", false},
+		{http.MethodDelete, "/api/vms/abc-123/cover", false},
+		{http.MethodPost, "/api/vms//cover", false},
+		{http.MethodPost, "/api/vms/cover", false},
+		{http.MethodPost, "/api/vms/a/b/cover", false},
+		{http.MethodPost, "/api/vms/abc-123/cover/x", false},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			var read int64
+			var readErr error
+			h := limitRequestBody(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				read, readErr = io.Copy(io.Discard, r.Body)
+			}))
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(strings.Repeat("x", int(size))))
+			h.ServeHTTP(httptest.NewRecorder(), req)
+			if tc.upload {
+				if read != size || readErr != nil {
+					t.Fatalf("upload read %d of %d bytes: %v", read, size, readErr)
 				}
-			}
-		}))
-		size := int(defaultMaxBodyBytes) + 4096
-		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(strings.Repeat("x", size)))
-		h.ServeHTTP(httptest.NewRecorder(), req)
-
-		if read != size {
-			t.Errorf("%s: handler read %d of %d bytes; the global cap must not apply here",
-				path, read, size)
-		}
-	}
-}
-
-// Bug 9: /api/vms/{id}/cover has an id segment, so it was not matched by
-// bulkUploadPrefixes and the global 1 MiB cap overrode UploadCover's own
-// 8 MB limit. Only the exact per-VM cover route is exempt.
-func TestExemptFromGlobalLimitCoverRoute(t *testing.T) {
-	cases := map[string]bool{
-		"/api/vms/abc-123/cover":    true,
-		"/api/vms/import-ova":       true,
-		"/api/vms//cover":           false,
-		"/api/vms/cover":            false,
-		"/api/vms/a/b/cover":        false,
-		"/api/vms/abc-123/cover/x":  false,
-		"/api/vms/abc-123/metadata": false,
-		"/api/nodes":                false,
-	}
-	for path, want := range cases {
-		if got := exemptFromGlobalLimit(path); got != want {
-			t.Errorf("exemptFromGlobalLimit(%q) = %v, want %v", path, got, want)
-		}
-	}
-
-	read := 0
-	h := limitRequestBody(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		buf := make([]byte, 4096)
-		for {
-			n, err := r.Body.Read(buf)
-			read += n
-			if err != nil {
 				return
 			}
-		}
-	}))
-	size := int(defaultMaxBodyBytes) * 2
-	req := httptest.NewRequest(http.MethodPost, "/api/vms/abc/cover", strings.NewReader(strings.Repeat("x", size)))
-	h.ServeHTTP(httptest.NewRecorder(), req)
-	if read != size {
-		t.Fatalf("cover upload was capped by the global limit: read %d of %d", read, size)
+			var tooLarge *http.MaxBytesError
+			if read != defaultMaxBodyBytes || !errors.As(readErr, &tooLarge) {
+				t.Fatalf("read %d bytes, err = %v; want a body limit error at %d bytes", read, readErr, defaultMaxBodyBytes)
+			}
+		})
 	}
 }

@@ -21,6 +21,10 @@
   let name = $state('');
   let pool = $state('');
   let network = $state('');
+  let netMode = $state('keep');
+  let netIp = $state('');
+  let netGw = $state('');
+  let keepMac = $state(false);
 
   $effect(() => {
     if (open) {
@@ -33,7 +37,7 @@
 
   function handleSubmit() {
     if (!file || importing) return;
-    onImport({ file, name, pool, network });
+    onImport({ file, name, pool, network, netMode, netIp, netGw, keepMac });
   }
 </script>
 
@@ -91,6 +95,32 @@
           </select>
         </div>
       {/if}
+      <div>
+        <label for="import-lxc-net-mode" class="block text-sm font-medium mb-1.5"
+          >{t('migration.netModeLabel')}</label
+        >
+        <select id="import-lxc-net-mode" bind:value={netMode} class="input">
+          <option value="keep">{t('migration.netKeep')}</option>
+          <option value="dhcp">{t('migration.netDhcp')}</option>
+          <option value="static">{t('migration.netStatic')}</option>
+        </select>
+        {#if netMode === 'static'}
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2">
+            <Input id="import-lxc-net-ip" bind:value={netIp} placeholder="192.168.1.50/24" />
+            <Input id="import-lxc-net-gw" bind:value={netGw} placeholder="192.168.1.1" />
+          </div>
+        {/if}
+        <p class="text-xs text-muted-foreground mt-1.5">{t('migration.netHint')}</p>
+      </div>
+      <div class="flex items-center gap-2">
+        <input
+          id="import-lxc-keep-mac"
+          type="checkbox"
+          bind:checked={keepMac}
+          class="h-4 w-4 rounded border-input bg-background text-accent"
+        />
+        <label for="import-lxc-keep-mac" class="text-sm">{t('migration.keepMac')}</label>
+      </div>
       {#if error}
         <p class="text-sm text-destructive">{error}</p>
       {/if}

@@ -229,8 +229,8 @@
                 aria-pressed={isSelected}
                 title={sn.id === 'preset-ansible' ? t('vmCreate.cloudInitAnsibleSudo') : undefined}
                 onclick={() => toggleSnippet(sn.id)}
-                class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border transition-all cursor-pointer {isSelected
-                  ? 'bg-accent text-accent-foreground border-accent font-semibold shadow-xs'
+                class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border transition cursor-pointer {isSelected
+                  ? 'bg-primary-strong text-primary-foreground border-accent font-semibold shadow-xs'
                   : 'bg-card text-muted-foreground hover:text-foreground hover:bg-muted border-border'}"
               >
                 <Icon name={isSelected ? 'check' : 'plus'} size={12} />

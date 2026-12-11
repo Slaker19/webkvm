@@ -183,6 +183,37 @@ func TestCapability_BackupsGatesPerVMBackupRoutes(t *testing.T) {
 	}
 }
 
+func TestCapability_CreateVMGatesCloneRoutes(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		flag *bool
+		mode routeMode
+		want int
+	}{
+		{"denied", boolFalse(), modeLocal, http.StatusForbidden},
+		{"granted", boolTrue(), modeLocal, http.StatusBadRequest},
+		{"default", nil, modeLocal, http.StatusBadRequest},
+		{"remote", boolFalse(), modeRemote, http.StatusNotImplemented},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := capHandler(t, &models.UserPermissions{CanCreateVM: tt.flag})
+			mux := chi.NewRouter()
+			mux.Route("/api/vms/{id}", func(r chi.Router) {
+				r.Use(h.requireVMOwnership)
+				h.mountVMRoutes(r, tt.mode)
+			})
+			// With an empty body, allowed requests stop at handler
+			// validation without provisioning any workloads.
+			for _, action := range []string{"clone", "batch-clone"} {
+				rt := capRoute{http.MethodPost, "/api/vms/vm1/" + action}
+				if got := doCapRequest(t, mux, rt); got != tt.want {
+					t.Errorf("%s = %d, want %d", rt.path, got, tt.want)
+				}
+			}
+		})
+	}
+}
+
 // A handler with no user store must deny rather than fall open.
 func TestCapability_NoUserStoreFailsClosed(t *testing.T) {
 	h := &Handler{compute: &capBackend{owner: "op"}}
@@ -191,6 +222,39 @@ func TestCapability_NoUserStoreFailsClosed(t *testing.T) {
 		if got := doCapRequest(t, mux, rt); got != http.StatusForbidden {
 			t.Fatalf("%s %s = %d, want 403 when the user store is unavailable", rt.method, rt.path, got)
 		}
+	}
+}
+
+func TestImportArchiveRequiresCreatePermission(t *testing.T) {
+	denied := capHandler(t, &models.UserPermissions{CanCreateVM: boolFalse()})
+	allowed := capHandler(t, nil)
+
+	for _, tc := range []struct {
+		path    string
+		handler func(*Handler, http.ResponseWriter, *http.Request)
+	}{
+		{"/api/vms/import", (*Handler).ImportVM},
+		{"/api/vms/import-ova", (*Handler).ImportOVA},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			for _, check := range []struct {
+				h    *Handler
+				want int
+			}{
+				{denied, http.StatusForbidden},
+				{allowed, http.StatusBadRequest},
+			} {
+				// No multipart data: only the allowed caller reaches upload validation.
+				req := httptest.NewRequest(http.MethodPost, tc.path, nil)
+				req.Header.Set("X-User", "op")
+				req.Header.Set("X-Role", models.RoleOperator)
+				rec := httptest.NewRecorder()
+				tc.handler(check.h, rec, req)
+				if rec.Code != check.want {
+					t.Errorf("status = %d, want %d; body: %s", rec.Code, check.want, rec.Body)
+				}
+			}
+		})
 	}
 }
 

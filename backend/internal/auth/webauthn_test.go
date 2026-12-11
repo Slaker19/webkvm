@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"webkvm/internal/config"
+	"webkvm/internal/models"
 
 	"github.com/go-webauthn/webauthn/webauthn"
 )
@@ -47,7 +48,8 @@ func TestResolveRPIDAndOrigin(t *testing.T) {
 		wantOrigins []string
 		wantErr     string
 	}{
-		{name: "fallback ignores origin", wantID: "kvm.example.com", wantOrigins: []string{"https://kvm.example.com"}},
+		{name: "fallback ignores HTTP Origin header", wantID: "kvm.example.com", wantOrigins: []string{"https://kvm.example.com"}},
+		{name: "configured origins with automatic id", cfg: config.Config{WebAuthnRPOrigins: []string{"https://kvm.example.com:8443", "https://other.kvm.example.com"}}, wantID: "kvm.example.com", wantOrigins: []string{"https://kvm.example.com:8443", "https://other.kvm.example.com"}},
 		{name: "configured id requires origin", cfg: config.Config{WebAuthnRPID: "example.com"}, wantErr: "WEBAUTHN_RP_ORIGIN"},
 		{name: "configured origins", cfg: config.Config{WebAuthnRPID: "example.com", WebAuthnRPOrigins: []string{"https://kvm.example.com"}}, wantID: "example.com", wantOrigins: []string{"https://kvm.example.com"}},
 	}
@@ -66,6 +68,32 @@ func TestResolveRPIDAndOrigin(t *testing.T) {
 				t.Fatalf("got %q %v, error %v", id, origins, err)
 			}
 		})
+	}
+}
+
+func TestWebAuthnCeremoniesRetainOriginPolicy(t *testing.T) {
+	cfg := &config.Config{WebAuthnRPOrigins: []string{"https://kvm.example.com:8443"}}
+	m := NewWebAuthnManager(cfg)
+	r := httptest.NewRequest("POST", "https://kvm.example.com:8443/", nil)
+	_, loginID, err := m.BeginLogin(nil, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, registrationID, err := m.BeginRegistration(&models.User{Username: "alice"}, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// An already started ceremony keeps its original allowlist.
+	cfg.WebAuthnRPOrigins[0] = "https://other.kvm.example.com"
+	for _, id := range []string{loginID, registrationID} {
+		session := m.sessions[id]
+		if session == nil || session.verifier == nil {
+			t.Fatal("expected ceremony to retain its verifier")
+		}
+		if got := session.verifier.Config.RPOrigins; !reflect.DeepEqual(got, []string{"https://kvm.example.com:8443"}) {
+			t.Errorf("ceremony origins = %v, want only the origin allowed at initiation", got)
+		}
 	}
 }
 

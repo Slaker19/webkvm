@@ -8,11 +8,13 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"webkvm/internal/compute"
 	"webkvm/internal/models"
+	"webkvm/internal/volumes"
 )
 
 // moveBackend answers just enough of compute.Backend to drive the two
@@ -28,6 +30,7 @@ type moveBackend struct {
 	// backend with the arguments it accepted — or never reached it.
 	movedDomain  []string
 	movedVolume  []string
+	relocations  []models.VolumeRelocation
 	domainErr    error
 	volumeErr    error
 	moveCalledCh chan struct{}
@@ -55,8 +58,11 @@ func (m *moveBackend) GetDomain(id string) (models.VM, error) {
 	return vm, nil
 }
 
-func (m *moveBackend) MoveDomainStorage(id, destPool string, _ func(float64, string)) error {
+func (m *moveBackend) MoveDomainStorage(id, destPool string, _ func(float64, string), commit func([]models.VolumeRelocation) error) error {
 	m.movedDomain = append(m.movedDomain, id+"->"+destPool)
+	if m.domainErr == nil && commit != nil {
+		m.domainErr = commit(m.relocations)
+	}
 	m.signal()
 	return m.domainErr
 }
@@ -281,5 +287,64 @@ func TestIsContainerVM(t *testing.T) {
 		if isContainerVM(models.VM{Type: typ}) {
 			t.Errorf("isContainerVM(%q) = true, want false", typ)
 		}
+	}
+}
+
+func TestMoveVMStorageRetiresSourceOwnershipBeforeReuse(t *testing.T) {
+	h, backend := newMoveHandler()
+	authHandler := newVolumeAuthHandler(t, nil)
+	h.userStore = authHandler.userStore
+	store, err := volumes.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.volumeOwners = store
+	const src, dst = "webkvm-disks", "Lexar-Discos"
+	backend.relocations = []models.VolumeRelocation{
+		{SourcePool: src, SourceName: "root.qcow2", DestPool: dst, DestName: "root-copy.qcow2"},
+		{SourcePool: src, SourceName: "data.qcow2", DestPool: dst, DestName: "data.qcow2"},
+	}
+	for _, d := range backend.relocations {
+		if err := store.Set(src, d.SourceName, volumes.Owner{Owner: "op", Groups: []string{"old-team"}, Capacity: 1 << 30}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec := moveVMRequest(h, "stopped-vm", `{"pool":"Lexar-Discos"}`)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("move status %d: %s", rec.Code, rec.Body.String())
+	}
+	select {
+	case <-backend.moveCalledCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("move job did not reach backend")
+	}
+	if backend.domainErr != nil {
+		t.Fatal(backend.domainErr)
+	}
+	for _, d := range backend.relocations {
+		if _, exists := store.Get(src, d.SourceName); exists {
+			t.Fatalf("original key still grants access: %s", d.SourceName)
+		}
+		if o, ok := store.Get(dst, d.DestName); !ok || o.Owner != "op" || len(o.Groups) != 1 || o.Groups[0] != "old-team" || o.Capacity != 1<<30 {
+			t.Fatalf("wrong ownership at %s: %+v", d.DestName, o)
+		}
+	}
+
+	replacement := models.VM{Disks: []models.DiskInfo{{Device: "disk", Pool: src, Source: "/pool/root.qcow2"}}}
+	if err := h.recordVMDiskOwners(replacement, "other"); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/storage/volumes/webkvm-disks/root.qcow2/move",
+		strings.NewReader(`{"pool":"Lexar-Discos","copy":true}`))
+	req.Header.Set("X-User", "op")
+	req.Header.Set("X-Role", string(models.RoleOperator))
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("pool", src)
+	rctx.URLParams.Add("name", "root.qcow2")
+	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+	rec = httptest.NewRecorder()
+	h.MoveVolume(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("former owner can access replacement: status %d, body %s", rec.Code, rec.Body.String())
 	}
 }

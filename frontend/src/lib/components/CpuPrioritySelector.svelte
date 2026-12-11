@@ -53,7 +53,7 @@
       type="button"
       {disabled}
       onclick={() => selectPreset('normal')}
-      class="px-2.5 py-1 text-xs font-medium rounded-md transition-all cursor-pointer {selectedPreset ===
+      class="px-2.5 py-1 text-xs font-medium rounded-md transition cursor-pointer {selectedPreset ===
       'normal'
         ? 'bg-background text-foreground shadow-xs font-semibold'
         : 'text-muted-foreground hover:text-foreground'}"
@@ -64,7 +64,7 @@
       type="button"
       {disabled}
       onclick={() => selectPreset('low')}
-      class="px-2.5 py-1 text-xs font-medium rounded-md transition-all cursor-pointer {selectedPreset ===
+      class="px-2.5 py-1 text-xs font-medium rounded-md transition cursor-pointer {selectedPreset ===
       'low'
         ? 'bg-background text-foreground shadow-xs font-semibold'
         : 'text-muted-foreground hover:text-foreground'}"
@@ -75,7 +75,7 @@
       type="button"
       {disabled}
       onclick={() => selectPreset('high')}
-      class="px-2.5 py-1 text-xs font-medium rounded-md transition-all cursor-pointer {selectedPreset ===
+      class="px-2.5 py-1 text-xs font-medium rounded-md transition cursor-pointer {selectedPreset ===
       'high'
         ? 'bg-background text-foreground shadow-xs font-semibold'
         : 'text-muted-foreground hover:text-foreground'}"
@@ -86,7 +86,7 @@
       type="button"
       {disabled}
       onclick={() => selectPreset('custom')}
-      class="px-2.5 py-1 text-xs font-medium rounded-md transition-all cursor-pointer {selectedPreset ===
+      class="px-2.5 py-1 text-xs font-medium rounded-md transition cursor-pointer {selectedPreset ===
       'custom'
         ? 'bg-background text-foreground shadow-xs font-semibold'
         : 'text-muted-foreground hover:text-foreground'}"

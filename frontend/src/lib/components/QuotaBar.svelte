@@ -36,7 +36,7 @@
   <div class="h-1.5 rounded-full bg-muted overflow-hidden">
     {#if !unlimited}
       <div
-        class="h-full rounded-full transition-all {over
+        class="h-full rounded-full transition {over
           ? 'bg-destructive'
           : pct >= 80
             ? 'bg-amber-500'

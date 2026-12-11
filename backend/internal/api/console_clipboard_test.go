@@ -11,11 +11,16 @@ import (
 
 func renderConsolePage(t *testing.T) (*httptest.ResponseRecorder, string) {
 	t.Helper()
+	return renderConsolePageAt(t, "/console/vm1")
+}
+
+func renderConsolePageAt(t *testing.T, path string) (*httptest.ResponseRecorder, string) {
+	t.Helper()
 	h := &Handler{}
 	r := chi.NewRouter()
 	r.Get("/console/{id}", h.ConsolePage)
 	rr := httptest.NewRecorder()
-	r.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/console/vm1", nil))
+	r.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, path, nil))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d", rr.Code)
 	}

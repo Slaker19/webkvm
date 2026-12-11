@@ -1199,7 +1199,7 @@ export const api = {
     URL.revokeObjectURL(dlUrl);
     return { filename, size: received };
   },
-  importVM: (file, name, pool, onProgress, network) => {
+  importVM: (file, name, pool, onProgress, network, netPlan, keepMac) => {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       const formData = new FormData();
@@ -1207,6 +1207,10 @@ export const api = {
       if (name) formData.append('name', name);
       if (pool) formData.append('pool', pool);
       if (network) formData.append('network', network);
+      if (netPlan?.mode) formData.append('net_mode', netPlan.mode);
+      if (netPlan?.ip) formData.append('net_ip', netPlan.ip);
+      if (netPlan?.gw) formData.append('net_gw', netPlan.gw);
+      if (keepMac) formData.append('keep_mac', 'true');
       if (onProgress) {
         xhr.upload.addEventListener('progress', (e) => {
           if (e.lengthComputable) {
@@ -1252,6 +1256,65 @@ export const api = {
       xhr.send(formData);
     });
   },
+  // --- Proxmox VE migration sources ---
+  listPveSources: () => request('/pve/sources'),
+  probePve: (payload) =>
+    request('/pve/probe', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      skipAuthRedirect: true,
+    }),
+  addPveSource: (payload) =>
+    request('/pve/sources', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      skipAuthRedirect: true,
+    }),
+  testPveSource: (host) =>
+    request(`/pve/sources/${encodeURIComponent(host)}/test`, {
+      method: 'POST',
+      skipAuthRedirect: true,
+    }),
+  removePveSource: (host) =>
+    request(`/pve/sources/${encodeURIComponent(host)}`, {
+      method: 'DELETE',
+      skipAuthRedirect: true,
+    }),
+  listPveSourceGuests: (host) =>
+    request(`/pve/sources/${encodeURIComponent(host)}/guests`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+      skipAuthRedirect: true,
+    }),
+  preflightPveSource: (host, payload) =>
+    request(`/pve/sources/${encodeURIComponent(host)}/preflight`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      skipAuthRedirect: true,
+    }),
+  importFromPveSource: (host, payload) =>
+    request(`/pve/sources/${encodeURIComponent(host)}/import`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      skipAuthRedirect: true,
+    }),
+  discoverPveHosts: () =>
+    request('/pve/discover', {
+      method: 'POST',
+      skipAuthRedirect: true,
+    }),
+  browsePveSource: (host, path = '') =>
+    request(`/pve/sources/${encodeURIComponent(host)}/browse`, {
+      method: 'POST',
+      body: JSON.stringify({ path: path || '' }),
+      skipAuthRedirect: true,
+    }),
+  exportToPveSource: (payload) =>
+    request('/pve/export', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      skipAuthRedirect: true,
+    }),
 
   // --- boot ---
   getBootDevice: (vmId) => request(`/vms/${vmId}/boot`),

@@ -104,7 +104,8 @@ func (h *Handler) GetGraphics(w http.ResponseWriter, r *http.Request) {
 		jsonResp(w, http.StatusOK, info)
 		return
 	}
-	info, err := h.compute.GetVNCInfo(id)
+	target := h.consoleVM(r)
+	info, err := target.backend.GetVNCInfo(target.id)
 	if err != nil {
 		jsonErr(w, http.StatusNotFound, err.Error())
 		return
@@ -498,7 +499,7 @@ body.embedded #status{bottom:8px;right:8px;padding:3px 8px;font-size:10px}
 @keyframes fadeIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
 </style>
 </head>
-<body>
+<body data-vm-id="%s">
 <div id="sidebar" class="visible">
   <button id="btnFullscreen" title="Fullscreen (F11)">
     <svg fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/></svg>
@@ -594,9 +595,11 @@ var consoleMode = searchParams.get('mode') || 'vnc'; // 'vnc' or 'spice'
 if (isEmbedded) {
     document.body.classList.add('embedded');
 }
-var url = wsProto + '//' + host + ':' + port + '/api/vms/%s/' + (consoleMode === 'spice' ? 'spice-ws' : 'vnc') + '?vt=' + encodeURIComponent(vt);
+// Reuse the URL's encoded path segment for API requests.
+var vmAPIPath = '/api/vms/' + window.location.pathname.slice('/console/'.length);
+var url = wsProto + '//' + host + ':' + port + vmAPIPath + '/' + (consoleMode === 'spice' ? 'spice-ws' : 'vnc') + '?vt=' + encodeURIComponent(vt);
 
-var rfb = null, spiceConn = null, connected = false, activePanel = null, vmId = '%s';
+var rfb = null, spiceConn = null, connected = false, activePanel = null;
 var reconnectAttempts = 0, everConnected = false, autoRetry = true;
 var statusEl = document.getElementById('status');
 var sidebar = document.getElementById('sidebar');
@@ -1153,7 +1156,7 @@ document.addEventListener('keydown', function (e) {
         if (txt && txt !== lastClipText) {
             lastClipText = txt;
             var x = new XMLHttpRequest();
-            x.open('POST', '/api/vms/' + vmId + '/clipboard?vt=' + encodeURIComponent(vt), true);
+            x.open('POST', vmAPIPath + '/clipboard?vt=' + encodeURIComponent(vt), true);
             x.setRequestHeader('Content-Type', 'application/json');
             x.onloadend = function () { doPaste(ctrlSym, ctrlCode); };
             x.send(JSON.stringify({text: txt}));
@@ -1286,10 +1289,11 @@ document.getElementById('btnToggleInfo').onclick = function () {
     // anyway, so the operator never needs to read the address back.
     var infoHtml =
       '<div class="irow"><span class="ilabel">Status</span><span class="ivalue" id="infoStatus">Disconnected</span></div>' +
-      '<div class="irow"><span class="ilabel">VM</span><span class="ivalue">' + '%s' + '</span></div>' +
+      '<div class="irow"><span class="ilabel">VM</span><span class="ivalue" id="infoVM"></span></div>' +
       '<div class="irow"><span class="ilabel">Protocol</span><span class="ivalue">' + (consoleMode === 'spice' ? 'SPICE (WebSocket)' : 'RFB 003.008 (noVNC)') + '</span></div>' +
       '<div class="irow"><span class="ilabel">Screen</span><span class="ivalue" id="infoRes">Waiting...</span></div>';
     openPanel('info', 'Connection Info', infoHtml);
+    document.getElementById('infoVM').textContent = document.body.getAttribute('data-vm-id');
     if (connected) {
         document.getElementById('infoStatus').textContent = 'Connected';
         if (consoleMode === 'spice') {
@@ -1442,7 +1446,7 @@ document.addEventListener('keydown', function (e) {
 });
 </script>
 </body>
-</html>`, id, id, id, id)
+</html>`, id, id)
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	// Console hardening: don't leak the server address (Referrer-Policy),
@@ -1461,13 +1465,13 @@ document.addEventListener('keydown', function (e) {
 }
 
 func (h *Handler) DownloadRDP(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	vm, err := h.compute.GetDomain(id)
+	target := h.consoleVM(r)
+	vm, err := target.domain()
 	if err != nil {
 		jsonErr(w, http.StatusNotFound, err.Error())
 		return
 	}
-	ip := h.compute.GetDomainIP(id)
+	ip := target.backend.GetDomainIP(target.id)
 	if ip == "" {
 		if h.isRemote() {
 			// Never bake THIS host's address into a file for a VM that
@@ -1527,9 +1531,10 @@ func (h *Handler) DownloadSPICE(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		fileHost = h.serverIP()
-		info, err = h.compute.GetSPICEInfo(id)
+		target := h.consoleVM(r)
+		info, err = target.backend.GetSPICEInfo(target.id)
 		if err != nil {
-			info, err = h.compute.GetVNCInfo(id)
+			info, err = target.backend.GetVNCInfo(target.id)
 			if err != nil {
 				jsonErr(w, http.StatusNotFound, err.Error())
 				return
@@ -1550,7 +1555,10 @@ full-screen=0
 }
 
 func (h *Handler) SetClipboard(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
+	target := h.consoleVM(r)
+	if !h.checkConsoleTicket(w, r, target.scope) {
+		return
+	}
 	var req struct {
 		Text string `json:"text"`
 	}
@@ -1558,7 +1566,7 @@ func (h *Handler) SetClipboard(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if err := h.compute.GuestSetClipboard(id, req.Text); err != nil {
+	if err := target.backend.GuestSetClipboard(target.id, req.Text); err != nil {
 		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -1578,5 +1586,5 @@ func newCSPNonce() string {
 
 // consoleCSP is the policy for the standalone /console page.
 func consoleCSP(nonce string) string {
-	return "default-src 'self'; script-src 'self' 'nonce-" + nonce + "'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'"
+	return "default-src 'self'; script-src 'self' 'nonce-" + nonce + "'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'none'"
 }

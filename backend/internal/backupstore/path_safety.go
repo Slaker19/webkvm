@@ -67,7 +67,10 @@ func ValidateTargetPath(p, appDataDir string) error {
 	if !filepath.IsAbs(cleaned) {
 		return fmt.Errorf("%w: path must be absolute, got %q", ErrTargetPathUnwritable, p)
 	}
-	resolved := resolveForCheck(cleaned)
+	return validateResolvedTargetPath(cleaned, resolveForCheck(cleaned), appDataDir)
+}
+
+func validateResolvedTargetPath(cleaned, resolved, appDataDir string) error {
 	// Always allow paths under the app's data dir.
 	if isUnder(resolved, appDataDir) {
 		return nil
@@ -78,7 +81,7 @@ func ValidateTargetPath(p, appDataDir string) error {
 	// operator's intent was /proc, regardless of where the symlink lands.
 	for _, d := range deniedTargetPaths {
 		if resolved == d || isUnder(resolved, d) || cleaned == d || isUnder(cleaned, d) {
-			return fmt.Errorf("%w: path %q is under denied root %q", ErrTargetPathUnwritable, p, d)
+			return fmt.Errorf("%w: path %q is under denied root %q", ErrTargetPathUnwritable, cleaned, d)
 		}
 	}
 	return nil

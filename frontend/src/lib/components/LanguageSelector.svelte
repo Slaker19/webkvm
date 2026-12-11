@@ -34,7 +34,7 @@
         type="button"
         onclick={() => setLocale(l.code)}
         aria-pressed={currentLocale === l.code}
-        class="relative flex items-center justify-between p-3.5 rounded-xl border text-left transition-all cursor-pointer group {currentLocale ===
+        class="relative flex items-center justify-between p-3.5 rounded-xl border text-left transition cursor-pointer group {currentLocale ===
         l.code
           ? 'border-accent bg-accent/5 ring-2 ring-accent/30 shadow-xs'
           : 'border-border bg-card/60 hover:bg-muted/40 hover:border-border-hover'}"
@@ -43,7 +43,7 @@
           <span
             class="w-8 h-8 rounded-lg flex items-center justify-center text-xs font-bold font-mono uppercase shrink-0 transition-colors {currentLocale ===
             l.code
-              ? 'bg-accent text-accent-foreground shadow-xs'
+              ? 'bg-primary-strong text-primary-foreground shadow-xs'
               : 'bg-muted text-muted-foreground group-hover:text-foreground'}"
           >
             {l.code}
@@ -60,7 +60,7 @@
 
         {#if currentLocale === l.code}
           <div
-            class="w-5 h-5 rounded-full bg-accent text-accent-foreground flex items-center justify-center shrink-0 ml-2 shadow-xs"
+            class="w-5 h-5 rounded-full bg-primary-strong text-primary-foreground flex items-center justify-center shrink-0 ml-2 shadow-xs"
           >
             <Check class="w-3 h-3" />
           </div>

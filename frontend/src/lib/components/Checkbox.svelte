@@ -24,7 +24,7 @@
     type="checkbox"
     bind:checked
     {disabled}
-    class="mt-0.5 h-4 w-4 rounded border-border bg-background text-accent focus:ring-2 focus:ring-accent/40 focus:ring-offset-0 disabled:cursor-not-allowed"
+    class="mt-0.5 h-4 w-4 rounded border-input bg-background text-accent focus:ring-2 focus:ring-accent/40 focus:ring-offset-0 disabled:cursor-not-allowed"
   />
   {#if label || description}
     <span class="flex-1 min-w-0">

@@ -208,6 +208,9 @@
             bind:value={poolPath}
             placeholder={t('storage.incusPathPlaceholder')}
           />
+          {#if poolKind === 'dir'}
+            <LocalFolderBrowser onSelect={(p) => (poolPath = p)} />
+          {/if}
           <p class="text-[11px] text-muted-foreground mt-1">
             {t('storage.incusPathHint', { kind: poolKind })}
           </p>

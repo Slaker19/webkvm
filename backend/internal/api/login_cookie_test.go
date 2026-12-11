@@ -4,14 +4,54 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"webkvm/internal/audit"
 	"webkvm/internal/auth"
 	"webkvm/internal/config"
 	"webkvm/internal/models"
 	"webkvm/internal/user"
 )
+
+func TestFailedLogin_BoundsAuditedUsername(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("WEBKVM_ADMIN_PASSWORD", "Str0ng-Pass#2026")
+	us, err := user.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger, err := audit.New(filepath.Join(dir, "audit.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = logger.Close() })
+	h := &Handler{userStore: us, loginLimiter: auth.NewLoginRateLimiter(), audit: logger}
+	login := limitRequestBody(http.HandlerFunc(h.Login))
+
+	username := strings.Repeat("u", user.MaxUsernameBytes)
+	for _, assertion := range []string{username, username + "u"} {
+		body := `{"username":"` + assertion + `","password":"incorrect"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rr := httptest.NewRecorder()
+		login.ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("login status = %d, want 401", rr.Code)
+		}
+	}
+	entries, total, err := logger.List(audit.ListOptions{Action: "auth.login_failed"}, 0, 0)
+	if err != nil || total != 2 || len(entries) != 2 {
+		t.Fatalf("List returned %d entries, total %d, error %v", len(entries), total, err)
+	}
+	if e := entries[0]; e.User != "" || e.Resource != "" || e.Detail["username_omitted"] != true {
+		t.Errorf("unexpected audit entry for omitted username: %+v", e)
+	}
+	if e := entries[1]; e.User != username || e.Resource != username || e.Detail["username_omitted"] != nil {
+		t.Errorf("unexpected audit entry for ordinary username: %+v", e)
+	}
+}
 
 // TestLogin_SetsHttpOnlyCookieAndOmitsToken (V13-SEC-01): el login emite
 // la sesión como cookie HttpOnly + SameSite=Lax y NO devuelve el JWT en el

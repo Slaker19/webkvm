@@ -407,6 +407,31 @@ func TestSnapshotsCRUDForContainerAndVM(t *testing.T) {
 	}
 }
 
+func TestRevertSnapshotRejectsHistoricalAccessPolicy(t *testing.T) {
+	for _, typ := range []string{"container", "virtual-machine"} {
+		t.Run(typ, func(t *testing.T) {
+			instance := inst("i", typ, "Stopped", "a")
+			instance.Config = map[string]string{}
+			applyMetaToConfig(instance.Config, models.VMMeta{OwnerID: "current", Groups: []string{"team"}})
+			snap := snapFixture("old", false, 0, time.Now())
+			snap.Config = map[string]string{}
+			applyMetaToConfig(snap.Config, models.VMMeta{OwnerID: "former", Groups: []string{"team"}})
+			m := &clusterMock{
+				members:   twoMembers(),
+				instances: map[string]api.Instance{"i": instance},
+				snaps:     map[string][]api.InstanceSnapshot{"i": {snap}},
+			}
+			b := m.start(t)
+			if err := b.RevertSnapshot("i", "old"); !errors.Is(err, compute.ErrSnapshotAccessPolicy) {
+				t.Fatalf("revert: %v", err)
+			}
+			if calls := m.calls("PUT", "/1.0/instances/i"); len(calls) != 0 {
+				t.Fatalf("unsafe restore was sent to Incus: %+v", calls)
+			}
+		})
+	}
+}
+
 func TestMemorySnapshotRequiresRunning(t *testing.T) {
 	m := &clusterMock{members: twoMembers(), instances: map[string]api.Instance{"i": inst("i", "container", "Stopped", "a")}}
 	b := m.start(t)

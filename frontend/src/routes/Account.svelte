@@ -129,8 +129,9 @@
     newPassword === '' || confirmPassword === '' || newPassword === confirmPassword
   );
   const canSubmit = $derived(
-    oldPassword.length > 0 && newPassword.length >= 8 && newPassword === confirmPassword
+    oldPassword.length > 0 && newPassword.length >= 12 && newPassword === confirmPassword
   );
+  const canManageTokens = $derived(me?.role === 'admin' || me?.role === 'operator');
 
   async function load() {
     loading = true;
@@ -146,7 +147,7 @@
           activeTab = 'security';
         }
       }
-      await Promise.all([loadTokens(), loadPasskeys()]);
+      await Promise.all([canManageTokens ? loadTokens() : Promise.resolve(), loadPasskeys()]);
     } catch (e) {
       toast.error(e.message || t('account.loadFailed'));
       if (!me) {
@@ -243,7 +244,7 @@
 
   async function changePassword(e) {
     e.preventDefault();
-    if (!canSubmit) return;
+    if (!canSubmit || saving) return;
     saving = true;
     try {
       await api.changeMyPassword(oldPassword, newPassword);
@@ -562,7 +563,7 @@
       <button
         type="button"
         onclick={() => (activeTab = 'security')}
-        class="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition-all whitespace-nowrap shrink-0 {activeTab ===
+        class="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition whitespace-nowrap shrink-0 {activeTab ===
         'security'
           ? 'border-accent text-accent font-semibold'
           : 'border-transparent text-muted-foreground hover:text-foreground'}"
@@ -574,7 +575,7 @@
       <button
         type="button"
         onclick={() => (activeTab = 'appearance')}
-        class="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition-all whitespace-nowrap shrink-0 {activeTab ===
+        class="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition whitespace-nowrap shrink-0 {activeTab ===
         'appearance'
           ? 'border-accent text-accent font-semibold'
           : 'border-transparent text-muted-foreground hover:text-foreground'}"
@@ -583,26 +584,28 @@
         {t('account.tabAppearance')}
       </button>
 
-      <button
-        type="button"
-        onclick={() => (activeTab = 'tokens')}
-        class="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition-all whitespace-nowrap shrink-0 {activeTab ===
-        'tokens'
-          ? 'border-accent text-accent font-semibold'
-          : 'border-transparent text-muted-foreground hover:text-foreground'}"
-      >
-        <Key class="w-4 h-4" />
-        {t('account.tabTokens')}
-        {#if tokens.length > 0}
-          <span
-            class="px-1.5 py-0.2 rounded-full text-[10px] font-bold {activeTab === 'tokens'
-              ? 'bg-accent/20 text-accent'
-              : 'bg-muted text-muted-foreground'}"
-          >
-            {tokens.length}
-          </span>
-        {/if}
-      </button>
+      {#if canManageTokens}
+        <button
+          type="button"
+          onclick={() => (activeTab = 'tokens')}
+          class="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition whitespace-nowrap shrink-0 {activeTab ===
+          'tokens'
+            ? 'border-accent text-accent font-semibold'
+            : 'border-transparent text-muted-foreground hover:text-foreground'}"
+        >
+          <Key class="w-4 h-4" />
+          {t('account.tabTokens')}
+          {#if tokens.length > 0}
+            <span
+              class="px-1.5 py-0.2 rounded-full text-[10px] font-bold {activeTab === 'tokens'
+                ? 'bg-accent/20 text-accent'
+                : 'bg-muted text-muted-foreground'}"
+            >
+              {tokens.length}
+            </span>
+          {/if}
+        </button>
+      {/if}
     </div>
 
     <!-- TAB 1: SEGURIDAD Y CONTRASEÑA -->
@@ -678,7 +681,7 @@
               <Button
                 size="sm"
                 onclick={start2FASetup}
-                class="bg-accent hover:bg-accent-hover text-accent-foreground font-medium shadow-sm transition-all"
+                class="bg-primary-strong hover:brightness-110 text-primary-foreground font-medium shadow-sm transition"
               >
                 <ShieldCheck class="w-4 h-4 mr-1.5" />
                 {t('account.setupAndEnable2FA')}
@@ -749,7 +752,7 @@
                   bind:value={newPassword}
                   type={showNew ? 'text' : 'password'}
                   required
-                  minlength="8"
+                  minlength="12"
                   autocomplete="new-password"
                   class="input pr-10 w-full rounded-xl bg-background/80"
                   placeholder="••••••••"
@@ -786,8 +789,7 @@
                   <div class="grid grid-cols-4 gap-1.5">
                     {#each [0, 1, 2, 3] as idx (idx)}
                       <div
-                        class="h-1.5 rounded-full transition-all duration-300 {idx <=
-                        strength.score - 1
+                        class="h-1.5 rounded-full transition duration-300 {idx <= strength.score - 1
                           ? strength.color
                           : 'bg-muted'}"
                       ></div>
@@ -811,7 +813,7 @@
                   bind:value={confirmPassword}
                   type={showConfirm ? 'text' : 'password'}
                   required
-                  minlength="8"
+                  minlength="12"
                   autocomplete="new-password"
                   class="input pr-10 w-full rounded-xl bg-background/80 {confirmPassword &&
                   !passwordsMatch
@@ -855,7 +857,7 @@
               <Button
                 type="submit"
                 disabled={!canSubmit || saving}
-                class="w-full sm:w-auto bg-accent hover:bg-accent-hover text-accent-foreground font-medium shadow-sm transition-all"
+                class="w-full sm:w-auto bg-primary-strong hover:brightness-110 text-primary-foreground font-medium shadow-sm transition"
               >
                 {#if saving}
                   <Spinner size="xs" class="mr-2" />
@@ -897,7 +899,7 @@
                     newPasskeyName = '';
                     showAddPasskeyDialog = true;
                   }}
-                  class="bg-accent hover:bg-accent-hover text-accent-foreground font-medium shadow-sm transition-all"
+                  class="bg-primary-strong hover:brightness-110 text-primary-foreground font-medium shadow-sm transition"
                 >
                   <Plus class="w-4 h-4 mr-1.5" />
                   {t('account.addPasskey')}
@@ -1068,7 +1070,7 @@
               <button
                 type="button"
                 onclick={() => setTheme(mode)}
-                class="relative flex flex-col p-4 rounded-xl border text-left transition-all group overflow-hidden {theme.mode ===
+                class="relative flex flex-col p-4 rounded-xl border text-left transition group overflow-hidden {theme.mode ===
                 mode
                   ? 'border-accent bg-accent/5 ring-2 ring-accent/30 shadow-sm'
                   : 'border-border bg-card/60 hover:bg-muted/40 hover:border-border-hover'}"
@@ -1127,7 +1129,7 @@
                   </div>
                   {#if theme.mode === mode}
                     <div
-                      class="w-5 h-5 rounded-full bg-accent text-accent-foreground flex items-center justify-center"
+                      class="w-5 h-5 rounded-full bg-primary-strong text-primary-foreground flex items-center justify-center"
                     >
                       <Check class="w-3 h-3" />
                     </div>
@@ -1167,7 +1169,7 @@
               <button
                 type="button"
                 onclick={() => setAccent(acc)}
-                class="flex items-center gap-2.5 px-3.5 py-2 rounded-xl border text-xs font-medium transition-all {theme.accent ===
+                class="flex items-center gap-2.5 px-3.5 py-2 rounded-xl border text-xs font-medium transition {theme.accent ===
                 acc
                   ? 'border-accent bg-accent/10 ring-2 ring-accent/30 text-foreground font-semibold shadow-sm'
                   : 'border-border bg-card/60 hover:bg-muted/60 text-muted-foreground'}"
@@ -1194,7 +1196,7 @@
             >
               <Button
                 size="sm"
-                class="bg-accent hover:bg-accent-hover text-accent-foreground font-medium"
+                class="bg-primary-strong hover:brightness-110 text-primary-foreground font-medium"
               >
                 {t('account.previewPrimary')}
               </Button>
@@ -1226,7 +1228,7 @@
               <button
                 type="button"
                 onclick={() => setDesktopSidebarMode(opt.id)}
-                class="relative flex flex-col p-4 rounded-xl border text-left transition-all group overflow-hidden {sidebarMode.value ===
+                class="relative flex flex-col p-4 rounded-xl border text-left transition group overflow-hidden {sidebarMode.value ===
                 opt.id
                   ? 'border-accent bg-accent/5 ring-2 ring-accent/30 shadow-sm'
                   : 'border-border bg-card/60 hover:bg-muted/40 hover:border-border-hover'}"
@@ -1236,7 +1238,7 @@
                   class="w-full h-16 rounded-lg border border-border/80 bg-background/60 mb-3 flex overflow-hidden p-1.5 gap-1.5"
                 >
                   <div
-                    class="rounded border border-border/60 bg-muted/40 h-full flex flex-col gap-1 p-1 transition-all {opt.id ===
+                    class="rounded border border-border/60 bg-muted/40 h-full flex flex-col gap-1 p-1 transition {opt.id ===
                     'rail'
                       ? 'w-3.5'
                       : opt.id === 'hover'
@@ -1248,7 +1250,7 @@
                     <span class="w-full h-1 rounded bg-muted-foreground/30"></span>
                   </div>
                   <div
-                    class="flex-1 rounded border border-border/40 bg-card h-full p-1.5 flex flex-col justify-between"
+                    class="flex-1 rounded bg-muted/40 h-full p-1.5 flex flex-col justify-between"
                   >
                     <span class="w-1/3 h-1.5 rounded bg-muted-foreground/30"></span>
                     <div class="grid grid-cols-2 gap-1">
@@ -1262,7 +1264,7 @@
                   <span class="font-semibold text-sm text-foreground">{opt.label}</span>
                   {#if sidebarMode.value === opt.id}
                     <div
-                      class="w-5 h-5 rounded-full bg-accent text-accent-foreground flex items-center justify-center"
+                      class="w-5 h-5 rounded-full bg-primary-strong text-primary-foreground flex items-center justify-center"
                     >
                       <Check class="w-3 h-3" />
                     </div>
@@ -1291,7 +1293,7 @@
               <button
                 type="button"
                 onclick={() => setGaugeStyle(opt.id)}
-                class="relative flex flex-col p-4 rounded-xl border text-left transition-all group overflow-hidden {gaugeStyle.mode ===
+                class="relative flex flex-col p-4 rounded-xl border text-left transition group overflow-hidden {gaugeStyle.mode ===
                 opt.id
                   ? 'border-accent bg-accent/5 ring-2 ring-accent/30 shadow-sm'
                   : 'border-border bg-card/60 hover:bg-muted/40 hover:border-border-hover'}"
@@ -1303,7 +1305,7 @@
                   {#if opt.id === 'radial'}
                     <div class="flex items-center gap-4">
                       <div class="relative w-10 h-10 flex items-center justify-center">
-                        <svg class="w-10 h-10 -rotate-90" viewBox="0 0 36 36">
+                        <svg class="w-10 h-10 -rotate-90" viewBox="0 0 36 36" aria-hidden="true">
                           <circle
                             cx="18"
                             cy="18"
@@ -1327,7 +1329,7 @@
                         <span class="absolute text-[10px] font-mono font-bold">60%</span>
                       </div>
                       <div class="relative w-10 h-10 flex items-center justify-center">
-                        <svg class="w-10 h-10 -rotate-90" viewBox="0 0 36 36">
+                        <svg class="w-10 h-10 -rotate-90" viewBox="0 0 36 36" aria-hidden="true">
                           <circle
                             cx="18"
                             cy="18"
@@ -1379,7 +1381,7 @@
                   <span class="font-semibold text-sm text-foreground">{opt.label}</span>
                   {#if gaugeStyle.mode === opt.id}
                     <div
-                      class="w-5 h-5 rounded-full bg-accent text-accent-foreground flex items-center justify-center"
+                      class="w-5 h-5 rounded-full bg-primary-strong text-primary-foreground flex items-center justify-center"
                     >
                       <Check class="w-3 h-3" />
                     </div>
@@ -1417,7 +1419,7 @@
                 <button
                   type="button"
                   onclick={() => setTerminalTheme(th.id)}
-                  class="flex items-center justify-between p-3 rounded-xl border text-xs font-medium transition-all {terminalSettings.theme ===
+                  class="flex items-center justify-between p-3 rounded-xl border text-xs font-medium transition {terminalSettings.theme ===
                   th.id
                     ? 'border-accent bg-accent/10 ring-2 ring-accent/30 text-foreground font-semibold shadow-sm'
                     : 'border-border bg-card/60 hover:bg-muted/60 text-muted-foreground'}"
@@ -1447,9 +1449,9 @@
                 <button
                   type="button"
                   onclick={() => setTerminalFontSize(size)}
-                  class="px-3.5 py-1.5 rounded-lg border text-xs font-mono font-medium transition-all {terminalSettings.fontSize ===
+                  class="px-3.5 py-1.5 rounded-lg border text-xs font-mono font-medium transition {terminalSettings.fontSize ===
                   size
-                    ? 'border-accent bg-accent text-accent-foreground font-bold shadow-sm'
+                    ? 'border-primary-strong bg-primary-strong text-primary-foreground font-bold shadow-sm'
                     : 'border-border bg-card/60 hover:bg-muted/60 text-muted-foreground'}"
                 >
                   {size}px
@@ -1502,7 +1504,7 @@
             <Button
               size="sm"
               onclick={() => (showTokenDialog = true)}
-              class="bg-accent hover:bg-accent-hover text-accent-foreground shrink-0 shadow-sm font-medium"
+              class="bg-primary-strong hover:brightness-110 text-primary-foreground shrink-0 shadow-sm font-medium"
             >
               <Plus class="w-4 h-4 mr-1.5" />
               {t('account.newToken')}
@@ -1522,7 +1524,7 @@
                 <Button
                   size="sm"
                   onclick={() => (showTokenDialog = true)}
-                  class="bg-accent hover:bg-accent-hover text-accent-foreground font-medium"
+                  class="bg-primary-strong hover:brightness-110 text-primary-foreground font-medium"
                 >
                   <Plus class="w-4 h-4 mr-1.5" />
                   {t('account.createToken')}
@@ -1871,7 +1873,7 @@
         <Button
           onclick={confirmEnable2FA}
           disabled={enabling2FA || !test2FACode.trim()}
-          class="bg-accent hover:bg-accent-hover text-accent-foreground"
+          class="bg-primary-strong hover:brightness-110 text-primary-foreground"
         >
           {#if enabling2FA}
             <Spinner size="xs" class="mr-2" />

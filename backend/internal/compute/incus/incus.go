@@ -4,10 +4,12 @@ package incus
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -47,6 +49,14 @@ func DefaultSocketPath() string {
 }
 
 // IncusBackend is the compute.Backend adapter for the LXD daemon.
+// randomMAC returns a locally-administered unicast MAC for an imported copy.
+func randomMAC() string {
+	b := make([]byte, 6)
+	_, _ = rand.Read(b)
+	b[0] = (b[0] | 0x02) & 0xfe
+	return net.HardwareAddr(b).String()
+}
+
 type IncusBackend struct {
 	client incus.InstanceServer
 	// socketPath is the unix socket the client dials. Kept so the
@@ -110,6 +120,7 @@ func NewIncusBackend(socketPath string, opts ...IncusBackendOption) (*IncusBacke
 	}
 	// The initial probe is bounded. Later requests include long-lived streams.
 	httpClient.Timeout = 0
+	blockSnapshotRedirects(httpClient)
 	return newIncusBackend(client, socketPath, opts...), nil
 }
 
@@ -119,7 +130,29 @@ func NewRemoteIncusBackend(ctx context.Context, endpoint string, credentials inc
 	if err != nil {
 		return nil, err
 	}
+	httpClient, err := client.GetHTTPClient()
+	if err != nil {
+		client.Disconnect()
+		return nil, err
+	}
+	blockSnapshotRedirects(httpClient)
 	return newIncusBackend(client, "", opts...), nil
+}
+
+// Incus forwards cluster snapshot requests server side. An HTTP redirect for
+// an individual snapshot must not change the resource used by the client.
+func blockSnapshotRedirects(client *http.Client) {
+	previous := client.CheckRedirect
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		initial := via[0]
+		if initial.Method == http.MethodGet || initial.Method == http.MethodDelete {
+			path := strings.Split(initial.URL.EscapedPath(), "/")
+			if len(path) == 6 && path[1] == "1.0" && path[2] == "instances" && path[4] == "snapshots" {
+				return errors.New("incus snapshot request redirected")
+			}
+		}
+		return previous(req, via)
+	}
 }
 
 func newIncusBackend(client incus.InstanceServer, socketPath string, opts ...IncusBackendOption) *IncusBackend {

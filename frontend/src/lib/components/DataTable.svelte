@@ -179,6 +179,7 @@
                 stroke="currentColor"
                 stroke-width="2"
                 viewBox="0 0 24 24"
+                aria-hidden="true"
               >
                 {#if sortDir === 'asc'}
                   <polyline points="6 15 12 9 18 15" />

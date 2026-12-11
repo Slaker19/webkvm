@@ -267,7 +267,7 @@
               size="sm"
               variant="outline"
               class="!h-6 !text-[11px] !px-2 {previewingRender
-                ? 'bg-accent text-accent-foreground font-bold'
+                ? 'bg-primary-strong text-primary-foreground font-bold'
                 : ''}"
               onclick={testPreviewSnippet}
               disabled={previewLoading || !snippetForm.content.trim()}

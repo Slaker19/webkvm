@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"webkvm/internal/audit"
+	"webkvm/internal/compute"
 	"webkvm/internal/models"
 
 	"github.com/go-chi/chi/v5"
@@ -21,29 +22,37 @@ import (
 // intersect their AllowedTags (e.g. a user granted tag "prod" may act on
 // every VM carrying that tag). Admins are always exempt.
 func (h *Handler) requireVMAccess(r *http.Request, vmID string) error {
+	_, err := h.requireVMAccessOn(r, h.compute, vmID)
+	return err
+}
+
+func (h *Handler) requireVMAccessOn(r *http.Request, backend compute.Backend, vmID string) (models.VMMeta, error) {
 	username, role, _ := audit.FromRequest(r)
 	if role == models.RoleAdmin {
-		return nil
+		return models.VMMeta{}, nil
 	}
-	owner := h.ownerOf(vmID)
-	if owner != "" && owner == username {
-		return nil
+	if backend != nil {
+		meta, err := backend.GetVMMeta(vmID)
+		if err == nil {
+			owner := meta.OwnerID
+			if owner == "" {
+				owner = h.ownerOf(vmID)
+			}
+			if owner != "" && owner == username {
+				return meta, nil
+			}
+			if vmHasAnyGroupFromSlice(meta.Groups, h.userAllowedGroups(username)) ||
+				vmHasAnyTagFromSlice(meta.Tags, h.userAllowedTags(username)) {
+				return meta, nil
+			}
+		}
 	}
-	// Fall back to group-based access: the caller's AllowedGroups vs the VM's groups.
-	if h.userCanAccessGroup(username, vmID) {
-		return nil
-	}
-	// Fall back to tag-based access: the caller's AllowedTags vs the VM's
-	// metadata tags.
-	if h.userCanAccessTag(username, vmID) {
-		return nil
-	}
-	return errors.New("forbidden: you do not have permission to access this VM")
+	return models.VMMeta{}, errors.New("forbidden: you do not have permission to access this VM")
 }
 
 // requireVolumeAccess reports whether the caller may mutate this storage
 // volume, and returns the lookup error if one happened. Access is granted
-// when the registered owner is the caller or one of the caller's allowed
+// when the registered owner is the caller or one of the caller's effective
 // groups matches the volume's groups. Admins are exempt.
 //
 // A volume with no registration (created outside WebKVM, or before the
@@ -68,16 +77,17 @@ func (h *Handler) requireVolumeAccess(r *http.Request, pool, name string) (bool,
 	if err != nil || !u.Active {
 		return false, nil
 	}
+	// Teams decide membership: reading u.AllowedGroups directly kept
+	// granting access to a group an administrator had already removed.
 	if h.volumeOwners != nil {
 		if o, ok := h.volumeOwners.Get(pool, name); ok {
 			if o.Owner != "" && o.Owner == username {
 				return true, nil
 			}
+			allowed := h.effectiveGroups(u)
 			for _, g := range o.Groups {
-				for _, allowed := range u.AllowedGroups {
-					if g == allowed {
-						return true, nil
-					}
+				if allowed[g] {
+					return true, nil
 				}
 			}
 			return false, nil

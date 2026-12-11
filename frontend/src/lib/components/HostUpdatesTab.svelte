@@ -264,7 +264,7 @@
       </div>
       <div class="w-full bg-muted/60 rounded-full h-2 overflow-hidden">
         <div
-          class="bg-accent h-full transition-all duration-300 rounded-full"
+          class="bg-accent h-full transition duration-300 rounded-full"
           style="width: {activeUpgradeTask?.pct ?? 0}%;"
         ></div>
       </div>

@@ -167,17 +167,18 @@ UHOME=$(getent passwd 1000 | cut -d: -f6)
 `,
 
 	"odoo": `#!/bin/bash
-set -e
+set -eo pipefail
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
-apt-get install -y gnupg wget postgresql
-# Official Odoo nightly APT repository — the PyPI "odoo" name publishes no
-# distributions, so pip/venv installs are impossible.
-# [trusted=yes] evita depender de la descarga de la clave GPG (red
-# intermitente rompía el provisioning); el repo es oficial de Odoo.
-curl -fsSL --retry 3 https://nightly.odoo.com/keys/odoo.key | gpg --dearmor -o /usr/share/keyrings/odoo-archive-keyring.gpg || true
-echo "deb [trusted=yes] http://nightly.odoo.com/18.0/nightly/deb/ ./" > /etc/apt/sources.list.d/odoo.list
-apt-get update -y
+apt-get install -y ca-certificates curl gnupg postgresql
+# Authenticate the official Odoo nightly repository with its own keyring.
+odoo_keyring=$(mktemp)
+trap 'rm -f "$odoo_keyring"' EXIT
+curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' https://nightly.odoo.com/odoo.key |
+  gpg --batch --yes --dearmor -o "$odoo_keyring"
+install -m 0644 "$odoo_keyring" /usr/share/keyrings/odoo-archive-keyring.gpg
+echo "deb [signed-by=/usr/share/keyrings/odoo-archive-keyring.gpg] https://nightly.odoo.com/18.0/nightly/deb/ ./" > /etc/apt/sources.list.d/odoo.list
+apt-get --error-on=any update
 apt-get install -y odoo
 # --- Ubuntu 24.04 (noble) compatibility fixes for the Odoo nightly ---
 apt-get install -y python3-pip python3-lxml-html-clean >/dev/null 2>&1 || true
@@ -377,7 +378,9 @@ if ! command -v docker &>/dev/null; then
 fi
 mkdir -p /dev/net && mknod /dev/net/tun c 10 200 2>/dev/null || true
 OVPN_PASS="$(openssl rand -base64 12 | tr -d '\n' | cut -c1-16)"
+install -d -m 700 /opt/openvpn-ui
 mkdir -p /opt/openvpn-ui/{openvpn/conf,openvpn/db}
+install -m 600 /dev/null /opt/openvpn-ui/docker-compose.yml
 cat > /opt/openvpn-ui/docker-compose.yml <<COMPOSE
 services:
   ovpn:
@@ -736,7 +739,9 @@ ln -s /run/systemd/resolve/resolv.conf /etc/resolv.conf
 systemctl restart systemd-resolved
 for i in $(seq 1 10); do ss -lntp | grep -q ':53 ' || break; sleep 2; done
 PIHOLE_PASS="$(openssl rand -base64 12 | tr -d '\n' | cut -c1-16)"
+install -d -m 700 /opt/pihole
 mkdir -p /opt/pihole/etc-pihole
+install -m 600 /dev/null /opt/pihole/docker-compose.yml
 cat > /opt/pihole/docker-compose.yml <<COMPOSE
 services:
   pihole:

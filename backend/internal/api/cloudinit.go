@@ -1,15 +1,15 @@
 package api
 
 import (
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 
 	"webkvm/internal/audit"
 	"webkvm/internal/cloudinit"
@@ -23,115 +23,21 @@ func (h *Handler) cloudinitDir() string {
 	return filepath.Join(h.cfg.DataDir, "cloudinit")
 }
 
-// applyCloudInit generates a NoCloud seed ISO for vmName and attaches
-// it to the VM as a SATA cdrom.
-// A nil/empty config is a no-op. Failures are returned so the caller
-// can surface them (provisioning is optional; a bad seed is not fatal
-// to the VM itself, but the operator should know).
-func (h *Handler) applyCloudInit(vmID, vmName string, req *models.CloudInitRequest) error {
+// applyCloudInit attaches a NoCloud seed to a newly created KVM VM.
+func (h *Handler) applyCloudInit(vmID string, req *models.CloudInitRequest) error {
 	if req == nil {
 		return nil
 	}
-
-	customUD := req.CustomUserData
-	if customUD == "" && h.snippets != nil {
-		var parts []string
-		if len(req.SnippetIDs) > 0 {
-			for _, id := range req.SnippetIDs {
-				if sn, ok := h.snippets.Get(id); ok && sn.Content != "" {
-					parts = append(parts, sn.Content)
-				}
-			}
-		} else if req.SnippetID != "" {
-			if sn, ok := h.snippets.Get(req.SnippetID); ok && sn.Content != "" {
-				parts = append(parts, sn.Content)
-			}
-		}
-		if len(parts) > 0 {
-			rawContent := strings.Join(parts, "\n")
-			var vars cloudinit.TemplateVars
-			vars.VM.Hostname = strings.TrimSpace(req.Hostname)
-			vars.VM.User = strings.TrimSpace(req.User)
-			expanded, err := cloudinit.ExpandTemplate(rawContent, vars)
-			if err == nil {
-				customUD = expanded
-			} else {
-				customUD = rawContent
-			}
-		}
-	}
-
-	var nets []cloudinit.NetworkConfig
-	for _, n := range req.Networks {
-		nets = append(nets, cloudinit.NetworkConfig{
-			Interface: n.Interface,
-			IPv4:      n.IPv4,
-			Gateway4:  n.Gateway4,
-			IPv6:      n.IPv6,
-			Gateway6:  n.Gateway6,
-			DNS:       n.DNS,
-			Search:    n.Search,
-		})
-	}
-
-	// Trim whitespace/newlines: a pasted SSH key often ends with a
-	// trailing newline, which would otherwise be rejected.
-	cfg := cloudinit.Config{
-		User:            strings.TrimSpace(req.User),
-		Password:        req.Password,
-		SudoNoPassword:  req.SudoNoPassword,
-		SSHKey:          strings.TrimSpace(req.SSHKey),
-		Hostname:        strings.TrimSpace(req.Hostname),
-		Networks:        nets,
-		ProvisionScript: req.ProvisionScript,
-		CustomUserData:  customUD,
-		SnippetID:       req.SnippetID,
-	}
-	if err := cfg.Validate(); err != nil {
-		return err
-	}
-	dir := h.cloudinitDir()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	stageDir, err := os.MkdirTemp(dir, ".webkvm-seed-")
+	isoPath, err := h.buildCloudInitSeed(vmID, req, false)
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(stageDir)
-	staged := filepath.Join(stageDir, "seed.iso")
-	if _, err := cloudinit.BuildNoCloudISO(staged, cfg); err != nil {
-		return err
-	}
-	isoPath := filepath.Join(dir, cloudInitSeedName(vmName))
-	if err := os.Link(staged, isoPath); err != nil {
-		return err
-	}
-	attach := models.AttachDiskRequest{
+	return h.compute.AttachDisk(vmID, models.AttachDiskRequest{
 		Device: "cdrom",
 		Bus:    "sata",
 		Source: isoPath,
 		Scope:  models.MediaScope{Admin: true}, // server-built seed ISO outside the pools
-	}
-	return h.compute.AttachDisk(vmID, attach)
-}
-
-// sanitizeFilename makes a name safe to use as a filename component.
-func sanitizeFilename(s string) string {
-	out := make([]byte, 0, len(s))
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '-', c == '_', c == '.':
-			out = append(out, c)
-		default:
-			out = append(out, '-')
-		}
-	}
-	if len(out) == 0 {
-		out = []byte("vm")
-	}
-	return string(out)
+	})
 }
 
 // ListCloudInitSnippets returns all presets and custom cloud-init snippets
@@ -264,6 +170,46 @@ func (h *Handler) DeleteCloudInitSnippet(w http.ResponseWriter, r *http.Request)
 	jsonResp(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
+const (
+	maxCloudInitSnippetRefs  = 32
+	maxCloudInitSnippetBytes = 1 << 20 // Same budget as an ordinary JSON body.
+)
+
+// composeSnippetContent uses the references already filtered by scrubSnippetRefs.
+func (h *Handler) composeSnippetContent(customData, id string, ids []string) (string, error) {
+	if customData != "" || h.snippets == nil {
+		return customData, nil
+	}
+	if len(ids) == 0 && id != "" {
+		ids = []string{id}
+	}
+
+	const separator = "\n"
+	remaining := maxCloudInitSnippetBytes
+	var parts []string
+	seen := make(map[string]struct{})
+	for _, sid := range ids {
+		if _, ok := seen[sid]; ok {
+			continue
+		}
+		seen[sid] = struct{}{}
+
+		sn, ok := h.snippets.Get(sid)
+		if !ok || sn.Content == "" {
+			continue
+		}
+		if len(parts) > 0 {
+			remaining -= len(separator)
+		}
+		if len(sn.Content) > remaining {
+			return "", fmt.Errorf("combined cloud-init snippets exceed %d bytes", maxCloudInitSnippetBytes)
+		}
+		remaining -= len(sn.Content)
+		parts = append(parts, sn.Content)
+	}
+	return strings.Join(parts, separator), nil
+}
+
 // snippetReadable is the single read rule for cloud-init snippets:
 // presets and legacy unowned snippets are public, everything else is
 // visible to its owner and to admins only.
@@ -276,9 +222,12 @@ func snippetReadable(sn cloudinit.Snippet, user, role string) bool {
 // reapply, the Incus backend) can expand another user's snippet.
 // Unreadable ids are treated exactly like unknown ids — silently
 // ignored — so the result is not an existence oracle.
-func (h *Handler) scrubSnippetRefs(r *http.Request, id *string, ids *[]string) {
+func (h *Handler) scrubSnippetRefs(r *http.Request, id *string, ids *[]string) error {
+	if ids != nil && len(*ids) > maxCloudInitSnippetRefs {
+		return fmt.Errorf("snippet_ids may contain at most %d cloud-init snippet references", maxCloudInitSnippetRefs)
+	}
 	if h.snippets == nil {
-		return
+		return nil
 	}
 	user, role, _ := audit.FromRequest(r)
 	readable := func(sid string) bool {
@@ -297,14 +246,18 @@ func (h *Handler) scrubSnippetRefs(r *http.Request, id *string, ids *[]string) {
 		}
 		*ids = kept
 	}
+	return nil
 }
 
-func (h *Handler) scrubCloudInitSnippets(r *http.Request, req *models.CloudInitRequest) {
+func (h *Handler) scrubCloudInitSnippets(r *http.Request, req *models.CloudInitRequest) error {
 	if req == nil {
-		return
+		return nil
 	}
-	h.scrubSnippetRefs(r, &req.SnippetID, &req.SnippetIDs)
+	if err := h.scrubSnippetRefs(r, &req.SnippetID, &req.SnippetIDs); err != nil {
+		return err
+	}
 	req.SudoNoPassword = req.SudoNoPassword || h.presetSudoNoPassword(req.CustomUserData, req.SnippetID, req.SnippetIDs)
+	return nil
 }
 
 func (h *Handler) presetSudoNoPassword(customData, id string, ids []string) bool {
@@ -351,23 +304,15 @@ func (h *Handler) PreviewCloudInit(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	h.scrubSnippetRefs(r, &req.SnippetID, &req.SnippetIDs)
+	if err := h.scrubSnippetRefs(r, &req.SnippetID, &req.SnippetIDs); err != nil {
+		jsonErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
-	content := req.CustomUserData
-	if content == "" && h.snippets != nil {
-		if len(req.SnippetIDs) > 0 {
-			var parts []string
-			for _, id := range req.SnippetIDs {
-				if sn, ok := h.snippets.Get(id); ok && sn.Content != "" {
-					parts = append(parts, sn.Content)
-				}
-			}
-			content = strings.Join(parts, "\n")
-		} else if req.SnippetID != "" {
-			if sn, ok := h.snippets.Get(req.SnippetID); ok {
-				content = sn.Content
-			}
-		}
+	content, err := h.composeSnippetContent(req.CustomUserData, req.SnippetID, req.SnippetIDs)
+	if err != nil {
+		jsonErr(w, http.StatusBadRequest, err.Error())
+		return
 	}
 
 	var vars cloudinit.TemplateVars
@@ -398,26 +343,49 @@ func (h *Handler) PreviewCloudInit(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// cloudInitSeedName returns the deterministic seed ISO filename for a
-// VM, shared by initial provisioning and reapplication.
-func cloudInitSeedName(vmName string) string {
-	return "seed-" + sanitizeFilename(vmName) + ".iso"
+func (h *Handler) cloudInitSeedUserData(req *models.CloudInitRequest) (string, error) {
+	if req.CustomUserData != "" {
+		return req.CustomUserData, nil
+	}
+	content, err := h.composeSnippetContent("", req.SnippetID, req.SnippetIDs)
+	if err != nil {
+		return "", err
+	}
+	var vars cloudinit.TemplateVars
+	vars.VM.Hostname = strings.TrimSpace(req.Hostname)
+	vars.VM.User = strings.TrimSpace(req.User)
+	expanded, err := cloudinit.ExpandTemplate(content, vars)
+	if err != nil {
+		return "", fmt.Errorf("template expansion error: %w", err)
+	}
+	return expanded, nil
 }
 
-// findCloudInitCdrom returns the target device (e.g. "sdb") of the
-// VM's cloud-init seed cdrom, if one is currently attached. Matched
-// by filename rather than full path, since the ISO always lives in
-// cloudinitDir() but the pool/data-dir prefix isn't worth hard-coding
-// here.
-func findCloudInitCdrom(disks []models.DiskInfo, vmName string) *models.DiskInfo {
-	seedName := cloudInitSeedName(vmName)
+// findCloudInitCdrom recognizes seed media by its actual attachment, including
+// legacy name-based seeds on renamed VMs and seeds inherited by clones.
+func (h *Handler) findCloudInitCdrom(disks []models.DiskInfo) *models.DiskInfo {
+	dir := filepath.Clean(h.cloudinitDir())
+	resolvedDir, _ := filepath.EvalSymlinks(dir)
 	for i := range disks {
 		d := &disks[i]
-		if d.Device == "cdrom" && filepath.Base(d.Source) == seedName {
+		src := filepath.Clean(d.Source)
+		if d.Device != "cdrom" || (filepath.Dir(src) != dir && filepath.Dir(src) != resolvedDir) {
+			continue
+		}
+		name := filepath.Base(src)
+		if strings.HasSuffix(name, ".iso") && (strings.HasPrefix(name, "seed-") || strings.HasPrefix(name, "vm-")) {
 			return d
 		}
 	}
 	return nil
+}
+
+func (h *Handler) removeUnusedCloudInitSeed(path string) bool {
+	removed, err := h.compute.RemoveUnusedSeedISO(path)
+	if err != nil {
+		slog.Warn("vm_cloudinit_seed_cleanup_failed", "path", path, "err", err)
+	}
+	return removed
 }
 
 // CloudInitStatusResponse describes the cloud-init state WebKVM knows
@@ -447,7 +415,7 @@ func (h *Handler) GetCloudInitStatus(w http.ResponseWriter, r *http.Request) {
 		jsonResp(w, http.StatusOK, resp)
 		return
 	}
-	if cd := findCloudInitCdrom(vm.Disks, vm.Name); cd != nil {
+	if cd := h.findCloudInitCdrom(vm.Disks); cd != nil {
 		resp.HasSeedISO = true
 		resp.CdromDev = cd.Target
 	}
@@ -464,7 +432,7 @@ func (h *Handler) GetCloudInitStatus(w http.ResponseWriter, r *http.Request) {
 //     swapped in place (UpdateDiskSource) — no duplicate cdrom slot.
 //   - Otherwise the seed is attached fresh as a new SATA cdrom.
 //
-// The regenerated ISO always gets a fresh instance-id (timestamped),
+// The regenerated ISO always gets a fresh instance-id,
 // so cloud-init treats it as new configuration instead of a no-op
 // ("already provisioned this instance-id, skipping"). If the VM is
 // running and looks like Linux, a best-effort guest-exec re-runs
@@ -476,7 +444,10 @@ func (h *Handler) ReapplyCloudInit(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	h.scrubCloudInitSnippets(r, &req)
+	if err := h.scrubCloudInitSnippets(r, &req); err != nil {
+		jsonErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	vm, err := h.compute.GetDomain(id)
 	if err != nil {
@@ -488,23 +459,25 @@ func (h *Handler) ReapplyCloudInit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	isoPath, err := h.buildCloudInitSeed(vm.Name, &req)
+	isoPath, err := h.buildCloudInitSeed(vm.ID, &req, true)
 	if err != nil {
 		jsonErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
-	existing := findCloudInitCdrom(vm.Disks, vm.Name)
+	id = vm.ID
+	existing := h.findCloudInitCdrom(vm.Disks)
 	if existing != nil {
-		if err := h.compute.UpdateDiskSource(id, existing.Target, isoPath); err != nil {
-			_ = os.Remove(isoPath)
+		if err := h.compute.UpdateDiskSource(id, existing.Target, isoPath, false); err != nil {
+			h.removeUnusedCloudInitSeed(isoPath)
 			jsonErr(w, http.StatusInternalServerError, "attach seed: "+err.Error())
 			return
 		}
+		h.removeUnusedCloudInitSeed(existing.Source)
 	} else {
 		attach := models.AttachDiskRequest{Device: "cdrom", Bus: "sata", Source: isoPath, Scope: models.MediaScope{Admin: true}}
 		if err := h.compute.AttachDisk(id, attach); err != nil {
-			_ = os.Remove(isoPath)
+			h.removeUnusedCloudInitSeed(isoPath)
 			jsonErr(w, http.StatusInternalServerError, "attach seed: "+err.Error())
 			return
 		}
@@ -531,38 +504,21 @@ func (h *Handler) ReapplyCloudInit(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// buildCloudInitSeed renders and writes the NoCloud ISO for vmName,
-// stamping a fresh timestamped instance-id so a reapply is never a
-// cloud-init no-op ("already ran for this instance-id"). Shares
-// validation and snippet-expansion logic with applyCloudInit, but
-// always regenerates the file (applyCloudInit is create-time-only and
-// assumes the ISO doesn't exist yet).
-func (h *Handler) buildCloudInitSeed(vmName string, req *models.CloudInitRequest) (string, error) {
-	customUD := req.CustomUserData
-	if customUD == "" && h.snippets != nil {
-		var parts []string
-		if len(req.SnippetIDs) > 0 {
-			for _, id := range req.SnippetIDs {
-				if sn, ok := h.snippets.Get(id); ok && sn.Content != "" {
-					parts = append(parts, sn.Content)
-				}
-			}
-		} else if req.SnippetID != "" {
-			if sn, ok := h.snippets.Get(req.SnippetID); ok && sn.Content != "" {
-				parts = append(parts, sn.Content)
-			}
-		}
-		if len(parts) > 0 {
-			rawContent := strings.Join(parts, "\n")
-			var vars cloudinit.TemplateVars
-			vars.VM.Hostname = strings.TrimSpace(req.Hostname)
-			vars.VM.User = strings.TrimSpace(req.User)
-			if expanded, err := cloudinit.ExpandTemplate(rawContent, vars); err == nil {
-				customUD = expanded
-			} else {
-				customUD = rawContent
-			}
-		}
+// buildCloudInitSeed publishes a fresh file scoped to the immutable VM UUID.
+// Never regenerate an attached path in place: clones and snapshots can
+// reference it, and a failed attach must leave the previous seed intact.
+func (h *Handler) buildCloudInitSeed(vmID string, req *models.CloudInitRequest, reapply bool) (string, error) {
+	id, err := uuid.Parse(vmID)
+	if err != nil {
+		return "", fmt.Errorf("cloud-init seed: invalid VM UUID: %w", err)
+	}
+	generation, err := uuid.NewRandom()
+	if err != nil {
+		return "", err
+	}
+	customUD, err := h.cloudInitSeedUserData(req)
+	if err != nil {
+		return "", err
 	}
 
 	var nets []cloudinit.NetworkConfig
@@ -579,15 +535,20 @@ func (h *Handler) buildCloudInitSeed(vmName string, req *models.CloudInitRequest
 	}
 
 	cfg := cloudinit.Config{
-		User:             strings.TrimSpace(req.User),
-		Password:         req.Password,
-		SudoNoPassword:   req.SudoNoPassword,
-		SSHKey:           strings.TrimSpace(req.SSHKey),
-		Hostname:         strings.TrimSpace(req.Hostname),
-		Networks:         nets,
-		CustomUserData:   customUD,
-		SnippetID:        req.SnippetID,
-		InstanceIDSuffix: strconv.FormatInt(time.Now().Unix(), 10),
+		User:           strings.TrimSpace(req.User),
+		Password:       req.Password,
+		SudoNoPassword: req.SudoNoPassword,
+		SSHKey:         strings.TrimSpace(req.SSHKey),
+		Hostname:       strings.TrimSpace(req.Hostname),
+		Networks:       nets,
+		CustomUserData: customUD,
+		SnippetID:      req.SnippetID,
+		SnippetIDs:     req.SnippetIDs,
+	}
+	if reapply {
+		cfg.InstanceIDSuffix = generation.String()
+	} else {
+		cfg.ProvisionScript = req.ProvisionScript
 	}
 	if err := cfg.Validate(); err != nil {
 		return "", err
@@ -596,6 +557,19 @@ func (h *Handler) buildCloudInitSeed(vmName string, req *models.CloudInitRequest
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	isoPath := filepath.Join(dir, cloudInitSeedName(vmName))
-	return cloudinit.BuildNoCloudISO(isoPath, cfg)
+	stageDir, err := os.MkdirTemp(dir, ".webkvm-seed-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(stageDir)
+	staged := filepath.Join(stageDir, "seed.iso")
+	if _, err := cloudinit.BuildNoCloudISO(staged, cfg); err != nil {
+		return "", err
+	}
+	// The legacy namespace starts with seed-, even for UUID-like VM names.
+	isoPath := filepath.Join(dir, "vm-"+id.String()+"-"+generation.String()+".iso")
+	if err := os.Link(staged, isoPath); err != nil {
+		return "", err
+	}
+	return isoPath, nil
 }

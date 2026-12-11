@@ -721,9 +721,9 @@ EOF\n`;
         {#each CATEGORIES as cat (cat.id)}
           <button
             onclick={() => (activeTab = cat.id)}
-            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl transition-all shrink-0 font-medium {activeTab ===
+            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl transition shrink-0 font-medium {activeTab ===
             cat.id
-              ? 'bg-accent text-accent-foreground font-semibold shadow-sm'
+              ? 'bg-primary-strong text-primary-foreground font-semibold shadow-sm'
               : 'bg-card text-muted-foreground hover:text-foreground hover:bg-muted border border-border'}"
           >
             <Icon name={cat.icon} size={13} />
@@ -767,7 +767,7 @@ EOF\n`;
       <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
         {#each filteredAppliances as app (app.id)}
           <div
-            class="group relative flex flex-col rounded-2xl border border-border bg-card hover:border-accent/40 hover:shadow-lg transition-all duration-200 overflow-hidden"
+            class="group relative flex flex-col rounded-2xl border border-border bg-card hover:border-accent/40 hover:shadow-lg transition duration-200 overflow-hidden"
           >
             <!-- Card Header -->
             <div class="p-4 pb-3 flex items-start gap-3">
@@ -850,9 +850,7 @@ EOF\n`;
             </div>
 
             <!-- Card Actions -->
-            <div
-              class="p-3 pt-2 bg-card flex items-center justify-between gap-2 border-t border-border"
-            >
+            <div class="p-3 pt-2 flex items-center justify-between gap-2 border-t border-border">
               {#if auth.role === 'admin'}
                 <button
                   onclick={() => openScriptStudio(app)}
@@ -1019,7 +1017,7 @@ EOF\n`;
                 <button
                   type="button"
                   onclick={() => (deployType = 'container')}
-                  class="flex flex-col items-start p-3 rounded-xl border text-left transition-all {deployType ===
+                  class="flex flex-col items-start p-3 rounded-xl border text-left transition {deployType ===
                   'container'
                     ? 'border-success bg-success/10 text-foreground font-semibold shadow-sm'
                     : 'border-border bg-card text-muted-foreground hover:bg-muted'}"
@@ -1038,7 +1036,7 @@ EOF\n`;
                 <button
                   type="button"
                   onclick={() => (deployType = 'vm')}
-                  class="flex flex-col items-start p-3 rounded-xl border text-left transition-all {deployType ===
+                  class="flex flex-col items-start p-3 rounded-xl border text-left transition {deployType ===
                   'vm'
                     ? 'border-accent bg-accent/10 text-foreground font-semibold shadow-sm'
                     : 'border-border bg-card text-muted-foreground hover:bg-muted'}"
@@ -1403,7 +1401,7 @@ EOF\n`;
               </div>
               <div class="w-full h-2 rounded-full bg-muted overflow-hidden">
                 <div
-                  class="h-full bg-accent transition-all duration-300"
+                  class="h-full bg-accent transition duration-300"
                   style="width: {deployProgress}%"
                 ></div>
               </div>

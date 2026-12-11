@@ -52,7 +52,7 @@
     {#if value == null}
       <div class="h-full w-full {colorClass} opacity-50 animate-progress-indeterminate"></div>
     {:else}
-      <div class="h-full {colorClass} transition-all" style="width: {pct}%"></div>
+      <div class="h-full {colorClass} transition" style="width: {pct}%"></div>
     {/if}
   </div>
 </div>

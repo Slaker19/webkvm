@@ -12,219 +12,294 @@ import (
 	"time"
 )
 
-// TokenBlacklist is a denylist of revoked tokens, optionally persisted to
-// DATA_DIR/revoked.json so a revoked token stays revoked across backend
-// restarts (a logout between restarts must not resurrect a token).
+// TokenBlacklist denies revoked tokens until their original expiry. Persistent
+// instances read the legacy revoked.json snapshot and store new revocations
+// as individual records in revoked.json.d. Each record is replaced atomically
+// and corrupt records are quarantined without losing other revocations.
 //
 // Persistence guarantees:
-//   - Atomic writes: every mutation is written to `revoked.json.tmp`
-//     (0600), fsync'ed, then renamed over the target. A crash or kernel
-//     panic can therefore only ever leave either the previous valid file
-//     or the new one; the JSON is never half-written.
-//   - Fail-open with evidence: if the file is unreadable or corrupt, we
-//     move it aside to `revoked.json.corrupt-<unixnano>` (never silently
-//     destroyed) and continue with an empty in-memory set, exactly like
-//     the users store treats corrupt users.json.
-//   - The file only ever shrinks via the GC ticker; a fresh load maps
-//     stored jti hashes back into the live denylist without touching
-//     their original expiry.
+//   - Atomic writes: every record is written to `<key>.json.tmp` (0600),
+//     fsync'ed, renamed over the target and the directory fsync'ed before
+//     success is returned. A crash or kernel panic can therefore only ever
+//     leave either the previous valid record or the new one.
+//   - Fail-open with evidence: if a record is unreadable or corrupt, we move
+//     it aside to `<name>.corrupt-<unixnano>` (never silently destroyed) and
+//     continue, exactly like the users store treats corrupt users.json.
+//   - Failed writes stay revoked in memory and are retried by the cleanup
+//     loop and at shutdown.
 //
 // Entries auto-expire when the original token would have expired anyway,
 // so the map never grows unbounded for a steady-state user count.
 type TokenBlacklist struct {
-	mu   sync.RWMutex
-	path string
-	// entries maps jtiHash -> absolute expiry time.
+	mu      sync.RWMutex // entries writes also require writeMu; readers take only mu
 	entries map[string]time.Time
-	stop    chan struct{}
-	// dirty records whether in-memory state differs from the file.
-	dirty bool
+
+	writeMu sync.Mutex // serializes writers, expiry cleanup and persistence retries
+	dir     string
+	ready   bool
+	pending map[string]struct{}
+
+	closeOnce sync.Once
+	stop      chan struct{}
+	done      chan struct{}
 }
 
 func NewTokenBlacklist() *TokenBlacklist {
-	bl := &TokenBlacklist{
-		path:    "",
-		entries: make(map[string]time.Time),
-		stop:    make(chan struct{}),
-	}
-	go bl.gc()
-	return bl
+	return NewTokenBlacklistWithPath("")
 }
 
-// NewTokenBlacklistWithPath is NewTokenBlacklist plus persistence.
-// A missing file is a normal first-boot case (empty blacklist). A corrupt
-// file does NOT abort startup: it is moved to
-// `revoked.json.corrupt-<ts>` (fail-open, documented audit trail) and the
-// blacklist starts empty — worse case after a crash is that tokens
-// revoked in the previous run become valid again, never that a healthy
-// server refuses to start.
+// NewTokenBlacklistWithPath loads cached revocations and starts expiry cleanup.
+// As before, unreadable or corrupt files are logged and do not abort startup.
 func NewTokenBlacklistWithPath(path string) *TokenBlacklist {
-	bl := &TokenBlacklist{
-		path:    path,
+	b := &TokenBlacklist{
 		entries: make(map[string]time.Time),
+		pending: make(map[string]struct{}),
 		stop:    make(chan struct{}),
+		done:    make(chan struct{}),
 	}
-	if err := bl.loadLocked(); err != nil {
-		// loadLocked swallows corrupt files itself (fail-open); an error
-		// here means catastrophic IO. Surface it, but keep the server
-		// up — a revoked-token file that cannot be read must not take
-		// down the whole backend.
-		slog.Error("revoked_json_load_failed", "path", path, "err", err)
+	if path != "" {
+		b.dir = path + ".d"
+		b.load(path)
 	}
-	go bl.gc()
-	return bl
+	go b.gc()
+	return b
 }
 
+// Version 1 snapshot, read for upgrades.
 type revokedFile struct {
 	Version int                  `json:"version"`
 	Entries map[string]time.Time `json:"entries"`
-	SavedAt time.Time            `json:"saved_at"`
 }
 
 const revokedFileVersion = 1
 
-// load reads revoked.json into memory. Corrupt/invalid files are moved
-// aside (fail-open) and logged; a missing file is the normal first-boot
-// case. Caller must hold b.mu.
-func (b *TokenBlacklist) loadLocked() error {
-	if b.path == "" {
-		return nil
-	}
-	data, err := os.ReadFile(b.path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		// Unreadable (permissions/IO): fail-open with log, keep going.
-		slog.Error("revoked_json_read_failed", "path", b.path, "err", err)
-		return nil
-	}
-	var rf revokedFile
-	if err := json.Unmarshal(data, &rf); err != nil || rf.Version != revokedFileVersion {
-		// Move the corrupt file aside rather than deleting it (forensics),
-		// then start from an empty state.
-		backup := fmt.Sprintf("%s.corrupt-%d", b.path, time.Now().Unix())
-		if rerr := os.Rename(b.path, backup); rerr != nil {
-			slog.Error("revoked_json_quarantine_failed", "path", b.path, "backup", backup, "err", rerr)
-		} else {
-			slog.Warn("revoked_json_corrupt_moved_aside", "path", b.path, "backup", backup)
-		}
-		return nil
-	}
-	now := time.Now()
-	for k, exp := range rf.Entries {
-		// Drop already-expired entries on load so the file can shrink.
-		if now.Before(exp) {
-			b.entries[k] = exp
-		}
-	}
-	return nil
+type revokedEntry struct {
+	Key       string    `json:"key"`
+	ExpiresAt time.Time `json:"expires_at"`
 }
 
-// saveLocked persists the in-memory state atomically:
-// tmp(0600) -> fsync -> rename -> (best effort) fsync directory.
-// The directory fsync seals the rename itself against a kernel panic,
-// which is what "swap the file" means at the POSIX durability level.
-func (b *TokenBlacklist) saveLocked() error {
-	if b.path == "" {
-		return nil
+func readRevocations(path string, dst any) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			slog.Error("revocations_read_failed", "path", path, "err", err)
+		}
+		return false
 	}
-	rf := revokedFile{Version: revokedFileVersion, SavedAt: time.Now().UTC(), Entries: make(map[string]time.Time, len(b.entries))}
-	for k, exp := range b.entries {
-		rf.Entries[k] = exp
+	if err := json.Unmarshal(data, dst); err != nil {
+		quarantineRevocations(path)
+		return false
 	}
-	data, err := json.MarshalIndent(rf, "", "  ")
+	return true
+}
+
+func quarantineRevocations(path string) {
+	backup := fmt.Sprintf("%s.corrupt-%d", path, time.Now().UnixNano())
+	if err := os.Rename(path, backup); err != nil {
+		slog.Error("revocations_quarantine_failed", "path", path, "err", err)
+	} else {
+		slog.Warn("revocations_corrupt_moved_aside", "path", path, "backup", backup)
+	}
+}
+
+func (b *TokenBlacklist) load(path string) {
+	var snapshot revokedFile
+	if readRevocations(path, &snapshot) {
+		if snapshot.Version != revokedFileVersion {
+			quarantineRevocations(path)
+		} else {
+			now := time.Now()
+			for key, expiry := range snapshot.Entries {
+				if now.Before(expiry) {
+					b.entries[key] = expiry
+				}
+			}
+		}
+	}
+
+	files, err := os.ReadDir(b.dir)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			slog.Error("revocations_dir_read_failed", "path", b.dir, "err", err)
+		}
+		return
+	}
+	for _, file := range files {
+		name := file.Name()
+		if !file.Type().IsRegular() || filepath.Ext(name) != ".json" {
+			continue
+		}
+		path := filepath.Join(b.dir, name)
+		var entry revokedEntry
+		if !readRevocations(path, &entry) {
+			continue
+		}
+		if filepath.Base(b.entryPath(entry.Key)) != name || entry.ExpiresAt.IsZero() {
+			quarantineRevocations(path)
+			continue
+		}
+		if entry.ExpiresAt.After(b.entries[entry.Key]) {
+			b.entries[entry.Key] = entry.ExpiresAt
+		}
+	}
+}
+
+func (b *TokenBlacklist) entryPath(key string) string {
+	return filepath.Join(b.dir, hashToken(key)+".json")
+}
+
+// syncRevocationDir fsyncs a directory so a rename inside it is durable.
+func syncRevocationDir(path string) error {
+	dir, err := os.Open(path)
 	if err != nil {
 		return err
 	}
-	tmp := b.path + ".tmp"
+	defer dir.Close()
+	return dir.Sync()
+}
+
+// persist writes exactly one entry. Caller holds writeMu, but not mu.
+func (b *TokenBlacklist) persist(key string, expiry time.Time) error {
+	if !b.ready {
+		if err := os.MkdirAll(b.dir, 0700); err != nil {
+			return err
+		}
+		if err := syncRevocationDir(filepath.Dir(b.dir)); err != nil {
+			return err
+		}
+		b.ready = true
+	}
+
+	data, err := json.Marshal(revokedEntry{Key: key, ExpiresAt: expiry})
+	if err != nil {
+		return err
+	}
+	path := b.entryPath(key)
+	tmp := path + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
 	if err != nil {
 		return err
 	}
+	defer os.Remove(tmp)
 	if _, err = f.Write(data); err != nil {
 		f.Close()
-		os.Remove(tmp)
 		return err
 	}
-	// Durability steps, each best-effort on the failure path so one bad
-	// syscall never wedges the mutex held by the caller.
 	if err = f.Sync(); err != nil {
-		slog.Warn("revoked_json_fsync_failed", "path", tmp, "err", err)
+		f.Close()
+		return err
 	}
 	if err = f.Close(); err != nil {
-		os.Remove(tmp)
 		return err
 	}
-	if err = os.Rename(tmp, b.path); err != nil {
-		os.Remove(tmp)
+	if err := os.Rename(tmp, path); err != nil {
 		return err
 	}
-	if dir, derr := os.Open(filepath.Dir(b.path)); derr == nil {
-		_ = dir.Sync()
-		dir.Close()
+	return syncRevocationDir(b.dir)
+}
+
+// save persists one entry and queues it for retry when the write fails.
+func (b *TokenBlacklist) save(key string, expiry time.Time) error {
+	err := b.persist(key, expiry)
+	if err != nil {
+		b.ready = false // recheck the directory on retry
+		b.pending[key] = struct{}{}
+		slog.Warn("revocation_save_failed", "path", b.dir, "err", err)
+		return err
+	}
+	delete(b.pending, key)
+	// A recovered store must not wait for the cleanup tick to persist
+	// revocations whose earlier write failed.
+	now := time.Now()
+	for pendingKey := range b.pending {
+		if expiry, ok := b.entries[pendingKey]; ok && now.Before(expiry) {
+			if perr := b.persist(pendingKey, expiry); perr == nil {
+				delete(b.pending, pendingKey)
+			}
+		} else {
+			delete(b.pending, pendingKey)
+		}
 	}
 	return nil
 }
 
-// Revoke adds a token (by jti, falling back to a hash of the token
-// string when no jti is set) to the denylist until `expiresAt`. The
-// on-disk copy is refreshed on every revocation: revocations are rare
-// (logout / refresh / admin action) and losing one on a crash is what
-// this feature exists to prevent.
-func (b *TokenBlacklist) Revoke(jti, tokenStr string, expiresAt time.Time) {
+// Revoke publishes the revocation in memory before persisting it, so a failed
+// write never lets a revoked token work again. Failed writes are retried by
+// the cleanup loop and at shutdown; callers get the persistence error so they
+// can surface it (logout/refresh refuse to succeed on a non-durable revoke).
+func (b *TokenBlacklist) Revoke(jti, tokenStr string, expiresAt time.Time) error {
 	key := jti
 	if key == "" {
 		key = hashToken(tokenStr)
 	}
+	b.writeMu.Lock()
+	defer b.writeMu.Unlock()
+	if !time.Now().Before(expiresAt) || !expiresAt.After(b.entries[key]) {
+		return nil
+	}
 	b.mu.Lock()
 	b.entries[key] = expiresAt
-	b.dirty = true
-	serr := b.saveLocked()
-	if serr != nil {
-		b.dirty = true // retry on the next GC cycle
-		slog.Warn("revoked_json_save_failed", "path", b.path, "err", serr)
-	} else {
-		b.dirty = false
-	}
 	b.mu.Unlock()
+	if b.dir == "" {
+		return nil
+	}
+	return b.save(key, expiresAt)
 }
 
-// IsRevoked returns true if the token (or jti) is in the denylist
-// and the entry has not yet expired.
 func (b *TokenBlacklist) IsRevoked(jti, tokenStr string) bool {
 	key := jti
 	if key == "" {
 		key = hashToken(tokenStr)
 	}
 	b.mu.RLock()
-	defer b.mu.RUnlock()
-	exp, ok := b.entries[key]
-	if !ok {
-		return false
-	}
-	return time.Now().Before(exp)
+	expiry := b.entries[key]
+	b.mu.RUnlock()
+	return time.Now().Before(expiry)
 }
 
-// Close stops the GC goroutine and flushes pending state to disk.
-// Idempotent.
+// Close stops the cleanup goroutine and retries pending revocations.
 func (b *TokenBlacklist) Close() {
-	select {
-	case <-b.stop:
-	default:
+	b.closeOnce.Do(func() {
 		close(b.stop)
-	}
-	b.mu.Lock()
-	if b.dirty {
-		if err := b.saveLocked(); err != nil {
-			slog.Warn("revoked_json_final_save_failed", "path", b.path, "err", err)
+		<-b.done
+		b.writeMu.Lock()
+		defer b.writeMu.Unlock()
+		b.retryPending(time.Now())
+	})
+}
+
+func (b *TokenBlacklist) retryPending(now time.Time) {
+	for key := range b.pending {
+		if expiry := b.entries[key]; now.Before(expiry) {
+			_ = b.save(key, expiry)
+		} else {
+			delete(b.pending, key)
 		}
-		b.dirty = false
 	}
-	b.mu.Unlock()
+}
+
+func (b *TokenBlacklist) cleanup(now time.Time) {
+	b.writeMu.Lock()
+	defer b.writeMu.Unlock()
+	// A stable view for writers; authentication readers can still run.
+	for key, expiry := range b.entries {
+		if now.Before(expiry) {
+			continue
+		}
+		if b.dir != "" {
+			if err := os.Remove(b.entryPath(key)); err != nil && !os.IsNotExist(err) {
+				slog.Warn("revocation_remove_failed", "path", b.dir, "err", err)
+			}
+		}
+		b.mu.Lock()
+		delete(b.entries, key)
+		b.mu.Unlock()
+	}
+	b.retryPending(now)
 }
 
 func (b *TokenBlacklist) gc() {
+	defer close(b.done)
 	t := time.NewTicker(5 * time.Minute)
 	defer t.Stop()
 	for {
@@ -232,22 +307,7 @@ func (b *TokenBlacklist) gc() {
 		case <-b.stop:
 			return
 		case now := <-t.C:
-			b.mu.Lock()
-			before := len(b.entries)
-			for k, exp := range b.entries {
-				if !now.Before(exp) {
-					delete(b.entries, k)
-				}
-			}
-			if len(b.entries) != before || b.dirty {
-				if err := b.saveLocked(); err != nil {
-					slog.Warn("revoked_json_gcsave_failed", "path", b.path, "err", err)
-					b.dirty = true
-				} else {
-					b.dirty = false
-				}
-			}
-			b.mu.Unlock()
+			b.cleanup(now)
 		}
 	}
 }

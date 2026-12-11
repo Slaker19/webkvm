@@ -39,12 +39,8 @@
   </div>
 {:else}
   <div class="flex flex-col items-center justify-center text-center py-12 px-4">
-    <div
-      class="w-12 h-12 rounded-xl bg-gradient-to-br from-accent/20 via-muted to-muted border border-border flex items-center justify-center text-accent mb-4 shadow-sm"
-    >
-      <Icon name={icon} size={22} />
-    </div>
-    <h3 class="text-sm font-semibold mb-1">{title}</h3>
+    <Icon name={icon} size={28} class="text-muted-foreground mb-3" />
+    <h2 class="text-sm font-semibold mb-1">{title}</h2>
     {#if description}
       <p class="text-sm text-muted-foreground max-w-sm">{description}</p>
     {/if}

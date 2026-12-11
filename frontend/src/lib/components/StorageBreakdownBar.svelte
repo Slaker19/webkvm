@@ -45,7 +45,7 @@
   const pctOf = (bytes) => (total > 0 ? (bytes / total) * 100 : 0);
 </script>
 
-{#if total > 0}
+{#if total > 0 && used > 0}
   <div class="space-y-1.5">
     <div
       class="flex h-2 w-full rounded-full overflow-hidden bg-muted"

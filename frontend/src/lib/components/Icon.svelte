@@ -230,13 +230,20 @@
     'square-terminal': SquareTerminal,
   };
 
-  let { name, size = 16, class: className = '' } = $props();
+  let { name, size = 16, class: className = '', label = '' } = $props();
 
   const Component = $derived(registry[name]);
 </script>
 
 {#if Component}
-  <Component {size} class={className} strokeWidth={1.75} />
+  <Component
+    {size}
+    class={className}
+    strokeWidth={1.75}
+    aria-hidden={label ? undefined : 'true'}
+    aria-label={label || undefined}
+    role={label ? 'img' : undefined}
+  />
 {:else}
   <!-- Fallback: render a small dot so missing icons are obvious in QA. -->
   <span

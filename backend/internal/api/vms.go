@@ -902,11 +902,12 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 				jsonErr(w, http.StatusForbidden, "access denied: this disk belongs to another user")
 				return
 			}
-			gb, err := h.realVolumeDiskGB(req.ExistingDiskPool, req.ExistingDiskName)
+			vol, err := h.compute.GetStorageVolume(req.ExistingDiskPool, req.ExistingDiskName)
 			if err != nil {
 				jsonErr(w, http.StatusConflict, "cannot verify existing disk size: "+err.Error())
 				return
 			}
+			gb := realVolumeDiskGB(vol)
 			atts, err := h.compute.FindVolumeAttachments(req.ExistingDiskPool, req.ExistingDiskName)
 			if err != nil {
 				jsonErr(w, http.StatusConflict, "cannot verify existing disk attachments: "+err.Error())
@@ -942,13 +943,27 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
+			reservedGB := max(gb, 0)
+			if len(atts) == 0 && h.volumeOwners != nil {
+				if o, ok := h.volumeOwners.Get(req.ExistingDiskPool, req.ExistingDiskName); ok && o.Owner == owner {
+					// Only the size not already charged as standalone
+					// usage needs to fit in the remaining quota.
+					capacity := o.Capacity
+					if capacity <= 0 {
+						capacity = vol.Capacity
+					}
+					gb -= bytesToGB(capacity)
+				}
+			}
 			if gb < 0 {
 				gb = 0
 			}
 			// Hold the disk for the duration of the creation so a
 			// concurrent request cannot pass the same check. The
 			// reservation ledger performs the quota check itself.
-			release, rerr := h.reserveDiskQuota(owner, map[string]int64{req.ExistingDiskPool: gb})
+			release, rerr := h.reserveDiskQuotaDelta(owner,
+				map[string]int64{req.ExistingDiskPool: reservedGB},
+				map[string]int64{req.ExistingDiskPool: gb})
 			if rerr != nil {
 				jsonErr(w, http.StatusConflict, rerr.Error())
 				return
@@ -987,7 +1002,10 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 
 	// Drop snippet references the caller may not read before any
 	// path (validation, seed build, Incus user-data) resolves them.
-	h.scrubCloudInitSnippets(r, req.CloudInit)
+	if err := h.scrubCloudInitSnippets(r, req.CloudInit); err != nil {
+		jsonErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	// Fail fast on invalid cloud-init payloads BEFORE the VM is created,
 	// so a bad form gets a clean 400 instead of a half-provisioned VM.
@@ -1043,8 +1061,38 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 	}
 
 	req.Scope = h.mediaScope(r)
+	req.AuthorizeInstallMedia = func(source string, optical bool) error {
+		return h.authorizeDiskSource(r, source, func() bool { return optical })
+	}
 	req.OwnerID = owner
-	vm, err := h.compute.CreateDomain(req)
+	usingExistingDisk := req.ExistingDiskPool != "" && req.ExistingDiskName != ""
+	freshKVMDisk := !isContainer && !usingExistingDisk &&
+		(req.DiskGB > 0 || req.BaseImageName != "")
+	vm, err := func() (models.VM, error) {
+		if freshKVMDisk && h.volumeOwners != nil {
+			state := h.deployState()
+			state.storageMoveMu.Lock()
+			defer state.storageMoveMu.Unlock()
+			req.BeforeCreateDisk = h.volumeOwners.Delete
+		}
+		vm, err := h.compute.CreateDomain(req)
+		if err != nil {
+			return vm, err
+		}
+		// Only a freshly created root disk belongs to the caller. An existing
+		// disk already has (or lacks) an owner, and claiming it here would let a
+		// group member take over a shared volume.
+		if freshKVMDisk {
+			if err := h.recordVMDiskOwners(vm, owner); err != nil {
+				slog.Error("vm_disk_ownership_registration_failed", "vm", vm.ID, "err", err)
+				if vm.CreateWarning != "" {
+					vm.CreateWarning += ". "
+				}
+				vm.CreateWarning += "VM created, but disk ownership could not be saved"
+			}
+		}
+		return vm, nil
+	}()
 	if err != nil {
 		if errors.Is(err, compute.ErrExistingDiskInUse) {
 			jsonErrCode(w, http.StatusConflict, "existing_disk_in_use", err.Error())
@@ -1054,7 +1102,7 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if errors.Is(err, compute.ErrForbidden) {
+		if errors.Is(err, compute.ErrForbidden) || errors.Is(err, libvirt.ErrCreateMediaForbidden) {
 			jsonErr(w, http.StatusForbidden, err.Error())
 			return
 		}
@@ -1086,12 +1134,6 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 	if owner != "" && vm.Hypervisor != "incus" {
 		_, _ = h.compute.UpdateVMMeta(vm.ID, models.VMMetaUpdate{OwnerID: &owner})
 	}
-	// Only a freshly created root disk belongs to the caller. An existing
-	// disk already has (or lacks) an owner, and claiming it here would let a
-	// group member take over a shared volume.
-	if req.ExistingDiskPool == "" && req.ExistingDiskName == "" {
-		h.recordVMDiskOwners(vm, owner)
-	}
 	resp := map[string]any{"id": vm.ID, "name": vm.Name}
 	if vm.CreateWarning != "" {
 		resp["warning"] = vm.CreateWarning
@@ -1104,7 +1146,7 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 				u := req.CloudInit.User
 				_, _ = h.compute.UpdateVMMeta(vm.ID, models.VMMetaUpdate{CiUser: &u})
 			}
-			cloudInitErr = h.applyCloudInit(vm.ID, vm.Name, req.CloudInit)
+			cloudInitErr = h.applyCloudInit(vm.ID, req.CloudInit)
 		}
 		if cloudInitErr != nil {
 			warning := "cloud-init failed: " + cloudInitErr.Error()
@@ -1167,6 +1209,8 @@ func (h *Handler) canCreateContainers() bool {
 
 func (h *Handler) UpdateVM(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	// Bound the JSON decoder even when this handler is mounted separately.
+	r.Body = http.MaxBytesReader(w, r.Body, defaultMaxBodyBytes)
 	var req models.UpdateVMRequest
 	if err := decodeBody(r, &req); err != nil {
 		jsonErr(w, http.StatusBadRequest, "invalid request body")
@@ -1182,6 +1226,32 @@ func (h *Handler) UpdateVM(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "tpm_version must be \"1.2\" or \"2.0\"")
 		return
 	}
+	target, targetID := h.compute, id
+	var before models.VM
+	var readErr error
+	var owner string
+	combined, isCombined := target.(*compute.Combined)
+	if isCombined {
+		// The route ACL may have consulted a different cached binding.
+		// Authorize the canonical ID on the backend that will do the update.
+		target, before, readErr = combined.ResolveDomainForUpdate(id)
+		if readErr != nil {
+			slog.Error("vm_update_resolve_failed", "err", readErr, "vm", id)
+			jsonErr(w, http.StatusInternalServerError, "cannot resolve VM for update")
+			return
+		}
+		targetID = before.ID
+		meta, err := h.requireVMAccessOn(r, target, targetID)
+		if err != nil {
+			jsonErr(w, http.StatusForbidden, err.Error())
+			return
+		}
+		owner = meta.OwnerID
+	} else if target != nil {
+		// Single backend updates keep the best-effort audit snapshot.
+		before, readErr = target.GetDomain(targetID)
+	}
+
 	// One RAM rule with create and the UI (vm_ram.go). A floor-only change
 	// is checked against the VM's current RAM when it can be read.
 	{
@@ -1189,10 +1259,8 @@ func (h *Handler) UpdateVM(w http.ResponseWriter, r *http.Request) {
 		if req.MinRAMMB != nil {
 			minRAM = *req.MinRAMMB
 		}
-		if minRAM > 0 && req.RAMMB == nil && h.compute != nil {
-			if cur, err := h.compute.GetDomain(id); err == nil {
-				current = cur.RAMMB
-			}
+		if minRAM > 0 && req.RAMMB == nil && readErr == nil {
+			current = before.RAMMB
 		}
 		if e := checkRAMRule(req.RAMMB, minRAM, current, req.AllowLowRAM); e != nil {
 			writeRAMRuleError(w, e)
@@ -1203,23 +1271,25 @@ func (h *Handler) UpdateVM(w http.ResponseWriter, r *http.Request) {
 	// Quota: growing vCPU/RAM on a VM counts against its owner.
 	if _, role, _ := audit.FromRequest(r); role != models.RoleAdmin {
 		if req.VCPUs != nil || req.RAMMB != nil {
-			if owner := h.ownerOf(id); owner != "" {
-				cur, err := h.compute.GetDomain(id)
-				if err != nil {
+			if !isCombined {
+				owner = h.ownerOf(id)
+			}
+			if owner != "" {
+				if readErr != nil {
 					// M-04: fail closed on growth — a failed lookup used to
 					// let vCPU/RAM grow silently past quota.
-					slog.Error("vm_update_quota_check_failed", "err", err, "vm", id)
-					jsonErr(w, http.StatusServiceUnavailable, "cannot verify quota: "+err.Error())
+					slog.Error("vm_update_quota_check_failed", "err", readErr, "vm", targetID)
+					jsonErr(w, http.StatusServiceUnavailable, "cannot verify quota: "+readErr.Error())
 					return
 				}
 				{
 					addVCPU := int64(0)
 					addRAM := int64(0)
-					if req.VCPUs != nil && *req.VCPUs > cur.VCPUs {
-						addVCPU = int64(*req.VCPUs - cur.VCPUs)
+					if req.VCPUs != nil && *req.VCPUs > before.VCPUs {
+						addVCPU = int64(*req.VCPUs - before.VCPUs)
 					}
-					if req.RAMMB != nil && *req.RAMMB > cur.RAMMB {
-						addRAM = *req.RAMMB - cur.RAMMB
+					if req.RAMMB != nil && *req.RAMMB > before.RAMMB {
+						addRAM = *req.RAMMB - before.RAMMB
 					}
 					if addVCPU > 0 || addRAM > 0 {
 						if err := h.checkQuota(owner, 0, addVCPU, addRAM, 0); err != nil {
@@ -1260,10 +1330,7 @@ func (h *Handler) UpdateVM(w http.ResponseWriter, r *http.Request) {
 	}
 
 	req.Scope = h.mediaScope(r)
-	// Best-effort snapshot for the audit detail: without it the row can say
-	// which fields changed but not from what.
-	before, _ := h.compute.GetDomain(id)
-	vm, err := h.compute.UpdateDomain(id, req)
+	vm, err := target.UpdateDomain(targetID, req)
 	if err != nil {
 		if errors.Is(err, compute.ErrInvalidInput) {
 			jsonErr(w, http.StatusBadRequest, err.Error())
@@ -1284,7 +1351,7 @@ func (h *Handler) UpdateVM(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	h.audit.Log(auditFor(r, "vm.update", id, vmUpdateAudit(vm, before, req)))
+	h.audit.Log(auditFor(r, "vm.update", targetID, vmUpdateAudit(vm, before, req)))
 	jsonResp(w, http.StatusOK, vm)
 }
 
@@ -1307,7 +1374,7 @@ func (h *Handler) DeleteVM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Remote node: the instance lives on another host. Delete it there and
-	// return — the disk sweep, firewall and scheduler cleanup below are all
+	// return — the disk, firewall and scheduler cleanup below are all
 	// local-side concerns owned by the remote node instead.
 	if node := r.URL.Query().Get("node"); !isLocalNode(node) {
 		op, release, err := h.operatorFor(node)
@@ -1359,8 +1426,7 @@ func (h *Handler) DeleteVM(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	// Capture the VM name BEFORE undefining: the disk-cleanup naming
-	// convention (<vm>.qcow2, <vm>-<dev>.qcow2) is name-based.
+	// Capture the attached sources before undefining the domain.
 	vm, _ := h.compute.GetDomain(id)
 	// An HA workload in a maintenance window passes the Pacemaker guard, but
 	// deleting it while it runs would pull the instance from under its
@@ -1373,6 +1439,14 @@ func (h *Handler) DeleteVM(w http.ResponseWriter, r *http.Request) {
 		r.URL.Query().Get("delete_disks") == "true" ||
 		r.URL.Query().Get("deleteDisks") == "true" ||
 		r.URL.Query().Get("disks") == "1"
+	var snapshotVolumes []models.DiskVolumeRef
+	if deleteDisks && vm.Name != "" && vm.Hypervisor != "incus" {
+		var snapErr error
+		snapshotVolumes, snapErr = h.compute.SnapshotDiskVolumes(id)
+		if snapErr != nil {
+			h.logError("vm_snapshot_disk_enumeration_failed", snapErr, vm.Name)
+		}
+	}
 	if err := h.compute.DeleteDomain(id); err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "instance is running") {
 			writeInstanceRunning(w)
@@ -1381,48 +1455,54 @@ func (h *Handler) DeleteVM(w http.ResponseWriter, r *http.Request) {
 		h.vmActionErr(w, err, nil)
 		return
 	}
-	var disksDeleted []string
-	// Disks the sweep deliberately left behind. Reported rather than
-	// only logged: a disk that survives because linked clones are
-	// still backed by it is something the operator has to know about,
-	// not something to discover later as unexplained used space.
-	var disksKept []string
+	if h.metricHist != nil {
+		metricID := vm.ID
+		if vm.Hypervisor == "incus" {
+			metricID = vm.Name
+		}
+		if metricID != "" {
+			if err := h.metricHist.Delete(metricID); err != nil {
+				h.logError("vm_metrics_cleanup_failed", err, metricID)
+			}
+		}
+	}
+	var disksDeleted, disksKept []string
 	if deleteDisks && vm.Name != "" && vm.Hypervisor != "incus" {
-		// Pass the VM's ACTUAL disk filenames, not just the name-based
-		// convention: after a rename the disk keeps its original filename
-		// (<oldname>.qcow2), so a name-only sweep would orphan it.
-		var diskNames []string
-		var keptByOwnership []string
-		type volRef struct{ pool, name string }
-		var removedRefs []volRef
+		var diskVolumes []models.DiskVolumeRef
 		for _, d := range vm.Disks {
-			if d.Device != "disk" || d.Name == "" {
+			if d.Device != "disk" || d.Source == "" {
 				continue
 			}
-			pool, volName := d.Pool, filepath.Base(d.Source)
-			if pool != "" && volName != "" {
-				// Ownership, not just attachment: a volume registered to
-				// another user must survive even when it is mounted on this
-				// VM (F7/F9 let it be mounted in the first place).
-				if allowed, _ := h.requireVolumeAccess(r, pool, volName); !allowed {
-					keptByOwnership = append(keptByOwnership, d.Source)
-					continue
-				}
-				removedRefs = append(removedRefs, volRef{pool, volName})
+			ref, ok := diskVolumeRef(d)
+			if !ok {
+				disksKept = append(disksKept, d.Source)
+				continue
 			}
-			diskNames = append(diskNames, d.Name)
+			if allowed, _ := h.requireVolumeAccess(r, ref.Pool, ref.Name); !allowed {
+				disksKept = append(disksKept, d.Source)
+				continue
+			}
+			diskVolumes = append(diskVolumes, ref)
 		}
-		var derr error
-		disksDeleted, disksKept, derr = h.compute.DeleteVMDiskFiles(vm.Name, diskNames...)
-		disksKept = append(disksKept, keptByOwnership...)
-		if h.volumeOwners != nil {
-			deleted := make(map[string]bool, len(disksDeleted))
-			for _, path := range disksDeleted {
-				deleted[filepath.Base(path)] = true
+		for _, ref := range snapshotVolumes {
+			if allowed, _ := h.requireVolumeAccess(r, ref.Pool, ref.Name); !allowed {
+				disksKept = append(disksKept, ref.Source)
+				continue
 			}
-			for _, ref := range removedRefs {
-				if deleted[ref.name] {
-					_ = h.volumeOwners.Delete(ref.pool, ref.name)
+			diskVolumes = append(diskVolumes, ref)
+		}
+
+		deleted, kept, derr := h.compute.DeleteVMDiskFiles(diskVolumes)
+		disksDeleted = deleted
+		disksKept = append(disksKept, kept...)
+		if h.volumeOwners != nil {
+			deletedRefs := make(map[string]bool, len(deleted))
+			for _, path := range deleted {
+				deletedRefs[path] = true
+			}
+			for _, ref := range diskVolumes {
+				if deletedRefs[ref.Pool+"/"+ref.Name] {
+					_ = h.volumeOwners.Delete(ref.Pool, ref.Name)
 				}
 			}
 		}
@@ -1430,19 +1510,14 @@ func (h *Handler) DeleteVM(w http.ResponseWriter, r *http.Request) {
 			h.logError("vm_disk_cleanup_failed", derr, vm.Name)
 		} else if len(disksKept) > 0 {
 			h.logError("vm_disk_cleanup_skipped",
-				fmt.Errorf("still in use, locked, or the backing file of a linked clone: %v", disksKept), vm.Name)
+				fmt.Errorf("disk cleanup skipped: %v", disksKept), vm.Name)
 		}
 		// The cloud-init seed ISO lives outside every storage pool
-		// (see cloudinitDir's doc comment) and outside vm.Disks, so
-		// DeleteVMDiskFiles' pool sweep never sees it. Confirmed live
-		// during an audit: deleting a cloud-init VM with ?disks=true
-		// removed the qcow2 but left seed-<vm>.iso behind forever,
-		// since nothing else ever references or cleans that path.
-		isoPath := filepath.Join(h.cloudinitDir(), cloudInitSeedName(vm.Name))
-		if rerr := os.Remove(isoPath); rerr == nil {
-			disksDeleted = append(disksDeleted, isoPath)
-		} else if !errors.Is(rerr, os.ErrNotExist) {
-			h.logError("vm_cloudinit_seed_cleanup_failed", rerr, vm.Name)
+		// and is cleaned up separately from the storage volumes, only
+		// once libvirt confirms no live, persistent or snapshot XML
+		// still references it.
+		if cd := h.findCloudInitCdrom(vm.Disks); cd != nil && h.removeUnusedCloudInitSeed(cd.Source) {
+			disksDeleted = append(disksDeleted, cd.Source)
 		}
 	}
 	// Clean up any orphaned per-VM state so the stores never keep
@@ -1475,9 +1550,21 @@ func (h *Handler) DeleteVM(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// diskVolumeRef uses the actual file source, since DiskInfo.Name can
+// display a backing image instead of the attached volume.
+func diskVolumeRef(d models.DiskInfo) (models.DiskVolumeRef, bool) {
+	if d.Device != "disk" || d.Type != "file" || d.Pool == "" || !filepath.IsAbs(d.Source) {
+		return models.DiskVolumeRef{}, false
+	}
+	name := filepath.Base(d.Source)
+	if name == "/" || name == "." || name == ".." {
+		return models.DiskVolumeRef{}, false
+	}
+	return models.DiskVolumeRef{Pool: d.Pool, Name: name, Source: d.Source}, true
+}
+
 // deleteRemoteVM deletes a VM of a remote libvirt node. With ?disks=true the
-// volumes are removed THROUGH LIBVIRT on that node (never the local-FS sweep
-// of DeleteVMDiskFiles, which would act on this host). Local-side cleanup
+// volumes are removed through libvirt on that node. Local-side cleanup
 // (firewall, scheduler, covers) does not apply: those stores belong to the
 // node that owns the VM.
 func (h *Handler) deleteRemoteVM(w http.ResponseWriter, r *http.Request, id string) {

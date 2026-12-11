@@ -569,7 +569,7 @@
     <!-- Safe Apply bar -->
     {#if hasPending}
       <div
-        class="rounded-xl border border-warning/40 bg-warning/10 p-4 flex flex-wrap items-center gap-3"
+        class="rounded-xl border border-warning/40 bg-warning/10 text-foreground p-4 flex flex-wrap items-center gap-3"
         role="alert"
       >
         <div class="flex-1 min-w-[220px]">
@@ -669,7 +669,10 @@
 
     <!-- Conflict warnings (duplicates + shadowed rows) -->
     {#if conflicts.length > 0}
-      <div class="rounded-xl border border-warning/40 bg-warning/10 p-4 space-y-1" role="alert">
+      <div
+        class="rounded-xl border border-warning/40 bg-warning/10 text-foreground p-4 space-y-1"
+        role="alert"
+      >
         <p class="text-sm font-semibold text-warning-foreground">{t('firewall.conflictsTitle')}</p>
         {#each conflicts as c (`${c.scope}-${c.index}`)}
           <p class="text-xs text-muted-foreground">

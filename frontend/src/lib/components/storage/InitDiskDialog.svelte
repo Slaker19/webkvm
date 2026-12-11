@@ -487,7 +487,7 @@
                   type="button"
                   onclick={() => togglePreset(preset.opt)}
                   title={t(preset.descKey)}
-                  class="group inline-flex items-center gap-1 px-2 py-1 rounded-full border text-[11px] font-mono transition-all duration-150 active:scale-95 {active
+                  class="group inline-flex items-center gap-1 px-2 py-1 rounded-full border text-[11px] font-mono transition duration-150 active:scale-95 {active
                     ? 'border-accent bg-accent/15 text-accent font-semibold'
                     : 'border-border text-muted-foreground hover:text-foreground hover:border-foreground/30 hover:bg-muted/40'}"
                 >

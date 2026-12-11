@@ -35,6 +35,7 @@
   --color-accent-subtle: var(--accent-subtle);
   --color-accent-subtle-hover: var(--accent-subtle-hover);
   --color-primary: var(--primary);
+  --color-primary-strong: var(--primary-strong);
   --color-primary-foreground: var(--primary-foreground);
   --color-border: var(--border);
   --color-border-hover: var(--border-hover);
@@ -103,9 +104,9 @@
     --tertiary-foreground: #a1a1aa;
 
     /* Accent (indigo) — buttons, links, focus rings ONLY */
-    --accent: #5b5ef0;
+    --accent: #818cf8;
     --accent-foreground: #ffffff;
-    --accent-hover: #818cf8;
+    --accent-hover: #a5b4fc;
     /* Accent as TEXT/outline-on-dark: the button fill #5b5ef0 is only 3.5:1
        on the dark surfaces, so text uses the lighter hover shade (>= 5.4:1
        on every surface and tint); light theme uses the accent itself. */
@@ -113,14 +114,18 @@
     --accent-subtle: rgba(99, 102, 241, 0.1);
     --accent-subtle-hover: rgba(99, 102, 241, 0.15);
 
-    /* Primary — alias of accent, consumed by shadcn Button default variant */
-    --primary: #5b5ef0;
+    /* Primary is text/tint on this surface; --primary-strong is the filled
+       button colour that white text still passes on. */
+    --primary: #818cf8;
+    --primary-strong: #4338ca;
     --primary-foreground: #ffffff;
 
     /* Borders */
     --border: #232328;
     --border-hover: #2e2e34;
-    --input: #232328;
+    /* A field's edge must be identifiable: 3:1 against --card
+       (WCAG 1.4.11). #232328 sat at 1.19:1 and disappeared. */
+    --input: #66666f;
     --ring: #6366f1;
 
     /* Status colors */
@@ -171,10 +176,11 @@
     --tertiary-foreground: #a1a1aa;
     --border: #1a1a1f;
     --border-hover: #26262e;
-    --input: #1a1a1f;
+    /* 3:1 against the OLED card; see the zinc block. */
+    --input: #62626a;
     --text-primary: #ffffff;
     --text-secondary: #a1a1aa;
-    --text-muted: #71717a;
+    --text-muted: #8b8b94;
   }
 
   /* Modern Light Theme */
@@ -198,16 +204,18 @@
     --tertiary-foreground: #475569;
     --border: #e2e8f0;
     --border-hover: #cbd5e1;
-    --input: #e2e8f0;
+    /* 3:1 against the white card; see the zinc block. */
+    --input: #8492a6;
     --text-primary: #0f172a;
     --text-secondary: #64748b;
-    --text-muted: #64748b;
+    --text-muted: #475569;
 
     /* Status/primary tokens darkened for WCAG AA (>= 4.5:1) text on the
        light surfaces and on their own 10-15% tinted backgrounds. */
     --accent: #4f46e5;
     --accent-text: var(--accent);
     --primary: #4f46e5;
+    --primary-strong: #4f46e5;
     --ring: #4f46e5;
     --success: #166534;
     --success-foreground: #ffffff;
@@ -219,7 +227,12 @@
     --destructive-foreground: #ffffff;
   }
 
-  /* Accent Color Variants */
+  /* Accent Color Variants.
+     On the dark themes (default zinc and OLED) the accent stays bright so 383
+     `text-accent` usages remain legible, while --primary is the darkened shade
+     that a filled button needs under white text. The light theme uses the dark
+     shade for both. --ring follows the accent so the focus outline stays
+     visible on the surface it sits on. */
   :root[data-accent='emerald'],
   html[data-accent='emerald'] {
     --accent: #10b981;
@@ -227,6 +240,7 @@
     --accent-subtle: rgba(16, 185, 129, 0.1);
     --accent-subtle-hover: rgba(16, 185, 129, 0.15);
     --primary: #10b981;
+    --primary-strong: #047857;
     --ring: #10b981;
   }
 
@@ -237,17 +251,19 @@
     --accent-subtle: rgba(59, 130, 246, 0.1);
     --accent-subtle-hover: rgba(59, 130, 246, 0.15);
     --primary: #3b82f6;
+    --primary-strong: #2563eb;
     --ring: #3b82f6;
   }
 
   :root[data-accent='violet'],
   html[data-accent='violet'] {
-    --accent: #8b5cf6;
-    --accent-hover: #a78bfa;
+    --accent: #a78bfa;
+    --accent-hover: #c4b5fd;
     --accent-subtle: rgba(139, 92, 246, 0.1);
     --accent-subtle-hover: rgba(139, 92, 246, 0.15);
-    --primary: #8b5cf6;
-    --ring: #8b5cf6;
+    --primary: #a78bfa;
+    --primary-strong: #6d28d9;
+    --ring: #a78bfa;
   }
 
   :root[data-accent='amber'],
@@ -257,6 +273,7 @@
     --accent-subtle: rgba(245, 158, 11, 0.1);
     --accent-subtle-hover: rgba(245, 158, 11, 0.15);
     --primary: #f59e0b;
+    --primary-strong: #b45309;
     --ring: #f59e0b;
   }
 
@@ -267,35 +284,57 @@
     --accent-subtle: rgba(244, 63, 94, 0.1);
     --accent-subtle-hover: rgba(244, 63, 94, 0.15);
     --primary: #f43f5e;
+    --primary-strong: #be123c;
     --ring: #f43f5e;
   }
 
-  /* Light theme accent variants: darker shades so white button text keeps
-     >= 4.5:1. */
-  :root:not(.dark)[data-accent='emerald'] {
+  /* Light theme: the surface is white, so the darkened shade is the one that
+     passes with white text and as text on the card. */
+  :root[data-theme='light'][data-accent='emerald'],
+  html[data-theme='light'][data-accent='emerald'] {
     --accent: #047857;
+    --accent-hover: #065f46;
     --primary: #047857;
+    --primary-strong: #047857;
     --ring: #047857;
   }
-  :root:not(.dark)[data-accent='blue'] {
+  :root[data-theme='light'][data-accent='blue'],
+  html[data-theme='light'][data-accent='blue'] {
     --accent: #2563eb;
+    --accent-hover: #1d4ed8;
     --primary: #2563eb;
+    --primary-strong: #2563eb;
     --ring: #2563eb;
   }
-  :root:not(.dark)[data-accent='violet'] {
+  :root[data-theme='light'][data-accent='violet'],
+  html[data-theme='light'][data-accent='violet'] {
     --accent: #6d28d9;
+    --accent-hover: #5b21b6;
     --primary: #6d28d9;
+    --primary-strong: #6d28d9;
     --ring: #6d28d9;
   }
-  :root:not(.dark)[data-accent='amber'] {
+  :root[data-theme='light'][data-accent='amber'],
+  html[data-theme='light'][data-accent='amber'] {
     --accent: #b45309;
+    --accent-hover: #92400e;
     --primary: #b45309;
+    --primary-strong: #b45309;
     --ring: #b45309;
   }
-  :root:not(.dark)[data-accent='rose'] {
+  :root[data-theme='light'][data-accent='rose'],
+  html[data-theme='light'][data-accent='rose'] {
     --accent: #be123c;
+    --accent-hover: #9f1239;
     --primary: #be123c;
+    --primary-strong: #be123c;
     --ring: #be123c;
+  }
+
+  /* No horizontal scroll at any width; clipped, not a scroll container. */
+  html,
+  body {
+    overflow-x: clip;
   }
 
   body {
@@ -645,14 +684,6 @@
   }
 }
 
-/* Clear, consistent keyboard focus for plain links and custom
-   interactive elements (buttons already use the ring utilities). */
-a:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-  border-radius: 2px;
-}
-
 /* Transparency checkerboard background for media previews */
 .checkerboard-bg {
   background-image:
@@ -711,6 +742,22 @@ a:focus-visible {
   textarea:disabled {
     cursor: not-allowed;
   }
+
+  :is(
+    a,
+    button,
+    input,
+    select,
+    textarea,
+    summary,
+    [tabindex],
+    [role='button'],
+    [role='tab'],
+    [role='switch']
+  ):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
 }
 
 /* R-03: touch target. 44 px is the smallest a thumb hits reliably; the
@@ -719,7 +766,7 @@ a:focus-visible {
    inside paragraphs are untouched. */
 @media (pointer: coarse) {
   a[href],
-  button,
+  button:not(:disabled),
   select,
   summary,
   textarea,

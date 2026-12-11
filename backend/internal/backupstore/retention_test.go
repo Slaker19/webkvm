@@ -153,6 +153,78 @@ func TestRetentionBucket_UTC(t *testing.T) {
 	}
 }
 
+func newRetentionTestStore(t *testing.T, dir string) *Store {
+	t.Helper()
+	s, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func recordFleetRuns(t *testing.T, s *Store, targetID string, filenames ...string) {
+	t.Helper()
+	for _, filename := range filenames {
+		if err := s.recordRunScope(targetID, runSuffixFromFilename(filename), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestRetentionFailedRunDoesNotDisplaceGoodRuns(t *testing.T) {
+	dir := t.TempDir()
+	s := newRetentionTestStore(t, dir)
+	pool := filepath.Join(dir, "pool")
+	if err := os.Mkdir(pool, 0755); err != nil {
+		t.Fatal(err)
+	}
+	tgt, err := s.CreateTargetOpts("local", pool, TargetLocal, "all", nil, TargetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for i := 0; i < 7; i++ {
+		at := time.Date(2026, 1, i+1, 0, 0, 0, 0, time.UTC)
+		name := fmt.Sprintf("webkvm-h-%s-aaa%03d-config.tar.zst", at.Format("20060102T150405.000000000Z"), i)
+		path := filepath.Join(pool, name)
+		if err := os.WriteFile(path, []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, name)
+		if i == 6 { // no catalog scope or job: legacy
+			continue
+		}
+		recordFleetRuns(t, s, tgt.ID, name)
+		status := "success"
+		job := Job{TargetID: tgt.ID, Filename: name, Mode: "full", Status: status, StartedAt: at}
+		if i == 5 {
+			job.Status = "error"
+			job.Filename = ""
+			job.RunSuffix = runSuffixFromFilename(name)
+		}
+		if _, err := s.RecordJob(job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.RecordJob(Job{TargetID: tgt.ID, Filename: names[0], Status: "error", Stage: "failed", StartedAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	tgt.Retention = RetentionPolicy{KeepLast: 5}
+	removed, err := ApplyRetention(s, tgt)
+	if err != nil || removed != 1 {
+		t.Fatalf("removed=%d err=%v", removed, err)
+	}
+	for i, name := range names {
+		_, err := os.Stat(filepath.Join(pool, name))
+		if i == 5 && !os.IsNotExist(err) || i != 5 && err != nil {
+			t.Errorf("run %d: %v", i, err)
+		}
+	}
+}
+
 // TestApplyRetention_PrunesOldLocalRuns: con un target local y una política,
 // ApplyRetention borra los runs viejos y conserva los nuevos.
 func TestApplyRetention_PrunesOldLocalRuns(t *testing.T) {
@@ -186,6 +258,7 @@ func TestApplyRetention_PrunesOldLocalRuns(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(pool, f.name), []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		recordFleetRuns(t, s, tgt.ID, f.name)
 		if err := os.Chtimes(filepath.Join(pool, f.name), f.at, f.at); err != nil {
 			t.Fatal(err)
 		}
@@ -194,6 +267,7 @@ func TestApplyRetention_PrunesOldLocalRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	recordFleetRuns(t, s, tgt.ID, recent)
 	tgt.Retention = RetentionPolicy{KeepLast: 1}
 	removed, err := ApplyRetention(s, tgt)
 	if err != nil {
@@ -249,6 +323,7 @@ func TestSweepRetention_IsolatesFailures(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	recordFleetRuns(t, s, goodTgt.ID, oldFile, recent)
 	oldAt := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	if err := os.Chtimes(filepath.Join(goodPath, oldFile), oldAt, oldAt); err != nil {
 		t.Fatal(err)
@@ -300,15 +375,18 @@ func TestSweepRetention_SingleVMRunsDoNotPruneFleet(t *testing.T) {
 	}
 	at := func(day int) time.Time { return time.Date(2026, 1, day, 12, 0, 0, 0, time.UTC) }
 
-	// Fleet runs (two VMs + config), days 1 and 2. Unmatched in the job
-	// log, as a legacy / evicted run would be.
+	// Fleet runs (two VMs + config), days 1 and 2.
 	for _, d := range []struct {
 		day int
 		rnd string
 	}{{1, "fff001"}, {2, "fff002"}} {
 		write(name(d.day, d.rnd, "vma"), at(d.day))
 		write(name(d.day, d.rnd, "vmb"), at(d.day))
-		write(name(d.day, d.rnd, "config"), at(d.day))
+		config := name(d.day, d.rnd, "config")
+		write(config, at(d.day))
+		if _, err := s.RecordJob(Job{TargetID: tgt.ID, Mode: "full", Stage: "done", Status: "success", StartedAt: at(d.day), Filename: config}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// Three ad-hoc single-VM runs of vm-a, days 3..5, recorded as scoped jobs.
 	for i, d := range []int{3, 4, 5} {
@@ -322,6 +400,34 @@ func TestSweepRetention_SingleVMRunsDoNotPruneFleet(t *testing.T) {
 		}
 	}
 
+	// An archive with no trustworthy backup job must stay out of every group.
+	unknown := name(6, "eee001", "config")
+	write(unknown, at(6))
+	// Reconcile can adopt an orphan into the display history without knowing
+	// whether it was a fleet or a per-VM backup.
+	if _, err := s.RecordJob(Job{TargetID: tgt.ID, Mode: "full", Status: "success", StartedAt: at(6), Filename: unknown}); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate upgrading a store written before the separate catalog existed.
+	if err := os.Remove(s.runScopesPath()); err != nil {
+		t.Fatal(err)
+	}
+	s = newRetentionTestStore(t, dir)
+	// Rotate the global display history and restart as the janitor would see it.
+	for i := range 200 {
+		id := fmt.Sprintf("new-%d", i)
+		s.jobs[id] = &Job{ID: id, TargetID: "other-target", StartedAt: at(7).Add(time.Duration(i))}
+	}
+	if err := s.saveJobs(); err != nil {
+		t.Fatal(err)
+	}
+	s = newRetentionTestStore(t, dir)
+	for _, j := range s.ListJobs(0) {
+		if j.TargetID == tgt.ID {
+			t.Fatal("fixture failed to evict all jobs for the target")
+		}
+	}
+
 	removed, err := sweepRetention(s, slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	if err != nil {
 		t.Fatal(err)
@@ -332,11 +438,15 @@ func TestSweepRetention_SingleVMRunsDoNotPruneFleet(t *testing.T) {
 	for _, f := range []string{
 		name(1, "fff001", "vmb"), name(1, "fff001", "config"),
 		name(2, "fff002", "vmb"), name(2, "fff002", "config"),
-		name(4, "aaa002", "vma"), name(5, "aaa003", "vma"),
+		name(4, "aaa002", "vma"), name(5, "aaa003", "vma"), unknown,
 	} {
 		if _, err := os.Stat(filepath.Join(pool, f)); err != nil {
 			t.Errorf("%s should be kept: %v", f, err)
 		}
+	}
+	s = newRetentionTestStore(t, dir)
+	if _, ok := s.targetRunScopes(tgt.ID)[runSuffixFromFilename(name(3, "aaa001", "vma"))]; ok {
+		t.Fatal("successfully deleted run still has a scope record")
 	}
 	if _, err := os.Stat(filepath.Join(pool, name(3, "aaa001", "vma"))); !os.IsNotExist(err) {
 		t.Errorf("oldest ad-hoc vm-a run should be pruned")
@@ -383,6 +493,7 @@ func TestApplyRetention_IncrementalChainProtectedEvenWithoutJobRecords(t *testin
 	_ = os.Chtimes(filepath.Join(pool, incFile), newAt, newAt)
 	_ = os.Chtimes(filepath.Join(pool, incCfg), newAt, newAt)
 
+	recordFleetRuns(t, s, tgt.ID, baseFile, incFile)
 	// Chain recorded with nonexistent job IDs (simulates evicted job records)
 	cs := NewChainStore(s.dataDir, tgt.ID)
 	_, _ = cs.AppendEntry("vm1", tgt.ID, "vm1", CheckpointEntry{
@@ -419,6 +530,15 @@ func TestApplyRetention_IncrementalChainProtectedEvenWithoutJobRecords(t *testin
 			t.Errorf("file %s should be kept, got err: %v", f, err)
 		}
 	}
+	if _, err := s.RecordJob(Job{TargetID: tgt.ID, Mode: "incremental", Filename: baseFile, Status: "error", StartedAt: oldAt}); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := ApplyRetention(s, tgt); err != nil || removed != 0 {
+		t.Fatalf("failed base still needed by good chain: removed=%d err=%v", removed, err)
+	}
+	if _, err := os.Stat(filepath.Join(pool, baseFile)); err != nil {
+		t.Fatalf("required failed base removed: %v", err)
+	}
 }
 
 func TestApplyRetentionKeepsSharedRunAndStopsOnUnreadableCatalog(t *testing.T) {
@@ -453,6 +573,7 @@ func TestApplyRetentionKeepsSharedRunAndStopsOnUnreadableCatalog(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	recordFleetRuns(t, store, target.ID, standalone, baseA, incrementB)
 	catalog := NewChainStore(store.dataDir, target.ID)
 	if removed, err := ApplyRetention(store, target); err == nil || removed != 0 {
 		t.Fatalf("missing catalog: removed=%d err=%v; want error and no deletion", removed, err)
@@ -526,12 +647,17 @@ func TestApplyRetentionKeepsCatalogAfterPartialDeletion(t *testing.T) {
 	if err := os.Chtimes(filepath.Join(dir, newConfig), newest, newest); err != nil {
 		t.Fatal(err)
 	}
+	recordFleetRuns(t, store, target.ID, oldDisk, newConfig)
 	catalog := NewChainStore(store.dataDir, target.ID)
 	if err := catalog.Save([]*Chain{{VMID: "a", Entries: []CheckpointEntry{{BackupFile: oldDisk}}}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ApplyRetention(store, target); err == nil {
 		t.Fatal("partial run deletion should return an error")
+	}
+	reopened := newRetentionTestStore(t, dir)
+	if _, ok := reopened.targetRunScopes(target.ID)[runSuffixFromFilename(oldDisk)]; !ok {
+		t.Fatal("partially deleted run lost its scope record")
 	}
 	if chain, err := catalog.GetChain("a"); err != nil || chain == nil {
 		t.Fatalf("catalog was lost after partial deletion: chain=%v err=%v", chain, err)

@@ -202,7 +202,7 @@ func TestPrometheusMetrics_IdentityChecks(t *testing.T) {
 
 	admJWT, _, _ := authMgr.GenerateTokenWithMustChange("adm", models.RoleAdmin, false, epochOf("adm"))
 	viewJWT, _, _ := authMgr.GenerateTokenWithMustChange("view", models.RoleViewer, false, epochOf("view"))
-	mfaJWT, _ := authMgr.GenerateMFAToken("adm")
+	mfaJWT, _ := authMgr.GenerateMFAToken("adm", epochOf("adm"))
 	_, admAPI, _ := tokStore.Create("a", "adm", models.RoleAdmin, nil, 0, epochOf("adm"))
 	_, viewAPI, _ := tokStore.Create("v", "view", models.RoleViewer, nil, 0, epochOf("view"))
 

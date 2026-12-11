@@ -3,6 +3,7 @@ package libvirt
 import (
 	"bytes"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"time"
 
@@ -45,6 +46,16 @@ type xmlMetaRoot struct {
 	UpdatedAt int64    `xml:"updated_at,omitempty"`
 }
 
+// CanonicalDomainID resolves a UUID or name to the libvirt domain UUID.
+func (c *Connector) CanonicalDomainID(id string) (string, error) {
+	dom, err := c.lookupDomain(id)
+	if err != nil {
+		return "", err
+	}
+	defer dom.Free()
+	return dom.GetUUIDString()
+}
+
 // GetVMMeta fetches and parses the <metadata><webkvm:meta> element of a
 // domain. Returns an empty VMMeta (not an error) if the domain has no
 // WebKVM metadata yet.
@@ -55,10 +66,16 @@ func (c *Connector) GetVMMeta(uuid string) (models.VMMeta, error) {
 	}
 	defer dom.Free()
 
+	return getDomainVMMeta(dom)
+}
+
+func getDomainVMMeta(dom *libvirt.Domain) (models.VMMeta, error) {
 	raw, err := dom.GetMetadata(libvirt.DOMAIN_METADATA_ELEMENT, webkvmNamespace, libvirt.DOMAIN_AFFECT_CONFIG)
 	if err != nil {
-		// No metadata yet → empty.
-		return models.VMMeta{}, nil
+		if errors.Is(err, libvirt.ERR_NO_DOMAIN_METADATA) {
+			return models.VMMeta{}, nil
+		}
+		return models.VMMeta{}, err
 	}
 	if raw == "" {
 		return models.VMMeta{}, nil

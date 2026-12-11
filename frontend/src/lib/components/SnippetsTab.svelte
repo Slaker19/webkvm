@@ -272,7 +272,7 @@ write_files:
     <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
       {#each filteredSnippets as sn (sn.id)}
         <div
-          class="group relative flex flex-col justify-between rounded-2xl border border-border bg-card p-4 hover:border-accent/40 hover:shadow-md transition-all"
+          class="group relative flex flex-col justify-between rounded-2xl border border-border bg-card p-4 hover:border-accent/40 hover:shadow-md transition"
         >
           <div>
             <div class="flex items-start justify-between gap-2 mb-2">

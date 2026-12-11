@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"webkvm/internal/auth"
 	"webkvm/internal/compute"
 	"webkvm/internal/libvirt"
 	"webkvm/internal/nodes"
@@ -108,24 +109,29 @@ type consoleTarget struct {
 
 // consoleTarget resolves the graphics endpoint of VM id (typ "vnc" or
 // "spice") for this handler. It enforces the ticket binding and answers the
-// HTTP error itself, returning ok=false. Local handlers keep the exact
-// historical behaviour (dial happens later, from the proxy); remote ones
+// HTTP error itself, returning ok=false. Local handlers dial later,
+// from the proxy; remote ones
 // connect BEFORE the WebSocket upgrade so a typed JSON error can still be
 // returned.
 func (h *Handler) consoleTarget(w http.ResponseWriter, r *http.Request, id, typ string) (consoleTarget, bool) {
-	if !h.checkConsoleTicket(w, r, id) {
+	target := h.consoleVM(r)
+	if !h.checkConsoleTicket(w, r, target.scope) {
 		return consoleTarget{}, false
 	}
 	if !h.isRemote() {
 		var info compute.GraphicsInfo
 		var err error
 		if typ == "spice" {
-			info, err = h.compute.GetSPICEInfo(id)
+			info, err = target.backend.GetSPICEInfo(target.id)
 		} else {
-			info, err = h.compute.GetVNCInfo(id)
+			info, err = target.backend.GetVNCInfo(target.id)
 		}
 		if err != nil {
 			jsonErr(w, http.StatusNotFound, err.Error())
+			return consoleTarget{}, false
+		}
+		if info.Port < 1 || info.Port > 65535 {
+			jsonErr(w, http.StatusNotFound, libvirt.ErrGraphicsNotRunning.Error())
 			return consoleTarget{}, false
 		}
 		host := h.cfg.VNCProxyHost
@@ -238,14 +244,6 @@ func bindConsoleTicket(tk, nodeID, vmID string, ttl time.Duration) {
 	consoleBinds[sha256.Sum256([]byte(tk))] = consoleBinding{nodeID: nodeID, vmID: vmID, exp: now.Add(ttl)}
 }
 
-func ticketFromRequest(r *http.Request) string {
-	q := r.URL.Query()
-	if v := q.Get("vt"); v != "" {
-		return v
-	}
-	return q.Get("ticket")
-}
-
 func (h *Handler) consoleNodeID() string {
 	if h.remote == nil {
 		return ""
@@ -254,23 +252,17 @@ func (h *Handler) consoleNodeID() string {
 }
 
 // checkConsoleTicket refuses (403) a console ticket used on another node or
-// VM than the one it was issued for. Requests that authenticate with a
-// session token carry no ticket and are unaffected. An unknown ticket is only
-// tolerated on the local host (legacy behaviour); a remote node never accepts
-// one it did not mint.
+// VM than the one it was issued for. A ticket must have an active console
+// binding even on the local host. Session and API token requests are unaffected.
 func (h *Handler) checkConsoleTicket(w http.ResponseWriter, r *http.Request, vmID string) bool {
-	tk := ticketFromRequest(r)
-	if tk == "" {
+	key, authenticatedWithTicket := auth.AuthenticatedTicketFingerprint(r)
+	if !authenticatedWithTicket {
 		return true
 	}
 	consoleBindMu.Lock()
-	b, ok := consoleBinds[sha256.Sum256([]byte(tk))]
+	b, ok := consoleBinds[key]
 	consoleBindMu.Unlock()
-	node := h.consoleNodeID()
-	if ok && time.Now().After(b.exp) {
-		ok = false
-	}
-	if (ok && (b.nodeID != node || b.vmID != vmID)) || (!ok && node != "") {
+	if !ok || time.Now().After(b.exp) || b.nodeID != h.consoleNodeID() || b.vmID != vmID {
 		jsonErrCode(w, http.StatusForbidden, "ticket_scope", "ticket not valid for this node or VM")
 		return false
 	}

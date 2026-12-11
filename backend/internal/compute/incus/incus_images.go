@@ -611,14 +611,6 @@ func fetchDynamicSimplestreamsImagesForArch(targetArch string) []models.IncusIma
 	return res
 }
 
-func parseSimplestreamsProducts(products []string) []models.IncusImageItem {
-	targetArch, err := simplestreamsArchitecture(runtime.GOARCH)
-	if err != nil {
-		return nil
-	}
-	return parseSimplestreamsProductsForArch(products, targetArch)
-}
-
 func parseSimplestreamsProductsForArch(products []string, targetArch string) []models.IncusImageItem {
 
 	type key struct {

@@ -224,7 +224,7 @@ Rules apply atomically with safeguards that prevent locking yourself out of SSH.
 
 ## 6. Backups
 
-1. Create a backup **target** (local folder or NFS/SMB/SFTP mount).
+1. Create a backup **target** (local folder, NFS/SMB mount, SFTP, S3 or Proxmox Backup Server).
 2. Create a **schedule** (cron expression) or run one manually.
 3. The runner produces one archive per VM (`vm-<name>.tar.zst`) plus a config
    archive (`config.tar.zst`), optional SHA-256 verification and automatic
@@ -234,6 +234,29 @@ Rules apply atomically with safeguards that prevent locking yourself out of SSH.
 5. Secrets (webhooks, SMTP, SFTP, CIFS) are never included in config backups.
 
 Progress shows live in the notification center and under **Backup → Jobs**.
+### Proxmox Backup Server as a target
+
+A `pbs` target uploads each run to a Proxmox Backup Server repository instead of
+writing local archives:
+
+1. Install `proxmox-backup-client` on the WebKVM host (Proxmox's `pbs` repo).
+2. On the PBS side create a datastore and a user with the `DatastoreAdmin` role.
+3. In **Backup → Targets** choose *Proxmox Backup Server* and fill in:
+   - **Repository**: `user@realm@host:datastore` (for example
+     `webkvm@pbs@192.0.2.10:wk-test`).
+   - **Fingerprint**: the datastore's SHA-256 fingerprint (PBS dashboard →
+     *Show Fingerprint*). The connection is pinned to it.
+   - **Password** (or an API token plus its `auth_id`) and an optional
+     **Backup ID** (default `webkvm`).
+4. Use **Test** before saving: it runs `snapshot list` against the repository.
+
+Each run becomes one PBS snapshot tagged with `webkvm-run=<run>`, so WebKVM can
+list it, restore it (extract) or re-import it as a new instance
+(*restore as VM*). Retention deletes individual snapshots with
+`snapshot forget`; it never prunes a whole group, so other clients sharing the
+datastore are untouched. Incremental mode is rejected and verification is a PBS
+server job (`Verify` returns 400).
+
 
 ## 7. Alerts and notifications
 

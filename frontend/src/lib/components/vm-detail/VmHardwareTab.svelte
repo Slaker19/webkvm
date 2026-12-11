@@ -33,6 +33,10 @@
   } = $props();
 
   let eName = $state('');
+  let cpuSavedWhileRunning = $state(false);
+  $effect(() => {
+    if (vm.state !== 'running') cpuSavedWhileRunning = false;
+  });
   let eVcpus = $state(2);
   let eRamMB = $state(2048);
   let eMinRamMB = $state(0);
@@ -261,10 +265,13 @@
       }
 
       await api.updateVM(vmId, data);
+      if (!isContainerVm && vm.state === 'running' && data.vcpus !== undefined) {
+        cpuSavedWhileRunning = true;
+      }
 
       const oldGroups = Array.isArray(vm.groups) ? vm.groups : [];
-      if (JSON.stringify(oldGroups.sort()) !== JSON.stringify([...eSelectedGroups].sort())) {
-        await api.updateVMMeta(vmId, { groups: eSelectedGroups }).catch(() => {});
+      if (JSON.stringify([...oldGroups].sort()) !== JSON.stringify([...eSelectedGroups].sort())) {
+        await api.updateVMMeta(vmId, { groups: eSelectedGroups });
       }
 
       hwEditing = false;
@@ -324,6 +331,14 @@
 {/snippet}
 
 <BlockCard bid="hardware" title={t('vmDetail.hardware')}>
+  {#if cpuSavedWhileRunning}
+    <p
+      role="status"
+      class="mb-3 p-2.5 rounded-lg border border-warning/30 bg-warning-subtle text-warning text-xs"
+    >
+      {t('vmDetail.cpuSavedWhileRunning')}
+    </p>
+  {/if}
   {#snippet headerActions()}
     {#if auth.canMutate()}
       {#if hwEditing}
@@ -375,7 +390,7 @@
       <button
         type="button"
         onclick={() => (editTab = 'general')}
-        class="flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 -mb-px transition-all cursor-pointer whitespace-nowrap {editTab ===
+        class="flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 -mb-px transition cursor-pointer whitespace-nowrap {editTab ===
         'general'
           ? 'border-accent text-accent'
           : 'border-transparent text-muted-foreground hover:text-foreground'}"
@@ -387,7 +402,7 @@
       <button
         type="button"
         onclick={() => (editTab = 'cpu')}
-        class="flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 -mb-px transition-all cursor-pointer whitespace-nowrap {editTab ===
+        class="flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 -mb-px transition cursor-pointer whitespace-nowrap {editTab ===
         'cpu'
           ? 'border-accent text-accent'
           : 'border-transparent text-muted-foreground hover:text-foreground'}"
@@ -399,7 +414,7 @@
       <button
         type="button"
         onclick={() => (editTab = 'display')}
-        class="flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 -mb-px transition-all cursor-pointer whitespace-nowrap {editTab ===
+        class="flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 -mb-px transition cursor-pointer whitespace-nowrap {editTab ===
         'display'
           ? 'border-accent text-accent'
           : 'border-transparent text-muted-foreground hover:text-foreground'}"
@@ -412,7 +427,7 @@
         <button
           type="button"
           onclick={() => (editTab = 'boot')}
-          class="flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 -mb-px transition-all cursor-pointer whitespace-nowrap {editTab ===
+          class="flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 -mb-px transition cursor-pointer whitespace-nowrap {editTab ===
           'boot'
             ? 'border-accent text-accent'
             : 'border-transparent text-muted-foreground hover:text-foreground'}"
@@ -424,7 +439,7 @@
         <button
           type="button"
           onclick={() => (editTab = 'container')}
-          class="flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 -mb-px transition-all cursor-pointer whitespace-nowrap {editTab ===
+          class="flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 -mb-px transition cursor-pointer whitespace-nowrap {editTab ===
           'container'
             ? 'border-accent text-accent'
             : 'border-transparent text-muted-foreground hover:text-foreground'}"
@@ -437,7 +452,7 @@
       <button
         type="button"
         onclick={() => (editTab = 'os')}
-        class="flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 -mb-px transition-all cursor-pointer whitespace-nowrap {editTab ===
+        class="flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 -mb-px transition cursor-pointer whitespace-nowrap {editTab ===
         'os'
           ? 'border-accent text-accent'
           : 'border-transparent text-muted-foreground hover:text-foreground'}"
@@ -472,7 +487,7 @@
                         eSelectedGroups = [...eSelectedGroups, g.name];
                       }
                     }}
-                    class="text-xs px-2.5 py-1 rounded-full border transition-all cursor-pointer font-medium select-none {active
+                    class="text-xs px-2.5 py-1 rounded-full border transition cursor-pointer font-medium select-none {active
                       ? 'border-transparent text-white shadow-sm ring-1 ring-white/20'
                       : 'hover:bg-muted/60 opacity-80 hover:opacity-100'}"
                     style={active

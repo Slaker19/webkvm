@@ -27,8 +27,16 @@ WebKVM admite tres mecanismos de autenticación según el tipo de cliente:
 
 ### 1. Autenticación y Cuentas
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:7c200bd3a61ef4f0d62191a2f88535453c3bc5c54927f3bf4398187a85addc78 -->
+
 #### `POST /api/auth/login`
 Inicia sesión y genera las cookies o el token JWT.
+
+El inicio de sesión con contraseña y los pasos finales de MFA y de llave de acceso requieren `Content-Type: application/json`. Los clientes de navegador usan el mismo origen que el servidor o un origen HTTP(S) exacto configurado en `CORS_ORIGIN`; los comodines no autorizan el inicio de sesión. Los clientes de línea de comandos pueden omitir la cabecera `Origin`.
+
+<!-- /coderabbit-ai-generated:v1 -->
 - **Cuerpo de la Petición**:
   ```json
   {
@@ -272,9 +280,10 @@ de **Safe-Apply** que no te puede dejar fuera.
 
 ### 10. Copias de Seguridad
 
-- `GET`/`POST /api/backup/targets` — Listar o crear un destino (carpeta local, montaje NFS/SMB, SFTP).
+- `GET`/`POST /api/backup/targets` — Listar o crear un destino (carpeta local, montaje NFS/SMB, SFTP, S3 o `pbs` para Proxmox Backup Server).
+  - **Destinos `pbs`**: aceptan `repository` (`user@realm@host:datastore`), los campos opcionales `namespace`, `fingerprint`, `auth_id` y `backup_id` (por defecto `webkvm`), además de `password` y `encryption_key` de solo escritura (nunca se devuelven en `GET`). Requiere `proxmox-backup-client` en el host; sube archivos `.pxar` desde el staging de la ejecución, los restaura por snapshot y borra snapshots sueltos con `snapshot forget` (nunca un prune de grupo). No soporta modo incremental (se rechaza con `400`) y la verificación la ejecuta el servidor PBS (`GET /api/backup/targets/{id}/verify` devuelve `400`).
 - `PUT`/`DELETE /api/backup/targets/{id}` — Actualizar o eliminar un destino; `DELETE /api/backup/targets/{id}/config` borra solo su archivo de configuración almacenado.
-- `POST /api/backup/targets/test` — Validar conectividad y permisos de escritura antes de guardar.
+- `POST /api/backup/targets/test` — Validar conectividad y permisos de escritura antes de guardar (para `pbs`, comprueba el acceso al repositorio con `proxmox-backup-client`).
 - `POST /api/backup/targets/{id}/run` — Lanzar una copia; devuelve el identificador del trabajo.
 - `GET /api/backup/targets/{id}/files` y `DELETE …/files/{filename}` — Explorar y purgar los archivos de un destino.
 - `GET /api/backup/targets/{id}/verify` — Recomprobar el SHA-256 de los archivos almacenados.

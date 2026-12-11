@@ -4,12 +4,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"webkvm/internal/models"
 )
 
 type Owner struct {
@@ -102,6 +105,16 @@ func (s *Store) Get(pool, name string) (Owner, bool) {
 }
 
 func (s *Store) Set(pool, name string, o Owner) error {
+	return s.set(pool, name, o, true)
+}
+
+// SetIfAbsent registers a new volume without replacing existing ownership.
+// A conflicting record returns an error matching os.ErrExist.
+func (s *Store) SetIfAbsent(pool, name string, o Owner) error {
+	return s.set(pool, name, o, false)
+}
+
+func (s *Store) set(pool, name string, o Owner, replace bool) error {
 	if !valid(pool) || !valid(name) {
 		return errors.New("invalid volume name")
 	}
@@ -109,6 +122,9 @@ func (s *Store) Set(pool, name string, o Owner) error {
 	defer s.mu.Unlock()
 	key := pool + "/" + name
 	old, exists := s.vols[key]
+	if exists && !replace {
+		return os.ErrExist
+	}
 	o.Groups = append([]string(nil), o.Groups...)
 	s.vols[key] = o
 	if err := s.save(); err != nil {
@@ -117,6 +133,66 @@ func (s *Store) Set(pool, name string, o Owner) error {
 		} else {
 			delete(s.vols, key)
 		}
+		return err
+	}
+	return nil
+}
+
+// Relocate transfers the complete registration for each disk in one save.
+// An unregistered source clears any stale destination registration.
+func (s *Store) Relocate(disks []models.VolumeRelocation) error {
+	for _, d := range disks {
+		if !valid(d.DestPool) || !valid(d.DestName) ||
+			(d.SourcePool != "" && (!valid(d.SourcePool) || !valid(d.SourceName))) {
+			return errors.New("invalid volume name")
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	previous := s.vols
+	next := maps.Clone(previous)
+	for _, d := range disks {
+		if d.SourcePool != "" {
+			delete(next, d.SourcePool+"/"+d.SourceName)
+		}
+	}
+	for _, d := range disks {
+		dest := d.DestPool + "/" + d.DestName
+		if o, ok := previous[d.SourcePool+"/"+d.SourceName]; ok {
+			next[dest] = o
+		} else {
+			delete(next, dest)
+		}
+	}
+	s.vols = next
+	if err := s.save(); err != nil {
+		s.vols = previous
+		return err
+	}
+	return nil
+}
+
+// PublishNew rejects an existing ownership record and publishes a new volume
+// before recording its owner. Readers cannot observe an old ACL for the new
+// file. publish must atomically refuse to replace an existing destination;
+// the caller must roll back its publication if saving the record fails.
+func (s *Store) PublishNew(pool, name string, o Owner, publish func() error) error {
+	if !valid(pool) || !valid(name) {
+		return errors.New("invalid volume name")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := pool + "/" + name
+	if _, exists := s.vols[key]; exists {
+		return fmt.Errorf("volume ownership already registered for %q: %w", key, os.ErrExist)
+	}
+	if err := publish(); err != nil {
+		return err
+	}
+	o.Groups = append([]string(nil), o.Groups...)
+	s.vols[key] = o
+	if err := s.save(); err != nil {
+		delete(s.vols, key)
 		return err
 	}
 	return nil

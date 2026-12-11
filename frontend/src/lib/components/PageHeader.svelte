@@ -21,7 +21,7 @@
   <div class="min-w-0 flex-1 basis-48">
     <h1 class="text-xl font-semibold tracking-tight truncate">{title}</h1>
     {#if subtitle}
-      <p class="text-sm text-muted-foreground mt-0.5 min-w-0 sm:truncate" title={subtitle}>
+      <p class="text-sm text-muted-foreground mt-0.5 min-w-0 max-w-prose" title={subtitle}>
         {subtitle}
       </p>
     {/if}

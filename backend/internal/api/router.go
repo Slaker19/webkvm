@@ -38,6 +38,10 @@ import (
 	"github.com/go-chi/cors"
 )
 
+func configuredCORSOrigins(value string) []string {
+	return strings.FieldsFunc(value, func(r rune) bool { return r == ',' || r == ' ' })
+}
+
 func NewRouter(
 	cfg *config.Config,
 	lv *libvirt.Connector,
@@ -61,6 +65,7 @@ func NewRouter(
 	fwMgr *firewall.Manager,
 	vmSchedStore *vmsched.Store,
 	vmScheduler *vmsched.Scheduler,
+	workloadStarter *WorkloadStarter,
 	hostSchedStore *hostsched.Store,
 	hostScheduler *hostsched.Scheduler,
 	metricHist *metrics.TimeSeriesStore,
@@ -76,7 +81,7 @@ func NewRouter(
 	r.Use(securityHeaders)
 	r.Use(requestLogger)
 	r.Use(limitRequestBody)
-	origins := strings.FieldsFunc(cfg.CORSOrigin, func(r rune) bool { return r == ',' || r == ' ' })
+	origins := configuredCORSOrigins(cfg.CORSOrigin)
 	// V13-SEC-01: cookie sessions need AllowCredentials when a real
 	// cross-origin deployment is configured (explicit origins). A
 	// wildcard "*" cannot carry credentials, so it stays as-is
@@ -134,6 +139,9 @@ func NewRouter(
 		}
 	}
 
+	if workloadStarter == nil {
+		workloadStarter = NewWorkloadStarter(compute, us)
+	}
 	h := &Handler{
 		lv:            lv,
 		compute:       compute,
@@ -166,6 +174,9 @@ func NewRouter(
 		haInstall:     hainstall.New(cfg.DataDir, sysutil.DefaultRunner),
 		vmSchedStore:  vmSchedStore,
 		vmScheduler:   vmScheduler,
+
+		workloadStarter: workloadStarter,
+
 		hostSched:     hostSchedStore,
 		hostScheduler: hostScheduler,
 		snippets:      snippetsStore,
@@ -308,11 +319,9 @@ func NewRouter(
 			r.Post("/", h.CreateVM)
 		})
 		r.Route("/{id}", func(r chi.Router) {
-			// ACL / Ownership gate: a caller must be admin, recorded owner,
-			// or have matching AllowedGroups / AllowedTags.
-			r.Use(h.requireVMOwnership)
-			r.Use(h.nodeDispatch)
-			h.mountVMRoutes(r, modeLocal)
+			// ACL / node dispatch live in mountVMRoutes so each scoped
+			// handler authorizes the workload it actually resolves.
+			h.mountVMRoutes(r, modeLocalAuthorized)
 		})
 		r.Group(func(r chi.Router) {
 			r.Use(auth.RequireAtLeast("operator"))
@@ -326,6 +335,25 @@ func NewRouter(
 		r.Use(auth.RequireAtLeast("admin"))
 		r.Get("/api/host/terminal", h.HostTerminal)
 		r.Post("/api/host/terminal-ticket", h.HostTerminalTicket)
+	})
+
+	// Migration from Proxmox VE. Admin-only: the page keeps a list of prepared
+	// nodes and the server performs the transfer. Preparing a node asks for
+	// its root password, authorises the cluster SSH key, creates a
+	// least-privilege API token and pins both host keys.
+	r.Group(func(r chi.Router) {
+		r.Use(auth.RequireAtLeast("admin"))
+		r.Get("/api/pve/sources", h.ListPVESources)
+		r.Post("/api/pve/probe", h.ProbePVE)
+		r.Post("/api/pve/sources", h.AddPVESource)
+		r.Post("/api/pve/sources/{host}/test", h.TestPVESource)
+		r.Delete("/api/pve/sources/{host}", h.RemovePVESource)
+		r.Post("/api/pve/sources/{host}/guests", h.ListPVESourceGuests)
+		r.Post("/api/pve/sources/{host}/browse", h.BrowsePVESource)
+		r.Post("/api/pve/sources/{host}/preflight", h.PreflightPVESource)
+		r.Post("/api/pve/sources/{host}/import", h.ImportFromPVESource)
+		r.Post("/api/pve/export", h.ExportToPVE)
+		r.Post("/api/pve/discover", h.DiscoverPVEHosts)
 	})
 
 	// VM templates.
@@ -420,8 +448,7 @@ func NewRouter(
 			r.Post("/download-iso", h.DownloadISO)
 			r.Post("/probe-disk", h.ProbeStorageDisk)
 			// Moving a volume or ISO between pools stays at operator
-			// level: it is bounded by the caller's pool ACL and never
-			// defines or reconfigures a pool.
+			// level, subject to pool ACLs and source volume access.
 			r.Post("/volumes/{pool}/{name}/move", h.MoveVolume)
 		})
 
@@ -617,6 +644,7 @@ func NewRouter(
 	// API tokens (long-lived, for scripting). Owner-only mutations;
 	// admins can list/delete any.
 	r.Route("/api/tokens", func(r chi.Router) {
+		r.Use(auth.RequireAtLeast("operator"))
 		r.Get("/", h.ListTokens)
 		r.Post("/", h.CreateToken)
 		r.Delete("/{id}", h.DeleteToken)

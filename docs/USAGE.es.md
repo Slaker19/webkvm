@@ -243,7 +243,7 @@ fuera del SSH.
 
 ## 6. Copias de seguridad
 
-1. Crea un **destino** de copia (carpeta local o montaje NFS/SMB/SFTP).
+1. Crea un **destino** de copia (carpeta local, montaje NFS/SMB, SFTP, S3 o Proxmox Backup Server).
 2. Crea una **programación** (expresión cron) o lanza una a mano.
 3. El runner produce un archivo por VM (`vm-<nombre>.tar.zst`) más un archivo de
    configuración (`config.tar.zst`), con verificación SHA-256 opcional y
@@ -256,6 +256,31 @@ fuera del SSH.
 
 El progreso se ve en vivo en el centro de notificaciones y en **Backup →
 Trabajos**.
+### Proxmox Backup Server como destino
+
+Un destino `pbs` sube cada ejecución a un repositorio de Proxmox Backup Server
+en vez de escribir archivos locales:
+
+1. Instala `proxmox-backup-client` en el host de WebKVM (repo `pbs` de
+   Proxmox).
+2. En PBS crea un datastore y un usuario con el rol `DatastoreAdmin`.
+3. En **Backup → Destinos** elige *Proxmox Backup Server* y rellena:
+   - **Repositorio**: `usuario@realm@host:datastore` (por ejemplo
+     `webkvm@pbs@192.0.2.10:wk-test`).
+   - **Huella** (fingerprint): la SHA-256 del datastore (panel de PBS → *Show
+     Fingerprint*). La conexión queda pinneada a ella.
+   - **Contraseña** (o un token de API y su `auth_id`) y un **Backup ID**
+     opcional (por defecto `webkvm`).
+4. Usa **Probar** antes de guardar: ejecuta `snapshot list` contra el
+   repositorio.
+
+Cada ejecución queda como un snapshot de PBS con la nota `webkvm-run=<run>`, así
+que WebKVM puede listarlo, restaurarlo (extraer) o reimportarlo como una
+instancia nueva (*restaurar como VM*). La retención borra snapshots sueltos con
+`snapshot forget`; nunca poda un grupo entero, así que otros clientes que
+compartan el datastore no se ven afectados. El modo incremental se rechaza y la
+verificación es un trabajo del servidor PBS (`Verify` devuelve 400).
+
 
 ## 7. Alertas y notificaciones
 

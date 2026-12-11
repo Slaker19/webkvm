@@ -24,9 +24,9 @@ const (
 // With TLS off, browsers silently drop Secure cookies on plain HTTP and every
 // login bounces back to the login page (GitHub issue #5), so the flag is
 // disabled — unless the operator explicitly chose a value via
-// WEBKVM_COOKIE_SECURE (envSet), which always wins.
-func cookiesSecure(configured bool, tlsMode TLSMode, envSet bool) bool {
-	if tlsMode == tlsModeOff && !envSet {
+// WEBKVM_COOKIE_SECURE in the process environment or .env.
+func cookiesSecure(configured bool, tlsMode TLSMode, explicitlySet bool) bool {
+	if tlsMode == tlsModeOff && !explicitlySet {
 		return false
 	}
 	return configured

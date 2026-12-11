@@ -9,6 +9,7 @@ import (
 
 	"webkvm/internal/compute"
 	"webkvm/internal/libvirt"
+	"webkvm/internal/metrics"
 	"webkvm/internal/models"
 )
 
@@ -84,6 +85,66 @@ func TestListActiveAlertsFailsClosed(t *testing.T) {
 	}
 	if got[0]["vm_id"] != "" {
 		t.Errorf("leaked a per-VM alert on the error path: %v", got[0])
+	}
+}
+
+func TestListIncidentsVisibility(t *testing.T) {
+	engine := metrics.NewAlertEngine(t.TempDir(), nil, nil)
+	_, err := engine.IngestAlertmanager(metrics.AlertmanagerPayload{
+		Alerts: []metrics.AlertmanagerAlert{
+			{Fingerprint: "host", Labels: map[string]string{"alertname": "Host alert"}},
+			{Fingerprint: "mine", Labels: map[string]string{"vm_id": "vm-mine"}},
+			{Fingerprint: "theirs", Labels: map[string]string{"vm_id": "vm-theirs"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inventory := &fakeVMBackend{vms: []models.VM{
+		{ID: "vm-mine", OwnerID: "alice"},
+		{ID: "vm-theirs", OwnerID: "bob"},
+	}}
+	unavailable := &fakeVMBackend{err: errListDomains}
+	for _, tc := range []struct {
+		name    string
+		role    string
+		backend compute.Backend
+		want    []string
+	}{
+		{"viewer with inventory", models.RoleViewer, inventory, []string{"host", "mine"}},
+		{"viewer with inventory error", models.RoleViewer, unavailable, []string{"host"}},
+		{"viewer without inventory backend", models.RoleViewer, nil, []string{"host"}},
+		{"admin with inventory error", models.RoleAdmin, unavailable, []string{"host", "mine", "theirs"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &Handler{alerter: engine, compute: tc.backend}
+			req := httptest.NewRequest(http.MethodGet, "/api/alerts/incidents", nil)
+			req.Header.Set("X-User", "alice")
+			req.Header.Set("X-Role", tc.role)
+			rec := httptest.NewRecorder()
+			h.ListIncidents(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("got HTTP %d: %s", rec.Code, rec.Body.String())
+			}
+			var body struct {
+				Incidents []metrics.Incident `json:"incidents"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			got := make(map[string]bool)
+			for _, inc := range body.Incidents {
+				got[inc.Fingerprint] = true
+			}
+			if len(body.Incidents) != len(tc.want) {
+				t.Fatalf("got incidents %v, want %v", got, tc.want)
+			}
+			for _, id := range tc.want {
+				if !got[id] {
+					t.Errorf("missing incident %q in %v", id, got)
+				}
+			}
+		})
 	}
 }
 

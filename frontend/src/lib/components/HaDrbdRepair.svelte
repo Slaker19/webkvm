@@ -58,7 +58,7 @@
 
 {#if issues?.length}
   <section
-    class="space-y-3 rounded border border-warning/40 bg-warning/10 p-3"
+    class="space-y-3 rounded border border-warning/40 bg-warning/10 text-foreground p-3"
     aria-labelledby="ha-drbd-title"
     data-testid="ha-drbd-repair"
   >

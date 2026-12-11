@@ -19,6 +19,14 @@
   let cron = $state('0 2 * * *');
   let targetId = $state('');
   let mode = $state('full');
+  let selectedTarget = $derived(targets.find((tgt) => tgt.id === targetId));
+  let isPbsTarget = $derived(selectedTarget?.type === 'pbs');
+
+  $effect(() => {
+    if (isPbsTarget && mode === 'incremental') {
+      mode = 'full';
+    }
+  });
 
   function reset() {
     name = '';
@@ -79,7 +87,8 @@
       >
       <select
         id="add-sched-target"
-        bind:value={targetId}
+        value={targetId}
+        onchange={(e) => (targetId = e.currentTarget.value)}
         class="w-full min-w-0 h-8 rounded-lg border border-border bg-background px-2 text-sm"
       >
         <option value="">{t('backup.pickTarget')}</option>
@@ -94,12 +103,16 @@
       >
       <select
         id="add-sched-mode"
-        bind:value={mode}
+        value={mode}
+        onchange={(e) => (mode = e.currentTarget.value)}
         class="w-full min-w-0 h-8 rounded-lg border border-border bg-background px-2 text-sm"
       >
         <option value="full">{t('backup.modeFull')}</option>
-        <option value="incremental">{t('backup.modeIncremental')}</option>
+        <option value="incremental" disabled={isPbsTarget}>{t('backup.modeIncremental')}</option>
       </select>
+      {#if isPbsTarget}
+        <p class="text-xs text-muted-foreground mt-1">{t('backup.pbsIncrementalDisabled')}</p>
+      {/if}
     </div>
   </div>
 </ConfirmDialog>

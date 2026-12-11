@@ -80,6 +80,11 @@ type Jail struct {
 	// applyBan installs the kernel-space ban. It is a field so tests can
 	// assert that X-Forwarded-For addresses never reach nftables.
 	applyBan func(ip string, duration time.Duration)
+	// applyWebBan installs a ban that only closes the web port. A failed web
+	// login must not take SSH (and every other service) down with it; the SSH
+	// jail keeps the blanket drop for its own bans. Field for the same test
+	// reason as applyBan.
+	applyWebBan func(ip string, duration time.Duration)
 }
 
 // DefaultWhitelist only exempts loopback. RFC1918 ranges used to be exempt
@@ -144,6 +149,7 @@ func New(dataDir string, logger *slog.Logger) (*Jail, error) {
 		logger:   logger,
 	}
 	j.applyBan = j.applyNftBan
+	j.applyWebBan = j.applyNftWebBan
 
 	if dataDir != "" {
 		j.configPath = filepath.Join(dataDir, "jail.json")
@@ -323,7 +329,7 @@ func (j *Jail) ReapplyBans() int {
 	j.mu.RUnlock()
 
 	for _, e := range active {
-		j.applyBan(e.IP, time.Until(e.ExpiresAt))
+		j.applyBanFor(e.Jail, e.IP, time.Until(e.ExpiresAt))
 	}
 	return len(active)
 }
@@ -491,7 +497,7 @@ func (j *Jail) recordFailure(jailID, ipStr string, fromHeader bool, reason strin
 		}
 
 		if !fromHeader {
-			j.applyBan(cleanIP, banDuration)
+			j.applyBanFor(jailID, cleanIP, banDuration)
 		}
 		j.logger.Warn("ip_banned_bruteforce", "ip", cleanIP, "jail", jailID, "attempts", len(valid), "duration", banDuration)
 
@@ -598,6 +604,10 @@ func (j *Jail) Unban(ipStr string) error {
 	}
 	j.mu.Unlock()
 
+	// The IP may sit in either set (web jail or blanket); clear both. The
+	// expiring set element is also removed by the kernel on expiry, so a
+	// failure here is not fatal.
+	_ = j.removeNftSet("jail_blacklist_web", cleanIP)
 	return j.removeNftBan(cleanIP)
 }
 
@@ -842,7 +852,26 @@ func (j *Jail) Janitor(ctx context.Context) {
 	}
 }
 
+// applyBanFor routes the ban to the set that matches what the jail protects:
+// the web jail only closes the web port, every other jail keeps the blanket
+// drop. Nil-safe so tests that only stub applyBan keep working.
+func (j *Jail) applyBanFor(jailID, ip string, duration time.Duration) {
+	if jailID == "webkvm" && j.applyWebBan != nil {
+		j.applyWebBan(ip, duration)
+		return
+	}
+	j.applyBan(ip, duration)
+}
+
 func (j *Jail) applyNftBan(ip string, duration time.Duration) {
+	j.addToNftSet("jail_blacklist", ip, duration)
+}
+
+func (j *Jail) applyNftWebBan(ip string, duration time.Duration) {
+	j.addToNftSet("jail_blacklist_web", ip, duration)
+}
+
+func (j *Jail) addToNftSet(set, ip string, duration time.Duration) {
 	parsed := net.ParseIP(ip)
 	if parsed == nil || parsed.To4() == nil {
 		return // table ip webkvm is IPv4 only
@@ -855,18 +884,22 @@ func (j *Jail) applyNftBan(ip string, duration time.Duration) {
 	// the first failed login). Create them best-effort; both commands are
 	// no-ops/ignored when they already exist.
 	_ = exec.Command("nft", "add", "table", "ip", "webkvm").Run()
-	_ = exec.Command("nft", "add", "set", "ip", "webkvm", "jail_blacklist",
+	_ = exec.Command("nft", "add", "set", "ip", "webkvm", set,
 		"{ type ipv4_addr; flags timeout; }").Run()
 	// Best-effort insertion into nftables set if nft is present
-	_ = exec.Command("nft", "add", "element", "ip", "webkvm", "jail_blacklist", fmt.Sprintf("{ %s timeout %ds }", parsed.String(), secs)).Run()
+	_ = exec.Command("nft", "add", "element", "ip", "webkvm", set, fmt.Sprintf("{ %s timeout %ds }", parsed.String(), secs)).Run()
 }
 
 func (j *Jail) removeNftBan(ip string) error {
+	return j.removeNftSet("jail_blacklist", ip)
+}
+
+func (j *Jail) removeNftSet(set, ip string) error {
 	parsed := net.ParseIP(ip)
 	if parsed == nil || parsed.To4() == nil {
 		return errors.New("invalid or unsupported IP address (must be IPv4)")
 	}
 	// Best-effort removal from nftables set; set element may have already expired in kernel
-	_ = exec.Command("nft", "delete", "element", "ip", "webkvm", "jail_blacklist", fmt.Sprintf("{ %s }", parsed.String())).Run()
+	_ = exec.Command("nft", "delete", "element", "ip", "webkvm", set, fmt.Sprintf("{ %s }", parsed.String())).Run()
 	return nil
 }

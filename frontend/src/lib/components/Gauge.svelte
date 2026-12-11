@@ -55,7 +55,13 @@
     aria-label={label || 'load'}
   >
     <div class="relative" style="width:{size}px;height:{size}px">
-      <svg width={size} height={size} viewBox="0 0 {size} {size}" class="-rotate-90">
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 {size} {size}"
+        class="-rotate-90"
+        aria-hidden="true"
+      >
         <circle
           cx={size / 2}
           cy={size / 2}

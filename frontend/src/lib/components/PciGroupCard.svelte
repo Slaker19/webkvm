@@ -52,7 +52,7 @@
 </script>
 
 <div
-  class="rounded-xl border transition-all {group.assignable
+  class="rounded-xl border transition {group.assignable
     ? 'border-border bg-card shadow-sm hover:border-accent/40'
     : group.host_critical
       ? 'border-destructive/30 bg-destructive/5'
@@ -103,7 +103,7 @@
       disabled={loading || !isShutoff || !group.assignable}
       title={buttonTooltip}
       class="text-xs px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed {group.assignable
-        ? 'bg-accent text-accent-foreground hover:bg-accent/90 shadow-sm'
+        ? 'bg-primary-strong text-primary-foreground hover:bg-accent/90 shadow-sm'
         : 'bg-muted text-muted-foreground'}"
     >
       {#if loading}

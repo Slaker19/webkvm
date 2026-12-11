@@ -185,7 +185,7 @@
                     ciSnippetIds = [...ciSnippetIds, sn.id];
                   }
                 }}
-                class="text-xs px-2.5 py-1 rounded-full border transition-all cursor-pointer font-medium {active
+                class="text-xs px-2.5 py-1 rounded-full border transition cursor-pointer font-medium {active
                   ? 'border-accent bg-accent/15 text-accent'
                   : 'border-border bg-background text-muted-foreground hover:bg-muted/60'}"
               >

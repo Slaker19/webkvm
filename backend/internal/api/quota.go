@@ -137,15 +137,28 @@ func (h *Handler) unassignedUsage() (quotaUsage, error) {
 // diskUsageByPool sums each owned VM's disk usage grouped by pool. The
 // disk quota is global across all of a user's VMs (regardless of power
 // state) and may additionally be capped per pool via Quota.PoolQuotas.
-func (h *Handler) diskUsageByPool(username string) (map[string]int64, error) {
+func (h *Handler) diskUsageByPool(username string, includeStandalone bool) (map[string]int64, error) {
+	var out map[string]int64
+	var vms []models.VM
+	if h.compute != nil {
+		var err error
+		vms, err = h.compute.ListDomains()
+		if err != nil {
+			return nil, err
+		}
+	}
+	out = diskUsageForDomains(vms, username)
+	if includeStandalone {
+		if err := h.addStandaloneUsage(username, vms, out); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// diskUsageForDomains sums each owned VM's disk usage grouped by pool.
+func diskUsageForDomains(vms []models.VM, username string) map[string]int64 {
 	out := map[string]int64{}
-	if h.compute == nil {
-		return out, nil
-	}
-	vms, err := h.compute.ListDomains()
-	if err != nil {
-		return out, err
-	}
 	for _, vm := range vms {
 		if vm.OwnerID != username {
 			continue
@@ -154,7 +167,16 @@ func (h *Handler) diskUsageByPool(username string) (map[string]int64, error) {
 			out[pool] += gb
 		}
 	}
-	return out, nil
+	return out
+}
+
+// realVolumeDiskGB sizes a registered volume for the import quota check.
+func (h *Handler) realVolumeDiskGB(pool, name string) (int64, error) {
+	vol, err := h.compute.GetStorageVolume(pool, name)
+	if err != nil {
+		return 0, err
+	}
+	return realVolumeDiskGB(vol), nil
 }
 
 // effectiveQuota returns the quota that applies to a user. Admins are
@@ -295,12 +317,9 @@ func (h *Handler) checkDiskQuotaExtra(username string, addByPool, reserved map[s
 	if !q.Enabled() {
 		return nil
 	}
-	cur, err := h.diskUsageByPool(username)
+	cur, err := h.diskUsageByPool(username, addByPool != nil && hasDiskQuota(q))
 	if err != nil {
 		return err
-	}
-	if addByPool != nil {
-		h.addStandaloneUsage(username, cur)
 	}
 	for pool, gb := range reserved {
 		cur[pool] += gb
@@ -308,15 +327,47 @@ func (h *Handler) checkDiskQuotaExtra(username string, addByPool, reserved map[s
 	return enforceDiskQuota(username, q, cur, addByPool)
 }
 
+// checkPoolQuota enforces only the destination pool's own cap. A move keeps
+// the bytes the user already had, so charging MaxDiskGB again would reject a
+// legitimate move; the pool cap still has to hold.
+func (h *Handler) checkPoolQuota(username, pool string, addGB int64) error {
+	if h.userStore == nil || username == "" || addGB <= 0 {
+		return nil
+	}
+	u, err := h.userStore.Get(username)
+	if err != nil {
+		return fmt.Errorf("cannot verify quota for %q: %w", username, err)
+	}
+	if u.Role == models.RoleAdmin {
+		return nil
+	}
+	limit, ok := u.Quota.PoolQuotas[pool]
+	if !ok || limit <= 0 {
+		return nil
+	}
+	cur, err := h.diskUsageByPool(username, true)
+	if err != nil {
+		return err
+	}
+	only := models.Quota{PoolQuotas: map[string]int{pool: limit}}
+	return enforceDiskQuota(username, only, cur, map[string]int64{pool: addGB})
+}
+
 // reserveDiskQuota reserves byPool for username and returns a release
 // function that is always safe to call. The check runs inside the ledger's
 // critical section, so two concurrent creations cannot both pass against the
 // same usage and overrun the quota (the check-then-create TOCTOU).
 func (h *Handler) reserveDiskQuota(username string, byPool map[string]int64) (func(), error) {
+	return h.reserveDiskQuotaDelta(username, byPool, byPool)
+}
+
+// reserveDiskQuotaDelta holds the reservation for concurrent requests while
+// checking only the additional usage for the request creating the VM.
+func (h *Handler) reserveDiskQuotaDelta(username string, byPool, delta map[string]int64) (func(), error) {
 	if h.reservations == nil || len(byPool) == 0 {
 		// No ledger: still enforce the quota. A backend built without
 		// reservations must fail closed, not skip the check.
-		if err := h.checkDiskQuota(username, byPool); err != nil {
+		if err := h.checkDiskQuota(username, delta); err != nil {
 			return func() {}, err
 		}
 		return func() {}, nil
@@ -326,7 +377,7 @@ func (h *Handler) reserveDiskQuota(username string, byPool map[string]int64) (fu
 	// (clone or upload included), which must not lose its reservation and
 	// reopen the race this method closes.
 	id, err := h.reservations.Reserve(username, byPool, func(existing map[string]int64) error {
-		return h.checkDiskQuotaExtra(username, byPool, existing)
+		return h.checkDiskQuotaExtra(username, delta, existing)
 	}, 30*time.Minute)
 	if err != nil {
 		return func() {}, err
@@ -334,81 +385,72 @@ func (h *Handler) reserveDiskQuota(username string, byPool map[string]int64) (fu
 	return func() { h.reservations.Release(id) }, nil
 }
 
-// attachedVolumeKeys returns the set of "pool/name" volumes that appear in
-// any domain. A registered volume that is attached is already billed from
-// the domain XML, so the standalone pass must skip it to avoid double
-// billing the same bytes.
-func (h *Handler) attachedVolumeKeys() map[string]bool {
-	out := map[string]bool{}
-	if h.compute == nil {
-		return out
+// hasDiskQuota reports whether disk usage can influence a quota decision.
+func hasDiskQuota(q models.Quota) bool {
+	if q.MaxDiskGB > 0 {
+		return true
 	}
-	vms, err := h.compute.ListDomains()
-	if err != nil {
-		return out
+	for _, limit := range q.PoolQuotas {
+		if limit > 0 {
+			return true
+		}
 	}
+	return false
+}
+
+// addStandaloneUsage charges owned volumes that no VM references. Use the
+// same domain snapshot as the attached usage sum so a disk moving between
+// the two categories cannot disappear between separate domain listings.
+func (h *Handler) addStandaloneUsage(username string, vms []models.VM, out map[string]int64) error {
+	if h.volumeOwners == nil {
+		return nil
+	}
+	attached := make(map[string]bool)
 	for _, vm := range vms {
 		for _, d := range vm.Disks {
-			if d.Pool == "" || d.Source == "" {
-				continue
+			if d.Pool != "" && d.Source != "" {
+				attached[d.Pool+"/"+filepath.Base(d.Source)] = true
 			}
-			out[d.Pool+"/"+filepath.Base(d.Source)] = true
 		}
 	}
-	return out
-}
-
-// addStandaloneUsage charges owned volumes that are attached to no VM. They
-// were invisible to quota before: uploads were checked at upload time but the
-// file never appeared in any later usage sum, so a user could keep adding
-// disks forever. Only called for checks with a positive delta — powering on
-// or starting an existing VM must not be blocked by a standalone volume.
-func (h *Handler) addStandaloneUsage(username string, cur map[string]int64) {
-	for pool, gb := range h.standaloneUsageByPool(username) {
-		cur[pool] += gb
-	}
-}
-
-// standaloneUsageByPool sums the size of the caller's volumes that no domain
-// references. A registered volume that is attached is already billed from the
-// domain XML, so it is skipped to avoid double billing.
-func (h *Handler) standaloneUsageByPool(username string) map[string]int64 {
-	out := map[string]int64{}
-	if h.volumeOwners == nil {
-		return out
-	}
-	attached := h.attachedVolumeKeys()
 	for key, o := range h.volumeOwners.List() {
-		if o.Owner != username || o.Capacity <= 0 || attached[key] {
+		if o.Owner != username || attached[key] {
 			continue
 		}
-		parts := strings.SplitN(key, "/", 2)
-		if len(parts) != 2 {
-			continue
+		pool, name, ok := strings.Cut(key, "/")
+		if !ok || pool == "" || name == "" {
+			return fmt.Errorf("cannot verify disk quota: invalid owned volume key %q", key)
 		}
-		out[parts[0]] += bytesToGB(o.Capacity)
+		capacity := o.Capacity
+		if capacity <= 0 {
+			// Legacy records may still lack capacity if startup could
+			// not list the volume. Never treat that as free space.
+			if h.compute == nil {
+				return fmt.Errorf("cannot verify disk quota: storage backend unavailable for %q", key)
+			}
+			v, err := h.compute.GetStorageVolume(pool, name)
+			if err != nil {
+				return fmt.Errorf("cannot verify disk quota: cannot read capacity of %q: %w", key, err)
+			}
+			capacity = v.Capacity
+			if capacity <= 0 {
+				return fmt.Errorf("cannot verify disk quota: capacity of %q is unknown", key)
+			}
+		}
+		out[pool] += bytesToGB(capacity)
 	}
-	return out
+	return nil
 }
 
-// realVolumeDiskGB returns the REAL on-disk size of a volume in GB
-// (ceiling), as reported by libvirt — the actual bytes the volume occupies
-// in the pool, not the estimated/declared size used in pre-flight checks
-// (V13-DATA-01). Allocation is preferred (qcow2 grows over time); capacity
-// is the fallback when a volume reports no allocation yet.
-func (h *Handler) realVolumeDiskGB(pool, volName string) (int64, error) {
-	if h.compute == nil {
-		return 0, fmt.Errorf("libvirt not connected")
-	}
-	sv, err := h.compute.GetStorageVolume(pool, volName)
-	if err != nil {
-		return 0, err
-	}
+// realVolumeDiskGB returns the on-disk size of a volume in rounded-up GB.
+// Allocation is preferred; capacity is the fallback when the backend
+// reports no allocation.
+func realVolumeDiskGB(sv models.StorageVolume) int64 {
 	bytes := sv.Allocated
 	if bytes <= 0 {
 		bytes = sv.Capacity
 	}
-	return bytesToGB(bytes), nil
+	return bytesToGB(bytes)
 }
 
 // recheckDiskQuota is the anti-TOCTOU quota re-check (V13-DATA-01): the
@@ -433,33 +475,29 @@ func (h *Handler) recheckDiskQuota(owner, pool, volName string) error {
 		return nil
 	}
 	q := u.Quota
-	if !q.Enabled() {
+	if !hasDiskQuota(q) {
 		return nil
 	}
-	realGB, err := h.realVolumeDiskGB(pool, volName)
+	if h.compute == nil {
+		return fmt.Errorf("cannot read real disk size of %q: storage backend unavailable", volName)
+	}
+	vol, err := h.compute.GetStorageVolume(pool, volName)
 	if err != nil {
 		return fmt.Errorf("cannot read real disk size of %q: %w", volName, err)
 	}
-	cur, err := h.diskUsageByPool(owner)
+	cur, err := h.diskUsageByPool(owner, true)
 	if err != nil {
 		return err
 	}
-	return enforceDiskQuota(owner, q, cur, map[string]int64{pool: realGB})
+	return enforceDiskQuota(owner, q, cur, map[string]int64{pool: realVolumeDiskGB(vol)})
 }
 
 // runningUsageOf sums the vCPU/RAM of the owner's *active* VMs
 // (running/paused/crashed), excluding excludeID. Disk is intentionally not
 // counted here — the disk quota is global across all owned VMs regardless
 // of their power state (see checkDiskQuota).
-func (h *Handler) runningUsageOf(username, excludeID string) (quotaUsage, error) {
+func runningUsageOf(vms []models.VM, username, excludeID string) quotaUsage {
 	var u quotaUsage
-	if h.compute == nil {
-		return u, nil
-	}
-	vms, err := h.compute.ListDomains()
-	if err != nil {
-		return u, err
-	}
 	for _, vm := range vms {
 		if vm.ID == excludeID {
 			continue
@@ -473,13 +511,12 @@ func (h *Handler) runningUsageOf(username, excludeID string) (quotaUsage, error)
 			u.RAMMB += vm.RAMMB
 		}
 	}
-	return u, nil
+	return u
 }
 
 // enforceStartQuota is the pure running-footprint check used when
 // powering on / resuming a VM: it verifies the owner's running vCPU/RAM
 // (curRunVCPUs/curRunRAMMB) plus the VM being started stay within quota.
-// Separated from checkStartQuota so it can be unit-tested directly.
 func enforceStartQuota(username string, q models.Quota, curRunVCPUs, curRunRAMMB int64, vmVCPUs int, vmRAMMB int64) error {
 	if q.MaxVCPUs > 0 && curRunVCPUs+int64(vmVCPUs) > int64(q.MaxVCPUs) {
 		return fmt.Errorf("quota exceeded on start: %s would use %d/%d vCPUs (running)", username, curRunVCPUs+int64(vmVCPUs), q.MaxVCPUs)
@@ -488,57 +525,6 @@ func enforceStartQuota(username string, q models.Quota, curRunVCPUs, curRunRAMMB
 		return fmt.Errorf("quota exceeded on start: %s would use %d/%d MB RAM (running)", username, curRunRAMMB+int64(vmRAMMB), q.MaxRAMMB)
 	}
 	return nil
-}
-
-// checkStartQuota blocks powering on / resuming a VM when doing so would
-// push the owner's running vCPU/RAM or global/per-pool disk beyond quota.
-// Admins and quota-disabled users are exempt. Disk is checked globally
-// (all owned VMs, on or off) since powering on does not change disk usage.
-func (h *Handler) checkStartQuota(id string) error {
-	if h.compute == nil {
-		return nil
-	}
-	vm, err := h.compute.GetDomain(id)
-	if err != nil {
-		// Can't size the VM; let libvirt report the start error instead.
-		return nil
-	}
-	// Templates are inert by design: they exist to be cloned, never to
-	// run directly (a running "source of truth" could drift or be left
-	// mid-boot when someone instantiates from it). Block here, ahead of
-	// quota/ownership checks, so this applies uniformly regardless of
-	// who owns the template or whether they're quota-exempt.
-	if vm.Template {
-		return fmt.Errorf("cannot start %q: it is marked as a template — unset the template flag or clone it first", id)
-	}
-	owner := vm.OwnerID
-	if owner == "" {
-		return nil
-	}
-	if h.userStore == nil {
-		return nil
-	}
-	u, err := h.userStore.Get(owner)
-	if err != nil {
-		// Fail closed (see checkDiskQuota for rationale).
-		return fmt.Errorf("cannot verify quota for %q: %w", owner, err)
-	}
-	if u.Role == models.RoleAdmin {
-		return nil
-	}
-	q := u.Quota
-	if !q.Enabled() {
-		return nil
-	}
-	curRun, err := h.runningUsageOf(owner, id)
-	if err != nil {
-		return err
-	}
-	if err := enforceStartQuota(owner, q, curRun.VCPUs, curRun.RAMMB, vm.VCPUs, vm.RAMMB); err != nil {
-		return err
-	}
-	// Disk is global across all owned VMs (on or off), no delta on start.
-	return h.checkDiskQuota(owner, nil)
 }
 
 // bytesToGB converts a byte count into a rounded-up GB count used for

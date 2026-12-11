@@ -137,6 +137,48 @@ func TestPreviewCloudInit(t *testing.T) {
 	}
 }
 
+func TestCloudInitRejectsInvalidTemplates(t *testing.T) {
+	h, _ := newTestHandlerWithSnippets(t)
+	invalid := `{{ printf "%s" .VM.User }}`
+	sn, err := h.snippets.Create(cloudinit.Snippet{Name: "invalid template", Content: invalid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	large, err := h.snippets.Create(cloudinit.Snippet{Name: "large snippet", Content: strings.Repeat("x", cloudinit.MaxTemplateBytes/2)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	large2, err := h.snippets.Create(cloudinit.Snippet{Name: "large snippet 2", Content: strings.Repeat("y", cloudinit.MaxTemplateBytes/2)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repeated := []string{large.ID, large2.ID} // joined source exceeds the limit by one byte
+	for _, payload := range []PreviewCloudInitRequest{
+		{CustomUserData: invalid},
+		{SnippetID: sn.ID},
+		{SnippetIDs: repeated},
+	} {
+		body, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/cloudinit/preview", bytes.NewReader(body))
+		w := httptest.NewRecorder()
+		h.PreviewCloudInit(w, req)
+		if w.Code != http.StatusBadRequest || (!strings.Contains(w.Body.String(), "template expansion error") && !strings.Contains(w.Body.String(), "exceed")) {
+			t.Fatalf("expected preview rejection, got %d: %.200s", w.Code, w.Body.String())
+		}
+	}
+	for _, req := range []*models.CloudInitRequest{{SnippetID: sn.ID}, {SnippetIDs: repeated}} {
+		if err := h.applyCloudInit("11111111-1111-1111-1111-111111111111", req); err == nil || !strings.Contains(err.Error(), "cloud-init") {
+			t.Fatalf("expected create-time template rejection, got %v", err)
+		}
+		if path, err := h.buildCloudInitSeed("11111111-1111-1111-1111-111111111111", req, false); path != "" || err == nil || !strings.Contains(err.Error(), "cloud-init") {
+			t.Fatalf("expected reapply template rejection, got %q, %v", path, err)
+		}
+	}
+}
+
 func TestPreviewCloudInitSudoPolicy(t *testing.T) {
 	h, _ := newTestHandlerWithSnippets(t)
 	for _, tt := range []struct {
@@ -170,87 +212,141 @@ func TestPreviewCloudInitSudoPolicy(t *testing.T) {
 	}
 }
 
-func TestCloudInitSeedName(t *testing.T) {
-	cases := map[string]string{
-		"my-vm":       "seed-my-vm.iso",
-		"my vm space": "seed-my-vm-space.iso",
-	}
-	for name, want := range cases {
-		if got := cloudInitSeedName(name); got != want {
-			t.Errorf("cloudInitSeedName(%q) = %q, want %q", name, got, want)
-		}
-	}
-}
+const seedTestVMID = "3c3850b4-4448-4d0c-ac13-c5147383995e"
 
 func TestFindCloudInitCdrom(t *testing.T) {
+	h, _ := newTestHandlerWithSnippets(t)
 	disks := []models.DiskInfo{
-		{Device: "disk", Target: "vda", Source: "/pool/vm.qcow2"},
-		{Device: "cdrom", Target: "sdb", Source: "/data/cloudinit/seed-my-vm.iso"},
-		{Device: "cdrom", Target: "sdc", Source: "/pool/isos/ubuntu.iso"},
+		{Device: "cdrom", Target: "sda", Source: "/pool/isos/seed-previous-name.iso"},
+		{Device: "disk", Target: "vda", Source: filepath.Join(h.cloudinitDir(), "seed-not-a-cdrom.iso")},
+		{Device: "cdrom", Target: "sdb", Source: filepath.Join(h.cloudinitDir(), "seed-previous-name.iso")},
 	}
-	cd := findCloudInitCdrom(disks, "my-vm")
-	if cd == nil {
-		t.Fatal("expected to find the seed cdrom")
-		return
+	if cd := h.findCloudInitCdrom(disks); cd == nil || cd.Target != "sdb" {
+		t.Fatalf("expected legacy seed in sdb, got %+v", cd)
 	}
-	if cd.Target != "sdb" {
-		t.Errorf("expected target sdb, got %s", cd.Target)
-	}
-
-	// A VM with no seed attached (only a regular ISO) must return nil.
-	none := findCloudInitCdrom(disks[:1], "my-vm")
-	if none != nil {
-		t.Errorf("expected no seed cdrom, got %+v", none)
-	}
-	other := findCloudInitCdrom(disks, "different-vm")
-	if other != nil {
-		t.Errorf("expected no match for a different VM name, got %+v", other)
+	if cd := h.findCloudInitCdrom(disks[:2]); cd != nil {
+		t.Fatalf("ordinary media must not be selected: %+v", cd)
 	}
 }
 
-func TestBuildCloudInitSeed_UniqueInstanceIDOnReapply(t *testing.T) {
-	if _, err := lookPathXorriso(); err != nil {
+func TestBuildCloudInitSeedUsesFreshISOAndInstanceID(t *testing.T) {
+	if _, err := exec.LookPath("xorriso"); err != nil {
 		t.Skip("xorriso not available in test environment")
 	}
 	h, _ := newTestHandlerWithSnippets(t)
-
-	req := &models.CloudInitRequest{User: "alice", Password: "s3cr3t1", Hostname: "vm1"}
-	iso1, err := h.buildCloudInitSeed("vm1", req)
-	if err != nil {
-		t.Fatalf("first build: %v", err)
+	req := &models.CloudInitRequest{Hostname: "vm1"}
+	var paths, metadata []string
+	for range 2 {
+		iso, err := h.buildCloudInitSeed(seedTestVMID, req, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(filepath.Base(iso), "vm-"+seedTestVMID+"-") {
+			t.Fatalf("seed path is not scoped to VM UUID: %s", iso)
+		}
+		paths = append(paths, iso)
 	}
-	// A second call for the same VM must produce a different instance-id
-	// (embedded in the ISO) so cloud-init re-applies instead of skipping
-	// it as already-provisioned. We can't easily read back the ISO
-	// content without mounting it, so we assert indirectly: two builds
-	// one second apart must not error and must both leave a valid,
-	// non-empty ISO at the same deterministic path (overwritten).
-	iso2, err := h.buildCloudInitSeed("vm1", req)
-	if err != nil {
-		t.Fatalf("second build: %v", err)
+	for _, iso := range paths {
+		meta := filepath.Join(t.TempDir(), "meta-data")
+		if out, err := exec.Command("xorriso", "-osirrox", "on", "-indev", iso, "-extract", "/meta-data", meta).CombinedOutput(); err != nil {
+			t.Fatalf("extract metadata: %v: %s", err, out)
+		}
+		data, err := os.ReadFile(meta)
+		if err != nil {
+			t.Fatal(err)
+		}
+		metadata = append(metadata, string(data))
 	}
-	if iso1 != iso2 {
-		t.Errorf("expected the same seed path across reapplies, got %q vs %q", iso1, iso2)
+	if paths[0] == paths[1] || metadata[0] == metadata[1] {
+		t.Fatalf("reapply reuses path or instance ID: %v, %q", paths, metadata)
 	}
 }
 
-// lookPathXorriso is a tiny indirection so the ISO-building test can
-// skip cleanly on environments without xorriso installed (same
-// dependency BuildNoCloudISO already requires).
-func lookPathXorriso() (string, error) {
-	return exec.LookPath("xorriso")
-}
-
-type failedSeedAttachBackend struct {
+type seedTestBackend struct {
 	compute.Backend
-	attachErr error
+	vm                                        models.VM
+	attachErr                                 error
+	attached                                  models.AttachDiskRequest
+	updatedTarget, updatedSource, cleanupPath string
 }
 
-func (b failedSeedAttachBackend) AttachDisk(string, models.AttachDiskRequest) error {
+func (b *seedTestBackend) GetDomain(string) (models.VM, error) { return b.vm, nil }
+func (b *seedTestBackend) AttachDisk(_ string, req models.AttachDiskRequest) error {
+	b.attached = req
 	return b.attachErr
 }
 
-func TestApplyCloudInitPreservesExistingSeedAndKeepsNewSeedAfterAttachFailure(t *testing.T) {
+func (b *seedTestBackend) UpdateDiskSource(_, target, src string, _ bool) error {
+	b.updatedTarget, b.updatedSource = target, src
+	return b.attachErr
+}
+
+func (b *seedTestBackend) RemoveUnusedSeedISO(path string) (bool, error) {
+	b.cleanupPath = path
+	return false, nil // simulate a second VM or snapshot still referencing the seed
+}
+
+func TestReapplyCloudInitSwitchesRenamedVMFromSharedLegacySeed(t *testing.T) {
+	h, legacy := newSeedTestHandler(t)
+	b := &seedTestBackend{vm: models.VM{
+		ID: seedTestVMID, Name: "current-name",
+		Disks: []models.DiskInfo{{Device: "cdrom", Source: legacy, Target: "sdb"}},
+	}}
+	h.compute = b
+	req := snippetRequest(http.MethodPost, "/", "alice", models.RoleOperator, models.CloudInitRequest{Hostname: "vm"}, seedTestVMID)
+	w := httptest.NewRecorder()
+	h.ReapplyCloudInit(w, req)
+	if w.Code != http.StatusOK || b.updatedTarget != "sdb" || b.updatedSource == legacy || b.attached.Source != "" {
+		t.Fatalf("expected swap in the existing slot, got %d: %s, backend %+v", w.Code, w.Body, b)
+	}
+	if b.cleanupPath != legacy {
+		t.Fatalf("expected reference-checked cleanup of %q, got %q", legacy, b.cleanupPath)
+	}
+	if got, err := os.ReadFile(legacy); err != nil || string(got) != "original seed" {
+		t.Fatalf("shared seed changed: %q, err=%v", got, err)
+	}
+	if got, err := os.ReadFile(b.updatedSource); err != nil || string(got) != "new seed" {
+		t.Fatalf("replacement seed missing: %q, err=%v", got, err)
+	}
+}
+
+func TestReapplyCloudInitDoesNotTouchUnattachedLegacySeed(t *testing.T) {
+	h, legacy := newSeedTestHandler(t)
+	b := &seedTestBackend{vm: models.VM{ID: seedTestVMID, Name: "previous-name"}}
+	h.compute = b
+
+	req := snippetRequest(http.MethodPost, "/", "alice", models.RoleOperator, models.CloudInitRequest{Hostname: "vm"}, seedTestVMID)
+	w := httptest.NewRecorder()
+	h.ReapplyCloudInit(w, req)
+	if w.Code != http.StatusOK || b.attached.Source == "" || b.attached.Source == legacy || b.cleanupPath != "" {
+		t.Fatalf("expected a separate seed attachment, got %d: %s, backend %+v", w.Code, w.Body, b)
+	}
+	if got, err := os.ReadFile(legacy); err != nil || string(got) != "original seed" {
+		t.Fatalf("unattached legacy seed changed: %q, err=%v", got, err)
+	}
+}
+
+func TestApplyCloudInitPreservesLegacySeedAndKeepsNewSeedAfterAttachFailure(t *testing.T) {
+	h, legacy := newSeedTestHandler(t)
+	attachErr := errors.New("attach failed")
+	b := &seedTestBackend{attachErr: attachErr}
+	h.compute = b
+	if err := h.applyCloudInit(seedTestVMID, &models.CloudInitRequest{Hostname: "vm"}); !errors.Is(err, attachErr) {
+		t.Fatalf("got %v, want attach error", err)
+	}
+	if got, err := os.ReadFile(legacy); err != nil || string(got) != "original seed" {
+		t.Fatalf("legacy seed changed: %q, err=%v", got, err)
+	}
+	if got, err := os.ReadFile(b.attached.Source); err != nil || string(got) != "new seed" {
+		t.Fatalf("seed for defined VM missing: %q, err=%v", got, err)
+	}
+	if entries, err := os.ReadDir(h.cloudinitDir()); err != nil || len(entries) != 2 {
+		t.Fatalf("staging artifacts left behind: %v, err=%v", entries, err)
+	}
+}
+
+func newSeedTestHandler(t *testing.T) (*Handler, string) {
+	t.Helper()
 	binDir := t.TempDir()
 	isoWriter := `#!/bin/sh
 while [ "$1" != "-output" ] && [ "$#" -gt 0 ]; do shift; done
@@ -260,29 +356,86 @@ printf 'new seed' > "$2"
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir)
-	attachErr := errors.New("attach failed")
-	h := &Handler{cfg: &config.Config{DataDir: t.TempDir()}, compute: failedSeedAttachBackend{attachErr: attachErr}}
+	h := &Handler{cfg: &config.Config{DataDir: t.TempDir()}}
 	if err := os.MkdirAll(h.cloudinitDir(), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	existing := filepath.Join(h.cloudinitDir(), cloudInitSeedName("existing"))
-	if err := os.WriteFile(existing, []byte("original seed"), 0o600); err != nil {
+	legacy := filepath.Join(h.cloudinitDir(), "seed-previous-name.iso")
+	if err := os.WriteFile(legacy, []byte("original seed"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	req := &models.CloudInitRequest{Hostname: "vm"}
-	if err := h.applyCloudInit("id1", "existing", req); !errors.Is(err, os.ErrExist) {
-		t.Fatalf("existing seed = %v, want file exists", err)
+	return h, legacy
+}
+
+func TestPreviewCloudInitSnippetLimits(t *testing.T) {
+	h, _ := newTestHandlerWithSnippets(t)
+	add := func(id, content string) {
+		t.Helper()
+		if _, err := h.snippets.Create(cloudinit.Snippet{ID: id, Name: id, Content: content}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if got, err := os.ReadFile(existing); err != nil || string(got) != "original seed" {
-		t.Fatalf("existing seed changed: %q, err=%v", got, err)
+	// Exactly 1 MiB with the separator. The third snippet pushes the
+	// composition over budget even though each individual snippet fits.
+	first := "#cloud-config\n# " + strings.Repeat("x", (1<<20)-len("#cloud-config\n# ")-3)
+	add("first", first)
+	add("second", "#y")
+	add("third", "#z")
+	repeated := make([]string, 33)
+	for i := range repeated {
+		repeated[i] = "first"
 	}
-	if err := h.applyCloudInit("id2", "new", req); !errors.Is(err, attachErr) {
-		t.Fatalf("new seed = %v, want attach error", err)
+	for _, tc := range []struct {
+		name string
+		ids  []string
+		code int
+		want string
+	}{
+		{"exact budget and duplicates", append(append([]string{}, repeated[:31]...), "second"), http.StatusOK, first + "\n#y"},
+		{"too many references", repeated, http.StatusBadRequest, "at most 32"},
+		{"distinct snippets exceed budget", []string{"first", "second", "third"}, http.StatusBadRequest, "exceed 1048576 bytes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			req := snippetRequest(http.MethodPost, "/api/cloudinit/preview", "viewer", models.RoleViewer, PreviewCloudInitRequest{SnippetIDs: tc.ids}, "")
+			limitRequestBody(http.HandlerFunc(h.PreviewCloudInit)).ServeHTTP(rec, req)
+			if rec.Code != tc.code {
+				t.Fatalf("status = %d, want %d", rec.Code, tc.code)
+			}
+			if tc.code != http.StatusOK {
+				if !strings.Contains(rec.Body.String(), tc.want) {
+					t.Fatalf("unexpected response: %s", rec.Body)
+				}
+				return
+			}
+			var resp map[string]string
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatal(err)
+			}
+			if resp["expanded"] != tc.want {
+				t.Fatalf("unexpected composition, got %d bytes, want %d", len(resp["expanded"]), len(tc.want))
+			}
+		})
 	}
-	if got, err := os.ReadFile(filepath.Join(h.cloudinitDir(), cloudInitSeedName("new"))); err != nil || string(got) != "new seed" {
-		t.Fatalf("seed for defined VM missing: %q, err=%v", got, err)
+}
+
+func TestCloudInitSeedRejectsOversizeComposition(t *testing.T) {
+	h, _ := newTestHandlerWithSnippets(t)
+	for _, id := range []string{"first", "second"} {
+		if _, err := h.snippets.Create(cloudinit.Snippet{ID: id, Name: id, Content: strings.Repeat("x", 1<<19)}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if entries, err := os.ReadDir(h.cloudinitDir()); err != nil || len(entries) != 2 {
-		t.Fatalf("staging artifacts left behind: %v, err=%v", entries, err)
+	// Only the newline puts these two snippets over the cap.
+	req := &models.CloudInitRequest{User: "alice", SnippetIDs: []string{"first", "second"}}
+	iso, err := h.buildCloudInitSeed("11111111-1111-1111-1111-111111111111", req, false)
+	if iso != "" || err == nil || !strings.Contains(err.Error(), "exceed 1048576 bytes") {
+		t.Fatalf("reapply seed: path = %q, error = %v", iso, err)
+	}
+	if err := h.applyCloudInit("11111111-1111-1111-1111-111111111111", req); err == nil || !strings.Contains(err.Error(), "exceed 1048576 bytes") {
+		t.Fatalf("initial seed: error = %v", err)
+	}
+	if _, err := os.Stat(h.cloudinitDir()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("seed directory should not have been created: %v", err)
 	}
 }

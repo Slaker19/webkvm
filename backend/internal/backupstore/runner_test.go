@@ -60,6 +60,7 @@ func TestWriteBackupProducesConfigAndPerVMArchives(t *testing.T) {
 
 	target := t.TempDir()
 	r := &Runner{
+		store:     newRetentionTestStore(t, dir),
 		dataDir:   dir,
 		vms:       stubVMSource([]models.VM{{ID: "vm-1", Disks: []models.DiskInfo{{Device: "disk", Source: filepath.Join(pool, "tiny.qcow2")}}}}),
 		xmlSource: stubXMLSource("<domain type='kvm'><name>vm-1</name></domain>"),
@@ -68,7 +69,7 @@ func TestWriteBackupProducesConfigAndPerVMArchives(t *testing.T) {
 	}
 	tgt := Target{ID: "t1", Path: target, VMFilter: "all", Enabled: true}
 
-	files, total, err := r.writeBackup(tgt, tgt.Path)
+	files, total, err := r.writeBackup(tgt, tgt.Path, Job{ScopeVMID: "vm-1"})
 	if err != nil {
 		t.Fatalf("writeBackup failed: %v", err)
 	}
@@ -77,6 +78,11 @@ func TestWriteBackupProducesConfigAndPerVMArchives(t *testing.T) {
 	}
 	if len(files) != 2 {
 		t.Fatalf("expected 2 files (1 VM + 1 config), got %d: %+v", len(files), files)
+	}
+	reopened := newRetentionTestStore(t, dir)
+	suffix := runSuffixFromFilename(files[0].Filename)
+	if got := reopened.targetRunScopes(tgt.ID)[suffix]; got != "vm-1" {
+		t.Fatalf("persisted run scope = %q, want vm-1", got)
 	}
 	// First should be the VM, last the config.
 	if files[0].Kind != "vm" || files[0].VMID != "vm-1" {
@@ -109,6 +115,7 @@ func TestWriteBackupConfigOnlyWhenNoVMs(t *testing.T) {
 	}
 	target := t.TempDir()
 	r := &Runner{
+		store:     newRetentionTestStore(t, dir),
 		dataDir:   dir,
 		vms:       stubVMSource(nil),
 		xmlSource: nil,
@@ -116,7 +123,7 @@ func TestWriteBackupConfigOnlyWhenNoVMs(t *testing.T) {
 		logger:    discardLogger(),
 	}
 	tgt := Target{ID: "t1", Path: target, VMFilter: "all", Enabled: true}
-	files, total, err := r.writeBackup(tgt, tgt.Path)
+	files, total, err := r.writeBackup(tgt, tgt.Path, Job{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,6 +159,7 @@ func TestWriteBackupSkipsOversizeViaProducer(t *testing.T) {
 
 	target := t.TempDir()
 	r := &Runner{
+		store:     newRetentionTestStore(t, dir),
 		dataDir:   dir,
 		vms:       stubVMSource([]models.VM{{ID: "vm-1", Disks: []models.DiskInfo{{Device: "disk", Source: filepath.Join(pool, "big.qcow2")}}}}),
 		xmlSource: stubXMLSource("<d/>"),
@@ -160,7 +168,7 @@ func TestWriteBackupSkipsOversizeViaProducer(t *testing.T) {
 		logger: discardLogger(),
 	}
 	tgt := Target{ID: "t1", Path: target, VMFilter: "all", Enabled: true}
-	files, _, err := r.writeBackup(tgt, tgt.Path)
+	files, _, err := r.writeBackup(tgt, tgt.Path, Job{})
 	if err != nil {
 		t.Fatalf("writeBackup should not fail on oversize skip: %v", err)
 	}
@@ -178,6 +186,7 @@ func TestWriteBackupRunSuffixShared(t *testing.T) {
 	dir := t.TempDir()
 	target := t.TempDir()
 	r := &Runner{
+		store:     newRetentionTestStore(t, dir),
 		dataDir:   dir,
 		vms:       stubVMSource(nil),
 		xmlSource: nil,
@@ -185,11 +194,11 @@ func TestWriteBackupRunSuffixShared(t *testing.T) {
 		logger:    discardLogger(),
 	}
 	tgt := Target{ID: "t1", Path: target, VMFilter: "all", Enabled: true}
-	first, _, err := r.writeBackup(tgt, tgt.Path)
+	first, _, err := r.writeBackup(tgt, tgt.Path, Job{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, _, err := r.writeBackup(tgt, tgt.Path)
+	second, _, err := r.writeBackup(tgt, tgt.Path, Job{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -844,56 +853,6 @@ func buildTinyTar(path, name string, content []byte) error {
 	return nil
 }
 
-// TestAllocateOutputPathNoCollision is the happy path: the
-// helper picks a unique name and creates the file with
-// O_EXCL. Two calls with different <name> arguments
-// produce different files; two calls with the same
-// <name> would collide and the second O_EXCL would fail
-// (the run-suffix is shared, so the test gives each call
-// its own suffix).
-func TestAllocateOutputPathNoCollision(t *testing.T) {
-	dir := t.TempDir()
-	r := &Runner{logger: discardLogger()}
-	ts := time.Now().UTC().Format("20060102T150405.000000000Z")
-	suffix1 := randHex(6)
-	suffix2 := randHex(6)
-
-	_, out1, err := r.allocateOutputPath(dir, "host", ts, suffix1, "config.tar.zst")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, out2, err := r.allocateOutputPath(dir, "host", ts, suffix2, "config.tar.zst")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out1 == out2 {
-		t.Fatalf("expected distinct filenames, both are %q", out1)
-	}
-	if !strings.HasSuffix(out1, ".tar.zst") {
-		t.Errorf("expected .tar.zst suffix, got %q", out1)
-	}
-	if _, err := os.Stat(out1); err != nil {
-		t.Errorf("first file should exist on disk: %v", err)
-	}
-	if _, err := os.Stat(out2); err != nil {
-		t.Errorf("second file should exist on disk: %v", err)
-	}
-}
-
-// TestAllocateOutputPathRejectsBadDir verifies the helper
-// surfaces permission errors. /proc is a read-only procfs mount
-// that stays unwritable even for root, unlike /proc/1/root (a
-// symlink to / that root can actually write into — which used to
-// create stray zero-byte files at the filesystem root).
-func TestAllocateOutputPathRejectsBadDir(t *testing.T) {
-	r := &Runner{logger: discardLogger()}
-	ts := time.Now().UTC().Format("20060102T150405.000000000Z")
-	_, _, err := r.allocateOutputPath("/proc", "host", ts, randHex(6), "config.tar.zst")
-	if err == nil {
-		t.Fatal("expected error for read-only target dir")
-	}
-}
-
 // TestValidBackupFilenameAcceptsAllFormats covers the three
 // formats the runner has emitted over time: legacy 16-char
 // UTC gzip, Phase I nanosecond+rand gzip, and Phase II
@@ -957,6 +916,7 @@ func TestWriteBackupConcurrentRunsProduceDistinctFiles(t *testing.T) {
 	}
 	target := t.TempDir()
 	r := &Runner{
+		store:     newRetentionTestStore(t, dir),
 		dataDir:   dir,
 		vms:       stubVMSource(nil),
 		xmlSource: nil,
@@ -965,11 +925,11 @@ func TestWriteBackupConcurrentRunsProduceDistinctFiles(t *testing.T) {
 	}
 	tgt := Target{ID: "t1", Path: target, VMFilter: "all", Enabled: true}
 
-	f1, _, err := r.writeBackup(tgt, tgt.Path)
+	f1, _, err := r.writeBackup(tgt, tgt.Path, Job{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	f2, _, err := r.writeBackup(tgt, tgt.Path)
+	f2, _, err := r.writeBackup(tgt, tgt.Path, Job{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1126,6 +1086,7 @@ func TestWriteBackupDefaultCapAllowsRealVMDisks(t *testing.T) {
 
 	target := t.TempDir()
 	r := &Runner{
+		store:     newRetentionTestStore(t, dir),
 		dataDir:   dir,
 		vms:       stubVMSource([]models.VM{{ID: "vm-1", Disks: []models.DiskInfo{{Device: "disk", Source: filepath.Join(pool, "vm.qcow2")}}}}),
 		xmlSource: stubXMLSource("<d/>"),
@@ -1136,7 +1097,7 @@ func TestWriteBackupDefaultCapAllowsRealVMDisks(t *testing.T) {
 		logger: discardLogger(),
 	}
 	tgt := Target{ID: "t1", Path: target, VMFilter: "all", Enabled: true}
-	files, _, err := r.writeBackup(tgt, tgt.Path)
+	files, _, err := r.writeBackup(tgt, tgt.Path, Job{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1311,6 +1272,7 @@ func TestWriteBackupFailsFastOnDiskFull(t *testing.T) {
 	}
 
 	r := &Runner{
+		store:     newRetentionTestStore(t, dataDir),
 		dataDir:   dataDir,
 		vms:       stubVMSource([]models.VM{{ID: "vm-1", Disks: []models.DiskInfo{{Device: "disk", Source: diskPath}}}}),
 		xmlSource: stubXMLSource("<d/>"),
@@ -1318,7 +1280,7 @@ func TestWriteBackupFailsFastOnDiskFull(t *testing.T) {
 		logger:    discardLogger(),
 	}
 	tgt := Target{ID: "t1", Path: target, VMFilter: "all", Enabled: true}
-	_, _, err = r.writeBackup(tgt, tgt.Path)
+	_, _, err = r.writeBackup(tgt, tgt.Path, Job{})
 	if !errors.Is(err, ErrDiskFull) {
 		t.Fatalf("expected ErrDiskFull, got %v", err)
 	}
@@ -1431,8 +1393,13 @@ func TestApplyRetentionKeepLast(t *testing.T) {
 		}
 	}
 
-	store := &Store{}
+	store := newRetentionTestStore(t, t.TempDir())
 	tgt := Target{ID: "t1", Path: dir, Retention: RetentionPolicy{KeepLast: 2}}
+	for _, suffix := range ts {
+		if err := store.recordRunScope(tgt.ID, suffix, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
 	removed, err := ApplyRetention(store, tgt)
 	if err != nil {
 		t.Fatal(err)
@@ -1550,8 +1517,14 @@ func TestConfigArchiveHasNoSecretsAndIs0600(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(bdir, "schedules.json"), []byte("x"), 0o644)
 
 	r := &Runner{dataDir: dir, logger: slog.Default()}
-	out := filepath.Join(t.TempDir(), "cfg.tar.zst")
-	if _, err := r.writeConfigArchive(context.Background(), out, Target{ID: "t"}); err != nil {
+	outputPath := t.TempDir()
+	output, err := openBackupOutputDir(outputPath, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer output.Close()
+	out := filepath.Join(outputPath, "cfg.tar.zst")
+	if _, err := r.writeConfigBackup(context.Background(), output, filepath.Base(out), Target{ID: "t"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	st, err := os.Stat(out)
@@ -1614,6 +1587,7 @@ func TestWriteBackupContainerStreamsLXDExport(t *testing.T) {
 	export := []byte("\x1f\x8b\x08\x00real-lxd-export-stream-bytes")
 	calls := 0
 	r := &Runner{
+		store:   newRetentionTestStore(t, dir),
 		dataDir: dir,
 		vms: stubVMSource([]models.VM{{
 			ID: "web", Type: "container", Hypervisor: "incus", DiskGB: 10,
@@ -1630,7 +1604,7 @@ func TestWriteBackupContainerStreamsLXDExport(t *testing.T) {
 	}
 	tgt := Target{ID: "t1", Path: target, VMFilter: "all", Enabled: true}
 
-	files, total, err := r.writeBackup(tgt, tgt.Path)
+	files, total, err := r.writeBackup(tgt, tgt.Path, Job{})
 	if err != nil {
 		t.Fatalf("writeBackup: %v", err)
 	}
@@ -1677,6 +1651,7 @@ func TestWriteBackupContainerWithoutExportSource(t *testing.T) {
 	}
 	target := t.TempDir()
 	r := &Runner{
+		store:   newRetentionTestStore(t, dir),
 		dataDir: dir,
 		vms: stubVMSource([]models.VM{{
 			ID: "db", Type: "container", Hypervisor: "incus",
@@ -1685,7 +1660,7 @@ func TestWriteBackupContainerWithoutExportSource(t *testing.T) {
 		logger: discardLogger(),
 	}
 	tgt := Target{ID: "t1", Path: target, VMFilter: "all", Enabled: true}
-	_, _, err := r.writeBackup(tgt, tgt.Path)
+	_, _, err := r.writeBackup(tgt, tgt.Path, Job{})
 	if err == nil || !strings.Contains(err.Error(), "no LXD export source") {
 		t.Fatalf("expected a loud no-export-source error, got %v", err)
 	}
@@ -1845,5 +1820,118 @@ func TestRestoreCheckpointLive(t *testing.T) {
 		if strings.HasPrefix(e.Name(), ".webkvm-restore-staging-") {
 			t.Errorf("found leaked staging directory: %s", e.Name())
 		}
+	}
+}
+
+// A Debian container rootfs has absolute symlinks (/etc/alternatives ->
+// /usr/bin/...). Rejecting them made every real container restore fail the
+// safety check; they must be allowed, while a member written through one
+// is still refused.
+func TestValidateTarMembersAbsoluteSymlinks(t *testing.T) {
+	build := func(t *testing.T, hdrs ...*tar.Header) string {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), "webkvm-x-20260101T000000Z.tar.gz")
+		f, err := os.Create(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		gz := gzip.NewWriter(f)
+		tw := tar.NewWriter(gz)
+		for _, h := range hdrs {
+			if err := tw.WriteHeader(h); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := gz.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	dir := &tar.Header{Name: "backup/container/rootfs/", Typeflag: tar.TypeDir, Mode: 0o755, Format: tar.FormatPAX}
+	link := &tar.Header{
+		Name:     "backup/container/rootfs/etc/alternatives/editor",
+		Typeflag: tar.TypeSymlink,
+		Linkname: "/usr/bin/vim.basic",
+		Mode:     0o777,
+		Format:   tar.FormatPAX,
+	}
+
+	ok := build(t, dir, link)
+	if err := validateTarMembers(ok, filepath.Base(ok)); err != nil {
+		t.Fatalf("absolute symlink must be accepted: %v", err)
+	}
+
+	through := build(t, dir, link, &tar.Header{
+		Name:     "backup/container/rootfs/etc/alternatives/editor/pwned",
+		Typeflag: tar.TypeReg,
+		Mode:     0o644,
+		Format:   tar.FormatPAX,
+	})
+	if err := validateTarMembers(through, filepath.Base(through)); err == nil {
+		t.Fatal("a member written through an absolute symlink must be rejected")
+	}
+
+	relative := build(t, dir,
+		&tar.Header{Name: "backup/container/rootfs/etc/default/", Typeflag: tar.TypeDir, Mode: 0o755, Format: tar.FormatPAX},
+		&tar.Header{
+			Name:     "backup/container/rootfs/etc/default/locale",
+			Typeflag: tar.TypeSymlink,
+			Linkname: "../locale.conf",
+			Mode:     0o777,
+			Format:   tar.FormatPAX,
+		})
+	if err := validateTarMembers(relative, filepath.Base(relative)); err != nil {
+		t.Fatalf("a relative target that stays inside must be accepted: %v", err)
+	}
+
+	// Debian's cert store chains a relative link to a file that is itself an
+	// absolute link; that is inert and must be accepted.
+	chain := build(t, dir,
+		&tar.Header{Name: "backup/container/rootfs/etc/ssl/certs/", Typeflag: tar.TypeDir, Mode: 0o755, Format: tar.FormatPAX},
+		&tar.Header{
+			Name:     "backup/container/rootfs/etc/ssl/certs/D-TRUST.pem",
+			Typeflag: tar.TypeSymlink,
+			Linkname: "/usr/share/ca-certificates/D-TRUST.pem",
+			Mode:     0o777,
+			Format:   tar.FormatPAX,
+		},
+		&tar.Header{
+			Name:     "backup/container/rootfs/etc/ssl/certs/a09a51ae.0",
+			Typeflag: tar.TypeSymlink,
+			Linkname: "D-TRUST.pem",
+			Mode:     0o777,
+			Format:   tar.FormatPAX,
+		})
+	if err := validateTarMembers(chain, filepath.Base(chain)); err != nil {
+		t.Fatalf("a link chained to an absolute link must be accepted: %v", err)
+	}
+
+	escape := build(t, dir,
+		&tar.Header{Name: "backup/container/rootfs/etc/", Typeflag: tar.TypeDir, Mode: 0o755, Format: tar.FormatPAX},
+		&tar.Header{
+			Name:     "backup/container/rootfs/etc/evil",
+			Typeflag: tar.TypeSymlink,
+			Linkname: "../../../../../outside",
+			Mode:     0o777,
+			Format:   tar.FormatPAX,
+		})
+	if err := validateTarMembers(escape, filepath.Base(escape)); err == nil {
+		t.Fatal("a relative symlink that climbs out must be rejected")
+	}
+
+	hard := build(t, dir, &tar.Header{
+		Name:     "backup/container/rootfs/etc/passwd-hardlink",
+		Typeflag: tar.TypeLink,
+		Linkname: "/etc/passwd",
+		Mode:     0o644,
+		Format:   tar.FormatPAX,
+	})
+	if err := validateTarMembers(hard, filepath.Base(hard)); err == nil {
+		t.Fatal("an absolute hardlink target must be rejected")
 	}
 }

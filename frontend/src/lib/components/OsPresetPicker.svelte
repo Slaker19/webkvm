@@ -75,7 +75,7 @@
           value = preset.id;
           onselect?.(preset.id);
         }}
-        class="flex flex-col items-center justify-center p-2.5 rounded-xl border text-center transition-all cursor-pointer {isActive
+        class="flex flex-col items-center justify-center p-2.5 rounded-xl border text-center transition cursor-pointer {isActive
           ? 'border-accent bg-accent/10 shadow-xs ring-1 ring-accent/30'
           : 'border-border bg-background hover:bg-muted/40'}"
       >

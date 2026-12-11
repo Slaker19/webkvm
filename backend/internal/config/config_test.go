@@ -307,3 +307,38 @@ func TestLoadDisableAppArmor(t *testing.T) {
 		t.Fatal("DisableAppArmor should be true with WEBKVM_DISABLE_APPARMOR=1")
 	}
 }
+
+func TestLoadSecureCookiesPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name, env, dotenv string
+		secure, set       bool
+	}{
+		{name: "unset leaves the transport fallback available", secure: true},
+		{name: "dotenv enables Secure", dotenv: "true", secure: true, set: true},
+		{name: "dotenv disables Secure", dotenv: "false", set: true},
+		{name: "environment overrides dotenv", env: "false", dotenv: "true", set: true},
+		{name: "environment enables Secure", env: "true", secure: true, set: true},
+		{name: "unrecognized environment retains secure default", env: "invalid", secure: true, set: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Chdir(dir)
+			t.Setenv("DATA_DIR", dir)
+			t.Setenv("WEBKVM_COOKIE_SECURE", tc.env)
+			if tc.dotenv != "" {
+				if err := os.WriteFile(".env", []byte("WEBKVM_COOKIE_SECURE="+tc.dotenv+"\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			cfg, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.SecureCookies != tc.secure || cfg.SecureCookiesSet != tc.set {
+				t.Errorf("SecureCookies = %t, SecureCookiesSet = %t; want %t, %t",
+					cfg.SecureCookies, cfg.SecureCookiesSet, tc.secure, tc.set)
+			}
+		})
+	}
+}

@@ -166,6 +166,7 @@ describe('Frontend: all 22 routes mount without unhandled errors', () => {
     { name: 'Storage', loader: () => import('../routes/Storage.svelte') },
     { name: 'Media', loader: () => import('../routes/Media.svelte') },
     { name: 'Networks', loader: () => import('../routes/Networks.svelte') },
+    { name: 'Migration', loader: () => import('../routes/Migration.svelte') },
     { name: 'Users', loader: () => import('../routes/Users.svelte') },
     { name: 'Nodes', loader: () => import('../routes/Nodes.svelte') },
     { name: 'Snapshots', loader: () => import('../routes/Snapshots.svelte') },

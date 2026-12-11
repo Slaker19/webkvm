@@ -27,8 +27,16 @@ WebKVM supports three distinct authentication methods:
 
 ### 1. Authentication & Session
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:a17e11b5b29c71aa57c32cac9c633731f28a9cd3799274eadc329bd9dfda97de -->
+
 #### `POST /api/auth/login`
 Authenticates a user and establishes a session.
+
+Password login, MFA completion, and passkey completion require `Content-Type: application/json`. Browser clients use the same origin as the server or an exact HTTP(S) origin listed in `CORS_ORIGIN`; wildcard entries do not authorize login. Command-line clients can omit the `Origin` header.
+
+<!-- /coderabbit-ai-generated:v1 -->
 - **Request Body**:
   ```json
   {
@@ -270,9 +278,10 @@ protocol that cannot lock you out.
 
 ### 10. Backups
 
-- `GET`/`POST /api/backup/targets` — List or create a backup target (local directory, NFS/SMB mount, SFTP).
+- `GET`/`POST /api/backup/targets` — List or create a backup target (local directory, NFS/SMB mount, SFTP, S3, or `pbs` for Proxmox Backup Server).
+  - **`pbs` targets**: accept `repository` (`user@realm@host:datastore`), optional `namespace`, `fingerprint`, `auth_id`, and `backup_id` (defaults to `webkvm`), plus write-only `password` and `encryption_key` (never returned by `GET`). Requires `proxmox-backup-client` on the host; uploads `.pxar` archives from run staging, restores them by snapshot and removes individual snapshots with `snapshot forget` (never a group prune). Incremental mode is not supported (rejected with `400`), and verification is performed by the PBS server (`GET /api/backup/targets/{id}/verify` returns `400`).
 - `PUT`/`DELETE /api/backup/targets/{id}` — Update or remove a target; `DELETE /api/backup/targets/{id}/config` drops only its stored configuration archive.
-- `POST /api/backup/targets/test` — Validate connectivity and writability before saving.
+- `POST /api/backup/targets/test` — Validate connectivity and writability before saving (for `pbs`, checks repository access via `proxmox-backup-client`).
 - `POST /api/backup/targets/{id}/run` — Start a backup run; returns a job id.
 - `GET /api/backup/targets/{id}/files` and `DELETE …/files/{filename}` — Browse and prune the archives on a target.
 - `GET /api/backup/targets/{id}/verify` — Re-check the SHA-256 of the stored archives.

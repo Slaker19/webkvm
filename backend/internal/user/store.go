@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -23,6 +24,22 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 )
+
+// Password hashing target. Cost 12 is ~4x the old default: with the login
+// limiter in front, the extra CPU per attempt is affordable and it raises the
+// offline cost of a stolen users.json.
+const passwordBcryptCost = 12
+
+// dummyPasswordHash is compared when the account is missing, disabled or
+// still carries a cheaper legacy hash, so the response time does not reveal
+// which accounts exist or which ones have not logged in since the upgrade.
+var dummyPasswordHash = func() []byte {
+	h, err := bcrypt.GenerateFromPassword([]byte("webkvm-timing-equalizer"), passwordBcryptCost)
+	if err != nil {
+		return nil
+	}
+	return h
+}()
 
 type Store struct {
 	mu       sync.RWMutex
@@ -73,7 +90,7 @@ func NewStore(dataDir string) (*Store, error) {
 				"saved_to", pwPath,
 				"msg", "the initial admin password was generated randomly and saved with restricted permissions; retrieve it from the indicated file and change it after first login.")
 		}
-		hash, err := bcrypt.GenerateFromPassword([]byte(adminPassword), bcrypt.DefaultCost)
+		hash, err := bcrypt.GenerateFromPassword([]byte(adminPassword), passwordBcryptCost)
 		if err != nil {
 			return nil, fmt.Errorf("hash default password: %w", err)
 		}
@@ -208,7 +225,7 @@ func (s *Store) Create(req models.CreateUserRequest) (*models.User, error) {
 		return nil, fmt.Errorf("invalid role %q (must be admin/operator/viewer)", role)
 	}
 
-	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), passwordBcryptCost)
 	if err != nil {
 		return nil, fmt.Errorf("hash password: %w", err)
 	}
@@ -254,7 +271,7 @@ func (s *Store) Update(username string, req models.UpdateUserRequest) (*models.U
 		if err := validatePasswordStrength(*req.Password); err != nil {
 			return nil, err
 		}
-		hash, err := bcrypt.GenerateFromPassword([]byte(*req.Password), bcrypt.DefaultCost)
+		hash, err := bcrypt.GenerateFromPassword([]byte(*req.Password), passwordBcryptCost)
 		if err != nil {
 			return nil, fmt.Errorf("hash password: %w", err)
 		}
@@ -433,7 +450,7 @@ func (s *Store) ChangePassword(username, oldPassword, newPassword string) error 
 	if err := validatePasswordStrength(newPassword); err != nil {
 		return err
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
+	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), passwordBcryptCost)
 	if err != nil {
 		return err
 	}
@@ -521,22 +538,50 @@ func (s *Store) Delete(username, callerUsername string) error {
 // Validate checks the credentials and returns the user on success.
 // Returns (nil, false) on bad credentials (constant-time bcrypt compare
 // already prevents timing attacks).
+// UpgradePasswordHash rehashes a verified password at the current cost. It
+// re-reads the record under the write lock and re-checks the old hash, so a
+// concurrent password change is never overwritten by a stale login.
+func (s *Store) UpgradePasswordHash(username, password string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, ok := s.users[username]
+	if !ok || !u.Active {
+		return nil
+	}
+	cost, err := bcrypt.Cost([]byte(u.PasswordHash))
+	if err != nil || cost >= passwordBcryptCost {
+		return nil
+	}
+	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)) != nil {
+		return nil
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), passwordBcryptCost)
+	if err != nil {
+		return err
+	}
+	u.PasswordHash = string(hash)
+	return s.save()
+}
+
 func (s *Store) Validate(username, password string) (*models.User, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	u, ok := s.users[username]
 	if !ok {
-		// Run a dummy bcrypt compare to keep response time constant
-		// when the user does not exist.
-		_ = bcrypt.CompareHashAndPassword(
-			[]byte("$2a$10$abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTU"),
-			[]byte(password),
-		)
+		// Pay the current cost for an unknown account: a cheaper dummy than
+		// the real hashes is itself the oracle this is meant to remove.
+		_ = bcrypt.CompareHashAndPassword(dummyPasswordHash, []byte(password))
 		return nil, false
 	}
 	if !u.Active {
+		_ = bcrypt.CompareHashAndPassword(dummyPasswordHash, []byte(password))
 		return nil, false
+	}
+	// A hash created before the cost bump is cheaper to verify, so pad it to
+	// the target cost until the account logs in and gets rehashed.
+	if cost, cerr := bcrypt.Cost([]byte(u.PasswordHash)); cerr == nil && cost < passwordBcryptCost {
+		_ = bcrypt.CompareHashAndPassword(dummyPasswordHash, []byte(password))
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)); err != nil {
 		return nil, false
@@ -565,6 +610,15 @@ func (s *Store) load() error {
 
 	needsMigration := false
 	for _, u := range users {
+		// Older files stored backup codes verbatim. Hash them once at load;
+		// the codes themselves keep working for the user who wrote them down.
+		for _, c := range u.TOTPBackupCodes {
+			if c != "" && !strings.HasPrefix(c, "$2") {
+				u.TOTPBackupCodes = hashBackupCodes(u.TOTPBackupCodes)
+				needsMigration = true
+				break
+			}
+		}
 		if u.PasswordHash == "" {
 			// Legacy/corrupted record (password field was json:"-",
 			// never persisted, or the file was hand-edited/partially
@@ -581,7 +635,7 @@ func (s *Store) load() error {
 					return rerr
 				}
 				adminPassword := base64.RawURLEncoding.EncodeToString(raw)
-				hash, herr := bcrypt.GenerateFromPassword([]byte(adminPassword), bcrypt.DefaultCost)
+				hash, herr := bcrypt.GenerateFromPassword([]byte(adminPassword), passwordBcryptCost)
 				if herr != nil {
 					return herr
 				}
@@ -698,12 +752,15 @@ func (s *Store) clearInitialAdminPasswordFilesLocked(username string) {
 // real one in the users table, the audit log and every confirmation dialog.
 var usernamePattern = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9._-]*[a-zA-Z0-9])?$`)
 
+// MaxUsernameBytes is the maximum length of a newly created account name.
+const MaxUsernameBytes = 64
+
 // validateUsername enforces the stored form of an account name.
 func validateUsername(name string) error {
 	if name == "" {
 		return errors.New("username is required")
 	}
-	if len(name) > 64 {
+	if len(name) > MaxUsernameBytes {
 		return errors.New("username must be at most 64 characters")
 	}
 	if !usernamePattern.MatchString(name) {
@@ -712,9 +769,29 @@ func validateUsername(name string) error {
 	return nil
 }
 
+func normalizeBackupCode(code string) string {
+	return strings.ToUpper(strings.TrimSpace(code))
+}
+
+func hashBackupCodes(codes []string) []string {
+	out := make([]string, 0, len(codes))
+	for _, c := range codes {
+		c = normalizeBackupCode(c)
+		if c == "" {
+			continue
+		}
+		h, err := bcrypt.GenerateFromPassword([]byte(c), passwordBcryptCost)
+		if err != nil {
+			continue
+		}
+		out = append(out, string(h))
+	}
+	return out
+}
+
 func validatePasswordStrength(pw string) error {
-	if len(pw) < 8 {
-		return errors.New("password must be at least 8 characters (16+ releases the complexity requirement)")
+	if len(pw) < 12 {
+		return errors.New("password must be at least 12 characters (16+ releases the complexity requirement)")
 	}
 	if len(pw) > 128 {
 		return errors.New("password must be at most 128 characters")
@@ -791,8 +868,8 @@ func checkDenylist(pw string) error {
 	return nil
 }
 
-// EnableTOTP activates 2FA for the user with secret and backup codes.
-func (s *Store) EnableTOTP(username, secret string, backupCodes []string) error {
+// EnableTOTP activates 2FA and consumes the step verified during setup.
+func (s *Store) EnableTOTP(username, secret string, backupCodes []string, verifiedStep int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	u, ok := s.users[username]
@@ -801,10 +878,13 @@ func (s *Store) EnableTOTP(username, secret string, backupCodes []string) error 
 	}
 	u.TOTPSecret = secret
 	u.TOTPEnabled = true
-	u.TOTPBackupCodes = backupCodes
+	// Backup codes are one-time credentials: only their bcrypt hash is kept.
+	// 40 bits of entropy would be brute-forceable offline against a plain
+	// SHA-256 of a stolen users.json; bcrypt makes that uneconomic.
+	u.TOTPBackupCodes = hashBackupCodes(backupCodes)
 	// The code that proved the secret during setup must not be replayable
 	// at login.
-	u.TOTPLastStep = auth.CurrentTOTPStep(time.Now())
+	u.TOTPLastStep = verifiedStep
 	return s.save()
 }
 
@@ -823,8 +903,53 @@ func (s *Store) DisableTOTP(username string) error {
 	return s.save()
 }
 
-// ConsumeTOTP validates a TOTP code for the user and, on success, records its
-// step so the same code (or any older one) cannot be used again.
+// ErrMFAUserInactive indicates that an MFA login's account is missing or inactive.
+var ErrMFAUserInactive = errors.New("user not active")
+
+// ErrMFASessionStale indicates that an MFA login was started before an epoch change.
+var ErrMFASessionStale = errors.New("mfa session revoked")
+
+// ConsumeLoginFactor checks the password step's epoch and consumes a TOTP or
+// backup code under the same lock used for revocation. On success it returns
+// the authenticated account snapshot; an invalid code returns nil, nil.
+// A TOTP match that fails to persist returns the error (never the account),
+// and a backup code is only tried when the TOTP did not match without error.
+func (s *Store) ConsumeLoginFactor(username string, epoch int, code string) (*models.User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	u, ok := s.users[username]
+	if !ok || !u.Active {
+		return nil, ErrMFAUserInactive
+	}
+	if u.SessionEpoch != epoch {
+		return nil, ErrMFASessionStale
+	}
+	if !u.TOTPEnabled {
+		return nil, nil
+	}
+
+	if u.TOTPSecret != "" {
+		matched, err := s.consumeTOTPLocked(u, code)
+		if err != nil {
+			return nil, err
+		}
+		if matched {
+			cp := *u
+			return &cp, nil
+		}
+	}
+
+	matched, err := s.consumeBackupCodeLocked(u, code)
+	if err != nil || !matched {
+		return nil, err
+	}
+	cp := *u
+	return &cp, nil
+}
+
+// ConsumeTOTP reports success only after persisting the matched step, so a
+// code can never be accepted twice (including across restarts).
 func (s *Store) ConsumeTOTP(username, code string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -832,7 +957,12 @@ func (s *Store) ConsumeTOTP(username, code string) (bool, error) {
 	if !ok {
 		return false, fmt.Errorf("user not found")
 	}
-	if !u.TOTPEnabled || u.TOTPSecret == "" {
+	return s.consumeTOTPLocked(u, code)
+}
+
+// consumeTOTPLocked validates and persists one TOTP step. Caller holds s.mu.
+func (s *Store) consumeTOTPLocked(u *models.User, code string) (bool, error) {
+	if u.TOTPSecret == "" {
 		return false, nil
 	}
 	step, ok := auth.MatchTOTP(u.TOTPSecret, code, time.Now())
@@ -848,7 +978,7 @@ func (s *Store) ConsumeTOTP(username, code string) (bool, error) {
 	return true, nil
 }
 
-// ConsumeBackupCode checks if a backup code is valid, and if so, consumes (removes) it.
+// ConsumeBackupCode reports success only after persisting removal of a matching code.
 func (s *Store) ConsumeBackupCode(username, code string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -856,12 +986,32 @@ func (s *Store) ConsumeBackupCode(username, code string) (bool, error) {
 	if !ok {
 		return false, fmt.Errorf("user not found")
 	}
-	code = strings.TrimSpace(strings.ToLower(code))
+	return s.consumeBackupCodeLocked(u, code)
+}
+
+// consumeBackupCodeLocked removes a matching backup code and persists the
+// change, restoring the previous list when the write fails. Caller holds s.mu.
+func (s *Store) consumeBackupCodeLocked(u *models.User, code string) (bool, error) {
+	code = normalizeBackupCode(code)
 	for i, bc := range u.TOTPBackupCodes {
-		if subtle.ConstantTimeCompare([]byte(strings.ToLower(bc)), []byte(code)) == 1 {
-			// Remove consumed code
-			u.TOTPBackupCodes = append(u.TOTPBackupCodes[:i], u.TOTPBackupCodes[i+1:]...)
-			_ = s.save()
+		var matches bool
+		if strings.HasPrefix(bc, "$2") {
+			matches = bcrypt.CompareHashAndPassword([]byte(bc), []byte(code)) == nil
+		} else {
+			// Legacy plaintext codes are accepted once and replaced on the
+			// next enrollment; new codes are always stored as bcrypt hashes.
+			matches = subtle.ConstantTimeCompare([]byte(normalizeBackupCode(bc)), []byte(code)) == 1
+		}
+		if matches {
+			prev := u.TOTPBackupCodes
+			remaining := make([]string, 0, len(prev)-1)
+			remaining = append(remaining, prev[:i]...)
+			remaining = append(remaining, prev[i+1:]...)
+			u.TOTPBackupCodes = remaining
+			if err := s.save(); err != nil {
+				u.TOTPBackupCodes = prev
+				return false, err
+			}
 			return true, nil
 		}
 	}
@@ -950,6 +1100,7 @@ func (s *Store) FindUserByWebAuthnCredentialID(credID string) (*models.User, *mo
 		for i, c := range u.WebAuthnCredentials {
 			if strings.TrimRight(c.ID, "=") == targetID {
 				userCopy := *u
+				userCopy.WebAuthnCredentials = slices.Clone(u.WebAuthnCredentials)
 				credCopy := u.WebAuthnCredentials[i]
 				return &userCopy, &credCopy, nil
 			}
@@ -958,24 +1109,34 @@ func (s *Store) FindUserByWebAuthnCredentialID(credID string) (*models.User, *mo
 	return nil, nil, fmt.Errorf("user with credential not found")
 }
 
-// RecordWebAuthnUsage updates the last used timestamp and sign count of a passkey.
-func (s *Store) RecordWebAuthnUsage(username, credID string, signCount uint32) error {
+// RecordWebAuthnUsage records a verified passkey assertion if its counter is
+// still current. Checking and saving under the same lock prevents overlapping
+// logins from accepting the same counter. Two zeroes mean counters are unused.
+func (s *Store) RecordWebAuthnUsage(username, credID string, signCount uint32) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	u, ok := s.users[username]
-	if !ok {
-		return fmt.Errorf("user not found")
+	if !ok || !u.Active {
+		return false, nil
 	}
-	now := time.Now().UTC()
 	targetID := strings.TrimRight(credID, "=")
 	for i := range u.WebAuthnCredentials {
-		if strings.TrimRight(u.WebAuthnCredentials[i].ID, "=") == targetID {
-			u.WebAuthnCredentials[i].LastUsedAt = &now
-			if signCount > u.WebAuthnCredentials[i].SignCount {
-				u.WebAuthnCredentials[i].SignCount = signCount
-			}
-			return s.save()
+		cred := &u.WebAuthnCredentials[i]
+		if strings.TrimRight(cred.ID, "=") != targetID {
+			continue
 		}
+		if signCount <= cred.SignCount && (signCount != 0 || cred.SignCount != 0) {
+			return false, nil
+		}
+		prev := *cred
+		now := time.Now().UTC()
+		cred.LastUsedAt = &now
+		cred.SignCount = signCount
+		if err := s.save(); err != nil {
+			*cred = prev
+			return false, err
+		}
+		return true, nil
 	}
-	return nil
+	return false, nil
 }

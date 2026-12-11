@@ -37,6 +37,8 @@ import (
 )
 
 type Handler struct {
+	workloadStarter *WorkloadStarter
+
 	lv *libvirt.Connector
 	// compute is the generic ComputeBackend (v1.4 Fase 0): every instance
 	// operation goes through this seam. h.lv is kept ONLY for
@@ -118,8 +120,11 @@ type Handler struct {
 // deployState serializes appliance deployments per VM name. It lives behind
 // a pointer so Handler clones share it and never copy the mutex.
 type deployState struct {
-	mu    sync.Mutex
-	locks map[string]*deployLockEntry
+	// Keep disk copy/move jobs from opening a replacement at a path
+	// authorized before a whole VM move or fresh disk creation.
+	storageMoveMu sync.RWMutex
+	mu            sync.Mutex
+	locks         map[string]*deployLockEntry
 }
 
 // sharedInitMu guards the lazy creation of the pointer-held shared state of

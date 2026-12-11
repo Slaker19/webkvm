@@ -207,7 +207,7 @@
     <div class="flex items-center gap-2">
       <button
         onclick={() => (autoRefresh = !autoRefresh)}
-        class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-all {autoRefresh
+        class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition {autoRefresh
           ? 'bg-success/10 border-success/30 text-success'
           : 'bg-card/60 border-border text-muted-foreground hover:text-foreground'}"
         title={t('audit.autoRefreshTitle')}
@@ -223,7 +223,7 @@
       <button
         onclick={loadLogs}
         disabled={loading}
-        class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-card/60 border border-border text-muted-foreground hover:text-foreground hover:bg-card transition-all"
+        class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-card/60 border border-border text-muted-foreground hover:text-foreground hover:bg-card transition"
         title={t('audit.refreshTitle')}
       >
         <Icon name="refresh" size={14} class={loading ? 'animate-spin' : ''} />
@@ -233,7 +233,7 @@
       <div class="relative inline-block">
         <button
           onclick={() => exportLogs('csv')}
-          class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-accent/20 border border-accent/30 text-accent hover:bg-accent/30 transition-all"
+          class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-accent/20 border border-accent/30 text-accent hover:bg-accent/30 transition"
           title={t('audit.exportCsvTitle')}
         >
           <Icon name="download" size={14} />
@@ -284,7 +284,7 @@
       <div class="sm:col-span-2 flex gap-2">
         <button
           type="submit"
-          class="w-full px-3 py-2 text-sm font-medium rounded-lg bg-accent hover:bg-accent-hover text-accent-foreground shadow-sm transition-all"
+          class="w-full px-3 py-2 text-sm font-medium rounded-lg bg-primary-strong hover:brightness-110 text-primary-foreground shadow-sm transition"
         >
           {t('audit.filter')}
         </button>
@@ -440,7 +440,7 @@
                   <button
                     aria-label={`${t('audit.viewJson')}: ${e.action} ${e.time}`}
                     onclick={() => (detailModalEntry = e)}
-                    class="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md bg-muted/60 hover:bg-muted text-foreground transition-all"
+                    class="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md bg-muted/60 hover:bg-muted text-foreground transition"
                   >
                     <Icon name="info" size={12} />
                     {t('audit.viewJson')}

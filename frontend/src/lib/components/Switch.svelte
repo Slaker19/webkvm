@@ -82,8 +82,8 @@
       {disabled}
       onclick={handleClick}
       class="relative inline-flex shrink-0 {dim} rounded-full transition-colors {on
-        ? 'bg-accent'
-        : 'bg-muted'}"
+        ? 'bg-primary-strong'
+        : 'bg-tertiary border border-input'}"
     >
       <span
         class="absolute top-0.5 left-0.5 {dot} bg-white rounded-full shadow transition-transform {offset}"
@@ -108,8 +108,10 @@
     {disabled}
     onclick={handleClick}
     class="relative inline-flex shrink-0 {dim} rounded-full transition-colors {on
-      ? 'bg-accent'
-      : 'bg-muted'} {disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}"
+      ? 'bg-primary-strong'
+      : 'bg-tertiary border border-input'} {disabled
+      ? 'opacity-50 cursor-not-allowed'
+      : 'cursor-pointer'}"
   >
     <span
       class="absolute top-0.5 left-0.5 {dot} bg-white rounded-full shadow transition-transform {offset}"

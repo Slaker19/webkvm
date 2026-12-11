@@ -412,6 +412,10 @@ func (h *Handler) PullBaseCloudImage(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if !h.poolVisibleTo(r, poolName) {
+		jsonErr(w, http.StatusForbidden, fmt.Sprintf("pool %q is not available to this user", poolName))
+		return
+	}
 
 	// An image already on disk must not be downloaded a second time
 	// into a different pool. The download wrote wherever it was told
@@ -477,8 +481,15 @@ func (h *Handler) PullBaseCloudImage(w http.ResponseWriter, r *http.Request) {
 
 		updateJob(jobID, 5, "downloading", "Starting download of "+app.Name+" from official mirror...")
 		destPath := filepath.Join(poolDir, baseImageName(app.ID))
-		tmpDest := destPath + ".tmp"
-		_ = os.Remove(tmpDest)
+		// Keep unvalidated bytes out of the pool's volume listing and stage
+		// on the same filesystem as the final path for atomic publication.
+		stage, err := os.MkdirTemp(poolDir, ".base-image-")
+		if err != nil {
+			updateJob(jobID, 99, "error", "stage base image: "+err.Error())
+			return
+		}
+		defer os.RemoveAll(stage)
+		tmpDest := filepath.Join(stage, "image.download")
 
 		// Uses the shared DNS-rebind-safe helper: this path previously went
 		// straight through http.DefaultClient, bypassing every SSRF guard the
@@ -516,8 +527,6 @@ func (h *Handler) PullBaseCloudImage(w http.ResponseWriter, r *http.Request) {
 				derr = bz2File(tmpDest, decompressed)
 			}
 			if derr != nil {
-				_ = os.Remove(tmpDest)
-				_ = os.Remove(decompressed)
 				updateJob(jobID, 99, "error", fmt.Sprintf("decompress %s failed: %v", compression, derr))
 				return
 			}
@@ -525,11 +534,10 @@ func (h *Handler) PullBaseCloudImage(w http.ResponseWriter, r *http.Request) {
 			tmpDest = decompressed
 		}
 
-		// Ensure proper qcow2 format
-		qcow2Dest := tmpDest + ".qcow2"
-		if convertToQcow2(tmpDest, qcow2Dest) {
-			_ = os.Remove(tmpDest)
-			tmpDest = qcow2Dest
+		tmpDest, _, err = prepareCatalogDisk(tmpDest, app.Format)
+		if err != nil {
+			updateJob(jobID, 99, "error", "prepare base image: "+err.Error())
+			return
 		}
 
 		if err := os.Rename(tmpDest, destPath); err != nil {

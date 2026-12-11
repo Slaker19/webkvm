@@ -11,6 +11,7 @@
    * matches what the user is looking at. Without that, the tab
    * would always read the static index.html title.
    */
+  import { tick } from 'svelte';
   import { auth } from '../stores/auth.svelte.js';
   import { events } from '../stores/events.svelte.js';
   import { getRoute } from '../router.svelte.js';
@@ -23,11 +24,66 @@
   import { SITE_NAME } from '../brand.js';
   import { sidebarMode, cycleSidebarMode } from '../stores/sidebarMode.svelte.js';
 
+  const isMac =
+    typeof navigator !== 'undefined' &&
+    /mac/i.test(
+      navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || ''
+    );
+
   let { children } = $props();
 
   const route = $derived(getRoute());
 
   let mobileNavOpen = $state(false);
+  let menuButtonEl = $state(null);
+  let drawerEl = $state(null);
+
+  const FOCUSABLE =
+    'a[href], button:not([disabled]), input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])';
+
+  async function openMobileNav() {
+    mobileNavOpen = true;
+    await tick();
+    drawerEl?.querySelector(FOCUSABLE)?.focus();
+  }
+
+  async function closeMobileNav() {
+    mobileNavOpen = false;
+    await tick();
+    menuButtonEl?.focus();
+  }
+
+  // Escape closes the drawer, and Tab stays inside it while it is open:
+  // without both, a keyboard user gets stuck behind the backdrop.
+  function onWindowKeydown(e) {
+    if (!mobileNavOpen) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      void closeMobileNav();
+      return;
+    }
+    if (e.key !== 'Tab' || !drawerEl) return;
+    if (
+      [...document.querySelectorAll('[role="dialog"]')].some(
+        (d) => d !== drawerEl && !drawerEl.contains(d)
+      )
+    ) {
+      return;
+    }
+    const items = [...drawerEl.querySelectorAll(FOCUSABLE)].filter(
+      (el) => el.offsetParent !== null
+    );
+    if (items.length === 0) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
 
   const sidebarModeLabelKey = {
     full: 'layout.sidebarFull',
@@ -54,8 +110,9 @@
     backup: () => t('backup.title'),
     firewall: () => t('firewall.title'),
     settings: () => t('settings.title'),
-    status: () => t('status.title'),
+    status: () => t('nav.systemStatus'),
     account: () => t('account.title'),
+    migration: () => t('nav.migration'),
     // Same labels as the sidebar entries, so the top bar never falls
     // back to the bare brand name on these pages.
     apps: () => t('nav.apps'),
@@ -96,9 +153,11 @@
   });
 </script>
 
+<svelte:window onkeydown={onWindowKeydown} />
+
 <a
   href="#main"
-  class="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:px-3 focus:py-1.5 focus:rounded focus:bg-accent focus:text-accent-foreground focus:shadow"
+  class="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:px-3 focus:py-1.5 focus:rounded focus:bg-primary-strong focus:text-primary-foreground focus:shadow"
 >
   {t('layout.skip')}
 </a>
@@ -117,11 +176,18 @@
     <button
       type="button"
       aria-label={t('layout.closeMenu')}
-      onclick={() => (mobileNavOpen = false)}
+      onclick={() => void closeMobileNav()}
       class="md:hidden fixed inset-0 z-40 bg-black/50"
     ></button>
-    <div class="md:hidden fixed inset-y-0 left-0 z-50 shadow-2xl">
-      <Sidebar onNavigate={() => (mobileNavOpen = false)} />
+    <div
+      id="mobile-nav-drawer"
+      bind:this={drawerEl}
+      role="dialog"
+      aria-modal="true"
+      aria-label={t('layout.navLabel')}
+      class="md:hidden fixed inset-y-0 left-0 z-50 shadow-2xl"
+    >
+      <Sidebar onNavigate={() => void closeMobileNav()} />
     </div>
   {/if}
 
@@ -132,9 +198,12 @@
       <div class="flex items-center gap-3 min-w-0 flex-1">
         <button
           type="button"
-          onclick={() => (mobileNavOpen = true)}
+          bind:this={menuButtonEl}
+          onclick={() => void openMobileNav()}
           class="md:hidden -ml-1 p-1.5 text-muted-foreground hover:text-foreground rounded"
           aria-label={t('layout.openMenu')}
+          aria-expanded={mobileNavOpen}
+          aria-controls="mobile-nav-drawer"
         >
           <Icon name="menu" size={18} />
         </button>
@@ -198,8 +267,8 @@
           <Icon name="search" size={14} />
           <span class="hidden sm:inline">{t('nav.search')}</span>
           <kbd
-            class="hidden sm:inline text-[10px] font-mono px-1 py-0.5 rounded bg-muted text-muted-foreground"
-            >⌘K</kbd
+            class="hidden md:inline [@media(pointer:coarse)]:hidden text-[10px] font-mono px-1 py-0.5 rounded bg-muted text-muted-foreground"
+            >{isMac ? '⌘K' : 'Ctrl+K'}</kbd
           >
         </button>
 

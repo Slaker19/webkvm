@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -13,6 +14,46 @@ import (
 
 	"github.com/go-chi/chi/v5"
 )
+
+func TestRouterSerialRequiresMatchingTicketScope(t *testing.T) {
+	r, token := liveRouter(t, "viewuser", models.RoleViewer,
+		&models.UserPermissions{CanConsole: boolTrue()})
+
+	mint := func(path string) string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, path, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		var result struct {
+			Ticket string `json:"ticket"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &result); w.Code != http.StatusOK || err != nil || result.Ticket == "" {
+			t.Fatalf("mint ticket at %s: HTTP %d, decode error: %v", path, w.Code, err)
+		}
+		return result.Ticket
+	}
+
+	for _, tc := range []struct {
+		name, query string
+		want        int
+	}{
+		{"ambiguous", "ticket=placeholder&vt=placeholder", http.StatusBadRequest},
+		{"wrong VM", "ticket=" + mint("/api/vms/vm2/console-ticket"), http.StatusForbidden},
+		{"no console binding", "ticket=" + mint("/api/events/ticket"), http.StatusForbidden},
+		// A matching ticket reaches the WebSocket upgrader. This regular
+		// HTTP request deliberately lacks the upgrade headers.
+		{"matching VM", "ticket=" + mint("/api/vms/vm1/console-ticket"), http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/vms/vm1/serial?"+tc.query, nil))
+			if w.Code != tc.want {
+				t.Fatalf("serial response = %d, want %d", w.Code, tc.want)
+			}
+		})
+	}
+}
 
 // viewerBackend answers every metadata lookup with the test user as the
 // owner, so requireVMAccess always passes. Any 403 seen in these tests
@@ -52,6 +93,11 @@ func (v *viewerBackend) GetDomainIP(string) string {
 // sending a request through the real chain can observe that.
 func liveRouter(t *testing.T, username, role string, perms *models.UserPermissions) (*chi.Mux, string) {
 	t.Helper()
+	return liveRouterWithBackend(t, username, role, perms, &viewerBackend{owner: username})
+}
+
+func liveRouterWithBackend(t *testing.T, username, role string, perms *models.UserPermissions, backend compute.Backend) (*chi.Mux, string) {
+	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("WEBKVM_ADMIN_PASSWORD", "Str0ng-Pass#2026")
 
@@ -78,9 +124,9 @@ func liveRouter(t *testing.T, username, role string, perms *models.UserPermissio
 
 	r := NewRouter(
 		&config.Config{DataDir: dir},
-		nil, &viewerBackend{owner: username}, authMgr, nil, nil, nil, us, nil,
+		nil, backend, authMgr, nil, nil, nil, us, nil,
 		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
-		nil, nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil,
 	)
 	return r, token
 }

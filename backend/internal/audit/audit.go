@@ -8,6 +8,9 @@ package audit
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -21,6 +24,8 @@ import (
 
 const (
 	maxFileBytes = 10 << 20 // 10 MB
+	// maxRecordBytes includes the terminating newline.
+	maxRecordBytes = 1 << 20
 	// maxBackups caps how many rotated audit files are kept before the
 	// oldest is dropped. Combined with maxFileBytes this
 	// bounds total audit disk usage at ~80 MB regardless of uptime.
@@ -169,12 +174,20 @@ func (l *Logger) Log(e Entry) {
 	if e.Time == "" {
 		e.Time = time.Now().UTC().Format(time.RFC3339)
 	}
+	record, err := json.Marshal(e)
+	if err != nil {
+		return
+	}
+	if len(record) >= maxRecordBytes {
+		slog.Warn("audit_record_too_large", "encoded_bytes", len(record)+1)
+		return
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if err := l.rotateIfNeededLocked(); err != nil {
 		return
 	}
-	_ = json.NewEncoder(l.w).Encode(e)
+	_, _ = l.w.Write(append(record, '\n'))
 	_ = l.w.Flush()
 }
 
@@ -290,15 +303,35 @@ func readEntries(path string) ([]Entry, error) {
 	}
 	defer f.Close()
 	var out []Entry
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
-	for scanner.Scan() {
-		var e Entry
-		if err := json.Unmarshal(scanner.Bytes(), &e); err == nil {
-			out = append(out, e)
+	reader := bufio.NewReaderSize(f, maxRecordBytes)
+	skipping := false
+	for lineNumber := 1; ; {
+		line, err := reader.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			// Discard chunks through the next newline. Never parse a
+			// suffix of an oversized line as a separate audit entry.
+			if !skipping {
+				slog.Warn("audit_oversized_line_skipped", "path", path, "line", lineNumber)
+				skipping = true
+			}
+			continue
 		}
+		if err == nil || errors.Is(err, io.EOF) {
+			if !skipping && len(line) > 0 {
+				var e Entry
+				if jerr := json.Unmarshal(line, &e); jerr == nil {
+					out = append(out, e)
+				}
+			}
+			if errors.Is(err, io.EOF) {
+				return out, nil
+			}
+			skipping = false
+			lineNumber++
+			continue
+		}
+		return nil, err
 	}
-	return out, scanner.Err()
 }
 
 // FromRequest extracts a best-effort user/role/ip tuple from r.

@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -22,10 +23,13 @@ import (
 	"webkvm/internal/cloudinit"
 	"webkvm/internal/compute"
 	"webkvm/internal/config"
+	"webkvm/internal/imgsafe"
 	"webkvm/internal/models"
 	"webkvm/internal/sysutil"
+	"webkvm/internal/volumes"
 
 	"github.com/go-chi/chi/v5"
+	"golang.org/x/sys/unix"
 )
 
 // builtinAppMeta describes a well-known appliance app so WebKVM can show
@@ -470,7 +474,10 @@ func (h *Handler) DeployAppliance(w http.ResponseWriter, r *http.Request) {
 
 	// Drop snippet references the caller may not read before any
 	// path (validation, seed build, Incus user-data) resolves them.
-	h.scrubCloudInitSnippets(r, req.CloudInit)
+	if err := h.scrubCloudInitSnippets(r, req.CloudInit); err != nil {
+		jsonErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	if deployingContainer {
 		if _, err := h.compute.GetDomain(vmName); err == nil {
@@ -616,6 +623,7 @@ func (h *Handler) DeployAppliance(w http.ResponseWriter, r *http.Request) {
 			Hostname:       req.CloudInit.Hostname,
 			CustomUserData: req.CloudInit.CustomUserData,
 			SnippetID:      req.CloudInit.SnippetID,
+			SnippetIDs:     req.CloudInit.SnippetIDs,
 		}).Validate(); err != nil {
 			jsonErr(w, http.StatusBadRequest, err.Error())
 			return
@@ -715,23 +723,6 @@ func networkInList(name string, nets []models.Network) bool {
 // the given VM name, covering both supported on-disk formats.
 func deployDiskCandidates(vmName string) []string {
 	return []string{vmName + ".qcow2", vmName + ".img"}
-}
-
-// fileInode returns the inode of path, or 0 if it cannot be stat'ed for
-// any reason. Linux-only (syscall.Stat_t), matching the server target.
-func fileInode(path string) uint64 {
-	if strings.Contains(path, "..") {
-		return 0
-	}
-	fi, err := os.Stat(path)
-	if err != nil {
-		return 0
-	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok {
-		return 0
-	}
-	return st.Ino
 }
 
 // deployPoolName resolves the storage pool an appliance deploy targets.
@@ -853,8 +844,8 @@ func (h *Handler) deployApplianceJob(jobID string, app appliances.Appliance, vmN
 	}
 
 	// An "app" appliance installs software on top of a base image. Resolve
-	// the effective download URL from the base image (following BaseImageID
-	// chains), while keeping this appliance's own format/compression.
+	// the effective download URL from the referenced base image along
+	// with its format and compression.
 	effective := app
 	if app.BaseImageID != "" {
 		base, ok := h.appStore.Get(app.BaseImageID)
@@ -877,17 +868,14 @@ func (h *Handler) deployApplianceJob(jobID string, app appliances.Appliance, vmN
 		updateJob(jobID, 0, "error", "create temp dir: "+err.Error())
 		return
 	}
-	rawPath := filepath.Join(tmpDir, vmName+".download")
+	stage, err := os.MkdirTemp(tmpDir, "deploy-")
+	if err != nil {
+		updateJob(jobID, 0, "error", "stage appliance image: "+err.Error())
+		return
+	}
+	defer os.RemoveAll(stage)
+	rawPath := filepath.Join(stage, "image.download")
 	finalPath := rawPath
-	var decompPath string
-	// Clean up any files this deployment created. os.RemoveAll does not
-	// expand globs, so track the exact paths we wrote and remove each.
-	defer func() {
-		_ = os.Remove(rawPath)
-		if decompPath != "" && decompPath != rawPath {
-			_ = os.Remove(decompPath)
-		}
-	}()
 
 	// 1) Download with the DNS-rebind-safe transport.
 	if err := downloadTo(jobID, effective.URL, rawPath); err != nil {
@@ -908,7 +896,7 @@ func (h *Handler) deployApplianceJob(jobID string, app appliances.Appliance, vmN
 	switch effective.Compression {
 	case "gz", "xz", "bz2":
 		updateJob(jobID, 99, "processing", "")
-		decompPath = filepath.Join(tmpDir, vmName+".unpacked")
+		decompPath := filepath.Join(stage, "image.unpacked")
 		var derr error
 		switch effective.Compression {
 		case "gz":
@@ -941,54 +929,57 @@ func (h *Handler) deployApplianceJob(jobID string, app appliances.Appliance, vmN
 		updateJob(jobID, 99, "error", fmt.Sprintf("downloaded image too small (%d bytes)", fi.Size()))
 		return
 	}
-	if effective.Format == "qcow2" && !isQCow2(finalPath) {
-		updateJob(jobID, 99, "error", "downloaded file is not a valid qcow2 image")
+	finalPath, info, err := prepareCatalogDisk(finalPath, effective.Format)
+	if err != nil {
+		updateJob(jobID, 99, "error", "prepare appliance disk: "+err.Error())
 		return
 	}
 
-	// 4) Place the image in the disk pool as a volume.
-	ext := ".qcow2"
-	if effective.Format == "raw" {
-		ext = ".img"
-	}
-	poolFileName := vmName + ext
-	poolDest := filepath.Join(poolPath, poolFileName)
-	if err := moveFile(finalPath, poolDest); err != nil {
-		updateJob(jobID, 99, "error", "move image to pool: "+err.Error())
-		return
-	}
-
-	// Ownership guard: record the inode of the file we just
-	// placed. The rollback helper below refuses to delete anything whose
-	// inode no longer matches — a concurrent import/clone winning the
-	// same path must never have its file destroyed by our cleanup, and
-	// CreateDomain must not define a VM pointing at a foreign file.
-	poolIno := fileInode(poolDest)
-	assertStillOurs := func(stage string) bool {
-		if poolIno == 0 {
-			return true // could not mark it; keep the legacy behaviour
+	// Grow the image to the app's recommended disk size before publishing
+	// it to the pool. Cloud images ship as tiny qcow2 files (a few GiB of virtual
+	// disk); any provisioning that installs packages would otherwise run
+	// out of space ("No space left on device") during first boot. On boot,
+	// cloud-init's growpart+resizefs modules expand partition and root FS
+	// into the new space automatically.
+	if effective.DiskGB > 0 && info.VirtualSize > 0 && effective.DiskGB*1024*1024*1024 > info.VirtualSize {
+		args := []string{"resize", "-f", "qcow2", "--", finalPath, fmt.Sprintf("%dG", effective.DiskGB)}
+		if out, err := sysutil.DefaultRunner.Run(context.Background(), "qemu-img", args...); err != nil {
+			updateJob(jobID, 99, "error", fmt.Sprintf("resize disk to %dG: %v: %s", effective.DiskGB, err, strings.TrimSpace(string(out))))
+			return
 		}
-		if cur := fileInode(poolDest); cur == poolIno {
+	}
+
+	// 4) Place the standalone qcow2 image in the disk pool as a volume.
+	poolFileName := vmName + ".qcow2"
+	poolDest := filepath.Join(poolPath, poolFileName)
+	image, _, err := h.publishApplianceImage(finalPath, poolName, poolDest, owner)
+	if err != nil {
+		updateJob(jobID, 99, "error", "publish image to pool: "+err.Error())
+		return
+	}
+	// The open handle pins the published file's inode: every later step
+	// re-checks that the pool path still names OUR file before defining,
+	// registering or deleting anything.
+	defer image.Close()
+	assertStillOurs := func(stage string) bool {
+		if ownsPublishedImage(image, poolDest) {
 			return true
 		}
 		updateJob(jobID, 99, "error", "deploy target was replaced concurrently ("+stage+"); conserving foreign file")
 		return false
 	}
-
-	// From here on the image lives in the pool, so every
-	// failure must roll it back — os.Rename already replaced anything on
-	// poolDest, and an orphaned volume is invisible to quota accounting
-	// and would block/overwrite the next deploy with the same name.
 	removePoolImage := func(reason string) {
-		if strings.Contains(poolDest, "..") {
+		if !ownsPublishedImage(image, poolDest) {
+			slog.Warn("appliance_deploy_cleanup_skipped_unverified_file", "job", jobID, "file", poolDest)
 			return
 		}
-		if _, serr := os.Stat(poolDest); serr != nil && !errors.Is(serr, os.ErrNotExist) {
-			slog.Error("appliance_deploy_cleanup_stat_failed", "job", jobID, "file", poolDest, "err", serr)
+		// Drop the ACL before releasing the name: if the store is
+		// unavailable, keep the disk and its matching ACL together.
+		if err := h.volumeOwners.Delete(poolName, poolFileName); err != nil {
+			slog.Error("appliance_deploy_cleanup_owner_failed", "job", jobID, "file", poolDest, "err", err)
+			return
 		}
-		if poolIno != 0 && fileInode(poolDest) != poolIno {
-			// The file we placed is gone (someone replaced it); we
-			// own nothing here. Do not delete what we don't own.
+		if !ownsPublishedImage(image, poolDest) {
 			slog.Warn("appliance_deploy_cleanup_skipped_foreign_file", "job", jobID, "file", poolDest)
 			return
 		}
@@ -1005,33 +996,11 @@ func (h *Handler) deployApplianceJob(jobID string, app appliances.Appliance, vmN
 		}
 	}
 
-	// Grow the image to the app's recommended disk size BEFORE the VM is
-	// defined. Cloud images ship as tiny qcow2 files (a few GiB of virtual
-	// disk); any provisioning that installs packages would otherwise run
-	// out of space ("No space left on device") during first boot. On boot,
-	// cloud-init's growpart+resizefs modules expand partition and root FS
-	// into the new space automatically.
-	if effective.DiskGB > 0 {
-		target := effective.DiskGB * 1024 * 1024 * 1024
-		if info, err := sysutil.DefaultRunner.Run(context.Background(), "qemu-img", "info", "--output=json", poolDest); err == nil {
-			var qi struct {
-				VirtualSize int64 `json:"virtual-size"`
-			}
-			if json.Unmarshal(info, &qi) == nil && qi.VirtualSize > 0 && target > qi.VirtualSize {
-				args := []string{"resize"}
-				if effective.Format == "qcow2" || effective.Format == "" {
-					args = append(args, "-f", "qcow2")
-				}
-				args = append(args, poolDest, fmt.Sprintf("%dG", effective.DiskGB))
-				if out, err := sysutil.DefaultRunner.Run(context.Background(), "qemu-img", args...); err != nil {
-					updateJob(jobID, 99, "error", fmt.Sprintf("resize disk to %dG: %v: %s", effective.DiskGB, err, strings.TrimSpace(string(out))))
-					removePoolImage("qemu-img resize failed")
-					return
-				}
-			}
-		}
+	// The image was already grown before publication (see step 3); verify
+	// the pool name still holds our file before the VM is defined with it.
+	if !assertStillOurs("after publication") {
+		return
 	}
-
 	if err := h.compute.RefreshPool(poolName); err != nil {
 		slog.Warn("appliance_deploy_refresh_failed", "job", jobID, "pool", poolName, "err", err)
 	}
@@ -1116,7 +1085,7 @@ func (h *Handler) deployApplianceJob(jobID string, app appliances.Appliance, vmN
 		// persisted until the seed is attached, so the UI never shows
 		// credentials for an unprovisioned app. The VM is kept (its disk is
 		// valid) and the audit trail documents the partial state.
-		if err := h.applyCloudInit(vm.ID, vm.Name, req.CloudInit); err != nil {
+		if err := h.applyCloudInit(vm.ID, req.CloudInit); err != nil {
 			updateJob(jobID, 99, "error", "cloud-init seed failed: "+err.Error())
 			if h.audit != nil {
 				h.audit.Log(audit.Entry{Time: time.Now().UTC().Format(time.RFC3339), User: owner,
@@ -1220,61 +1189,183 @@ func bz2File(src, dst string) error {
 	return nil
 }
 
-// isQCow2 checks the QCOW2 magic: "QFI" 0xfb.
-func isQCow2(path string) bool {
-	f, err := os.Open(path)
+// prepareCatalogDisk returns a standalone qcow2 in the caller's private
+// staging directory. Raw input must be wrapped before publication because
+// libvirt can detect a different format from the volume's contents.
+func prepareCatalogDisk(path, format string) (string, *imgsafe.Info, error) {
+	ctx := context.Background()
+	switch format {
+	case "raw":
+		dst := path + ".qcow2"
+		if err := imgsafe.Convert(ctx, path, dst, format, 0o666, 2*time.Hour); err != nil {
+			return "", nil, err
+		}
+		path = dst
+	case "qcow2", "": // qcow2 is the catalog default
+	default:
+		return "", nil, fmt.Errorf("unsupported catalog disk format %q", format)
+	}
+	info, err := imgsafe.Inspect(ctx, path, "qcow2")
+	if err != nil {
+		return "", nil, err
+	}
+	return path, info, nil
+}
+
+// ownsPublishedImage fails closed if the directory entry no longer refers to
+// the file we published. The open handle keeps its inode from being reused.
+func ownsPublishedImage(published *os.File, path string) bool {
+	owned, err := published.Stat()
 	if err != nil {
 		return false
 	}
-	defer f.Close()
-	var b [4]byte
-	if _, err := io.ReadFull(f, b[:]); err != nil {
-		return false
-	}
-	return b[0] == 'Q' && b[1] == 'F' && b[2] == 'I' && b[3] == 0xfb
+	current, err := os.Lstat(path)
+	return err == nil && os.SameFile(owned, current)
 }
 
-// moveFile moves a file from src to dst. It attempts an atomic rename first,
-// falling back to a streaming copy followed by source deletion if src and dst
-// reside on different filesystems or devices (e.g. EXDEV / cross-device link).
-func moveFile(src, dst string) error {
+// moveFile publishes src without replacing any existing directory entry.
+// The caller owns the returned handle, which identifies the published file.
+func moveFile(src, dst string) (*os.File, error) {
 	if strings.Contains(src, "..") || strings.Contains(dst, "..") {
-		return fmt.Errorf("invalid path: traversal not allowed")
+		return nil, fmt.Errorf("invalid path: traversal not allowed")
 	}
-	if err := os.Rename(src, dst); err == nil {
-		return nil
+	// Refuse an occupied name before staging, so a failed publication
+	// leaves src where the caller left it. renameApplianceImage below
+	// still refuses to replace if the name is taken in the meantime.
+	if _, err := os.Lstat(dst); err == nil {
+		return nil, &os.LinkError{Op: "publish", Old: src, New: dst, Err: os.ErrExist}
 	}
+	staged, err := stageApplianceImage(src, filepath.Dir(dst))
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(filepath.Dir(staged))
+	if err := renameApplianceImage(staged, dst); err != nil {
+		return nil, err
+	}
+	_ = os.Remove(src)
+	return os.Open(dst)
+}
+
+// publishApplianceImage makes a complete disk visible only at a free name
+// and registers its owner before the caller can attach it to the VM.
+var applianceVolumeNameRE = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
+
+func (h *Handler) publishApplianceImage(src, pool, dest, owner string) (*os.File, os.FileInfo, error) {
+	if h.volumeOwners == nil {
+		return nil, nil, errors.New("volume ownership store unavailable")
+	}
+	// dest is assembled from a request-controlled VM name; rebuild it from
+	// a validated basename so no path element can escape the pool.
+	poolPath, name := filepath.Dir(dest), filepath.Base(dest)
+	if !applianceVolumeNameRE.MatchString(name) || name == "." || name == ".." {
+		return nil, nil, fmt.Errorf("invalid appliance volume name %q", name)
+	}
+	dest = filepath.Join(poolPath, name)
+	staged, err := stageApplianceImage(src, filepath.Dir(dest))
+	if err != nil {
+		return nil, nil, err
+	}
+	defer os.RemoveAll(filepath.Dir(staged))
+
+	image, err := os.Open(staged)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := image.Stat()
+	if err != nil {
+		_ = image.Close()
+		return nil, nil, err
+	}
+	published := false
+	err = h.volumeOwners.PublishNew(pool, filepath.Base(dest), volumes.Owner{
+		Owner: owner, CreatedAt: time.Now().UTC(), Capacity: info.Size(),
+	}, func() error {
+		err := renameApplianceImage(staged, dest)
+		published = err == nil
+		return err
+	})
+	if err != nil {
+		if published && sameApplianceImage(dest, info) {
+			if removeErr := os.Remove(dest); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+				err = errors.Join(err, fmt.Errorf("remove unregistered image: %w", removeErr))
+			}
+		}
+		_ = image.Close()
+		return nil, nil, err
+	}
+	return image, info, nil
+}
+
+func sameApplianceImage(path string, expected os.FileInfo) bool {
+	current, err := os.Lstat(path)
+	return err == nil && os.SameFile(expected, current)
+}
+
+// stageApplianceImage puts the complete image in a private directory on the
+// destination filesystem. The final name is never exposed during a copy.
+func stageApplianceImage(src, poolPath string) (string, error) {
+	if strings.Contains(src, "..") || strings.Contains(poolPath, "..") {
+		return "", fmt.Errorf("invalid path: traversal not allowed")
+	}
+	dir, err := os.MkdirTemp(poolPath, ".webkvm-appliance-")
+	if err != nil {
+		return "", err
+	}
+	staged := filepath.Join(dir, "disk")
+	if err := os.Rename(src, staged); err == nil {
+		return staged, nil
+	} else if !errors.Is(err, syscall.EXDEV) {
+		_ = os.RemoveAll(dir)
+		return "", err
+	}
+	if err := copyApplianceImage(src, staged); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", err
+	}
+	return staged, nil
+}
+
+func copyApplianceImage(src, staged string) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-
 	srcInfo, err := in.Stat()
 	if err != nil {
 		return err
 	}
-
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, srcInfo.Mode().Perm())
+	out, err := os.OpenFile(staged, os.O_WRONLY|os.O_CREATE|os.O_EXCL, srcInfo.Mode().Perm())
 	if err != nil {
 		return err
 	}
-	defer out.Close()
+	if _, err = io.Copy(out, in); err == nil {
+		err = out.Sync()
+	}
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(staged)
+		return err
+	}
+	return nil
+}
 
-	if _, err := io.Copy(out, in); err != nil {
-		_ = os.Remove(dst)
-		return err
+// renameApplianceImage may use a hard link on filesystems that do not
+// implement RENAME_NOREPLACE. Neither operation replaces an occupied name.
+func renameApplianceImage(src, dst string) error {
+	err := unix.Renameat2(unix.AT_FDCWD, src, unix.AT_FDCWD, dst, unix.RENAME_NOREPLACE)
+	if errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EINVAL) || errors.Is(err, unix.EOPNOTSUPP) {
+		if err := os.Link(src, dst); err != nil {
+			return err
+		}
+		_ = os.Remove(src)
+		return nil
 	}
-	if err := out.Sync(); err != nil {
-		_ = os.Remove(dst)
-		return err
+	if err != nil {
+		return &os.LinkError{Op: "rename no replace", Old: src, New: dst, Err: err}
 	}
-	if err := out.Close(); err != nil {
-		_ = os.Remove(dst)
-		return err
-	}
-	_ = in.Close()
-
-	_ = os.Remove(src)
 	return nil
 }

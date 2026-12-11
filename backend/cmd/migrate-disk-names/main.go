@@ -18,6 +18,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/xml"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -225,6 +227,15 @@ func migratePool(poolPath string, domainForFile map[string][]string,
 			continue
 		}
 
+		// Rewrite only the exact file attribute before moving anything.
+		domainXML := domainXMLByName[domName]
+		newXML := strings.ReplaceAll(domainXML, sourceFileAttribute(oldPath), sourceFileAttribute(newPath))
+		if newXML == domainXML {
+			slog.Warn("xml_path_not_found", "vm", domName, "old", oldPath)
+			stats.skipped++
+			continue
+		}
+
 		// Move the file.
 		if err := os.Rename(oldPath, newPath); err != nil {
 			slog.Error("rename_failed", "from", oldPath, "to", newPath, "err", err)
@@ -233,17 +244,19 @@ func migratePool(poolPath string, domainForFile map[string][]string,
 		}
 
 		// Update the domain XML.
-		xml := domainXMLByName[domName]
-		newXML := strings.ReplaceAll(xml, oldPath, newPath)
-		if newXML == xml {
-			slog.Warn("xml_path_not_found", "vm", domName, "old", oldPath)
-		} else if _, err := conn.DomainDefineXML(newXML); err != nil {
-			// Roll back the file move.
-			_ = os.Rename(newPath, oldPath)
+		dom, err := conn.DomainDefineXML(newXML)
+		if err != nil {
+			if rollbackErr := os.Rename(newPath, oldPath); rollbackErr != nil {
+				slog.Error("rename_rollback_failed", "from", newPath, "to", oldPath, "err", rollbackErr)
+			}
 			slog.Error("xml_define_failed", "vm", domName, "err", err)
 			stats.errors++
 			continue
 		}
+		dom.Free()
+		// Libvirt replaces the persistent definition. Carry this edit into
+		// the next rename for this domain, including renames in other pools.
+		domainXMLByName[domName] = newXML
 		stats.renamed++
 	}
 
@@ -259,20 +272,32 @@ func migratePool(poolPath string, domainForFile map[string][]string,
 	return nil
 }
 
-// extractSourceFiles returns every disk source file path in a
-// libvirt domain XML. Handles <disk type='file'><source file='...'/>
-// and ignores cdrom blocks. The (?s) flag makes . match newlines
-// so the source can be on the next line from the <disk> tag.
-func extractSourceFiles(xml string) []string {
-	re := regexp.MustCompile(`(?s)<disk[^>]+device='disk'[^>]*>.*?<source\s+file='([^']+)'\s*/>`)
-	matches := re.FindAllStringSubmatch(xml, -1)
-	out := make([]string, 0, len(matches))
-	for _, m := range matches {
-		if len(m) >= 2 {
-			out = append(out, m[1])
+func sourceFileAttribute(path string) string {
+	var escaped bytes.Buffer
+	_ = xml.EscapeText(&escaped, []byte(path))
+	return " file='" + strings.NewReplacer("&#39;", "&apos;", "&#34;", "&quot;").Replace(escaped.String()) + "'"
+}
+
+// extractSourceFiles returns the primary file sources for VM disks.
+func extractSourceFiles(desc string) []string {
+	var domain struct {
+		Disks []struct {
+			Device string `xml:"device,attr"`
+			Source struct {
+				File string `xml:"file,attr"`
+			} `xml:"source"`
+		} `xml:"devices>disk"`
+	}
+	if err := xml.Unmarshal([]byte(desc), &domain); err != nil {
+		return nil
+	}
+	var files []string
+	for _, disk := range domain.Disks {
+		if disk.Device == "disk" && disk.Source.File != "" {
+			files = append(files, disk.Source.File)
 		}
 	}
-	return out
+	return files
 }
 
 // extractPoolPath mirrors the helper in libvirt/pool_xml.go;

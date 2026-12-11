@@ -2,6 +2,7 @@ package models
 
 import (
 	"encoding/json"
+	"slices"
 	"time"
 )
 
@@ -166,9 +167,20 @@ type CreateHAOptions struct {
 	MigrationThreshold int      `json:"migration_threshold,omitempty"`
 }
 
+// VolumeRelocation identifies the actual storage keys used by a disk move.
+type VolumeRelocation struct {
+	SourcePool, SourceName string
+	DestPool, DestName     string
+}
+
 type CreateVMRequest struct {
+	// BeforeCreateDisk clears ownership left by a previous disk at this
+	// name. Only local KVM provisioning calls it, for a fresh root disk.
+	BeforeCreateDisk func(pool, name string) error `json:"-"`
 	// Scope is set by the handler (never from the request body).
 	Scope MediaScope `json:"-"`
+	// AuthorizeInstallMedia checks a resolved source before KVM uses it.
+	AuthorizeInstallMedia func(path string, optical bool) error `json:"-"`
 	// OwnerID is assigned by the API to make new Incus instances visible to their owner.
 	OwnerID string `json:"-"`
 	Name    string `json:"name"`
@@ -450,6 +462,8 @@ type AttachDiskRequest struct {
 	// whose image is not empty is refused (409) so the operator cannot
 	// blindly reuse a disk that already holds an OS or another VM's data.
 	Force bool `json:"force,omitempty"`
+	// SharedMediaOnly requires a read-only optical attachment. Set by the API.
+	SharedMediaOnly bool `json:"-"`
 }
 
 // USBDevice describes a USB device enumerated on the host, available
@@ -852,6 +866,12 @@ type UpdatePoolRequest struct {
 	Purpose *string `json:"purpose,omitempty"`
 }
 
+// DiskVolumeRef identifies a file volume by pool, name and the VM's source path.
+type DiskVolumeRef struct {
+	Pool, Name, Source string
+	Snapshot           bool
+}
+
 type StorageVolume struct {
 	Name      string `json:"name"`
 	Pool      string `json:"pool"`
@@ -1068,6 +1088,14 @@ type VMMeta struct {
 	// credentials pop-up. Set at deploy time.
 	AppInfo   string `xml:"app_info,omitempty" json:"app_info,omitempty"`
 	UpdatedAt int64  `xml:"updated_at" json:"updated_at,omitempty"`
+}
+
+// SameAccessPolicy reports whether restoring this metadata would preserve
+// the current owner, group and tag access, and template sharing.
+func (m VMMeta) SameAccessPolicy(current VMMeta) bool {
+	return m.OwnerID == current.OwnerID && m.Template == current.Template &&
+		m.Shared == current.Shared && slices.Equal(m.Groups, current.Groups) &&
+		slices.Equal(m.Tags, current.Tags)
 }
 
 // VMMetaUpdate carries partial updates from the API; nil pointers mean

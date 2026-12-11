@@ -1917,7 +1917,7 @@
           <button
             type="button"
             onclick={() => setWizardMode('easy')}
-            class="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-all cursor-pointer {wizardMode ===
+            class="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition cursor-pointer {wizardMode ===
             'easy'
               ? 'bg-background text-foreground shadow-xs'
               : 'text-muted-foreground hover:text-foreground'}"
@@ -1929,7 +1929,7 @@
           <button
             type="button"
             onclick={() => setWizardMode('advanced')}
-            class="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-all cursor-pointer {wizardMode ===
+            class="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition cursor-pointer {wizardMode ===
             'advanced'
               ? 'bg-background text-foreground shadow-xs'
               : 'text-muted-foreground hover:text-foreground'}"
@@ -2315,7 +2315,7 @@
                           selectedGroups = [...selectedGroups, g.name];
                         }
                       }}
-                      class="text-xs px-2.5 py-1 rounded-full border transition-all cursor-pointer font-medium select-none {active
+                      class="text-xs px-2.5 py-1 rounded-full border transition cursor-pointer font-medium select-none {active
                         ? 'border-transparent text-white shadow-sm ring-1 ring-white/20'
                         : 'hover:bg-muted/60 opacity-80 hover:opacity-100'}"
                       style={active
@@ -2965,7 +2965,7 @@
                           <button
                             type="button"
                             aria-pressed={isSelected}
-                            class="px-2.5 py-1 rounded-md text-xs font-mono transition-all flex items-center gap-1.5 border cursor-pointer {isSelected
+                            class="px-2.5 py-1 rounded-md text-xs font-mono transition flex items-center gap-1.5 border cursor-pointer {isSelected
                               ? 'bg-accent/15 border-accent text-accent font-medium shadow-sm'
                               : 'bg-surface-secondary/60 border-border/50 text-muted-foreground hover:border-border hover:text-foreground'}"
                             onclick={() => {
@@ -2994,6 +2994,7 @@
                                 fill="none"
                                 viewBox="0 0 24 24"
                                 stroke="currentColor"
+                                aria-hidden="true"
                               >
                                 <path
                                   stroke-linecap="round"

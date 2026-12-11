@@ -55,6 +55,8 @@ var (
 	// VM that is still running (its disk can't be safely copied while
 	// QEMU holds the write lock).
 	ErrDomainMustBeStoppedToClone = errors.New("the VM must be stopped to clone it (its disk cannot be safely copied while running)")
+	ErrSnapshotAccessPolicy       = errors.New("snapshot restore would change the VM access policy")
+	ErrSnapshotHasChildren        = errors.New("snapshot has children")
 	// ErrMemorySnapshotRequiresRunning is returned when a memory
 	// snapshot is requested on a powered-off instance.
 	ErrMemorySnapshotRequiresRunning = errors.New("a memory snapshot requires the VM to be running")
@@ -131,6 +133,8 @@ var (
 	// names a volume that does not exist. Handlers map it to HTTP 404,
 	// not 500.
 	ErrVolumeNotFound = errors.New("storage volume not found")
+	// ErrInstanceExists indicates that an instance name is already in use.
+	ErrInstanceExists = errors.New("instance already exists")
 
 	// ErrNotClustered is returned by cluster operations when the Incus
 	// daemon is not a cluster member.
@@ -164,11 +168,15 @@ type ExportBackupOptions struct {
 
 // ImportOpts controls a domain restore from a backup archive.
 type ImportOpts struct {
-	Network    string // rewrites every <source network=…>; empty keeps the archive's
-	VCPUs      int    // overrides <vcpu>; 0 keeps the archive's
-	RAMMB      int    // overrides <memory>; 0 keeps it
-	Autostart  *bool  // nil keeps the hypervisor default
-	SourceSize int64  // compressed archive size (progress denominator)
+	Network   string // rewrites every <source network=…>; empty keeps the archive's
+	VCPUs     int    // overrides <vcpu>; 0 keeps the archive's
+	RAMMB     int    // overrides <memory>; 0 keeps it
+	Autostart *bool  // nil keeps the hypervisor default
+	// KeepMAC preserves the source MAC. False (the default) assigns a new
+	// locally-administered one, so the copy can run beside the source
+	// without the switch sending frames to the wrong port.
+	KeepMAC    bool
+	SourceSize int64 // compressed archive size (progress denominator)
 	// Admin is true when the caller is an administrator. Native Incus
 	// backups carry a config the daemon interprets (devices, privileged,
 	// profiles), so they are admin-only (audit #3).
@@ -178,6 +186,9 @@ type ImportOpts struct {
 	// import for non-admins.
 	GeneratedConfig bool
 	OnProgress      func(pct int, stage string, vars map[string]any)
+	// OnArtifacts receives the files created by a successful KVM import and
+	// a cleanup function to call only after deleting the imported domain.
+	OnArtifacts func(pool string, names []string, cleanup func() error)
 }
 
 // MoveVolumeOpts tunes a volume move between pools.
@@ -393,7 +404,7 @@ type Backend interface {
 	DetachDisk(id, target string) error
 	DetachDiskConfigOnly(id, target string) error
 	ChangeDiskBus(id, target, newBus string) error
-	UpdateDiskSource(id, target, source string) error
+	UpdateDiskSource(id, target, source string, mediaOnly bool) error
 	ResizeDomainDisk(ctx context.Context, id, target string, newSizeGB int64) (int64, error)
 	// RunCloudInitReprovision best-effort re-runs cloud-init inside a
 	// running Linux guest via the QEMU guest agent, after a fresh
@@ -423,6 +434,8 @@ type Backend interface {
 	ListSnapshots(domainID string) ([]models.Snapshot, error)
 	CreateSnapshot(domainID string, req models.CreateSnapshotRequest) (models.Snapshot, error)
 	DeleteSnapshot(domainID, snapID string) (int64, error)
+	SnapshotDiskVolumes(domainID string) ([]models.DiskVolumeRef, error)
+	// RevertSnapshot refuses to restore a different VM access policy.
 	RevertSnapshot(domainID, snapID string) error
 	ExportSnapshots(domainID string) ([]backupstore.SnapshotBackup, error)
 
@@ -442,6 +455,9 @@ type Backend interface {
 	DeleteStorageVolume(poolName, volName string) error
 	VolumeExists(poolName, volName string) (bool, error)
 	FindVolumeAttachments(poolName, volName string) ([]models.VolumeAttachment, error)
+	// StoragePathInUse checks domain definitions even if the file and volume
+	// registry entry are absent.
+	StoragePathInUse(poolName, volName, path string) (bool, error)
 	FindZVolAttachments(zvolName string) ([]models.VolumeAttachment, error)
 	// BackingDependents lists the images layered on top of this volume
 	// as linked clones. Being unattached does not make a volume unused:
@@ -458,16 +474,21 @@ type Backend interface {
 	DeleteISO(name, poolName string) error
 	// MoveDomainStorage relocates an instance's storage to another pool
 	// of the SAME backend, reporting coarse progress through onProgress
-	// (which may be nil).
+	// (which may be nil). KVM calls commit after repointing the disks,
+	// while all original files remain available for rollback.
 	//
 	// Cross-backend moves are deliberately absent: a libvirt VM and an
 	// Incus container are not the same kind of object, and "moving" one
 	// into the other's pool would be a conversion, not a move.
-	MoveDomainStorage(id, destPool string, onProgress func(pct float64, stage string)) error
+	MoveDomainStorage(id, destPool string, onProgress func(pct float64, stage string), commit func([]models.VolumeRelocation) error) error
 	// MoveVolume relocates a single volume (a VM disk image or an ISO)
 	// between two pools of the same backend.
 	MoveVolume(srcPool, volName, destPool string, opts MoveVolumeOpts) error
-	DeleteVMDiskFiles(vmName string, exact ...string) (deleted []string, skipped []string, err error)
+	// DeleteVMDiskFiles removes only the supplied KVM volumes after safety checks.
+	DeleteVMDiskFiles(volumes []models.DiskVolumeRef) (deleted []string, skipped []string, err error)
+	// RemoveUnusedSeedISO checks live, persistent and snapshot references before
+	// removing a server-generated seed ISO outside the storage pools.
+	RemoveUnusedSeedISO(path string) (removed bool, err error)
 	RefreshCIFSSecretIfNeeded(ctx context.Context, poolName string) (*SecretRef, error)
 
 	// --- Networking ---
@@ -506,7 +527,7 @@ type Backend interface {
 	EstimateExportSize(ctx context.Context, id string, compress bool) (int64, error)
 	EstimateOVASize(ctx context.Context, id string, target OVATarget) (int64, error)
 	ImportDomain(tarPath, newName, poolName string, opts ImportOpts) (string, string, []string, error)
-	ImportOVA(ovaPath, newName, poolName string) (string, string, error)
+	ImportOVA(ovaPath, newName, poolName string, opts ImportOpts) (string, string, error)
 }
 
 // BackendHelpers are hypervisor-agnostic predicates used by handlers

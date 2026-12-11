@@ -262,8 +262,8 @@
     <div class="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none text-xs">
       <button
         onclick={() => (activeTag = 'all')}
-        class="px-3 py-1.5 rounded-xl shrink-0 font-medium transition-all {activeTag === 'all'
-          ? 'bg-accent text-accent-foreground font-semibold shadow-sm'
+        class="px-3 py-1.5 rounded-xl shrink-0 font-medium transition {activeTag === 'all'
+          ? 'bg-primary-strong text-primary-foreground font-semibold shadow-sm'
           : 'bg-card text-muted-foreground hover:text-foreground hover:bg-muted border border-border'}"
       >
         {t('helperScripts.allTags')}
@@ -271,8 +271,8 @@
       {#each tags as { tag, count } (tag)}
         <button
           onclick={() => (activeTag = tag)}
-          class="px-3 py-1.5 rounded-xl shrink-0 font-medium transition-all {activeTag === tag
-            ? 'bg-accent text-accent-foreground font-semibold shadow-sm'
+          class="px-3 py-1.5 rounded-xl shrink-0 font-medium transition {activeTag === tag
+            ? 'bg-primary-strong text-primary-foreground font-semibold shadow-sm'
             : 'bg-card text-muted-foreground hover:text-foreground hover:bg-muted border border-border'}"
         >
           {tag} <span class="opacity-60">{count}</span>

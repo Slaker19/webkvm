@@ -12,11 +12,15 @@ Guía técnica completa para la herramienta de línea de comandos `webkvm-cli`, 
 
 ### Características Clave
 - **Acceso Local Zero-Token**: Al ejecutarse en el servidor anfitrión como root, lee la clave local `/opt/webkvm/jwt.key` y genera un token administrativo automáticamente sin pedir contraseñas.
-- **Autenticación Remota**: Permite iniciar sesión con `webkvm-cli login`, guardando el token de sesión de forma segura en `~/.config/webkvm/token`.
+- **Autenticación Remota**: Permite iniciar sesión con `webkvm-cli login`, guardando el token de sesión de forma segura para el servidor seleccionado.
 - **Modo Scripting (`--json`)**: La opción global `--json` devuelve respuestas JSON estructuradas ideales para procesar con `jq`.
 - **Salida en Tablas Alineadas**: Formato de texto limpio y ajustado para consolas de administración.
 
 ---
+
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:626200ccd534d3ecb50fb2089c37a5e4713a4a6d70d8c93e2deded536069e37a -->
 
 ## Opciones Globales
 
@@ -26,8 +30,8 @@ webkvm-cli [OPCIONES] <COMANDO> [ARGUMENTOS...]
 Opciones:
   --server URL    URL del servidor WebKVM (por defecto: https://127.0.0.1:8080 o $WEBKVM_SERVER)
   --token TOKEN   Token de API o JWT (o $WEBKVM_TOKEN). Auto-detectado en localhost.
-  --insecure      Omitir verificación de certificados TLS autofirmados (por defecto: true)
-  --secure        Exigir verificación estricta de certificados TLS
+  --insecure      Omitir la verificación TLS (también WEBKVM_INSECURE=1)
+  --secure        Exigir la verificación TLS (por defecto)
   --json          Salida en formato JSON estructurado
   -h, --help      Muestra la ayuda
 ```
@@ -45,22 +49,51 @@ sudo webkvm-cli storage pools
 ```
 
 ### Ejecución Remota desde otra máquina
+
+HTTPS verifica el certificado y el nombre del servidor por defecto. Con una CA
+privada, instala el certificado de la CA en el almacén de confianza del cliente.
+Si el servidor usa un certificado autofirmado, obtén su certificado público por
+un canal de confianza y añádelo al almacén del cliente. Usa un nombre o una IP
+incluidos en el certificado. En Linux puedes definir
+`SSL_CERT_FILE=/ruta/a/certificados-de-confianza.pem` para la CLI.
+
+`--insecure` o `WEBKVM_INSECURE=1` desactiva la verificación y expone las
+credenciales a interceptación. `--secure` prevalece sobre la variable de entorno.
+Las peticiones HTTPS no se reintentan ni se redirigen a HTTP sin cifrar. Si el
+servidor está configurado para HTTP, usa su URL `http://` en una conexión local
+de confianza.
+
+
+<!-- /coderabbit-ai-generated:v1 -->
 Para gestionar un servidor WebKVM remoto desde tu equipo:
 
 ```bash
 # 1. Iniciar sesión (solicita usuario y contraseña interactivamente)
 webkvm-cli --server https://192.168.1.10:8080 login
 
-# 2. Los siguientes comandos usan el token guardado en ~/.config/webkvm/token
+# 2. Los siguientes comandos usan el token guardado para este servidor
 webkvm-cli --server https://192.168.1.10:8080 vms list
 
 # 3. Cerrar sesión y eliminar el token en caché
 webkvm-cli logout
 ```
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:e2bc4a8f9a368b268872ae0f83f469a6ebebddc00dcbabc889c3f91f88b8ca07 -->
+
+Tras actualizar, vuelve a iniciar sesión en cada servidor que uses. La CLI guarda
+cada sesión nueva en `~/.config/webkvm/tokens/` según el esquema, el host y el
+puerto del servidor. La caché anterior no registraba el servidor. `logout` elimina
+todas las sesiones guardadas localmente. Usa una URL `http://` explícita para
+comandos autenticados en un servidor con HTTP sin TLS. El comando `status` no
+necesita credenciales.
+
 ---
 
 ## Estado y control del servidor
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 | Comando | Qué hace |
 |---------|----------|

@@ -756,6 +756,12 @@ bloques compartido. Evidencia completa: `/tmp/opencode/phase0-evidence.md`.
 
 ### 10.2 Resultados de lab de la Fase 1 (API `pcs host auth` + join de nodo, 2026-11-27)
 
+Los tres nodos corrieron sobre una **red NAT creada a propósito para la prueba**
+(`10.0.0.0/24`, puerta de enlace `10.0.0.1` en el host PVE), aislada de la LAN de
+casa y con direccionamiento propio; la validación pasó sobre ella. Las
+direcciones que aparecen debajo son esa red de prueba, no la topología de
+producción.
+
 Mismo lab de 3 VMs Ubuntu 24.04 (`node1`, `node2`,
 `node3`, `pcs 0.12.1`, `corosync 3.1.9`, `pacemaker 3.0.1`), con
 `auto_tie_breaker=1` activado en `corosync.conf` (necesario para SBD al reducir
@@ -1120,6 +1126,32 @@ Límites: el uso real de un pool `dir` de Incus exige recorrer el sistema de
 ficheros y no está implementado; la tarjeta dice "uso no reportado" en vez de
 inventarlo. El comportamiento de HA no cambia y el failover automático sigue
 **sin validar**.
+
+### 10.13 Alcance de v0.1.19 (2026-12-09)
+
+Alcance: no se toca ninguna ruta HA. La 0.1.19 incorpora el repaso de seguridad
+(durabilidad de sesión y autenticación, propiedad de volúmenes y cuotas, límites
+de petición, sustitución de cloud-init, publicación atómica de appliances, TLS
+verificado en la CLI), la sección de migración desde Proxmox VE y la pasada de
+interfaz y accesibilidad. No cambia nada en `backend/internal/ha`,
+`backend/internal/hainstall` ni `backend/internal/hostsched` (`git diff --stat`
+sobre esas rutas está vacío); el único cambio cercano a HA es el test de
+contrato del router, que sigue el nuevo cableado del handler.
+
+Entorno: host de desarrollo (Debian 13, Go 1.26.9, Node 20.19.2) y el host de
+laboratorio `192.168.1.4` con la build 0.1.19.
+
+| Comprobación | Resultado | Evidencia |
+|---|---|---|
+| Tests de backend | **PASS** | `go test ./...` ok en todos los paquetes; `go vet` limpio; `golangci-lint` 0 incidencias |
+| Tests unitarios y DOM del frontend | **PASS** | 452 unitarios, 468 DOM; ESLint, Prettier, i18n y componentes indefinidos limpios |
+| Despliegue en el host de laboratorio | **PASS** | health, SPA, `/api/vms` y `/api/storage/browse` responden 200; `webkvm version` informa 0.1.19 |
+| Flujos de autenticación contra el host de laboratorio | **PASS** | 22/22 comprobaciones de API: reglas de origen y JSON en el login, login TOTP y con código de respaldo con rechazo de repetición, límite de refresh, cambio de contraseña que invalida el MFA pendiente y revocación al cerrar sesión |
+| Puerta de release HA | **PASS** | `check-ha-evidence.sh 0.1.19` encuentra esta sección en los dos runbooks |
+
+Límites: no se ejecutó un corte de laboratorio nuevo porque las rutas HA no
+cambian; el último corte real sigue siendo el §10.10 (v0.1.17-fix01). El
+failover automático sigue **sin validar**.
 
 ## 11. Resolución de problemas
 

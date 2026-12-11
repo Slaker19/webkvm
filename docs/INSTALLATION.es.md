@@ -169,6 +169,17 @@ después en **Ajustes → Servidor → Certificado TLS / Dominio TLS** y luego
 autenticación centralizada. En ese caso instala con `WEBKVM_HTTPS=no` y apunta tu
 vhost a `http://127.0.0.1:8080`.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:59fc812d66b1705f6ec9ccd04300dd37cd2d335fd7e5a0d50592a63432a4a3f7 -->
+
+Si el proxy sirve WebKVM por HTTPS, configura `WEBKVM_COOKIE_SECURE=true` en
+el entorno del servicio o en el archivo `.env` de su directorio de trabajo y
+reinicia WebKVM. Así las cookies de sesión y CSRF solo se envían por HTTPS,
+aunque la conexión del proxy a WebKVM use HTTP.
+
+<!-- /coderabbit-ai-generated:v1 -->
+
 ### 6. Red de las máquinas virtuales
 
 WebKVM usa **un único modelo: bridges Linux reales a nivel de sistema operativo**
@@ -333,7 +344,7 @@ sudo webkvm-update --source   # modo source (recompila el repositorio local)
 sudo WEBKVM_BINARY=/ruta/a/webkvm-0.1.13-linux_amd64 bash packaging/standalone/install.sh --yes
 ```
 
-Los artefactos oficiales de la release **v0.1.13** se publican en GitHub Releases:
+Los artefactos oficiales de la release **v0.1.19** se publican en GitHub Releases:
 - `webkvm-0.1.13-linux_amd64` (binario del servidor independiente)
 - `webkvm-cli-0.1.13-linux_amd64` (binario de CLI independiente)
 - `webkvm-0.1.13.tar.gz` (código fuente y binario empaquetado)

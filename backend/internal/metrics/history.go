@@ -128,23 +128,48 @@ const (
 type TimeSeriesStore struct {
 	dir string
 
+	flushMu         sync.Mutex
 	mu              sync.Mutex
 	minutes         map[string]map[int64]*bucket // vmID -> epochMinute -> bucket
 	hours           map[string]map[int64]*bucket // vmID -> epochHour -> bucket
 	lastFlushedMin  map[string]int64             // vmID -> last minute key written
 	lastFlushedHour map[string]int64             // vmID -> last hour key written
+	deletedAt       map[string]time.Time
 }
 
 // NewTimeSeriesStore creates the store under {dataDir}/metrics/.
 func NewTimeSeriesStore(dataDir string) *TimeSeriesStore {
-	dir := filepath.Join(dataDir, "metrics")
+	return newTimeSeriesStore(filepath.Join(dataDir, "metrics"))
+}
+
+// NewWorkloadTimeSeriesStore isolates backend-scoped data from legacy buckets.
+// Legacy samples have no backend provenance and may already have been merged.
+func NewWorkloadTimeSeriesStore(dataDir string) *TimeSeriesStore {
+	return newTimeSeriesStore(filepath.Join(dataDir, "metrics", "scoped"))
+}
+
+func newTimeSeriesStore(dir string) *TimeSeriesStore {
 	return &TimeSeriesStore{
 		dir:             dir,
 		minutes:         map[string]map[int64]*bucket{},
 		hours:           map[string]map[int64]*bucket{},
 		lastFlushedMin:  map[string]int64{},
 		lastFlushedHour: map[string]int64{},
+		deletedAt:       map[string]time.Time{},
 	}
+}
+
+// RecordWorkload adds a sample in the collector's backend namespace.
+func (s *TimeSeriesStore) RecordWorkload(hypervisor, id string, at time.Time, m models.VMMetrics) {
+	s.Record(hypervisor+"-"+id, at, m)
+}
+
+// WorkloadHistory reads only the selected backend's samples. Keep the public
+// VMID in the response independent of the internal storage key.
+func (s *TimeSeriesStore) WorkloadHistory(hypervisor, id string, window time.Duration) (models.VMMetrics, error) {
+	m, err := s.History(hypervisor+"-"+id, window)
+	m.VMID = id
+	return m, err
 }
 
 // Record folds one raw sample set (every 5s per VM) into the current
@@ -156,6 +181,9 @@ func (s *TimeSeriesStore) Record(vmID string, at time.Time, m models.VMMetrics) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if deleted, ok := s.deletedAt[vmID]; ok && !at.After(deleted) {
+		return
+	}
 	mb := s.bucketAt(s.minutes, vmID, min, MaxMinuteBuckets)
 	hb := s.bucketAt(s.hours, vmID, hour, MaxHourBuckets)
 	for _, kind := range []string{"cpu", "ram", "disk_r", "disk_w", "net_rx", "net_tx"} {
@@ -230,6 +258,8 @@ func lastOf(series models.MetricsSeries) (float64, bool) {
 // Called on a timer and once at shutdown. Idempotent: buckets already
 // written are tracked per VM and never re-appended.
 func (s *TimeSeriesStore) Flush() error {
+	s.flushMu.Lock()
+	defer s.flushMu.Unlock()
 	now := time.Now().UTC()
 	lastCompletedMin := now.Add(-time.Minute).Truncate(time.Minute).Unix()
 	lastCompletedHour := now.Add(-time.Hour).Truncate(time.Hour).Unix()
@@ -324,6 +354,30 @@ func (s *TimeSeriesStore) Flush() error {
 		return err
 	}
 	return s.trimFile(filepath.Join(s.dir, "rollup"), now.Add(-HourRetention).Add(-24*time.Hour))
+}
+
+// Delete removes a VM's history and ignores samples collected before deletion.
+func (s *TimeSeriesStore) Delete(vmID string) error {
+	name, err := metricsFileName(vmID)
+	if err != nil {
+		return err
+	}
+	s.flushMu.Lock()
+	defer s.flushMu.Unlock()
+	s.mu.Lock()
+	s.deletedAt[vmID] = time.Now()
+	delete(s.minutes, vmID)
+	delete(s.hours, vmID)
+	delete(s.lastFlushedMin, vmID)
+	delete(s.lastFlushedHour, vmID)
+	s.mu.Unlock()
+	var firstErr error
+	for _, sub := range []string{"history", "rollup"} {
+		if err := os.Remove(filepath.Join(s.dir, sub, name)); err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 func encodeBucket(key int64, b *bucket) string {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -48,7 +49,7 @@ import (
 
 // Set by -ldflags at build time. Defaults are used for `go run`.
 var (
-	Version   = "0.1.18-fix01"
+	Version   = "0.1.19"
 	BuildTime = "unknown"
 	Commit    = ""
 )
@@ -366,11 +367,11 @@ func main() {
 	// Cookie security: without TLS the Secure flag makes browsers drop the
 	// session cookie on plain HTTP and logins bounce straight back to the
 	// login page (GitHub issue #5) — see cookiesSecure.
-	effectiveSecureCookies := cookiesSecure(cfg.SecureCookies, tlsMode, os.Getenv("WEBKVM_COOKIE_SECURE") != "")
+	effectiveSecureCookies := cookiesSecure(cfg.SecureCookies, tlsMode, cfg.SecureCookiesSet)
 	if !effectiveSecureCookies && cfg.SecureCookies {
 		logger.Info("plain_http_cookies",
 			"secure", false,
-			"msg", "TLS is off; cookies written without the Secure flag so LAN HTTP login works (set WEBKVM_COOKIE_SECURE=true to force it back)")
+			"msg", "Backend TLS is off; cookies omit the Secure flag for direct HTTP login. Set WEBKVM_COOKIE_SECURE=true if a proxy serves WebKVM over HTTPS.")
 	}
 	authMgr.SetSecureCookies(effectiveSecureCookies)
 
@@ -619,7 +620,7 @@ func main() {
 	// V13-C-03/04: metric history (bucketed time series -> JSONL files)
 	// and the alert state machine. The collector feeds both via its sink;
 	// the history store flushes completed buckets to disk every minute.
-	metricHist := metrics2.NewTimeSeriesStore(cfg.DataDir)
+	metricHist := metrics2.NewWorkloadTimeSeriesStore(cfg.DataDir)
 	if mErr := metricHist.Load(); mErr != nil {
 		logger.Warn("metrics_history_load_failed", "err", mErr)
 	}
@@ -776,7 +777,7 @@ func main() {
 		logger.Warn("alerts_load_failed", "err", aErr)
 	}
 	metrics.SetSink(func(vmID string, at time.Time, m models.VMMetrics) {
-		metricHist.Record(vmID, at, m)
+		metricHist.RecordWorkload("kvm", vmID, at, m)
 		alerter.Evaluate(vmID, at, m)
 	})
 
@@ -895,7 +896,7 @@ func main() {
 			incusMetrics = incusBackend.NewMetricsCollector(hub)
 			go incusMetrics.Run(eventCtx)
 			incusMetrics.SetSink(func(vmID string, at time.Time, m models.VMMetrics) {
-				metricHist.Record(vmID, at, m)
+				metricHist.RecordWorkload("incus", vmID, at, m)
 				alerter.Evaluate(vmID, at, m)
 			})
 			// Ensure dedicated Incus container pool exists.
@@ -943,13 +944,19 @@ func main() {
 		}
 		return compute.NewKVMBackend(conn), nil
 	}
+	workloadStarter := api.NewWorkloadStarter(computeBackend, userStore)
 	vmScheduler := vmsched.NewScheduler(vmSchedStore, func(nodeID, vmID, action string) error {
+		if action == "start" && (nodeID == localNodeID || nodeID == "") {
+			return workloadStarter.Start(vmID)
+		}
 		be, err := schedCompute(nodeID)
 		if err != nil {
 			return err
 		}
 		switch action {
 		case "start":
+			// The API only accepts local schedules. Keep the existing
+			// behavior for persisted remote entries.
 			return be.StartDomain(vmID)
 		case "stop":
 			return be.ShutdownDomain(vmID)
@@ -982,12 +989,22 @@ func main() {
 				})
 				if len(autoSnaps) > maxKeep {
 					toDelete := len(autoSnaps) - maxKeep
+					warned := false
 					for i := 0; i < toDelete; i++ {
 						targetID := autoSnaps[i].ID
 						if targetID == "" {
 							targetID = autoSnaps[i].Name
 						}
-						_, _ = be.DeleteSnapshot(vmID, targetID)
+						if _, err := be.DeleteSnapshot(vmID, targetID); err != nil {
+							if errors.Is(err, compute.ErrSnapshotHasChildren) {
+								if !warned {
+									logger.Warn("auto_snapshot_retention_blocked", "vm", vmID, "reason", "external chain cannot be trimmed without blockcommit")
+									warned = true
+								}
+							} else {
+								logger.Warn("auto_snapshot_delete_failed", "vm", vmID, "snapshot", targetID, "err", err)
+							}
+						}
 					}
 				}
 			}
@@ -1076,7 +1093,7 @@ func main() {
 		logger.Info("mount_units_reconciled", "units", changed)
 	}
 
-	router := api.NewRouter(cfg, lv, computeBackend, authMgr, globalRateLimiter, loginLimiter, jail, userStore, hub, metrics, hostMetrics, auditLogger, settingsStore, tokensStore, nodesReg, backupStore, backupRunner, notifier, fwStore, fwMgr, vmSchedStore, vmScheduler, hostSchedStore, hostScheduler, metricHist, alerter, incusMetrics)
+	router := api.NewRouter(cfg, lv, computeBackend, authMgr, globalRateLimiter, loginLimiter, jail, userStore, hub, metrics, hostMetrics, auditLogger, settingsStore, tokensStore, nodesReg, backupStore, backupRunner, notifier, fwStore, fwMgr, vmSchedStore, vmScheduler, workloadStarter, hostSchedStore, hostScheduler, metricHist, alerter, incusMetrics)
 
 	srv := &http.Server{
 		Addr:    net.JoinHostPort(cfg.BindAddr, fmt.Sprintf("%d", cfg.Port)),
@@ -1085,12 +1102,13 @@ func main() {
 		// the request headers (slowloris protection). 30s is
 		// generous for browsers and proxies on a LAN.
 		ReadHeaderTimeout: 30 * time.Second,
+		// ReadTimeout bounds an ordinary request body; bulk upload handlers
+		// extend the deadline per read (see uploadBody).
+		ReadTimeout: 60 * time.Second,
 		// WriteTimeout is the upper bound for the full request →
 		// response cycle. We allow 30 minutes so a 5 GB import
 		// (upload + extract + libvirt define) can finish without
-		// the server preemptively closing the connection. There is
-		// no ReadTimeout set, so the client can take as long as it
-		// needs for the request body (the actual upload).
+		// the server preemptively closing the connection.
 		WriteTimeout: 30 * time.Minute,
 		// IdleTimeout kills keep-alive sockets that go silent for
 		// too long; protects against leaked goroutines on dropped
