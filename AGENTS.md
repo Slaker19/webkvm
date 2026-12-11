@@ -1,7 +1,7 @@
 # WebKVM — Contexto para desarrollo (AGENTS)
 
 > Documento vivo para agentes y humanos.
-> Rama `main`; 0.1.19 preparada en local (sin publicar; última release, `v0.1.17-fix01`).
+> Rama `main`; última release publicada, `v0.1.19` (2026-12-11).
 
 ## 1. Qué es
 
