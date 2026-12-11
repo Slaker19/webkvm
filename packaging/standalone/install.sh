@@ -415,7 +415,7 @@ setup_package_map() {
       # installed on this host" — e2fsprogs is "required" priority on
       # Debian/Ubuntu and normally already present, but is listed
       # explicitly so a minimal/container base image doesn't skip it.
-      RUNTIME_PACKAGES=(ca-certificates curl openssl xorriso xz-utils dnsmasq-base dnsmasq-utils libvirt-daemon-system libvirt-clients libvirt-daemon-driver-qemu qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools virtinst bridge-utils python3 iproute2 procps util-linux tar zstd nftables iptables nfs-common cifs-utils smbclient gdisk parted e2fsprogs xfsprogs btrfs-progs f2fs-tools smartmontools)
+      RUNTIME_PACKAGES=(ca-certificates curl openssl xorriso xz-utils dnsmasq-base dnsmasq-utils libvirt-daemon-system libvirt-clients libvirt-daemon-driver-qemu qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools virtinst libegl1 libgl1 libgles2 libgbm1 bridge-utils python3 iproute2 procps util-linux tar zstd nftables iptables nfs-common cifs-utils smbclient gdisk parted e2fsprogs xfsprogs btrfs-progs f2fs-tools smartmontools)
       ;;
     dnf)
       # dnsmasq-utils: same rationale as the apt branch above — provides
@@ -443,7 +443,7 @@ setup_package_map() {
       # qemu-kvm one, so it has to go too. The drivers it bundled are
       # named individually instead, plus libvirt-daemon itself for
       # libvirtd — without it there is no service to enable at all.
-      RUNTIME_PACKAGES=(ca-certificates curl openssl xorriso xz dnsmasq dnsmasq-utils libvirt-daemon libvirt-daemon-driver-qemu libvirt-daemon-driver-storage libvirt-daemon-driver-network libvirt-daemon-driver-interface libvirt-daemon-driver-nodedev libvirt-daemon-driver-nwfilter libvirt-daemon-driver-secret libvirt-daemon-config-network libvirt-client qemu-kvm-core qemu-img edk2-ovmf swtpm swtpm-tools virt-install python3 iproute procps-ng util-linux tar zstd nftables nfs-utils cifs-utils samba-client gdisk parted e2fsprogs xfsprogs)
+      RUNTIME_PACKAGES=(ca-certificates curl openssl xorriso xz dnsmasq dnsmasq-utils libvirt-daemon libvirt-daemon-driver-qemu libvirt-daemon-driver-storage libvirt-daemon-driver-network libvirt-daemon-driver-interface libvirt-daemon-driver-nodedev libvirt-daemon-driver-nwfilter libvirt-daemon-driver-secret libvirt-daemon-config-network libvirt-client qemu-kvm-core qemu-img edk2-ovmf swtpm swtpm-tools virt-install libglvnd-egl libglvnd-glx mesa-libgbm mesa-libGLES python3 iproute procps-ng util-linux tar zstd nftables nfs-utils cifs-utils samba-client gdisk parted e2fsprogs xfsprogs)
       # iptables: on RHEL/Rocky the package is iptables-nft, on Fedora it is iptables or iptables-nft
       if pkg_available iptables; then
         RUNTIME_PACKAGES+=(iptables)
@@ -483,7 +483,7 @@ setup_package_map() {
       # Arch's base group already, but is listed explicitly so a
       # minimal/container base that skipped base-devel extras still
       # gets it.
-      RUNTIME_PACKAGES=(ca-certificates curl openssl libisoburn xz libvirt qemu-full qemu-img swtpm edk2-ovmf python iproute2 procps-ng util-linux tar zstd virt-install dnsmasq nftables iptables nfs-utils cifs-utils smbclient gptfdisk parted e2fsprogs xfsprogs btrfs-progs f2fs-tools smartmontools)
+      RUNTIME_PACKAGES=(ca-certificates curl openssl libisoburn xz libvirt qemu-full qemu-img swtpm edk2-ovmf libglvnd mesa python iproute2 procps-ng util-linux tar zstd virt-install dnsmasq nftables iptables nfs-utils cifs-utils smbclient gptfdisk parted e2fsprogs xfsprogs btrfs-progs f2fs-tools smartmontools)
       ;;
   esac
 }

@@ -217,6 +217,9 @@ func (c *Connector) CreateDomain(req models.CreateVMRequest) (models.VM, error) 
 		if renderNodePath() == "" {
 			return models.VM{}, fmt.Errorf("3D acceleration requires a DRM render node (none under /dev/dri)")
 		}
+		if !eglLibraryAvailable() {
+			return models.VM{}, errNoEGL
+		}
 	}
 	videoXML = buildVideoXML(videoModel, accel3d)
 

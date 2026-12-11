@@ -1,6 +1,9 @@
 package libvirt
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -100,5 +103,42 @@ func TestSanitizeDomainXML_EGLHeadlessNode(t *testing.T) {
 	bad := strings.Replace(base, "%s", "/etc/shadow", 1)
 	if _, err := SanitizeDomainXML(bad, DomainPolicy{}); err == nil {
 		t.Fatal("arbitrary render node path was accepted")
+	}
+}
+
+// A render node without libEGL is exactly the state that made QEMU die with
+// "Couldn't open libEGL.so.1" after the VM was accepted: the guard must
+// refuse the request instead of creating a domain that cannot start.
+func TestEGLLibraryAvailable(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "libEGL.so.1")
+	original := eglLibraryPaths
+	t.Cleanup(func() { eglLibraryPaths = original })
+
+	eglLibraryPaths = []string{missing}
+	if eglLibraryAvailable() {
+		t.Fatal("reported libEGL present with no file on disk")
+	}
+	if err := os.WriteFile(missing, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !eglLibraryAvailable() {
+		t.Fatal("did not detect the libEGL file")
+	}
+
+	// 3D with a render node but no library must fail with the actionable message.
+	if err := os.MkdirAll(filepath.Join(dir, "dri"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "dri", "renderD128"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldDRI := renderNodeDir
+	renderNodeDir = filepath.Join(dir, "dri")
+	t.Cleanup(func() { renderNodeDir = oldDRI })
+	eglLibraryPaths = []string{filepath.Join(dir, "absent.so.1")}
+	_, err := applyAccel3D(`<devices><video><model type='virtio'/></video></devices>`, true, "virtio")
+	if !errors.Is(err, errNoEGL) {
+		t.Fatalf("applyAccel3D error = %v, want errNoEGL", err)
 	}
 }

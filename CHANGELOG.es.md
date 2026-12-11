@@ -6,6 +6,10 @@ y [Semantic Versioning](https://semver.org/lang/es/).
 
 Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
+## [Sin publicar]
+
+- La aceleración 3D (egl-headless/virgl) falla ahora con un mensaje accionable cuando el host no puede cargar `libEGL.so.1`, en vez de aceptar la VM y dejar una que muere con "Couldn't open libEGL.so.1"; el instalador standalone, el `.deb` y el `.rpm` incluyen las librerías gráficas (`libegl1` / `libglvnd-egl`) para que funcione sin pasos extra.
+
 ## [0.1.17-fix01] — 2026-12-07
 
 - Evita que la ausencia de `/etc/webkvm` o de los directorios de libvirt bloquee el arranque y recrea el directorio de configuración antes de actualizar instalaciones standalone.

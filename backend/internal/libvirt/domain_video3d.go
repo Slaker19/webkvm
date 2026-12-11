@@ -22,18 +22,21 @@ import (
 // Both halves are required: the acceleration tag alone leaves the guest
 // with a virgl-capable device and no host renderer behind it.
 
+// renderNodeDir is the DRM device directory; a variable so tests can fake it.
+var renderNodeDir = "/dev/dri"
+
 // renderNodePath returns the first /dev/dri/renderD* node, or "" when the
 // host has none (no GPU, or only a display card without offscreen
 // acceleration). Sorted so the choice is deterministic across reboots.
 func renderNodePath() string {
-	entries, err := os.ReadDir("/dev/dri")
+	entries, err := os.ReadDir(renderNodeDir)
 	if err != nil {
 		return ""
 	}
 	var nodes []string
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), "renderD") {
-			nodes = append(nodes, filepath.Join("/dev/dri", e.Name()))
+			nodes = append(nodes, filepath.Join(renderNodeDir, e.Name()))
 		}
 	}
 	if len(nodes) == 0 {
@@ -42,6 +45,31 @@ func renderNodePath() string {
 	sort.Strings(nodes)
 	return nodes[0]
 }
+
+// eglLibraryPaths are the loader locations of libEGL on the distributions we
+// ship. A render node alone is not enough: QEMU's egl-headless renderer
+// dlopen()s libEGL.so.1 and exits before the monitor when it is missing, so
+// the VM only reports "process exited while connecting to monitor".
+var eglLibraryPaths = []string{
+	"/usr/lib/x86_64-linux-gnu/libEGL.so.1",
+	"/usr/lib64/libEGL.so.1",
+	"/usr/lib/libEGL.so.1",
+	"/lib/x86_64-linux-gnu/libEGL.so.1",
+	"/lib64/libEGL.so.1",
+}
+
+// eglLibraryAvailable reports whether the host can load libEGL.
+func eglLibraryAvailable() bool {
+	for _, path := range eglLibraryPaths {
+		if _, err := os.Stat(path); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// errNoEGL is the actionable message shown when 3D is requested without libEGL.
+var errNoEGL = fmt.Errorf("3D acceleration requires libEGL on the host: install libegl1 (Debian/Ubuntu) or libglvnd-egl (Fedora/RHEL)")
 
 // buildVideoXML renders the <video> block, optionally with 3D acceleration.
 func buildVideoXML(model string, accel3d bool) string {
@@ -150,6 +178,9 @@ func applyAccel3D(xmlDesc string, on bool, videoModel string) (string, error) {
 		node := renderNodePath()
 		if node == "" {
 			return xmlDesc, fmt.Errorf("3D acceleration requires a DRM render node (none under /dev/dri)")
+		}
+		if !eglLibraryAvailable() {
+			return xmlDesc, errNoEGL
 		}
 		xmlDesc = setAccel3DInVideoXML(xmlDesc, true)
 		if !hasEGLHeadless(xmlDesc) {

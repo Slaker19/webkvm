@@ -100,3 +100,8 @@ depends:
 recommends:
   - incus
   - mdadm
+  # 3D acceleration (egl-headless/virgl): QEMU dlopen()s libEGL at start.
+  - libegl1
+  - libgl1
+  - libgles2
+  - libgbm1
