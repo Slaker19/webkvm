@@ -44,7 +44,15 @@ jobs:
       # runners. The packages that import libvirt.org/go/libvirt
       # only need the C headers at build time when CGO is enabled.
       - name: Install libvirt dev headers
-        run: sudo apt-get update && sudo apt-get install -y libvirt-dev pkg-config qemu-utils
+        run: |
+          # Runner images ship third-party apt repos that come and go: on
+          # ubuntu-26.04 packages.microsoft.com answered 403 "no longer
+          # signed" and `apt-get update` exited 100, failing this step
+          # without touching our code. Drop those sources first.
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -iname '*microsoft*' -delete || true
+          sudo sed -i '/packages\.microsoft\.com/d' /etc/apt/sources.list || true
+          sudo apt-get update
+          sudo apt-get install -y libvirt-dev pkg-config qemu-utils
 
       # //go:embed all:dist needs a real, non-empty frontend build — not
       # just a placeholder file. A bare `.gitkeep` satisfies the compiler
