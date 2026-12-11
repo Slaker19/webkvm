@@ -68,12 +68,18 @@ func parsePCIAddressHex(addr string) (domain, bus, slot, function string, err er
 	return "0x" + parts[0], "0x" + parts[1], "0x" + slotFn[0], "0x" + slotFn[1], nil
 }
 
+// pciSysfsRoot is the PCI device tree. A variable so tests can point it at a
+// fixture: reading the real /sys made the unit tests depend on which devices
+// the runner happens to expose at a hardcoded address.
+var pciSysfsRoot = "/sys/bus/pci/devices"
+
 func pciSysfsDir(addr string) string {
 	if !validPCIAddress(addr) || strings.Contains(addr, "/") || strings.Contains(addr, "\\") || strings.Contains(addr, "..") {
 		return ""
 	}
-	clean := filepath.Clean(filepath.Join("/sys/bus/pci/devices", addr))
-	if !strings.HasPrefix(clean, "/sys/bus/pci/devices/") {
+	root := strings.TrimSuffix(pciSysfsRoot, "/")
+	clean := filepath.Clean(filepath.Join(root, addr))
+	if !strings.HasPrefix(clean, root+"/") {
 		return ""
 	}
 	return clean

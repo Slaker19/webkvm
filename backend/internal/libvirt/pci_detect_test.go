@@ -2,13 +2,36 @@ package libvirt
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"webkvm/internal/models"
 )
 
+// pciFixture points the sysfs lookups at a temp tree and writes one device
+// class, so the tests never depend on the host's real PCI layout.
+func pciFixture(t *testing.T) {
+	t.Helper()
+	root := t.TempDir()
+	old := pciSysfsRoot
+	pciSysfsRoot = root
+	t.Cleanup(func() { pciSysfsRoot = old })
+	writeClass := func(addr, class string) {
+		dir := filepath.Join(root, addr)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "class"), []byte(class+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeClass("0000:02:00.0", "0x020000") // ethernet controller
+	writeClass("0000:00:1c.0", "0x060400") // PCIe port bridge
+}
+
 func TestEvaluatePCIDevice(t *testing.T) {
+	pciFixture(t)
 	restrictions := map[string]pciRestriction{
 		"0000:05:00.1": {reason: "host_root_disk", hostCritical: true},
 		"0000:01:00.0": {reason: "host_uplink", hostCritical: true},
@@ -68,6 +91,12 @@ func TestEvaluatePCIDevice(t *testing.T) {
 			wantAssign:   false,
 			wantReason:   "mounted_storage",
 			wantCritical: false,
+		},
+		{
+			name:       "PCI bridge is blocked",
+			dev:        models.PCIDevice{Address: "0000:00:1c.0"},
+			wantAssign: false,
+			wantReason: "pci_bridge",
 		},
 		{
 			name: "Clean device is assignable",
@@ -219,6 +248,7 @@ func TestHostRestrictionsLive(t *testing.T) {
 }
 
 func TestBindPCIDeviceVFIO_PreflightFailsWhenNoDriver(t *testing.T) {
+	pciFixture(t)
 	c := &Connector{}
 	// Test against invalid address
 	if err := c.BindPCIDeviceVFIO("invalid-pci"); err == nil {
