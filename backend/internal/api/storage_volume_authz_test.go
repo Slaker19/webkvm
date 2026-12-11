@@ -312,6 +312,26 @@ func TestMoveVolumeRequiresVerifiableOwnership(t *testing.T) {
 
 // Media moves use the same source ACL as disk moves, including when the
 // source is in a legacy mixed-purpose pool or has a boot media filename.
+// waitVolumeOwnership blocks until the async move/copy job has persisted the
+// destination record (and, for a move, removed the source one). The store
+// writes under its lock, so observing both means the file write that
+// t.TempDir cleans up has already finished.
+func waitVolumeOwnership(t *testing.T, st *volumes.Store, destPool, name, srcPool string, copy bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		_, atDest := st.Get(destPool, name)
+		_, atSrc := st.Get(srcPool, name)
+		if atDest && (copy || !atSrc) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("async move job did not persist ownership (dest=%v source=%v)", atDest, atSrc)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func TestMoveVolumeMediaSourceAccess(t *testing.T) {
 	const src, dest = "source", "destination"
 	users := newVolumeAuthHandler(t, nil).userStore
@@ -337,7 +357,8 @@ func TestMoveVolumeMediaSourceAccess(t *testing.T) {
 			if tc.owner != "" {
 				entries[src+"/"+tc.volume] = volumes.Owner{Owner: tc.owner}
 			}
-			handler := &Handler{userStore: users, compute: b, volumeOwners: volumeStore(t, entries)}
+			owners := volumeStore(t, entries)
+			handler := &Handler{userStore: users, compute: b, volumeOwners: owners}
 			body := `{"pool":"destination","kind":"iso","copy":` + strconv.FormatBool(tc.copy) + `}`
 			rec := volumeRequest(handler, http.MethodPost,
 				"/api/storage/volumes/"+src+"/"+tc.volume+"/move", src, tc.volume,
@@ -351,6 +372,10 @@ func TestMoveVolumeMediaSourceAccess(t *testing.T) {
 				case <-time.After(2 * time.Second):
 					t.Fatal("authorized move job never reached the backend")
 				}
+				// The job goroutine records ownership after the backend
+				// returns, inside this subtest's temp dir. Waiting for the
+				// record keeps t.TempDir cleanup from racing that write.
+				waitVolumeOwnership(t, owners, dest, tc.volume, src, tc.copy)
 			} else {
 				select {
 				case <-b.movedCh:
