@@ -39,6 +39,20 @@
 
   let targets = $state([]);
   let schedules = $state([]);
+  let editingSchedule = $state(null);
+  let verifyResults = $state([]);
+  let latestVerifyResults = $derived.by(() => {
+    const latest = new SvelteMap();
+    for (const result of verifyResults) {
+      const previous = latest.get(result.vm);
+      if (!previous || (result.started_at || '') > (previous.started_at || '')) {
+        latest.set(result.vm, result);
+      }
+    }
+    return [...latest.values()];
+  });
+  let verifyError = $state('');
+  let verifyLoading = $state(true);
   let jobs = $state([]);
   // filesByTarget keeps the per-target backup archive list so the
   // Files tab can render without re-hitting the API on every tab
@@ -280,8 +294,22 @@
   }
 
   onMount(async () => {
+    void loadVerifyResults();
     await load();
   });
+
+  async function loadVerifyResults() {
+    verifyLoading = true;
+    verifyError = '';
+    try {
+      const response = await api.backupVerifyResults();
+      verifyResults = response.results || [];
+    } catch (err) {
+      verifyError = err.message || t('backup.verifyResultsError');
+    } finally {
+      verifyLoading = false;
+    }
+  }
 
   // The live-jobs poller must die with this component. The
   // global TaskCenter poller keeps the task list in sync while the user
@@ -1305,7 +1333,12 @@
           {t('backup.addTarget')}
         </Button>
       {:else if activeTab === 'schedules'}
-        <Button onclick={() => (showAddSchedule = true)}>{t('backup.addSchedule')}</Button>
+        <Button
+          onclick={() => {
+            editingSchedule = null;
+            showAddSchedule = true;
+          }}>{t('backup.addSchedule')}</Button
+        >
       {/if}
     {/snippet}
   </PageHeader>
@@ -1331,6 +1364,48 @@
   <Alert variant="info" dismissible class="mb-4">
     {t('backup.retentionNotice')}
   </Alert>
+
+  <Card class="p-4 mb-4">
+    <div class="flex items-center justify-between gap-3">
+      <h2 class="font-medium">{t('backup.lastVerification')}</h2>
+      <Button size="sm" variant="outline" onclick={loadVerifyResults} disabled={verifyLoading}>
+        {t('backup.verifyRefresh')}
+      </Button>
+    </div>
+    {#if verifyLoading}
+      <p class="text-sm text-muted-foreground mt-2">{t('backup.verifyLoading')}</p>
+    {:else if verifyError}
+      <p class="text-sm text-destructive mt-2" role="alert">
+        {t('backup.verifyResultsError')}: {verifyError}
+      </p>
+    {:else if verifyResults.length === 0}
+      <p class="text-sm text-muted-foreground mt-2">{t('backup.verifyEmpty')}</p>
+    {:else}
+      <ul class="mt-2 space-y-2">
+        {#each latestVerifyResults as result (result.vm)}
+          <li class="text-sm break-words">
+            <span class="font-medium"
+              >{vms.find((vm) => vm.id === result.vm)?.name || result.vm}</span
+            >
+            · {result.outcome}
+            {#if result.outcome === 'partial'}<span>({t('backup.verifyPartial')})</span>{/if}
+            · {fmtDate(result.ended_at || result.started_at)} · {(
+              (result.duration_ms || 0) / 1000
+            ).toFixed(1)} s
+            {#if result.error || result.cleanup_error}
+              <details>
+                <summary>{t('backup.verifyErrorDetail')}</summary>
+                {#if result.error}<p>{result.error}</p>{/if}
+                {#if result.cleanup_error}<p>
+                    {t('backup.verifyCleanupError')}: {result.cleanup_error}
+                  </p>{/if}
+              </details>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  </Card>
 
   <div class="flex gap-1 mb-4 border-b border-border">
     <button
@@ -1856,6 +1931,16 @@
               {/if}
             </div>
             <div class="flex gap-1">
+              <Button
+                size="xs"
+                variant="outline"
+                onclick={() => {
+                  editingSchedule = s;
+                  showAddSchedule = true;
+                }}
+              >
+                {t('backup.editSchedule')}
+              </Button>
               <Button size="xs" variant="outline" onclick={() => toggleSchedule(s)}>
                 {s.enabled ? t('backup.disable') : t('backup.enable')}
               </Button>
@@ -2547,7 +2632,12 @@
   </div>
 </ConfirmDialog>
 
-<AddScheduleDialog bind:open={showAddSchedule} {targets} onCreated={load} />
+<AddScheduleDialog
+  bind:open={showAddSchedule}
+  {targets}
+  schedule={editingSchedule}
+  onCreated={load}
+/>
 
 <ConfirmDialog
   open={!!confirmDeleteTarget}

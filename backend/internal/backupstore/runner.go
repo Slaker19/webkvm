@@ -104,6 +104,9 @@ type Runner struct {
 	// a manual "Backup now" and a cron tick are mutually exclusive
 	// instead of racing on the same disks.
 	mu sync.Mutex
+	// onScheduleSuccess runs after a scheduled backup succeeds, when the
+	// schedule asked for restore verification.
+	onScheduleSuccess func(Schedule, Job)
 	// config is consulted on every RunOnce so retention/verify
 	// changes from the Settings page take effect on the next
 	// backup. Must not be nil; NewRunnerWithConfig panics if a nil
@@ -260,6 +263,9 @@ func (r *Runner) DeleteCheckpoint(vmID, name string) error {
 	}
 	return r.deleteCheckpoint(vmID, name)
 }
+
+// SetScheduleSuccessHook registers the callback that verifies a scheduled run.
+func (r *Runner) SetScheduleSuccessHook(fn func(Schedule, Job)) { r.onScheduleSuccess = fn }
 
 // Start installs cron entries for every enabled schedule.
 // Re-call after any CreateSchedule/UpdateSchedule.
@@ -630,6 +636,9 @@ func (r *Runner) runJob(ctx context.Context, tgt Target, job Job, scheduleID str
 	if scheduleID != "" {
 		if serr := r.store.SetScheduleLastRun(scheduleID, "success", "", time.Time{}); serr != nil {
 			r.logger.Error("backup_schedule_update_failed", "schedule_id", scheduleID, "err", serr)
+		}
+		if sc, ok := r.store.GetSchedule(scheduleID); ok && sc.Verify && r.onScheduleSuccess != nil {
+			r.onScheduleSuccess(sc, job)
 		}
 	}
 	return job, nil

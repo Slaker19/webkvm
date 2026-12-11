@@ -604,6 +604,9 @@ func (j *Jail) Unban(ipStr string) error {
 	}
 	j.mu.Unlock()
 
+	if parsed.To4() == nil {
+		return nil
+	}
 	// The IP may sit in either set (web jail or blanket); clear both. The
 	// expiring set element is also removed by the kernel on expiry, so a
 	// failure here is not fatal.

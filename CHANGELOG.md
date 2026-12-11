@@ -6,6 +6,17 @@ and [Semantic Versioning](https://semver.org/).
 
 Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
+## [Unreleased]
+
+## [0.1.21] — 2026-12-11
+
+- Restoring (and therefore verifying) an archive whose disk keeps a backing file outside the pool is refused by the import guard with `backing chain leaves the pool`; flatten the disk or keep its base inside the pool.
+- Backup schedules can verify themselves: `verify: true` (or `PUT {verify:true}`) makes every successful scheduled run restore and boot its VMs automatically, and `POST /api/backup/schedules/{id}/run` runs one schedule on demand with the same effects as a cron tick. Verified live: a scheduled backup at 17:33 produced its restore-verification record seconds later and the throwaway domain was removed.
+- A backup can now be verified by restoring it: `POST /api/backup/targets/{id}/verify-restore` restores the newest successful archive of a VM as a throwaway domain on an isolated network, boots it, waits for the guest agent and removes it, recording `passed`, `partial` (domain stayed up but the agent never answered) or `failed` with the reason. Results are listed at `GET /api/backup/verify-results`. Scheduling and the panel badge are not wired yet. A `passed` result requires `qemu-guest-agent` running in the guest; without it the verification stays `partial` and is never presented as correct.
+- Cluster formation on Debian 13 and Ubuntu 26.04 no longer needs manual steps: the distro's placeholder `corosync.conf` and the empty CIB left by the package install are ignored by the cluster-state probe, the placeholder is moved aside (keeping a `.webkvm-backup` copy) when the operator authenticates the hosts, and a node whose pcsd has not written `known-hosts` yet (pcs 0.12) bootstraps its own entry instead of failing with `pcsd_local_unavailable`.
+- Cluster member addresses are exempted from the SSH jail and unbanned when the cluster is formed, so a few failed SSH logins between nodes can no longer cut corosync and drop the quorum.
+- The cluster plan can fix the cloud-init `127.0.1.1` hostname mapping from the API (`POST /api/modules/ha/cluster/hosts-fix`, reversible), which used to block formation with `self_resolution` and no way to repair it.
+
 ## [0.1.20] — 2026-12-11
 
 - Backups to an NFS or SMB target now verify that the configured path really is that mount before writing a byte, so an unmounted share fails the job with the mount instruction instead of filling the system disk and reporting success.

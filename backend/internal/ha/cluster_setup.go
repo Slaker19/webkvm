@@ -46,6 +46,7 @@ type SetupStatus struct {
 	Steps             []SetupStep `json:"steps"`
 	FailedStep        string      `json:"failed_step"`
 	Error             string      `json:"error"`
+	ErrorCode         string      `json:"error_code,omitempty"`
 	Log               []string    `json:"log"`
 	CommandsRemaining []string    `json:"commands_remaining"`
 	UpdatedAt         time.Time   `json:"updated_at"`
@@ -190,13 +191,16 @@ func (m *SetupManager) Start(env ClusterEnv, req ClusterRequest, onDone func(Set
 	return nil
 }
 
-func (m *SetupManager) fail(step, detail string, remaining []string) {
+func (m *SetupManager) fail(step, detail string, remaining []string, code ...string) {
 	m.setStep(step, StepFailed, detail)
 	m.logf("FAILED %s: %s", step, detail)
 	m.mu.Lock()
 	m.status.State = SetupFailed
 	m.status.FailedStep = step
 	m.status.Error = detail
+	if len(code) > 0 {
+		m.status.ErrorCode = code[0]
+	}
 	m.status.CommandsRemaining = remaining
 	m.saveLocked()
 	m.mu.Unlock()
@@ -277,9 +281,18 @@ func (m *SetupManager) run(env ClusterEnv, req ClusterRequest) {
 		m.fail("cluster_setup", "refusing: "+strings.Join(reasons, "; "), remainingFrom(all, "cluster_setup"))
 		return
 	}
+	if parked := m.parkPeerPlaceholders(ctx, env, req); len(parked) > 0 {
+		m.logf("parked the distro corosync.conf on %s", strings.Join(parked, ", "))
+	}
+
 	m.setStep("cluster_setup", StepRunning, "")
 	if err := m.pcs(ctx, env, 5*time.Minute, setupArgs(req)); err != nil {
-		m.fail("cluster_setup", err.Error(), remainingFrom(all, "cluster_setup"))
+		code, guidance := peerConfigFailure(err.Error(), req)
+		if code != "" {
+			m.fail("cluster_setup", "One or more peers report an existing cluster configuration. Inspect each node before changing it.", append(guidance, remainingFrom(all, "cluster_setup")...), code)
+		} else {
+			m.fail("cluster_setup", err.Error(), remainingFrom(all, "cluster_setup"))
+		}
 		return
 	}
 	if sbdOn {
@@ -353,4 +366,36 @@ func verifyCluster(ctx context.Context, env ClusterEnv, req ClusterRequest) (boo
 		return false, "stonith is not enabled"
 	}
 	return true, fmt.Sprintf("quorum ok, %d/%d nodes online, stonith enabled", st.NodesOnline, len(req.Nodes))
+}
+
+// parkPeerPlaceholders moves the distro's factory corosync.conf aside on the
+// members reachable over the managed SSH channel. Without that channel the
+// setup still stops on the peer configuration error and prints the commands;
+// this only removes the manual step when WebKVM can safely do it itself.
+func (m *SetupManager) parkPeerPlaceholders(ctx context.Context, env ClusterEnv, req ClusterRequest) []string {
+	if env.RemoteRun == nil {
+		return nil
+	}
+	name, _ := env.Hostname()
+	var parked []string
+	for _, n := range req.Nodes {
+		if n.Name == name || (name != "" && shortHostName(n.Name) == shortHostName(name)) {
+			continue
+		}
+		out, err := env.RemoteRun(ctx, n.Name, "cat /etc/corosync/corosync.conf 2>/dev/null || true")
+		if err != nil || out == "" {
+			continue
+		}
+		data := []byte(out)
+		if corosyncConfIsCluster(data) || !corosyncConfHasClusterName(data) {
+			continue
+		}
+		cmd := "sudo -n mv -n /etc/corosync/corosync.conf /etc/corosync/corosync.conf.webkvm-backup || " +
+			"mv -n /etc/corosync/corosync.conf /etc/corosync/corosync.conf.webkvm-backup"
+		if _, err := env.RemoteRun(ctx, n.Name, cmd); err != nil {
+			continue
+		}
+		parked = append(parked, n.Name)
+	}
+	return parked
 }

@@ -4,6 +4,9 @@ import { mount, unmount, flushSync } from 'svelte';
 const fx = vi.hoisted(() => ({
   listBackupTargets: vi.fn(),
   listBackupSchedules: vi.fn(),
+  backupVerifyResults: vi.fn(),
+  createBackupSchedule: vi.fn(),
+  updateBackupSchedule: vi.fn(),
   listBackupJobs: vi.fn(),
   listBackupsOnTarget: vi.fn(),
   listBackupChains: vi.fn(),
@@ -21,6 +24,9 @@ vi.mock('$lib/stores/auth.svelte.js', () => ({
     {
       listBackupTargets: (...args) => fx.listBackupTargets(...args),
       listBackupSchedules: (...args) => fx.listBackupSchedules(...args),
+      backupVerifyResults: (...args) => fx.backupVerifyResults(...args),
+      createBackupSchedule: (...args) => fx.createBackupSchedule(...args),
+      updateBackupSchedule: (...args) => fx.updateBackupSchedule(...args),
       listBackupJobs: (...args) => fx.listBackupJobs(...args),
       listBackupsOnTarget: (...args) => fx.listBackupsOnTarget(...args),
       listBackupChains: (...args) => fx.listBackupChains(...args),
@@ -117,6 +123,9 @@ beforeEach(() => {
   Object.values(fx).forEach((fn) => fn.mockReset());
   fx.listBackupTargets.mockResolvedValue({ targets: [] });
   fx.listBackupSchedules.mockResolvedValue({ schedules: [] });
+  fx.backupVerifyResults.mockResolvedValue({ results: [] });
+  fx.createBackupSchedule.mockResolvedValue({});
+  fx.updateBackupSchedule.mockResolvedValue({});
   fx.listBackupJobs.mockResolvedValue({ jobs: [] });
   fx.listBackupsOnTarget.mockResolvedValue({ backups: [], config: null });
   fx.listBackupChains.mockResolvedValue({ chains: [] });
@@ -127,6 +136,73 @@ beforeEach(() => {
   fx.listGroups.mockResolvedValue({ groups: [] });
   fx.listPools.mockResolvedValue([]);
   fx.listNetworks.mockResolvedValue([]);
+});
+
+describe('Backup restore verification', () => {
+  const targets = [{ id: 'local', name: 'Local', type: 'local' }];
+
+  it('creates a schedule with verification enabled', async () => {
+    await mountComp(AddScheduleDialog, { open: true, targets });
+    setInput(document.body.querySelector('#add-sched-name'), 'nightly');
+    setSelect(document.body.querySelector('#add-sched-target'), 'local');
+    document.body.querySelector('#add-sched-verify').click();
+    findButtonByText(document.body, 'Add schedule').click();
+    await settle();
+    expect(fx.createBackupSchedule).toHaveBeenCalledWith(expect.objectContaining({ verify: true }));
+  });
+
+  it('edits an existing schedule and submits verification', async () => {
+    fx.listBackupTargets.mockResolvedValue({ targets });
+    fx.listBackupSchedules.mockResolvedValue({
+      schedules: [
+        {
+          id: 'one',
+          name: 'nightly',
+          cron: '0 2 * * *',
+          target_id: 'local',
+          enabled: true,
+          verify: true,
+        },
+      ],
+    });
+    await mountComp(Backup);
+    findButtonByText(target, 'Schedules').click();
+    await settle();
+    findButtonByText(target, 'Edit schedule').click();
+    await settle();
+    expect(document.body.querySelector('#add-sched-verify').checked).toBe(true);
+    findButtonByText(document.body, 'Save').click();
+    await settle();
+    expect(fx.updateBackupSchedule).toHaveBeenCalledWith(
+      'one',
+      expect.objectContaining({ verify: true })
+    );
+  });
+
+  it('shows passed and partial verification results and error details', async () => {
+    fx.backupVerifyResults.mockResolvedValue({
+      results: [
+        { vm: 'vm1', outcome: 'passed', started_at: '2026-01-01T00:00:00Z', duration_ms: 1200 },
+        {
+          vm: 'vm2',
+          outcome: 'partial',
+          started_at: '2026-01-01T00:00:00Z',
+          duration_ms: 3000,
+          error: 'agent unavailable',
+        },
+      ],
+    });
+    await mountComp(Backup);
+    expect(target.textContent).toContain('passed');
+    expect(target.textContent).toContain('partial');
+    expect(target.textContent).toContain('guest agent did not respond');
+    expect(target.textContent).toContain('agent unavailable');
+  });
+
+  it('shows an empty state without verification results', async () => {
+    await mountComp(Backup);
+    expect(target.textContent).toContain('No backup verifications yet.');
+  });
 });
 
 afterEach(async () => {

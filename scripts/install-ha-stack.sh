@@ -480,11 +480,14 @@ install)
 		return 0
 	}
 	case "$PM" in
-	apt) logical="pacemaker corosync pcs sbd fence-agents resource-agents drbd-utils" ;;
-	dnf) logical="pacemaker corosync pcs sbd fence-agents-all resource-agents drbd-utils" ;;
+	apt) logical="pacemaker corosync pcs pacemaker-cli-utils sbd fence-agents resource-agents drbd-utils" ;;
+	dnf) logical="pacemaker corosync pcs pacemaker-cli sbd fence-agents-all resource-agents drbd-utils" ;;
 	pacman) logical="corosync resource-agents fence-agents sbd pacemaker pcs" ;;
 	esac
 	if [ "$PM" = apt ]; then
+		if [ "$(resolve_pkg resource-agents)" = resource-agents-base ]; then
+			logical="$logical resource-agents-extra"
+		fi
 		[ "$WITH_INCUS" != 1 ] || logical="$logical incus"
 		[ "$WITH_DRBD_DKMS" != 1 ] || logical="$logical dkms linux-headers-$(uname -r) drbd-dkms"
 	fi

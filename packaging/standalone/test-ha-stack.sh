@@ -248,7 +248,7 @@ printf 'ID=fedora\nVERSION_ID=41\n' >"${WORK}/os-release"
 touch "${STATE}/enabled.pcsd.service" "${STATE}/postinst_enable_corosync" "${STATE}/postinst_start_corosync"
 run_install fedora --accept-experimental
 [ "${RC}" -eq 0 ] || fail "fedora install exit ${RC}: $(cat "${OUT}")"
-called 'dnf install -y --setopt=install_weak_deps=False pacemaker corosync pcs sbd fence-agents-all resource-agents drbd-utils' || fail "dnf base set not installed"
+called 'dnf install -y --setopt=install_weak_deps=False pacemaker corosync pcs pacemaker-cli sbd fence-agents-all resource-agents drbd-utils' || fail "dnf base set not installed"
 called 'apt-get|pacman' && fail "fedora used another package manager"
 called 'systemctl disable corosync.service' || fail "dnf: new corosync was not restored"
 called 'systemctl (disable|stop) pcsd\.service' && fail "dnf: pre-enabled pcsd was touched"
@@ -358,7 +358,7 @@ grep -q 'sudo systemctl enable --now incus' "${OUT}" || fail "manual incus step 
 
 # 9. Re-run with everything installed touches nothing.
 reset
-for p in pacemaker corosync pcs sbd fence-agents-base resource-agents-base drbd-utils; do touch "${STATE}/installed.$p"; done
+for p in pacemaker corosync pcs pacemaker-cli-utils sbd fence-agents-base resource-agents-base resource-agents-extra drbd-utils; do touch "${STATE}/installed.$p"; done
 run_install rerun
 [ "${RC}" -eq 0 ] || fail "idempotent re-run exit ${RC}"
 called 'apt-get|systemctl (disable|stop|enable|start)' && fail "re-run touched apt or units"

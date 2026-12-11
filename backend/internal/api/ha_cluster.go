@@ -3,7 +3,9 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -16,6 +18,7 @@ import (
 	"webkvm/internal/ha"
 	"webkvm/internal/hainstall"
 	"webkvm/internal/models"
+	"webkvm/internal/nodes"
 	"webkvm/internal/sysutil"
 )
 
@@ -94,10 +97,49 @@ func (h *Handler) clusterEnv() ha.ClusterEnv {
 	if h.settings != nil {
 		env.ClusterCIDR = strings.TrimSpace(h.settings.GetString("ha.cluster_cidr"))
 	}
+	env.RemoteRun = h.remoteRun
 	if clusterEnvTweak != nil {
 		env = clusterEnvTweak(env)
 	}
 	return env
+}
+
+// remoteRun executes a command on a registered node over its managed SSH
+// channel. Only the local node acts on its own files otherwise.
+func (h *Handler) remoteRun(ctx context.Context, host, command string) (string, error) {
+	if h.nodes == nil {
+		return "", errors.New("node registry is not available")
+	}
+	var target nodes.Node
+	found := false
+	for _, n := range h.nodes.List() {
+		if strings.EqualFold(n.Name, host) || strings.EqualFold(nodeHost(n), host) {
+			target, found = n, true
+			break
+		}
+	}
+	if !found {
+		return "", fmt.Errorf("%s is not a registered node; register it to let WebKVM act on it", host)
+	}
+	store := h.sshKeys
+	if store == nil && h.cfg != nil {
+		store = nodes.SharedSSHKeyStore(h.cfg.DataDir)
+	}
+	d, err := nodes.NewSSHDialer(store, target)
+	if err != nil {
+		return "", err
+	}
+	defer d.Close()
+	return d.Run(ctx, command, 30*time.Second)
+}
+
+// nodeHost is the hostname part of a node URI (qemu+ssh://root@host/system).
+func nodeHost(n nodes.Node) string {
+	u, err := url.Parse(n.URI)
+	if err != nil || u.Hostname() == "" {
+		return ""
+	}
+	return u.Hostname()
 }
 
 func (h *Handler) pveEnv() ha.PVEEnv {
@@ -304,6 +346,66 @@ func (h *Handler) probeClusterStateForStatus(ctx context.Context) ha.ClusterStat
 // GetHAClusterStatus returns the formation job snapshot AND the server-derived
 // cluster lifecycle state. The cluster_state field is derived fresh on every
 // call; it is never cached between requests.
+// hostsFixBackupRoot is where ApplyHostsFix keeps the files it replaced. The
+// revert endpoint only accepts directories under it.
+func (h *Handler) hostsFixBackupRoot() string {
+	return filepath.Join(h.dataDir(), "ha-hosts-backups")
+}
+
+// ApplyHAHostsFix maps this node's hostname to its real address in /etc/hosts
+// and installs the cloud-init drop-in that stops it rewriting the file. The
+// cluster plan blocks with self_resolution when cloud-init left the hostname on
+// 127.0.1.1, and the operator had no way to fix it from the panel.
+func (h *Handler) ApplyHAHostsFix(w http.ResponseWriter, r *http.Request) {
+	if h.refuseIfProxmoxManaged(w, r.Context()) {
+		return
+	}
+	res, err := h.clusterEnv().ApplyHostsFix(h.hostsFixBackupRoot())
+	if err != nil {
+		jsonErrCode(w, http.StatusInternalServerError, "hosts_fix_failed", err.Error())
+		return
+	}
+	h.auditHA(r, "ha_cluster.hosts_fix", "ha", map[string]any{
+		"real_addr": res.RealAddr, "hosts_changed": res.HostsChanged,
+		"dropin_written": res.DropInWritten, "backup_dir": res.BackupDir,
+	})
+	jsonResp(w, http.StatusOK, map[string]any{
+		"real_addr":      res.RealAddr,
+		"hosts_changed":  res.HostsChanged,
+		"dropin_written": res.DropInWritten,
+		"dropin_skipped": res.DropInSkipped,
+		"backup_dir":     res.BackupDir,
+	})
+}
+
+// RevertHAHostsFix restores /etc/hosts and the cloud-init drop-in from a
+// backup directory created by ApplyHAHostsFix.
+func (h *Handler) RevertHAHostsFix(w http.ResponseWriter, r *http.Request) {
+	if h.refuseIfProxmoxManaged(w, r.Context()) {
+		return
+	}
+	var req struct {
+		BackupDir string `json:"backup_dir"`
+	}
+	if err := decodeBody(r, &req); err != nil {
+		jsonErrCode(w, http.StatusBadRequest, "invalid_body", "the request body is not valid JSON")
+		return
+	}
+	root := h.hostsFixBackupRoot()
+	clean := filepath.Clean(req.BackupDir)
+	if rel, err := filepath.Rel(root, clean); err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		jsonErrCode(w, http.StatusBadRequest, "invalid_backup_dir",
+			"backup_dir must be one of the directories this node created under "+root)
+		return
+	}
+	if err := h.clusterEnv().RevertHostsFix(clean); err != nil {
+		jsonErrCode(w, http.StatusInternalServerError, "hosts_revert_failed", err.Error())
+		return
+	}
+	h.auditHA(r, "ha_cluster.hosts_fix.revert", "ha", map[string]any{"backup_dir": clean})
+	jsonResp(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 func (h *Handler) GetHAClusterStatus(w http.ResponseWriter, r *http.Request) {
 	snap := h.clusterSetup().Snapshot()
 	cs := h.probeClusterStateForStatus(r.Context())

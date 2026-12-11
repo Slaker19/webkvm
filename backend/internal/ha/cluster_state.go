@@ -488,11 +488,16 @@ func ProbeClusterState(ctx context.Context, env ClusterEnv, opts ClusterStatePro
 		Transition: opts.Transition,
 	}
 
-	// Probe on-disk config files.
+	// Probe on-disk config files. The distro packages ship a placeholder
+	// corosync.conf (cluster_name plus a loopback-only nodelist) that describes
+	// no cluster, and installing the packages leaves an empty CIB behind. Both
+	// made a fresh Debian 13 node read as "degraded" and blocked formation.
 	if env.CorosyncConf != "" {
 		switch _, err := os.Stat(env.CorosyncConf); {
 		case err == nil:
-			obs.Artifacts.CorosyncConfPresent = true
+			if !corosyncDefaultConfig(env.CorosyncConf) {
+				obs.Artifacts.CorosyncConfPresent = true
+			}
 		case errors.Is(err, fs.ErrNotExist):
 		default:
 			obs.Artifacts.CorosyncConfErr = true
@@ -501,7 +506,9 @@ func ProbeClusterState(ctx context.Context, env ClusterEnv, opts ClusterStatePro
 	if env.CIBPath != "" {
 		switch _, err := os.Stat(env.CIBPath); {
 		case err == nil:
-			obs.Artifacts.CIBPresent = true
+			if cibDescribesCluster(env.CIBPath) {
+				obs.Artifacts.CIBPresent = true
+			}
 		case errors.Is(err, fs.ErrNotExist):
 		default:
 			obs.Artifacts.CIBErr = true
@@ -524,6 +531,14 @@ func ProbeClusterState(ctx context.Context, env ClusterEnv, opts ClusterStatePro
 	} else if env.Runner != nil {
 		obs.Pacemaker = ProbePacemaker(ctx, env.Runner)
 		obs.PacemakerProbed = true
+	}
+
+	// An empty corosync.conf (the package placeholder, ignored above) plus a CIB
+	// that only lists this host is what the package install/stop sequence
+	// leaves behind. With pcs reporting "not configured" there is no cluster to
+	// protect, so the CIB must not keep the node in "degraded".
+	if !obs.Artifacts.CorosyncConfPresent && obs.Pacemaker.State == StateNotConfigured {
+		obs.Artifacts.CIBPresent = false
 	}
 
 	// Probe DRBD (reuse caller's observation when provided).

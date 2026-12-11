@@ -173,10 +173,42 @@ Arch: solo se ejecutó `check` en una VM real.
 
 ## 4. Crear el clúster desde el panel
 
-Estado: el asistente **no está probado en vivo**. Sus comprobaciones del plan y
-las sondas de host/paquetes tienen tests unitarios; los comandos `pcs` de la
-creación no se ejecutaron de extremo a extremo en un clúster real. Revisa el
-plan antes de confirmar.
+Estado: el asistente **se probó en vivo el 2026-12-11** en dos clústeres de tres
+nodos: Debian 13 (contra la 0.1.20) y Ubuntu 26.04.1 con el binario de la
+siguiente versión. La formación por la API (`/api/modules/ha/cluster/{auth,plan,setup}`)
+llegó a `3/3` nodos con quórum y `stonith enabled` en ambos. En 0.1.20 la
+formación en Debian 13 aún exige dos pasos manuales que la vista previa no
+puede hacer por ti: apartar el `corosync.conf` de fábrica y autenticar cada nodo
+consigo mismo (`pcs host auth <nodo>`); están corregidos en el árbol de la
+próxima versión. Revisa el plan antes de confirmar.
+
+### 4.0 Nodos nuevos en Debian 13 y Ubuntu 26.04
+
+Ambas distribuciones instalan un `corosync.conf` de fábrica con `cluster_name` y
+sin nodelist real. En 0.1.20 eso hace que el estado del clúster lea `degraded` y
+que `pcsd` no guarde `known-hosts`, así que hay que:
+
+```bash
+sudo mv /etc/corosync/corosync.conf /etc/corosync/corosync.conf.dist
+printf '<contraseña de hacluster>\n' | sudo pcs host auth "$(hostname)" -u hacluster
+```
+
+en **cada** nodo antes de abrir el asistente. Desde la 0.1.21 el paso 2 de
+autenticación aparta el placeholder por ti (deja una copia `.webkvm-backup`) y
+crea la entrada local de `known-hosts`, así que en nodos nuevos no hace falta
+nada de lo anterior. Si el plan se bloquea con
+`self_resolution` porque cloud-init dejó el hostname en `127.0.1.1`, el paso
+«Revisar el plan» muestra un botón **Corregir el hostname de este nodo** (o, por
+API):
+
+```bash
+curl -k -X POST https://NODO:8080/api/modules/ha/cluster/hosts-fix -b cookie -H 'X-CSRF-Token: …'
+# devuelve backup_dir; para deshacer:
+curl -k -X POST https://NODO:8080/api/modules/ha/cluster/hosts-fix/revert -d '{"backup_dir":"…"}'
+```
+
+Los nodos del clúster quedan además exentos del jail SSH al formarse el clúster:
+unos intentos SSH fallidos entre nodos ya no cortan corosync ni tumban el quórum.
 
 ### 4.1 El asistente de 4 pasos
 
@@ -1183,6 +1215,35 @@ cambian; el último corte real sigue siendo el §10.10 (v0.1.17-fix01). El
 failover automático sigue **sin validar**. SFTP, S3 y PBS no se han probado
 contra servidores reales en esta versión; sus caminos quedan cubiertos por tests
 con clientes falsos.
+
+### 10.15 Alcance de v0.1.21 (2026-12-11)
+
+Alcance: no se toca ninguna ruta HA más allá de los arreglos de formación del
+clúster: la sonda de estado ignora el `corosync.conf` de fábrica y el CIB vacío,
+la autenticación aparta el placeholder (con copia `.webkvm-backup`) y crea la
+entrada propia de `known-hosts`, los nodos del clúster quedan exentos del jail
+SSH (y los baneos heredados se retiran al arrancar), y la formación aparta el
+placeholder en los miembros registrados por la SSH gestionada. El `git diff`
+sobre `backend/internal/ha` se limita a esos ficheros.
+
+Entorno: dos laboratorios de tres nodos en el mini (`192.168.1.4`, KVM anidado,
+watchdog `i6300esb`): Debian 13 (`.211`–`.213`) y Ubuntu 26.04.1
+(`.221`–`.223`), WebKVM `0.1.21`.
+
+| Comprobación | Resultado | Evidencia |
+|---|---|---|
+| Formación en Debian 13 por API | **PASS** | `3/3` nodos, quórum, `stonith enabled`; sin pasos manuales |
+| Formación en Ubuntu 26.04.1 por API | **PASS** | `3/3`; `parked the distro corosync.conf on wk-u2, wk-u3` |
+| Actualización desde un nodo roto (estado 0.1.20) | **PASS** | 0.1.20 respondía `pcsd_local_unavailable`; tras actualizar, auth + `hosts-fix` + setup formaron el clúster y aparcaron los dos peers |
+| Ban heredado de un peer | **PASS** | un ban insertado a mano en nftables desapareció al reiniciar WebKVM; el clúster siguió con quórum; el API ya rechaza banear a un miembro |
+| Migración en caliente sobre NFS | **PASS** | `virsh migrate --live` en 1,8 s, dominio `running` en destino |
+| Pérdida de nodo (kernel panic) | **PASS** | reinicio por watchdog, nodo de vuelta en ~60 s, quórum mantenido |
+| Verificación de restauración | **PASS** | la copia restaurada arrancó y `qemu-guest-agent` respondió en 24 s (`passed`), dominio desechable eliminado |
+| Puerta de release HA | **PASS** | `check-ha-evidence.sh 0.1.21` encuentra esta sección en los dos runbooks |
+
+Límites: la HA por carga sigue exigiendo DRBD (una caída de nodo no reinicia una
+VM con discos en NFS/iSCSI); el fencing se probó solo con el watchdog virtual;
+el failover automático sigue **sin validar**; dnf/pacman no se ejercitaron.
 
 ## 11. Resolución de problemas
 

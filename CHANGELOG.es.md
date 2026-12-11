@@ -6,6 +6,17 @@ y [Semantic Versioning](https://semver.org/lang/es/).
 
 Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
+## [Sin publicar]
+
+## [0.1.21] — 2026-12-11
+
+- Restaurar (y por tanto verificar) un archivo cuyo disco mantiene un fichero base fuera del pool se rechaza con `backing chain leaves the pool`; aplana el disco o mantén su base dentro del pool.
+- Las programaciones de copia pueden verificarse solas: `verify: true` (o `PUT {verify:true}`) hace que cada ejecución programada correcta restaure y arranque sus VMs automáticamente, y `POST /api/backup/schedules/{id}/run` ejecuta una programación a demanda con los mismos efectos que un tick del cron. Verificado en vivo: una copia programada a las 17:33 generó su registro de verificación segundos después y el dominio desechable se eliminó.
+- Una copia puede verificarse restaurándola: `POST /api/backup/targets/{id}/verify-restore` restaura el archivo correcto más reciente de una VM como dominio desechable en una red aislada, la arranca, espera al agente invitado y la elimina, registrando `passed`, `partial` (el dominio siguió en marcha pero el agente nunca respondió) o `failed` con el motivo. Los resultados se listan en `GET /api/backup/verify-results`. La programación y la insignia en el panel aún no están conectadas. Un resultado `passed` exige que el invitado tenga `qemu-guest-agent` en marcha; sin él la verificación queda en `partial` y nunca se presenta como correcta.
+- La formación del clúster en Debian 13 y Ubuntu 26.04 ya no necesita pasos manuales: la sonda de estado ignora el `corosync.conf` de fábrica y el CIB vacío que deja el paquete, el placeholder se aparta (con copia `.webkvm-backup`) al autenticar los hosts, y un nodo cuyo pcsd aún no ha escrito `known-hosts` (pcs 0.12) crea su propia entrada en vez de fallar con `pcsd_local_unavailable`.
+- Las direcciones de los nodos del clúster quedan exentas del jail SSH y se desbanean al formarse el clúster, así que unos intentos SSH fallidos entre nodos ya no pueden cortar corosync y tumbar el quórum.
+- El plan del clúster puede corregir desde la API el mapeo de hostname que cloud-init deja en `127.0.1.1` (`POST /api/modules/ha/cluster/hosts-fix`, reversible), que antes bloqueaba la formación con `self_resolution` sin forma de arreglarlo.
+
 ## [0.1.20] — 2026-12-11
 
 - Las copias a un destino NFS o SMB comprueban ahora que la ruta configurada sea realmente ese montaje antes de escribir nada: si la unidad no está montada, el trabajo falla indicando qué montar en vez de llenar el disco del sistema y reportar éxito.

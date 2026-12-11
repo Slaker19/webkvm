@@ -15,6 +15,7 @@ const fx = vi.hoisted(() => ({
   statusFail: false,
   readiness: null,
   readinessGate: null,
+  hostsFixCalls: 0,
 }));
 
 vi.mock('$lib/stores/auth.svelte.js', () => {
@@ -35,6 +36,10 @@ vi.mock('$lib/stores/auth.svelte.js', () => {
       return fx.setupError
         ? Promise.reject(fx.setupError)
         : Promise.resolve({ state: 'running', steps: [{ id: 'preflight', state: 'running' }] });
+    },
+    haClusterHostsFix: () => {
+      fx.hostsFixCalls++;
+      return Promise.resolve({ real_addr: '10.0.0.1', backup_dir: '/tmp/b' });
     },
     haClusterStatus: async () => {
       fx.statusCalls++;
@@ -130,6 +135,7 @@ beforeEach(() => {
   fx.statusFail = false;
   fx.readiness = null;
   fx.readinessGate = null;
+  fx.hostsFixCalls = 0;
   clusterModule.proxmoxManaged = false;
 });
 afterEach(() => {
@@ -662,5 +668,24 @@ describe('ClusterWizard loading', () => {
     const t = await open();
     expect(t.querySelector('[data-testid=cw-loading]')).toBeFalsy();
     expect(t.querySelector('#cw-cluster-name')).toBeTruthy();
+  });
+});
+
+describe('ClusterWizard hostname fix', () => {
+  it('offers the fix when the plan blocks with self_resolution and re-plans after it', async () => {
+    const t = await open();
+    await fill(t);
+    fx.plan = { ...goodPlan(), ok: false, blockers: ['self_resolution'] };
+    btn(t, 'Review plan').click();
+    await settle();
+    const fix = btn(t, 'Fix this node');
+    expect(fix).toBeTruthy();
+    const before = fx.planCalls.length;
+    fx.plan = goodPlan();
+    fix.click();
+    await settle();
+    expect(fx.hostsFixCalls).toBe(1);
+    expect(fx.planCalls.length).toBeGreaterThan(before);
+    expect(btn(t, 'Fix this node')).toBeFalsy();
   });
 });

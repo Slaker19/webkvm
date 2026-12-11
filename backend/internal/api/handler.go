@@ -27,6 +27,7 @@ import (
 	"webkvm/internal/metrics"
 	"webkvm/internal/models"
 	"webkvm/internal/netguard"
+	"webkvm/internal/netprofiles"
 	"webkvm/internal/nodes"
 	"webkvm/internal/notify"
 	"webkvm/internal/teams"
@@ -92,7 +93,9 @@ type Handler struct {
 	evacMigratorOverride domainMigrator
 	// evacVMSeam is a test-only override for listing a node's VMs in
 	// drain/evacuate paths; nil in production.
-	evacVMSeam func(ctx context.Context, uri string) ([]models.VM, error)
+	evacVMSeam        func(ctx context.Context, uri string) ([]models.VM, error)
+	evacNetworkSource func(context.Context, nodes.Node, string) (models.VM, []models.Network, error)
+	evacRemoteRun     func(context.Context, string, string) (string, error)
 	// V13-C-03/04: metric history + alert engine.
 	metricHist *metrics.TimeSeriesStore
 	alerter    *metrics.AlertEngine
@@ -114,7 +117,8 @@ type Handler struct {
 	// remoteRouters caches the per-node route trees (shared by all clones).
 	remoteRouters *remoteRouterCache
 	// workloads persists per-(node,hv,id) workload state (managed flag).
-	workloads *workloadStore
+	workloads   *workloadStore
+	netProfiles *netprofiles.Store
 }
 
 // deployState serializes appliance deployments per VM name. It lives behind

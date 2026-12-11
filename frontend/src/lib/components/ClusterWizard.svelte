@@ -238,6 +238,23 @@
     }
   }
 
+  let fixingHosts = $state(false);
+
+  // cloud-init leaves the hostname mapped to 127.0.1.1 on Debian/Ubuntu cloud
+  // images, and the plan blocks with self_resolution. Fix it and re-plan.
+  async function fixHostname() {
+    fixingHosts = true;
+    try {
+      const res = await api.haClusterHostsFix();
+      toast.success(t('nodes.cw.hostsFixed', { addr: res?.real_addr || '' }));
+      await runPlan(step);
+    } catch (e) {
+      toast.error(e?.message || String(e));
+    } finally {
+      fixingHosts = false;
+    }
+  }
+
   function goBack() {
     step = easy ? 1 : step - 1;
     focusHeading();
@@ -936,6 +953,14 @@
               {/each}
             </ul>
           </Alert>
+        {/if}
+        {#if blockers.includes('self_resolution')}
+          <div class="flex flex-wrap items-center gap-2">
+            <Button variant="outline" size="sm" onclick={fixHostname} disabled={fixingHosts}>
+              {t('nodes.cw.hostsFix')}
+            </Button>
+            <span class="text-xs text-muted-foreground">{t('nodes.cw.hostsFixHint')}</span>
+          </div>
         {/if}
         {#if plan.warnings?.length}
           <Alert variant="warning" title={t('nodes.cw.warningsTitle')}>

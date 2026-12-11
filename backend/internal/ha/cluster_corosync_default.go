@@ -1,9 +1,11 @@
 package ha
 
 import (
+	"fmt"
 	"net/netip"
 	"os"
 	"regexp"
+	"time"
 )
 
 // CodeCorosyncDefaultConfig: corosync.conf still carries the package
@@ -49,4 +51,40 @@ func corosyncDefaultConfig(path string) bool {
 		return false
 	}
 	return !corosyncConfIsCluster(data) && corosyncConfHasClusterName(data)
+}
+
+// cibNodesRE matches a CIB node definition. A CIB with none describes no
+// cluster: the pacemaker package writes an empty one when the unit is started
+// and stopped during installation, and counting it as an artefact left fresh
+// nodes stuck in "degraded".
+var cibNodesRE = regexp.MustCompile(`(?m)<node\b`)
+
+// cibDescribesCluster reports whether the CIB lists at least one node.
+func cibDescribesCluster(path string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	return cibNodesRE.Match(data)
+}
+
+// CorosyncPlaceholderBackupSuffix is appended to the package placeholder when
+// WebKVM parks it. The original contents are preserved for the operator.
+const CorosyncPlaceholderBackupSuffix = ".webkvm-backup"
+
+// parkCorosyncPlaceholder moves the package placeholder aside so pcsd can save
+// known-hosts again, returning the backup path. It refuses anything that
+// describes a real cluster.
+func parkCorosyncPlaceholder(path string) (string, error) {
+	if !corosyncDefaultConfig(path) {
+		return "", fmt.Errorf("%s does not hold the package placeholder", path)
+	}
+	backup := path + CorosyncPlaceholderBackupSuffix
+	if _, err := os.Stat(backup); err == nil {
+		backup = fmt.Sprintf("%s.%d", backup, time.Now().Unix())
+	}
+	if err := os.Rename(path, backup); err != nil {
+		return "", err
+	}
+	return backup, nil
 }

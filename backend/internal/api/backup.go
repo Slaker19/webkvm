@@ -334,6 +334,8 @@ type backupScheduleCreateRequest struct {
 	Cron     string `json:"cron"`
 	TargetID string `json:"target_id"`
 	Mode     string `json:"mode,omitempty"`
+	// Verify restores each successful run once and boots it.
+	Verify bool `json:"verify,omitempty"`
 }
 
 func (h *Handler) ListBackupSchedules(w http.ResponseWriter, r *http.Request) {
@@ -359,11 +361,16 @@ func (h *Handler) CreateBackupSchedule(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if req.Verify {
+		if sc2, verr := h.backupStore.SetScheduleVerify(sc.ID, true); verr == nil {
+			sc = sc2
+		}
+	}
 	if h.backupRunner != nil {
 		h.backupRunner.Reload()
 	}
 	if h.audit != nil {
-		h.audit.Log(auditFor(r, "backup.schedule.create", sc.ID, map[string]any{"name": sc.Name, "mode": sc.Mode}))
+		h.audit.Log(auditFor(r, "backup.schedule.create", sc.ID, map[string]any{"name": sc.Name, "mode": sc.Mode, "verify": sc.Verify}))
 	}
 	jsonResp(w, http.StatusCreated, sc)
 }
@@ -384,6 +391,7 @@ func (h *Handler) UpdateBackupSchedule(w http.ResponseWriter, r *http.Request) {
 		TargetID *string `json:"target_id"`
 		Mode     *string `json:"mode"`
 		Enabled  *bool   `json:"enabled"`
+		Verify   *bool   `json:"verify"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
@@ -395,10 +403,38 @@ func (h *Handler) UpdateBackupSchedule(w http.ResponseWriter, r *http.Request) {
 		jsonResp(w, status, map[string]any{"error": err.Error(), "code": code})
 		return
 	}
+	if req.Verify != nil {
+		sc, _ = h.backupStore.SetScheduleVerify(id, *req.Verify)
+	}
 	if h.backupRunner != nil {
 		h.backupRunner.Reload()
 	}
 	jsonResp(w, http.StatusOK, sc)
+}
+
+// RunBackupSchedule runs one schedule now, with the same effects as a cron tick
+// (including restore verification when the schedule asks for it).
+func (h *Handler) RunBackupSchedule(w http.ResponseWriter, r *http.Request) {
+	if h.backupStore == nil || h.backupRunner == nil {
+		jsonErr(w, http.StatusServiceUnavailable, "backup subsystem not initialized")
+		return
+	}
+	id := chiURLParam(r, "id")
+	sc, ok := h.backupStore.GetSchedule(id)
+	if !ok {
+		jsonErr(w, http.StatusNotFound, "schedule not found")
+		return
+	}
+	job, err := h.backupRunner.RunOnceAsync(sc.TargetID, sc.ID)
+	if err != nil {
+		status, code := backupErrorStatus(err)
+		jsonResp(w, status, map[string]any{"job": job, "error": err.Error(), "code": code})
+		return
+	}
+	if h.audit != nil {
+		h.audit.Log(auditFor(r, "backup.schedule.run", sc.ID, map[string]any{"job_id": job.ID}))
+	}
+	jsonResp(w, http.StatusAccepted, map[string]any{"job": job})
 }
 
 func (h *Handler) DeleteBackupSchedule(w http.ResponseWriter, r *http.Request) {

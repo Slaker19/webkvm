@@ -49,7 +49,7 @@ import (
 
 // Set by -ldflags at build time. Defaults are used for `go run`.
 var (
-	Version   = "0.1.20"
+	Version   = "0.1.21"
 	BuildTime = "unknown"
 	Commit    = ""
 )
@@ -1031,9 +1031,15 @@ func main() {
 	// The ban list came from the shared volume; the nft set is node-local,
 	// so this node must rebuild it after a failover.
 	if err == nil && jail != nil {
+		if err := ha.ProtectClusterJail(eventCtx, "/etc/corosync/corosync.conf", jail); err != nil {
+			logger.Warn("jail_cluster_sync_failed", "err", err)
+		}
 		if n := jail.ReapplyBans(); n > 0 {
 			logger.Info("jail_bans_restored", "count", n)
 		}
+		go ha.WatchClusterJail(eventCtx, "/etc/corosync/corosync.conf", jail, func(err error) {
+			logger.Warn("jail_cluster_sync_failed", "err", err)
+		})
 	}
 	if notifier != nil {
 		jail.SetAlertFunc(func(level, subject, msg string) {

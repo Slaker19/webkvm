@@ -2,6 +2,7 @@ package ha
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"regexp"
@@ -9,6 +10,16 @@ import (
 	"strings"
 	"time"
 )
+
+// shortHostName is the short (first-label) form used to match this node's own
+// entry in the request, which may carry a FQDN while the hostname is short.
+func shortHostName(h string) string {
+	h = strings.TrimSuffix(strings.ToLower(h), ".")
+	if short, _, cut := strings.Cut(h, "."); cut {
+		return short
+	}
+	return h
+}
 
 var authUsernameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9._-]{0,63}$`)
 
@@ -48,6 +59,9 @@ type HostAuthResult struct {
 	// PCSDPins maps each host to the approved pcsd fingerprint the request
 	// was verified against (public data, not a secret).
 	PCSDPins map[string]string `json:"pcsd_pins,omitempty"`
+	// Repaired lists local files WebKVM moved aside so the request could work
+	// (the distro's placeholder corosync.conf blocks pcsd known-hosts writes).
+	Repaired []string `json:"repaired,omitempty"`
 }
 
 // CodedError is an error carrying a machine-readable code for the project's
@@ -211,8 +225,44 @@ func HostAuth(ctx context.Context, env ClusterEnv, req HostAuthRequest) (HostAut
 
 	// 3. Verify the local registration channel before any password is sent.
 	register := env.PCSDRegisterKnownHosts
+	repaired := make([]string, 0, 1)
 	if register == nil {
+		// The distro package ships a corosync.conf that describes no cluster but
+		// sets cluster_name, which makes pcsd answer known_hosts_change without
+		// saving. On Debian 13 that left the operator unable to authenticate a
+		// host. Intent is explicit here (formation request with credentials) and
+		// the placeholder is backed up, so park it instead of blocking.
+		if corosyncDefaultConfig(env.CorosyncConf) {
+			if parked, err := parkCorosyncPlaceholder(env.CorosyncConf); err == nil {
+				repaired = append(repaired, parked)
+			}
+		}
 		local, err := prepareLocalPCSD(ctx, env)
+		if errors.Is(err, errKnownHostsMissing) {
+			// Seed this node's own entry with the credentials the caller gave
+			// for it (pcs 0.12 on Debian 13 writes the file on first auth).
+			name, _ := env.Hostname()
+			seeded := false
+			for _, n := range nodes {
+				p, ok := plans[n.Host]
+				if !ok || p.addr == "" || n.Password == "" {
+					continue
+				}
+				if n.Host != name && shortHostName(n.Host) != shortHostName(name) {
+					continue
+				}
+				user := n.Username
+				if user == "" {
+					user = "hacluster"
+				}
+				local, err = bootstrapLocalPCSD(ctx, env, p.addr, user, n.Password)
+				seeded = true
+				break
+			}
+			if !seeded {
+				return HostAuthResult{}, err
+			}
+		}
 		if err != nil {
 			return HostAuthResult{}, err
 		}
@@ -283,6 +333,7 @@ func HostAuth(ctx context.Context, env ClusterEnv, req HostAuthRequest) (HostAut
 		Hosts:         allHosts,
 		Authenticated: allHosts,
 		PCSDPins:      pins,
+		Repaired:      repaired,
 	}, nil
 }
 

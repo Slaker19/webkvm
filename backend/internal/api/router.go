@@ -192,6 +192,9 @@ func NewRouter(
 	if hostScheduler != nil {
 		hostScheduler.SetRun(h.runScheduledUpgrade)
 	}
+	if backupRunner != nil {
+		backupRunner.SetScheduleSuccessHook(h.verifyScheduledRun)
+	}
 
 	h.EnsureMediaDirs()
 	// Record volume ownership from the evidence libvirt already has. It
@@ -475,6 +478,13 @@ func NewRouter(
 	})
 
 	r.Route("/api/networks", func(r chi.Router) {
+		r.Group(func(r chi.Router) {
+			r.Use(auth.RequireRole(modelsRoleAdmin()))
+			r.Get("/profiles", h.listNetworkProfiles)
+			r.Post("/profiles", h.saveNetworkProfile)
+			r.Put("/profiles/{name}", h.saveNetworkProfile)
+			r.Delete("/profiles/{name}", h.deleteNetworkProfile)
+		})
 		r.Get("/", h.withNodeSelector(func(x *Handler) http.HandlerFunc { return x.ListNetworks }))
 		r.Get("/{id}/leases", h.ListNetworkLeases)
 		r.Group(func(r chi.Router) {
@@ -703,6 +713,8 @@ func NewRouter(
 			r.Post("/setup", h.SetupHACluster)
 			r.Get("/status", h.GetHAClusterStatus)
 			r.Post("/auth", h.AuthHAClusterHosts)
+			r.Post("/hosts-fix", h.ApplyHAHostsFix)
+			r.Post("/hosts-fix/revert", h.RevertHAHostsFix)
 			r.Post("/nodes", h.AddHAClusterNode)
 			r.Delete("/nodes/{name}", h.RemoveHAClusterNode)
 		})
@@ -754,6 +766,7 @@ func NewRouter(
 			r.Post("/{id}/restore", h.RestoreBackup)
 			r.Post("/{id}/restore-as-vm", h.RestoreAsVM)
 			r.Get("/{id}/verify", h.VerifyBackup)
+			r.Post("/{id}/verify-restore", h.VerifyRestoreBackup)
 			r.Post("/{id}/reconcile", h.ReconcileBackupTarget)
 			r.Post("/{id}/prune", h.PruneBackupTarget)
 			r.Get("/{id}/chains", h.ListBackupChains)
@@ -771,6 +784,7 @@ func NewRouter(
 			r.Post("/", h.CreateBackupSchedule)
 			r.Put("/{id}", h.UpdateBackupSchedule)
 			r.Delete("/{id}", h.DeleteBackupSchedule)
+			r.Post("/{id}/run", h.RunBackupSchedule)
 		})
 	})
 	// Was registered at the top level, outside both /api/backup/*
@@ -780,6 +794,7 @@ func NewRouter(
 	r.Group(func(r chi.Router) {
 		r.Use(auth.RequireRole(modelsRoleAdmin()))
 		r.Get("/api/backup/jobs", h.ListBackupJobs)
+		r.Get("/api/backup/verify-results", h.VerifyResults)
 	})
 	r.Route("/api/firewall/cluster", func(r chi.Router) {
 		r.Use(h.requireClusterHA)

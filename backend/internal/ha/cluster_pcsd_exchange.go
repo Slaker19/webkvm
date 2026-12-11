@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
@@ -116,6 +117,11 @@ func pcsdAuthExchange(ctx context.Context, hostport, expectedFP, username, passw
 	return tok, nil
 }
 
+// errKnownHostsMissing marks a node whose pcsd has not written known-hosts yet.
+// pcs 0.12 does this on Debian 13 until the first `pcs host auth`, so the
+// caller seeds the file instead of failing the whole request.
+var errKnownHostsMissing = errors.New("pcsd known-hosts does not exist yet")
+
 // localPCSD is the verified channel to this node's own pcsd, used to register
 // tokens in known-hosts.
 type localPCSD struct {
@@ -144,6 +150,9 @@ func prepareLocalPCSD(ctx context.Context, env ClusterEnv) (localPCSD, error) {
 		return fail("the local node name is unknown")
 	}
 	data, err := os.ReadFile(env.PcsKnownHosts)
+	if errors.Is(err, fs.ErrNotExist) {
+		return localPCSD{}, errKnownHostsMissing
+	}
 	if err != nil {
 		return fail("pcsd known-hosts could not be read")
 	}
@@ -181,6 +190,42 @@ func prepareLocalPCSD(ctx context.Context, env ClusterEnv) (localPCSD, error) {
 		return fail("the local pcsd endpoint does not present this node's pcsd certificate")
 	}
 	return l, nil
+}
+
+// bootstrapLocalPCSD creates this node's own known-hosts entry. pcs 0.12
+// (Debian 13) only writes the file on the first `pcs host auth`, so a fresh
+// node could not register tokens at all. The operator-supplied credentials for
+// this node are exchanged against its own pinned pcsd and the token is
+// registered, which makes pcsd write and synchronise known-hosts.
+func bootstrapLocalPCSD(ctx context.Context, env ClusterEnv, addr, user, pass string) (localPCSD, error) {
+	fail := func(msg string) (localPCSD, error) {
+		return localPCSD{}, newCodedError(CodePCSDLocalUnavailable, msg+"; no credentials were sent")
+	}
+	certPEM, err := os.ReadFile(env.PcsdCertPath)
+	if err != nil {
+		return fail("the local pcsd certificate could not be read")
+	}
+	fp := pemCertSHA256(string(certPEM))
+	if fp == "" {
+		return fail("the local pcsd certificate is not a valid PEM certificate")
+	}
+	name, err := env.Hostname()
+	if err != nil || name == "" {
+		return fail("the local node name is unknown")
+	}
+	tok, err := pcsdAuthExchange(ctx, net.JoinHostPort(addr, pcsdDialPort), fp, user, pass, env.pcsdDialContext)
+	if err != nil {
+		return localPCSD{}, err
+	}
+	port, _ := strconv.Atoi(pcsdDialPort)
+	l := localPCSD{hostport: net.JoinHostPort(addr, strconv.Itoa(port)), fp: fp, token: tok}
+	if err := verifyPCSDIdentityAt(ctx, l.hostport, fp); err != nil {
+		return fail("the local pcsd endpoint does not present this node's pcsd certificate")
+	}
+	if err := l.register(ctx, []PCSDKnownHost{{Name: name, Token: tok, Addr: addr, Port: port}}); err != nil {
+		return localPCSD{}, err
+	}
+	return prepareLocalPCSD(ctx, env)
 }
 
 // register stores tokens through /remote/known_hosts_change on the pinned

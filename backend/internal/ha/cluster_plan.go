@@ -164,6 +164,11 @@ type ClusterEnv struct {
 	ClusterCIDR string
 	// PackagesOK is the hainstall gate result.
 	PackagesOK bool
+	// RemoteRun executes a command on another cluster member over the managed
+	// SSH channel and returns its combined output. Nil when the API layer has
+	// no SSH access to the members: the setup then prints the commands instead
+	// of acting on their files.
+	RemoteRun func(ctx context.Context, host, command string) (string, error)
 	// HostsPath is the hosts file corrected by ApplyHostsFix (/etc/hosts).
 	HostsPath string
 	// CloudInitDir receives the cloud-init drop-in (/etc/cloud/cloud.cfg.d).

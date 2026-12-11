@@ -256,12 +256,15 @@ func (r RetentionPolicy) Enabled() bool {
 
 // Schedule fires a backup against a target on a cron expression.
 type Schedule struct {
-	ID         string    `json:"id"`
-	Name       string    `json:"name"`
-	Cron       string    `json:"cron"` // standard 5-field cron
-	TargetID   string    `json:"target_id"`
-	Mode       string    `json:"mode,omitempty"` // "full" (default) or "incremental"
-	Enabled    bool      `json:"enabled"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Cron     string `json:"cron"` // standard 5-field cron
+	TargetID string `json:"target_id"`
+	Mode     string `json:"mode,omitempty"` // "full" (default) or "incremental"
+	Enabled  bool   `json:"enabled"`
+	// Verify restores every successful run of this schedule and boots it once,
+	// so "the backup is correct" also means "the machine comes up".
+	Verify     bool      `json:"verify,omitempty"`
 	LastRunAt  time.Time `json:"last_run_at,omitempty"`
 	LastStatus string    `json:"last_status,omitempty"` // success | error
 	LastError  string    `json:"last_error,omitempty"`
@@ -1508,6 +1511,22 @@ func (s *Store) ListSchedules() []Schedule {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out
+}
+
+// SetScheduleVerify turns restore verification on or off for a schedule.
+func (s *Store) SetScheduleVerify(id string, verify bool) (Schedule, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sc, ok := s.schedules[id]
+	if !ok {
+		return Schedule{}, errors.New("schedule not found")
+	}
+	sc.Verify = verify
+	sc.UpdatedAt = time.Now().UTC()
+	if err := s.saveSchedules(); err != nil {
+		return Schedule{}, err
+	}
+	return *sc, nil
 }
 
 func (s *Store) GetSchedule(id string) (Schedule, bool) {

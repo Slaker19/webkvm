@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"strconv"
 	"strings"
@@ -206,6 +207,44 @@ func (d *SSHDialer) discard(gen int) {
 	d.mu.Unlock()
 	if c != nil {
 		_ = c.Close()
+	}
+}
+
+// Run executes cmd over the node's SSH connection and returns its combined
+// output. Commands must be short and idempotent: SSH cannot cancel a remote
+// command, so a timeout only stops waiting.
+func (d *SSHDialer) Run(ctx context.Context, cmd string, timeout time.Duration) (string, error) {
+	client, gen, err := d.getClient(ctx)
+	if err != nil {
+		return "", err
+	}
+	sess, err := client.NewSession()
+	if err != nil {
+		d.discard(gen)
+		return "", err
+	}
+	defer sess.Close()
+
+	type result struct {
+		out []byte
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, err := sess.CombinedOutput(cmd)
+		done <- result{out: out, err: err}
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case r := <-done:
+		return string(r.out), r.err
+	case <-timer.C:
+		_ = sess.Signal(ssh.SIGKILL)
+		return "", fmt.Errorf("command timed out after %s", timeout)
+	case <-ctx.Done():
+		_ = sess.Signal(ssh.SIGKILL)
+		return "", ctx.Err()
 	}
 }
 

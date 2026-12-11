@@ -352,6 +352,24 @@ func (h *Handler) runEvacuation(em *evacuationManager, stopCtx context.Context, 
 			}
 			live = false
 		}
+		reason, warnings := h.evacuationNetworkPreflight(stopCtx, src, dst, vm.ID)
+		row.Warnings = warnings
+		if stopCtx.Err() != nil {
+			cancelled = true
+			row.Status = "cancelled"
+			row.Error = "evacuation_cancelled"
+			em.append(src.ID, "skipped", row)
+			continue
+		}
+		if reason != "" {
+			failed = true
+			done++
+			row.Status = "skipped"
+			row.Error = reason
+			em.append(src.ID, "skipped", row)
+			addJobLog(em.jobIDFor(src.ID), fmt.Sprintf("skipped %s (%s): %s", vm.Name, vm.ID, reason))
+			continue
+		}
 		// Per-VM timeout on a context that outlives a cancel request:
 		// WithoutCancel drops the gate's cancellation but keeps values.
 		mctx, mcancel := context.WithTimeout(context.WithoutCancel(stopCtx), 30*time.Minute)

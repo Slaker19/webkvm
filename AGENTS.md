@@ -1,7 +1,7 @@
 # WebKVM — Contexto para desarrollo (AGENTS)
 
 > Documento vivo para agentes y humanos.
-> Rama `main`; última release publicada, `v0.1.20` (2026-12-11).
+> Rama `main`; release en preparación, `v0.1.21` (2026-12-11); última publicada, `v0.1.20`.
 
 ## 1. Qué es
 
@@ -104,6 +104,7 @@ Ficheros grandes (orientación, no editar monolitos sin descomponer):
 
 Para el historial detallado de cambios, releases y fases de desarrollo, consulta [CHANGELOG.md](CHANGELOG.md) y [CHANGELOG.es.md](CHANGELOG.es.md).
 
+- **v0.1.21 (2026-12-11, en preparación)**: formación de clúster sin pasos manuales en Debian 13 y Ubuntu 26.04 (placeholder `corosync.conf`, `known-hosts` de pcs 0.12, `hosts-fix` para cloud-init, aparcado automático en los peers por SSH gestionada), nodos exentos del jail SSH y baneos heredados retirados al arrancar, preflight de red (puente/VLAN/MTU) al evacuar un nodo, y verificación de restauración a demanda y programada con `passed` demostrado en 24 s. Validado en dos clústeres de tres nodos, migración en caliente 1,8 s y caída real con watchdog. Límite: la HA por carga sigue exigiendo DRBD.
 - **v0.1.20 (2026-12-11)**: copias sin éxitos falsos (`B-07` destino NFS/SMB sin montar, `B-08` inventario por ejecución y restauración estricta, `B-12` incremental con contenedores, `B-13` discos omitidos), guardarraíl de 3D cuando el host no puede cargar `libEGL`, librerías gráficas en instalador y paquetes, y reintento de la comprobación de versión en la tarjeta de actualización. Verificado en laboratorio: actualización desde el panel `v0.1.17-fix01 → v0.1.19` (checksum, reinicio, rollback) y recorrido con Playwright sobre una instalación nueva con el guardarraíl de NFS fallando como debe.
 - **Preparación de CI antes de publicar (2026-12-11, cambios locales)**: se reprodujo `ci.yml` fuera de GitHub para reducir el riesgo de un primer run rojo. `actionlint` limpia los tres workflows (sintaxis, expresiones, entradas de las acciones y shellcheck de cada `run:`). El job de backend se ejecutó con la caché de Go vacía (`go clean -cache`) y el artefacto de frontend colocado a mano en `backend/internal/frontend/dist`, como hace `download-artifact`: golangci-lint v1.64.6 en 50 s (límite 5 min) y `go test -p 1 -race -coverprofile -covermode=atomic ./...` verde. El job de frontend se ejecutó con el Node 24 de CI (aquí hay 20): lint, prettier, i18n, hardcoded-es, componentes indefinidos, 452 unit, 472 DOM, build y guardia de versión, con un bundle byte a byte igual al de Node 20. El `.rpm` se instaló de verdad en un Fedora 43 desechable con `dnf`: dependencias resueltas con los nombres de Fedora, `systemctl enable --now webkvm` activo y `/api/health` en 0.1.19. Sigue sin probarse el runner real de GitHub, los workflows de release/docker (solo corren con tag) y CodeQL; la única forma de cerrarlo es un repo privado desechable con el árbol.
 

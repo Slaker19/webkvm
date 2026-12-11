@@ -69,6 +69,14 @@ func evacuateFixture(t *testing.T, vms []models.VM, mig *fakeMigrator) (*Handler
 		evacMigratorOverride: mig,
 	}
 	h.evacVMSeam = func(ctx context.Context, uri string) ([]models.VM, error) { return vms, nil }
+	h.evacNetworkSource = func(_ context.Context, _ nodes.Node, id string) (models.VM, []models.Network, error) {
+		for _, vm := range vms {
+			if vm.ID == id {
+				return vm, nil, nil
+			}
+		}
+		return models.VM{}, nil, nil
+	}
 	if _, err := reg.SetDraining(src.ID, true, "admin"); err != nil {
 		t.Fatal(err)
 	}

@@ -5,7 +5,7 @@
 # Precompiled upstream binary + systemd unit (no toolchain needed).
 # Tag stays v0.1.13; pkgver uses underscore (hyphens are illegal in pkgver).
 pkgname=webkvm-bin
-_pkgver=0.1.20
+_pkgver=0.1.21
 pkgver=${_pkgver}
 pkgrel=1
 pkgdesc="Native libvirt+QEMU/KVM manager — Go backend with embedded Svelte UI (precompiled)"
@@ -23,7 +23,7 @@ provides=('webkvm')
 conflicts=('webkvm')
 backup=('etc/default/webkvm')
 install=webkvm-bin.install
-source=("https://github.com/Slaker19/webkvm/releases/download/v0.1.20/webkvm-0.1.20.tar.gz")
+source=("https://github.com/Slaker19/webkvm/releases/download/v0.1.21/webkvm-0.1.21.tar.gz")
 # SHA-256 of the published v0.1.13 tarball (from the release SHA256SUMS).
 sha256sums=('499578aefea148ad0607cad6a10f911ed74a1d6498be02d747e23c811827e1fa')
 

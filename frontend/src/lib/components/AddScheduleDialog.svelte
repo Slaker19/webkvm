@@ -13,14 +13,27 @@
   import { toast } from './ui/toast';
   import { api } from '$lib/stores/auth.svelte.js';
 
-  let { open = $bindable(false), targets = [], onCreated = () => {} } = $props();
+  let { open = $bindable(false), targets = [], schedule = null, onCreated = () => {} } = $props();
 
   let name = $state('');
   let cron = $state('0 2 * * *');
   let targetId = $state('');
   let mode = $state('full');
+  let verify = $state(false);
+  let wasOpen = false;
   let selectedTarget = $derived(targets.find((tgt) => tgt.id === targetId));
   let isPbsTarget = $derived(selectedTarget?.type === 'pbs');
+
+  $effect(() => {
+    if (open && !wasOpen) {
+      name = schedule?.name || '';
+      cron = schedule?.cron || '0 2 * * *';
+      targetId = schedule?.target_id || '';
+      mode = schedule?.mode || 'full';
+      verify = !!schedule?.verify;
+    }
+    wasOpen = open;
+  });
 
   $effect(() => {
     if (isPbsTarget && mode === 'incremental') {
@@ -33,6 +46,7 @@
     cron = '0 2 * * *';
     targetId = '';
     mode = 'full';
+    verify = false;
   }
 
   async function addSchedule() {
@@ -41,12 +55,15 @@
       return;
     }
     try {
-      await api.createBackupSchedule({
+      const body = {
         name: name.trim(),
         cron: cron.trim(),
         target_id: targetId,
         mode,
-      });
+        verify,
+      };
+      if (schedule) await api.updateBackupSchedule(schedule.id, body);
+      else await api.createBackupSchedule(body);
       open = false;
       reset();
       await onCreated();
@@ -59,9 +76,9 @@
 
 <ConfirmDialog
   {open}
-  title={t('backup.addScheduleTitle')}
+  title={schedule ? t('backup.editSchedule') : t('backup.addScheduleTitle')}
   message={t('backup.addScheduleMsg')}
-  confirmLabel={t('backup.addSchedule')}
+  confirmLabel={schedule ? t('common.save') : t('backup.addSchedule')}
   onConfirm={addSchedule}
   onCancel={() => (open = false)}
 >
@@ -96,6 +113,13 @@
           <option value={target.id}>{target.name} ({target.type})</option>
         {/each}
       </select>
+    </div>
+    <div>
+      <label class="flex items-center gap-2 text-sm" for="add-sched-verify">
+        <input id="add-sched-verify" type="checkbox" bind:checked={verify} />
+        {t('backup.scheduleVerify')}
+      </label>
+      <p class="text-xs text-muted-foreground mt-1">{t('backup.scheduleVerifyHelp')}</p>
     </div>
     <div>
       <label class="text-sm font-medium block mb-1" for="add-sched-mode"

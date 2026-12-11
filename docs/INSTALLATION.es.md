@@ -344,7 +344,7 @@ sudo webkvm-update --source   # modo source (recompila el repositorio local)
 sudo WEBKVM_BINARY=/ruta/a/webkvm-0.1.13-linux_amd64 bash packaging/standalone/install.sh --yes
 ```
 
-Los artefactos oficiales de la release **v0.1.20** se publican en GitHub Releases:
+Los artefactos oficiales de la release **v0.1.21** se publican en GitHub Releases:
 - `webkvm-0.1.13-linux_amd64` (binario del servidor independiente)
 - `webkvm-cli-0.1.13-linux_amd64` (binario de CLI independiente)
 - `webkvm-0.1.13.tar.gz` (código fuente y binario empaquetado)

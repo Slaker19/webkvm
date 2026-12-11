@@ -177,9 +177,42 @@ Rocky 10 and Alma 9 (see the matrix above).
 
 ## 4. Create the cluster from the panel
 
-Status: the wizard is **not tested live**. Its plan checks and the host/package
-probes are unit-tested; the `pcs` commands of the setup were not run end to
-end on a real cluster. Review the plan before confirming.
+Status: the wizard **was tested live on 2026-12-11** on two three-node clusters:
+Debian 13 (against 0.1.20) and Ubuntu 26.04.1 with the next version's binary.
+API formation (`/api/modules/ha/cluster/{auth,plan,setup}`) reached `3/3` nodes
+with quorum and `stonith enabled` on both. On 0.1.20 Debian 13 still needs two
+manual steps the preview cannot do for you: move the distro's factory
+`corosync.conf` aside and authenticate each node to itself
+(`pcs host auth <node>`); both are fixed in the next release's tree. Review the
+plan before confirming.
+
+### 4.0 Fresh Debian 13 and Ubuntu 26.04 nodes
+
+Both distributions ship a factory `corosync.conf` with `cluster_name` and no
+real nodelist. On 0.1.20 that makes the cluster state read `degraded` and stops
+`pcsd` from saving `known-hosts`, so run this on **every** node before opening
+the wizard:
+
+```bash
+sudo mv /etc/corosync/corosync.conf /etc/corosync/corosync.conf.dist
+printf '<hacluster password>\n' | sudo pcs host auth "$(hostname)" -u hacluster
+```
+
+Since 0.1.21 the authentication step parks the placeholder for you (keeping a
+`.webkvm-backup` copy) and bootstraps the local `known-hosts` entry, so fresh
+nodes need none of the above.
+If the plan blocks with `self_resolution` because cloud-init left the hostname on
+`127.0.1.1`, the plan step shows a **Fix this node's hostname** button (or, via
+the API):
+
+```bash
+curl -k -X POST https://NODE:8080/api/modules/ha/cluster/hosts-fix -b cookie -H 'X-CSRF-Token: ...'
+# returns backup_dir; to undo:
+curl -k -X POST https://NODE:8080/api/modules/ha/cluster/hosts-fix/revert -d '{"backup_dir":"..."}'
+```
+
+Cluster members are also exempted from the SSH jail when the cluster is formed,
+so failed SSH logins between nodes no longer cut corosync or drop the quorum.
 
 ### 4.1 The 4-step wizard
 
@@ -1132,6 +1165,36 @@ Limitations: no new live HA slice was run because the HA paths are untouched;
 the last live cluster run remains §10.10 (v0.1.17-fix01). Automatic failover is
 still **not validated**. SFTP, S3 and PBS were not exercised against real
 servers in this version; their paths are covered by tests with fake clients.
+
+### 10.15 Scope of v0.1.21 (2026-12-11)
+
+Scope: no HA code paths changed beyond the cluster-formation fixes: the state
+probe ignores the distro's placeholder `corosync.conf` and the empty CIB, the
+authentication step parks the placeholder (keeping a `.webkvm-backup` copy) and
+bootstraps a node's own `known-hosts`, cluster members are exempt from the SSH
+jail (and legacy bans are removed at startup), and formation parks the
+placeholder on registered members over the managed SSH channel. `git diff` over
+`backend/internal/ha` is limited to those files.
+
+Environment: two three-node labs on the mini (`192.168.1.4`, nested KVM,
+watchdog `i6300esb`): Debian 13 (`.211`–`.213`) and Ubuntu 26.04.1
+(`.221`–`.223`), WebKVM `0.1.21`.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Formation on Debian 13 via API | **PASS** | `3/3` nodes, quorum, `stonith enabled`; no manual steps |
+| Formation on Ubuntu 26.04.1 via API | **PASS** | `3/3`; `parked the distro corosync.conf on wk-u2, wk-u3` |
+| Upgrade from a broken node (0.1.20 state) | **PASS** | 0.1.20 answered `pcsd_local_unavailable`; after updating, auth + `hosts-fix` + setup formed the cluster and parked both peers |
+| Legacy peer ban | **PASS** | an nftables ban inserted by hand disappeared after restarting WebKVM; cluster stayed quorate; the API now refuses to ban a member |
+| Live migration over NFS | **PASS** | `virsh migrate --live` in 1.8 s, domain `running` on the target |
+| Node loss (kernel panic) | **PASS** | watchdog reset, node back in ~60 s, quorum kept |
+| Restore verification | **PASS** | restored archive booted and `qemu-guest-agent` answered in 24 s (`passed`), throwaway domain removed |
+| HA release gate | **PASS** | `check-ha-evidence.sh 0.1.21` finds this section in both runbooks |
+
+Limitations: workload HA still requires DRBD (a node crash does not restart a
+VM whose disks live on NFS/iSCSI); fencing was exercised with the virtual
+watchdog only; automatic failover remains **not validated**; dnf/pacman were not
+exercised.
 
 ## 11. Troubleshooting
 
