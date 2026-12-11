@@ -1121,7 +1121,7 @@ from this tree with `make build VERSION=0.1.20`).
 | Check | Result | Evidence |
 |---|---|---|
 | Backend tests | **PASS** | `go test -p 1 -race ./...` ok for every package; `go vet` clean |
-| Frontend unit and DOM tests | **PASS** | 452 unit, 472 DOM; ESLint, Prettier, i18n, hardcoded-Spanish and undefined-components checks clean |
+| Frontend unit and DOM tests | **PASS** | 452 unit, 473 DOM; ESLint, Prettier, i18n, hardcoded-Spanish and undefined-components checks clean |
 | Installer and updater checks | **PASS** | `test-installer.sh`, `test-updater.sh` and `test-ha-stack.sh` |
 | Deployment on the lab host | **PASS** | health and SPA answer 200 over TLS; System status reports `v0.1.20` |
 | Backup target guard (B-07) | **PASS** | an NFS target pointing at an unmounted path fails the job with `mount nfs at "…" before running the backup` |

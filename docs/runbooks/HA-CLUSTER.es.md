@@ -1171,7 +1171,7 @@ desechable `pw-ui-020` (contenedor Incus en `192.168.1.4`, construida desde este
 | Comprobación | Resultado | Evidencia |
 |---|---|---|
 | Tests de backend | **PASS** | `go test -p 1 -race ./...` ok en todos los paquetes; `go vet` limpio |
-| Tests unitarios y DOM del frontend | **PASS** | 452 unitarios, 472 DOM; ESLint, Prettier, i18n, cadenas en español incrustadas y componentes indefinidos limpios |
+| Tests unitarios y DOM del frontend | **PASS** | 452 unitarios, 473 DOM; ESLint, Prettier, i18n, cadenas en español incrustadas y componentes indefinidos limpios |
 | Comprobaciones de instalador y actualizador | **PASS** | `test-installer.sh`, `test-updater.sh` y `test-ha-stack.sh` |
 | Despliegue en el host de laboratorio | **PASS** | health y SPA responden 200 por TLS; Estado del sistema informa `v0.1.20` |
 | Guardarraíl del destino de copia (B-07) | **PASS** | un destino NFS sobre una ruta sin montar falla el trabajo con `mount nfs at "…" before running the backup` |
