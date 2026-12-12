@@ -150,10 +150,12 @@ type remoteRunIndex struct {
 }
 
 func (s *Store) remoteRunPath(targetID, suffix string) (string, error) {
-	if !filepath.IsLocal(targetID) || filepath.Base(targetID) != targetID || !isRunSuffix(suffix) {
+	name := suffix + ".json"
+	if !filepath.IsLocal(targetID) || filepath.Base(targetID) != targetID ||
+		!filepath.IsLocal(name) || !isRunSuffix(suffix) {
 		return "", fmt.Errorf("invalid backup target or run suffix: %q, %q", targetID, suffix)
 	}
-	return filepath.Join(s.dataDir, "remote-runs", targetID, suffix+".json"), nil
+	return filepath.Join(s.dataDir, "remote-runs", targetID, name), nil
 }
 
 // Keep the write-time inventory independent of history eviction and reconciliation.

@@ -167,12 +167,15 @@ func (h *Handler) saveVerifyRecord(rec verifyRecord) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	name := sanitizeVerifyName(rec.VM)
+	name := sanitizeVerifyName(rec.VM) + ".json"
+	if !filepath.IsLocal(name) {
+		return fmt.Errorf("invalid verification record name %q", name)
+	}
 	data, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, name+".json"), data, 0o600)
+	return os.WriteFile(filepath.Join(dir, name), data, 0o600)
 }
 
 // ensureVerifyNetwork creates the isolated network used by verifications.
@@ -213,6 +216,11 @@ func (h *Handler) runVerifyRestore(ctx context.Context, t backupstore.Target, vm
 		return finish()
 	}
 
+	// filename came from the request: keep it a single path segment before any
+	// file is opened (the archive name regex already forbids separators).
+	if !filepath.IsLocal(filename) || !backupstore.ValidBackupFilename(filename) {
+		return fail("invalid backup filename")
+	}
 	sourcePath := filepath.Join(t.Path, filename)
 	sourceFilename := filename
 	cleanup := func() {}

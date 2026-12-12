@@ -398,7 +398,7 @@ func (h *Handler) RevertHAHostsFix(w http.ResponseWriter, r *http.Request) {
 			"backup_dir must be one of the directories this node created under "+root)
 		return
 	}
-	if err := h.clusterEnv().RevertHostsFix(clean); err != nil {
+	if err := h.clusterEnv().RevertHostsFix(root, clean); err != nil {
 		jsonErrCode(w, http.StatusInternalServerError, "hosts_revert_failed", err.Error())
 		return
 	}

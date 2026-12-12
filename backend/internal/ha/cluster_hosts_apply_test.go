@@ -52,7 +52,7 @@ func TestApplyHostsFixWithCloudInitThenRevert(t *testing.T) {
 		t.Fatalf("drop-in not written as expected: %v", err)
 	}
 
-	if err := env.RevertHostsFix(res.BackupDir); err != nil {
+	if err := env.RevertHostsFix(backupRoot, res.BackupDir); err != nil {
 		t.Fatalf("revert: %v", err)
 	}
 	back, _ := os.ReadFile(env.HostsPath)
@@ -66,14 +66,15 @@ func TestApplyHostsFixWithCloudInitThenRevert(t *testing.T) {
 
 func TestApplyHostsFixWithoutCloudInit(t *testing.T) {
 	env, root, initial := hostsFixEnv(t, false, []netip.Addr{netip.MustParseAddr("192.0.2.254")})
-	res, err := env.ApplyHostsFix(filepath.Join(root, "backups"))
+	backupRoot := filepath.Join(root, "backups")
+	res, err := env.ApplyHostsFix(backupRoot)
 	if err != nil {
 		t.Fatalf("apply: %v", err)
 	}
 	if !res.HostsChanged || res.DropInWritten || res.DropInSkipped == "" {
 		t.Fatalf("without cloud-init only hosts must change: %+v", res)
 	}
-	if err := env.RevertHostsFix(res.BackupDir); err != nil {
+	if err := env.RevertHostsFix(backupRoot, res.BackupDir); err != nil {
 		t.Fatalf("revert: %v", err)
 	}
 	if back, _ := os.ReadFile(env.HostsPath); string(back) != initial {
@@ -88,11 +89,12 @@ func TestRevertRestoresPreviousDropIn(t *testing.T) {
 	if err := os.WriteFile(dropIn, prev, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	res, err := env.ApplyHostsFix(filepath.Join(root, "backups"))
+	backupRoot := filepath.Join(root, "backups")
+	res, err := env.ApplyHostsFix(backupRoot)
 	if err != nil {
 		t.Fatalf("apply: %v", err)
 	}
-	if err := env.RevertHostsFix(res.BackupDir); err != nil {
+	if err := env.RevertHostsFix(backupRoot, res.BackupDir); err != nil {
 		t.Fatalf("revert: %v", err)
 	}
 	if got, _ := os.ReadFile(dropIn); !bytes.Equal(got, prev) {
@@ -110,5 +112,21 @@ func TestApplyHostsFixWithoutRoutableAddressTouchesNothing(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(env.CloudInitDir, CloudInitHostsDropInName)); !os.IsNotExist(err) {
 		t.Fatal("drop-in must not be written when apply fails")
+	}
+}
+
+// The revert endpoint takes a directory from the request; anything outside the
+// node's own backup root must be refused before a single file is opened.
+func TestRevertHostsFixRejectsDirectoryOutsideRoot(t *testing.T) {
+	env, root, _ := hostsFixEnv(t, false, []netip.Addr{netip.MustParseAddr("192.0.2.254")})
+	backupRoot := filepath.Join(root, "backups")
+	if err := os.MkdirAll(backupRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	for _, dir := range []string{outside, filepath.Join(backupRoot, "..", "..", "etc"), "."} {
+		if err := env.RevertHostsFix(backupRoot, dir); err == nil {
+			t.Fatalf("dir %q must be rejected", dir)
+		}
 	}
 }
