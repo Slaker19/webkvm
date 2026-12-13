@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatRate, formatBytes, formatETA } from './format.js';
+import { formatRate, formatBytes, formatETA, formatTransferSummary } from './format.js';
 
 describe('formatRate', () => {
   it('handles null/undefined defensively', () => {
@@ -40,5 +40,20 @@ describe('formatETA', () => {
     expect(formatETA(45)).toBe('45s');
     expect(formatETA(135)).toBe('2m 15s');
     expect(formatETA(3665)).toBe('1h 1m');
+  });
+});
+
+describe('formatTransferSummary', () => {
+  it('returns the size and the average rate when the transfer lasted long enough', () => {
+    expect(formatTransferSummary(31457280, 10)).toBe('30.00 MB · 3.00 MB/s');
+  });
+
+  it('drops the rate for very short transfers', () => {
+    expect(formatTransferSummary(31457280, 1)).toBe('30.00 MB');
+  });
+
+  it('returns an empty string when the size is unknown', () => {
+    expect(formatTransferSummary(0, 10)).toBe('');
+    expect(formatTransferSummary(null, 10)).toBe('');
   });
 });

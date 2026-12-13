@@ -68,6 +68,10 @@
   let loading = $state(true);
   let loadError = $state('');
   let activeTab = $state('targets');
+  let systemBackupsList = $state({ mounted: false, backups: [] });
+  let systemBackupsLoading = $state(false);
+  let showSystemBackupConfirm = $state(false);
+  let systemBackupLoading = $state(false);
 
   // Add target form (also reused for Edit, driven by editingTarget)
   let showAddTarget = $state(false);
@@ -1289,12 +1293,45 @@
   // opening Files, so a backup finished while the user was elsewhere
   // shows up without a manual refresh. (Done in a click handler, not
   // a $effect, to avoid Svelte's effect_update_depth_exceeded loop.)
+  async function loadSystemBackups() {
+    systemBackupsLoading = true;
+    try {
+      systemBackupsList = await api.systemBackups();
+    } catch {
+      // Non-fatal: keep last known state
+    } finally {
+      systemBackupsLoading = false;
+    }
+  }
+
+  async function doSystemBackup() {
+    systemBackupLoading = true;
+    try {
+      const r = await api.systemBackup();
+      showSystemBackupConfirm = false;
+      toast.success(
+        t('status.backupReady', {
+          filename: r.filename,
+          size: fmtBytes(r.size),
+          duration: (r.duration_ms / 1000).toFixed(1),
+        })
+      );
+      await loadSystemBackups();
+    } catch (e) {
+      toast.error(e.message || String(e));
+    } finally {
+      systemBackupLoading = false;
+    }
+  }
+
   function setTab(tab) {
     activeTab = tab;
     if (tab === 'files') {
       for (const target of targets) {
         loadFiles(target.id);
       }
+    } else if (tab === 'system') {
+      void loadSystemBackups();
     }
   }
 
@@ -1339,6 +1376,15 @@
             showAddSchedule = true;
           }}>{t('backup.addSchedule')}</Button
         >
+      {:else if activeTab === 'system'}
+        <Button
+          onclick={() => (showSystemBackupConfirm = true)}
+          disabled={!systemBackupsList.mounted}
+          data-testid="backup-now-btn"
+        >
+          <Icon name="archive" size={14} class="mr-1.5" />
+          {t('backup.panelBackupAction')}
+        </Button>
       {/if}
     {/snippet}
   </PageHeader>
@@ -1407,7 +1453,7 @@
     {/if}
   </Card>
 
-  <div class="flex gap-1 mb-4 border-b border-border">
+  <div class="grid grid-cols-2 sm:flex gap-1 mb-4 border-b border-border">
     <button
       class="px-3 py-2 text-sm font-medium border-b-2 transition-colors {activeTab === 'targets'
         ? 'border-accent text-foreground'
@@ -1439,6 +1485,14 @@
       onclick={() => setTab('jobs')}
     >
       {t('backup.jobsCount', { n: jobs.length })}
+    </button>
+    <button
+      class="px-3 py-2 text-sm font-medium border-b-2 transition-colors {activeTab === 'system'
+        ? 'border-accent text-foreground'
+        : 'border-transparent text-muted-foreground hover:text-foreground'}"
+      onclick={() => setTab('system')}
+    >
+      {t('backup.panelConfigTab')}
     </button>
   </div>
 
@@ -1592,7 +1646,7 @@
                             class="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full {idx ===
                             0
                               ? 'bg-success/10 text-success'
-                              : 'bg-blue-500/10 text-blue-500'} font-mono"
+                              : 'bg-accent/10 text-accent'} font-mono"
                           >
                             {idx === 0 ? t('backup.chainBase') : t('backup.chainIncremental')}
                             {entry.name}
@@ -1897,7 +1951,7 @@
                   <span
                     class="inline-flex items-center text-[10px] px-1.5 py-0.5 rounded-full {s.mode ===
                     'incremental'
-                      ? 'bg-blue-500/10 text-blue-500'
+                      ? 'bg-accent/10 text-accent'
                       : 'bg-muted text-muted-foreground'} font-medium"
                   >
                     {s.mode === 'incremental'
@@ -1977,7 +2031,7 @@
                     <span
                       class="inline-flex items-center text-[10px] px-1.5 py-0.5 rounded-full {j.mode ===
                       'incremental'
-                        ? 'bg-blue-500/10 text-blue-500'
+                        ? 'bg-accent/10 text-accent'
                         : 'bg-muted text-muted-foreground'} font-medium"
                     >
                       {j.mode === 'incremental'
@@ -2038,8 +2092,67 @@
         {/each}
       </div>
     {/if}
+  {:else if activeTab === 'system'}
+    <Card class="p-5 space-y-4">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div class="max-w-2xl">
+          <h2 class="text-sm font-semibold">{t('backup.panelBackupTitle')}</h2>
+          <p class="text-xs text-muted-foreground mt-1 leading-relaxed">
+            {t('backup.panelBackupDesc')}
+          </p>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <Button
+            variant="outline"
+            size="sm"
+            onclick={loadSystemBackups}
+            disabled={systemBackupsLoading}
+          >
+            <Icon name="refresh" size={14} class="mr-1.5" />
+            {systemBackupsLoading ? t('common.loading') : t('status.refresh')}
+          </Button>
+          <Button
+            size="sm"
+            onclick={() => (showSystemBackupConfirm = true)}
+            disabled={!systemBackupsList.mounted}
+          >
+            <Icon name="archive" size={14} class="mr-1.5" />
+            {t('backup.panelBackupAction')}
+          </Button>
+        </div>
+      </div>
+
+      {#if !systemBackupsList.mounted}
+        <Alert variant="info">{t('backup.panelBackupUnmounted')}</Alert>
+      {:else if !systemBackupsList.backups || systemBackupsList.backups.length === 0}
+        <p class="text-sm text-muted-foreground">
+          {t('backup.panelBackupEmpty', { host: systemBackupsList.host })}
+        </p>
+      {:else}
+        <div class="divide-y divide-border/60 rounded-xl border border-border/70">
+          {#each systemBackupsList.backups as b (b.filename || b)}
+            <div class="flex justify-between gap-2 items-baseline px-3.5 py-2.5 text-sm">
+              <span class="font-mono text-xs truncate" title={b.filename}>{b.filename}</span>
+              <span class="text-muted-foreground text-xs tnum shrink-0">
+                {fmtBytes(b.size)} · {fmtDate(b.modified)}
+              </span>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </Card>
   {/if}
 </div>
+
+<ConfirmDialog
+  bind:open={showSystemBackupConfirm}
+  title={t('backup.panelBackupTitle')}
+  description={t('backup.panelBackupDesc')}
+  confirmLabel={t('backup.panelBackupAction')}
+  variant="default"
+  loading={systemBackupLoading}
+  onConfirm={doSystemBackup}
+/>
 
 <ConfirmDialog
   open={showAddTarget}

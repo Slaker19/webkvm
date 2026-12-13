@@ -7,6 +7,7 @@
   import Spinner from '$lib/components/Spinner.svelte';
   import EmptyState from '$lib/components/EmptyState.svelte';
   import Pagination from '$lib/components/Pagination.svelte';
+  import PageHeader from '$lib/components/PageHeader.svelte';
   import * as Dialog from '$lib/components/ui/dialog';
   import { Button } from '$lib/components/ui/button';
 
@@ -24,6 +25,19 @@
   let refreshTimer = null;
 
   let detailModalEntry = $state(null);
+  let integrity = $state(null);
+  let verifying = $state(false);
+
+  async function verifyIntegrity() {
+    verifying = true;
+    try {
+      integrity = await api.verifyAudit();
+    } catch {
+      integrity = { ok: false, reason: 'unreachable' };
+    } finally {
+      verifying = false;
+    }
+  }
 
   // Category values are exact action sets the backend matches (commas);
   // they mirror the real audit vocabulary — single-action values used
@@ -162,6 +176,7 @@
 
   onMount(() => {
     loadLogs();
+    verifyIntegrity();
     return () => {
       if (refreshTimer) clearInterval(refreshTimer);
     };
@@ -191,25 +206,42 @@
 </script>
 
 <div class="p-3 sm:p-5 w-full max-w-[1700px] mx-auto space-y-6">
-  <!-- Header -->
-  <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-    <div>
-      <h1 class="text-2xl font-bold tracking-tight text-foreground flex items-center gap-2.5">
-        <Icon name="fileText" size={24} class="text-accent" />
-        {t('audit.title')}
-      </h1>
-      <p class="text-sm text-muted-foreground mt-1">
-        {t('audit.subtitle')}
-      </p>
-    </div>
-
-    <!-- Actions -->
-    <div class="flex items-center gap-2">
-      <button
+  <PageHeader title={t('audit.title')} subtitle={t('audit.subtitle')}>
+    {#snippet actions()}
+      <Button
+        variant="outline"
+        size="sm"
+        onclick={verifyIntegrity}
+        disabled={verifying}
+        class="gap-1.5 {integrity && !integrity.ok
+          ? 'border-destructive/40 bg-destructive/10 text-destructive hover:bg-destructive/15'
+          : integrity
+            ? 'border-success/40 bg-success/10 text-success hover:bg-success/15'
+            : ''}"
+        title={integrity?.reason || t('audit.verify')}
+      >
+        <span
+          class="w-2 h-2 rounded-full {integrity && !integrity.ok
+            ? 'bg-destructive'
+            : integrity
+              ? 'bg-success'
+              : 'bg-muted-foreground'}"
+        ></span>
+        {verifying
+          ? t('common.loading')
+          : integrity?.ok
+            ? t('audit.verifyOk')
+            : integrity
+              ? t('audit.verifyBroken')
+              : t('audit.verify')}
+      </Button>
+      <Button
+        variant="outline"
+        size="sm"
         onclick={() => (autoRefresh = !autoRefresh)}
-        class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition {autoRefresh
-          ? 'bg-success/10 border-success/30 text-success'
-          : 'bg-card/60 border-border text-muted-foreground hover:text-foreground'}"
+        class="gap-1.5 {autoRefresh
+          ? 'border-success/40 bg-success/10 text-success hover:bg-success/15'
+          : ''}"
         title={t('audit.autoRefreshTitle')}
       >
         <span
@@ -218,30 +250,29 @@
             : 'bg-muted-foreground'}"
         ></span>
         {t('audit.autoRefresh')}
-      </button>
-
-      <button
+      </Button>
+      <Button
+        variant="outline"
+        size="sm"
         onclick={loadLogs}
         disabled={loading}
-        class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-card/60 border border-border text-muted-foreground hover:text-foreground hover:bg-card transition"
+        class="gap-1.5"
         title={t('audit.refreshTitle')}
       >
         <Icon name="refresh" size={14} class={loading ? 'animate-spin' : ''} />
         {t('common.refresh')}
-      </button>
-
-      <div class="relative inline-block">
-        <button
-          onclick={() => exportLogs('csv')}
-          class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-accent/20 border border-accent/30 text-accent hover:bg-accent/30 transition"
-          title={t('audit.exportCsvTitle')}
-        >
-          <Icon name="download" size={14} />
-          {t('audit.exportCsv')}
-        </button>
-      </div>
-    </div>
-  </div>
+      </Button>
+      <Button
+        size="sm"
+        onclick={() => exportLogs('csv')}
+        class="gap-1.5"
+        title={t('audit.exportCsvTitle')}
+      >
+        <Icon name="download" size={14} />
+        {t('audit.exportCsv')}
+      </Button>
+    {/snippet}
+  </PageHeader>
 
   <!-- Filters -->
   <form

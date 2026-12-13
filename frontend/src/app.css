@@ -77,31 +77,31 @@
 @layer base {
   :root {
     /* Surfaces */
-    --background: #0a0a0c;
+    --background: #141518;
     --foreground: #f4f4f5;
 
-    --card: #131316;
+    --card: #1c1e22;
     --card-foreground: #f4f4f5;
 
-    --popover: #131316;
+    --popover: #1c1e22;
     --popover-foreground: #f4f4f5;
 
     /* Surfaces with hover/active states */
-    --surface: #131316;
-    --surface-hover: #1b1b1f;
-    --surface-active: #232328;
+    --surface: #1c1e22;
+    --surface-hover: #24272c;
+    --surface-active: #30343b;
 
     /* Muted text/backgrounds */
-    --muted: #1b1b1f;
-    --muted-foreground: #a1a1aa;
+    --muted: #24272c;
+    --muted-foreground: #b5bac4;
 
     /* Secondary surfaces */
-    --secondary: #1b1b1f;
+    --secondary: #24272c;
     --secondary-foreground: #f4f4f5;
 
     /* Tertiary */
-    --tertiary: #232328;
-    --tertiary-foreground: #a1a1aa;
+    --tertiary: #30343b;
+    --tertiary-foreground: #b5bac4;
 
     /* Accent (indigo) — buttons, links, focus rings ONLY */
     --accent: #818cf8;
@@ -117,16 +117,16 @@
     /* Primary is text/tint on this surface; --primary-strong is the filled
        button colour that white text still passes on. */
     --primary: #818cf8;
-    --primary-strong: #4338ca;
+    --primary-strong: #4844c4;
     --primary-foreground: #ffffff;
 
     /* Borders */
-    --border: #232328;
-    --border-hover: #2e2e34;
+    --border: #30343b;
+    --border-hover: #484e59;
     /* A field's edge must be identifiable: 3:1 against --card
-       (WCAG 1.4.11). #232328 sat at 1.19:1 and disappeared. */
-    --input: #66666f;
-    --ring: #6366f1;
+       (WCAG 1.4.11). #30343b sat at 1.19:1 and disappeared. */
+    --input: #717782;
+    --ring: #818cf8;
 
     /* Status colors */
     --status-running: #22c55e;
@@ -339,11 +339,7 @@
 
   body {
     margin: 0;
-    /* Soft subtle depth near the top; stays clean against flat dark surfaces.
-       Uses the accent-subtle token so it never competes with primary actions. */
-    background:
-      radial-gradient(50rem 30rem at 50% -5%, var(--accent-subtle) 0%, transparent 60%),
-      var(--background);
+    background: var(--background);
     color: var(--foreground);
     font-family:
       'Inter',

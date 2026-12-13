@@ -6,7 +6,6 @@
   import DataTable from '$lib/components/DataTable.svelte';
   import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
   import PageHeader from '$lib/components/PageHeader.svelte';
-  import Spinner from '$lib/components/Spinner.svelte';
   import Alert from '$lib/components/Alert.svelte';
   import SearchInput from '$lib/components/SearchInput.svelte';
   import Icon from '$lib/components/Icon.svelte';
@@ -253,7 +252,24 @@
   {/if}
 
   {#if loading}
-    <div class="flex items-center justify-center py-24"><Spinner size="lg" /></div>
+    <div class="rounded-xl border border-border bg-card overflow-hidden">
+      <div class="divide-y divide-border/70">
+        {#each [1, 2, 3, 4] as row (row)}
+          <div class="flex items-center justify-between gap-4 px-4 py-3.5 animate-pulse">
+            <div class="flex items-center gap-3 min-w-0">
+              <div class="w-8 h-8 rounded-full bg-muted/80 shrink-0"></div>
+              <div class="space-y-1.5">
+                <div class="h-3.5 w-28 rounded bg-muted/80"></div>
+                <div class="h-2.5 w-20 rounded bg-muted/50"></div>
+              </div>
+            </div>
+            <div class="h-6 w-20 rounded-md bg-muted/70"></div>
+            <div class="h-5 w-12 rounded-full bg-muted/60"></div>
+            <div class="h-3.5 w-24 rounded bg-muted/50 hidden sm:block"></div>
+          </div>
+        {/each}
+      </div>
+    </div>
   {:else}
     <DataTable
       columns={[

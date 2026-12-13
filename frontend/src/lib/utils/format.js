@@ -24,6 +24,17 @@ export function formatBytes(b) {
   return `${v.toFixed(decimals)} ${units[i]}`;
 }
 
+/**
+ * One-line summary for a finished transfer: total size plus the average
+ * rate over `seconds`. The rate is omitted for very short transfers, where
+ * a single second of rounding turns it into noise.
+ */
+export function formatTransferSummary(bytes, seconds) {
+  if (!bytes || bytes <= 0) return '';
+  const avg = seconds >= 2 ? Math.round(bytes / seconds) : 0;
+  return `${formatBytes(bytes)}${avg > 0 ? ` · ${formatRate(avg)}` : ''}`;
+}
+
 /** Formats a RAM size given in MB as "4.0 GB" (or "512 MB"). */
 export function formatRAM(mb) {
   if (!mb) return '—';

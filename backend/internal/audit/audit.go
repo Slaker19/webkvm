@@ -7,6 +7,8 @@ package audit
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -41,13 +43,21 @@ type Entry struct {
 	IP       string                 `json:"ip,omitempty"`
 	Detail   map[string]interface{} `json:"detail,omitempty"`
 	Error    string                 `json:"error,omitempty"`
+	// Tamper evidence: each entry carries its position and the hash of the
+	// previous one, so a deleted, reordered or edited line breaks the chain.
+	Seq  int64  `json:"seq,omitempty"`
+	Prev string `json:"prev,omitempty"`
+	Hash string `json:"hash,omitempty"`
 }
 
 type Logger struct {
-	mu   sync.Mutex
-	path string
-	file *os.File
-	w    *bufio.Writer
+	mu        sync.Mutex
+	path      string
+	file      *os.File
+	w         *bufio.Writer
+	lastSeq   int64
+	lastHash  string
+	sinceSeal int
 }
 
 func New(path string) (*Logger, error) {
@@ -58,6 +68,7 @@ func New(path string) (*Logger, error) {
 	if err := l.openLocked(); err != nil {
 		return nil, err
 	}
+	l.loadTailLocked()
 	return l, nil
 }
 
@@ -151,6 +162,9 @@ func (l *Logger) Close() error {
 			firstErr = err
 		}
 	}
+	if firstErr == nil {
+		l.writeSealLocked()
+	}
 	if err := l.file.Sync(); err != nil {
 		if firstErr == nil {
 			firstErr = err
@@ -166,7 +180,9 @@ func (l *Logger) Close() error {
 	return firstErr
 }
 
-// Log writes an entry. Safe for concurrent use.
+// Log writes an entry. Safe for concurrent use. Each record is chained to
+// the previous one (seq + prev hash + own hash), so removing or editing a
+// line later is detectable by Verify.
 func (l *Logger) Log(e Entry) {
 	if l == nil {
 		return
@@ -174,6 +190,14 @@ func (l *Logger) Log(e Entry) {
 	if e.Time == "" {
 		e.Time = time.Now().UTC().Format(time.RFC3339)
 	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if err := l.rotateIfNeededLocked(); err != nil {
+		return
+	}
+	e.Seq = l.lastSeq + 1
+	e.Prev = l.lastHash
+	e.Hash = entryHash(e)
 	record, err := json.Marshal(e)
 	if err != nil {
 		return
@@ -182,13 +206,166 @@ func (l *Logger) Log(e Entry) {
 		slog.Warn("audit_record_too_large", "encoded_bytes", len(record)+1)
 		return
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if err := l.rotateIfNeededLocked(); err != nil {
+	if _, err := l.w.Write(append(record, '\n')); err != nil {
 		return
 	}
-	_, _ = l.w.Write(append(record, '\n'))
-	_ = l.w.Flush()
+	if err := l.w.Flush(); err != nil {
+		return
+	}
+	l.lastSeq = e.Seq
+	l.lastHash = e.Hash
+	l.sinceSeal++
+	if l.sinceSeal >= 16 {
+		l.writeSealLocked()
+		l.sinceSeal = 0
+	}
+}
+
+// entryHash is the SHA-256 of the entry with its own Hash field empty, so
+// any change to time, user, action, resource, IP or detail changes it.
+func entryHash(e Entry) string {
+	e.Hash = ""
+	b, err := json.Marshal(e)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// loadTailLocked seeds the chain from the last chained line of the current
+// file so a restart continues the sequence instead of reusing numbers.
+func (l *Logger) loadTailLocked() {
+	f, err := os.Open(l.path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), maxRecordBytes)
+	var last Entry
+	for sc.Scan() {
+		var e Entry
+		if json.Unmarshal(sc.Bytes(), &e) == nil && e.Seq > 0 {
+			last = e
+		}
+	}
+	if last.Seq > 0 {
+		l.lastSeq = last.Seq
+		l.lastHash = last.Hash
+	}
+}
+
+// writeSealLocked records the last chained position outside the log. It is
+// the anchor Verify compares against, so truncating the tail of the log
+// (the usual way to hide the newest entries) is flagged as missing data.
+func (l *Logger) writeSealLocked() {
+	if l.lastSeq == 0 {
+		return
+	}
+	b, err := json.Marshal(map[string]any{"seq": l.lastSeq, "hash": l.lastHash})
+	if err != nil {
+		return
+	}
+	tmp := l.path + ".seal.tmp"
+	if err := os.WriteFile(tmp, b, 0600); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, l.path+".seal")
+}
+
+// Path returns the audit log file path (for verification endpoints).
+func (l *Logger) Path() string {
+	if l == nil {
+		return ""
+	}
+	return l.path
+}
+
+// VerifyResult is the outcome of a chain check over the active log.
+type VerifyResult struct {
+	OK        bool   `json:"ok"`
+	Checked   int    `json:"checked"`
+	BrokenAt  int64  `json:"broken_at,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+	LastSeq   int64  `json:"last_seq"`
+	SealedSeq int64  `json:"sealed_seq,omitempty"`
+}
+
+// Verify walks the active audit log and checks the hash chain plus the seal.
+// The first chained line seeds the walk, so rotated history is not re-read;
+// tail truncation or edits are what this catches.
+func Verify(path string) VerifyResult {
+	res := VerifyResult{OK: true}
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			res.OK = false
+			res.Reason = "audit log missing"
+		} else {
+			res.OK = false
+			res.Reason = err.Error()
+		}
+		return res
+	}
+	defer f.Close()
+
+	var prevSeq int64
+	var prevHash string
+	seeded := false
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), maxRecordBytes)
+	for sc.Scan() {
+		var e Entry
+		if err := json.Unmarshal(sc.Bytes(), &e); err != nil {
+			res.OK = false
+			res.Reason = "invalid JSON line"
+			return res
+		}
+		if e.Seq == 0 {
+			continue // entries written before chaining existed
+		}
+		if !seeded {
+			seeded = true
+		} else if e.Seq != prevSeq+1 || e.Prev != prevHash {
+			res.OK = false
+			res.BrokenAt = e.Seq
+			res.Reason = "chain broken"
+			return res
+		}
+		if e.Hash != entryHash(e) {
+			res.OK = false
+			res.BrokenAt = e.Seq
+			res.Reason = "entry hash mismatch"
+			return res
+		}
+		prevSeq, prevHash = e.Seq, e.Hash
+		res.Checked++
+	}
+	res.LastSeq = prevSeq
+
+	if b, err := os.ReadFile(path + ".seal"); err == nil {
+		var seal struct {
+			Seq  int64  `json:"seq"`
+			Hash string `json:"hash"`
+		}
+		if json.Unmarshal(b, &seal) == nil {
+			res.SealedSeq = seal.Seq
+			if seal.Seq > prevSeq {
+				res.OK = false
+				res.Reason = "entries missing since last seal"
+			} else if seal.Seq == prevSeq && seal.Hash != prevHash {
+				res.OK = false
+				res.Reason = "sealed hash mismatch"
+			}
+		}
+	} else if res.Checked > 0 {
+		// Deleting the log's tail and its seal together would otherwise
+		// look like a shorter but consistent chain.
+		res.OK = false
+		res.Reason = "seal missing"
+	}
+	return res
 }
 
 // ListOptions filters List's results. All fields are optional; a zero

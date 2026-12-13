@@ -8,6 +8,18 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Sin publicar]
 
+## [0.1.22] — 2026-12-13
+
+- El inventario permite abrir la consola directamente y plegar los gráficos de la flota. Redes, Multiconsola, Ajustes y Almacenamiento se adaptan a pantallas estrechas.
+- Cloud-init asigna identificadores distintos a los snippets creados en el mismo instante. Los identificadores explícitos duplicados siguen rechazándose.
+- Las descargas de ISOs permiten pausar, reanudar y cancelar (`POST /api/storage/jobs/{id}/pause|resume|cancel`) con velocidad, tamaño y ETA en la UI, y el cajón de tareas filtra también el historial persistido por pestaña (`En ejecución`, `Completadas`, `Errores`).
+- El registro de auditoría encadena cada entrada con SHA-256 (`seq`, `prev`, `hash`) y un sello periódico (`audit.log.seal`), con verificación de integridad en `GET /api/audit/verify` y en la vista de Auditoría.
+- El terminal PTY del host asigna terminal de control (`Setctty` vía `pty.StartWithSize`) para que `/bin/login` y la shell no se desconecten al autenticarse.
+- Los contenedores Incus soportan parada automática previa al borrado (`DeleteDomain`), restablecimiento de contraseña vía `chpasswd` (`SetUserPassword`, usando `root` por defecto si no hay `ci_user`), telemetría y ejecución de comandos (`GetGuestInfo` / `GuestExec`), y los diálogos de Clonar / Clonado masivo en el detalle de VM.
+- El apagado ordenado ofrece confirmación directa de apagado forzado si el SO invitado no confirma a tiempo, y la consola noVNC intenta escritura directa en el portapapeles (`navigator.clipboard.writeText`) con respaldo automático al banner **Copy** si el navegador lo bloquea.
+- Consumo de RAM ajustado en `cmd/server` (`SetGCPercent(40)`, `SetMemoryLimit(48 MiB)` si no hay override por entorno y `FreeOSMemory()` tras el arranque).
+- Rediseño y unificación visual en `VmOverviewCard`, `BulkActionBar` (sin autostart ni snapshot masivo), `AppStore`, `Settings`/`SettingsTab`, `Media`, `MultiView`, `InitDiskDialog`, `AuditLog`, `ImageHub`, `Users`, el visor `/console/{id}` (`noVNC`/`spice-html5`) y traslado de la copia de configuración del panel (`/opt/webkvm`) a la pestaña «Configuración del panel» en Backups.
+
 ## [0.1.21] — 2026-12-11
 
 - Restaurar (y por tanto verificar) un archivo cuyo disco mantiene un fichero base fuera del pool se rechaza con `backing chain leaves the pool`; aplana el disco o mantén su base dentro del pool.

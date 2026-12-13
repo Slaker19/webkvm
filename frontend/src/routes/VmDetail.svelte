@@ -15,7 +15,7 @@
   import { api, auth } from '$lib/stores/auth.svelte.js';
   import { capabilities, loadCapabilities, supports } from '$lib/stores/capabilities.svelte.js';
   import { t } from '../lib/i18n.svelte.js';
-  import { vmDiskPools, deployablePools, movablePools } from '$lib/purpose.js';
+  import { vmDiskPools, containerPools, deployablePools, movablePools } from '$lib/purpose.js';
   import { isContainer } from '$lib/utils/computeType.js';
   import { networkOptionLabel } from '$lib/utils/networkLabel.js';
   import { vmIps } from '$lib/utils/vmIps.js';
@@ -366,7 +366,7 @@
       { id: 'net', label: t('vmDetail.networkInterfaces') },
       // Guest-agent telemetry is a KVM-only concept: containers have
       // no qemu-guest-agent and the host sees their state directly.
-      !isContainerVm ? { id: 'guest', label: t('vmDetail.guestTab') } : null,
+      { id: 'guest', label: t('vmDetail.guestTab') },
       { id: 'history', label: t('vmDetail.history') },
       { id: 'alerts', label: t('vmDetail.alerts') },
       !isContainerVm ? { id: 'snaps', label: t('vmDetail.snapshots') } : null,
@@ -1024,7 +1024,7 @@
     }
     if (action === 'forceOffVM') {
       askConfirm({
-        title: t('vmDetail.forceOffTitle'),
+        title: t('vmDetail.forceOffTitle') + ' · ' + (vm.alias || vm.name),
         description: t('vmDetail.forceOffDesc'),
         confirmLabel: t('vmDetail.forceOff'),
         variant: 'destructive',
@@ -1045,7 +1045,7 @@
     }
     if (action === 'forceRebootVM') {
       askConfirm({
-        title: t('vmDetail.forceRebootTitle'),
+        title: t('vmDetail.forceRebootTitle') + ' · ' + (vm.alias || vm.name),
         description: t('vmDetail.forceRebootDesc'),
         confirmLabel: t('vmDetail.forceReboot'),
         variant: 'destructive',
@@ -1124,6 +1124,19 @@
       };
       if (action === 'shutdownVM' && result?.confirmed === false) {
         toast.warning(t('vmDetail.vmActionToast', { label: t('vmDetail.actionNotConfirmed') }));
+        await load();
+        askConfirm({
+          title: t('vmDetail.shutdownUnconfirmedTitle') + ' · ' + (vm.alias || vm.name),
+          description: t('vmDetail.shutdownUnconfirmedDesc'),
+          confirmLabel: t('vmDetail.forceOff'),
+          variant: 'destructive',
+          onConfirm: async () => {
+            confirmState.loading = true;
+            await doActionRun('forceOffVM');
+            confirmState.loading = false;
+          },
+        });
+        return;
       } else {
         toast.success(
           t('vmDetail.vmActionToast', { label: labels[action] || t('vmDetail.actionUpdated') })
@@ -2085,21 +2098,19 @@
             <VmPciCard {vm} {vmId} {isContainerVm} {load} />
           {/if}
         </div>
-        {#if !isContainerVm}
-          <div
-            id="tab-panel-guest"
-            role="tabpanel"
-            aria-labelledby="tab-guest"
-            class={activeSection === 'guest' ? '' : 'hidden'}
-          >
-            <VmGuestTab
-              {vmId}
-              {vm}
-              node={registryNode}
-              infoUnsupported={remoteLoadUnsupported(vm, 'guest-info')}
-            />
-          </div>
-        {/if}
+        <div
+          id="tab-panel-guest"
+          role="tabpanel"
+          aria-labelledby="tab-guest"
+          class={activeSection === 'guest' ? '' : 'hidden'}
+        >
+          <VmGuestTab
+            {vmId}
+            {vm}
+            node={registryNode}
+            infoUnsupported={remoteLoadUnsupported(vm, 'guest-info')}
+          />
+        </div>
         <div
           id="tab-panel-snaps"
           role="tabpanel"
@@ -2256,10 +2267,11 @@
             {t('vmDetail.actions')}
           </h2>
           <div class="space-y-2">
+            <!-- 1. Console & Access -->
             {#if isContainerVm}
               <Button onclick={gotoSerial} class="w-full">
                 <Terminal class="w-4 h-4 mr-1.5" />
-                Terminal Shell (xterm)
+                {t('vmDetail.containerShell')}
               </Button>
             {:else}
               {#if (vm.graphics_type || 'both') === 'both'}
@@ -2298,114 +2310,17 @@
                   {t('vmDetail.serialConsole')}
                 </Button>
               {/if}
-            {/if}
-            {#if appInfo}
-              <Button variant="outline" onclick={showAppCredentials} class="w-full">
-                <KeyRound class="w-4 h-4 mr-1.5" />
-                {t('vmDetail.appCredentials')}
-              </Button>
-            {/if}
-            {#if canMoveMember}
-              <Button
-                variant="outline"
-                class="w-full"
-                onclick={() => (showMoveMember = true)}
-                data-testid="move-member-button"
-              >
-                <Icon name="arrowRightLeft" size={16} />
-                {t('remote.move.button')}
-              </Button>
-            {/if}
-            {#if auth.isAdmin() && !isContainerVm}
-              <Button
-                variant="outline"
-                onclick={resetPassword}
-                disabled={busy || (vm && vm.state !== 'running')}
-                title={vm && vm.state !== 'running' ? t('vmDetail.resetPasswordHint') : ''}
-                class="w-full"
-              >
-                {t('vmDetail.resetPassword')}
-              </Button>
-            {/if}
-            {#if auth.canMutate()}
-              <Button
-                variant="destructive"
-                onclick={() => doAction('deleteVM')}
-                disabled={busy || vmLocked}
-                class="w-full"
-              >
-                <Trash2 class="w-4 h-4 mr-1.5" />
-                {isContainerVm ? t('vmDetail.deleteContainer') : t('vmDetail.deleteVM')}
-              </Button>
-              {#if !isContainerVm}
-                <Button
-                  variant="outline"
-                  onclick={() => {
-                    cName = vm.name + '-clone';
-                    cPool = vmDiskPools(pools)[0]?.name || 'webkvm-disks';
-                    showClone = true;
-                  }}
-                  class="w-full"
-                >
-                  <CopyPlus class="w-4 h-4 mr-1.5" />
-                  {t('vmDetail.cloneVM')}
-                </Button>
-                <Button
-                  variant="outline"
-                  onclick={() => (showBatchClone = true)}
-                  class="w-full text-xs"
-                >
-                  <CopyPlus class="w-4 h-4 mr-1.5" />
-                  {t('terminal.batchCloneBtn')}
-                </Button>
-              {/if}
-              {#if movePoolOptions.length > 0}
-                <!-- Hidden outright when there is nowhere to move to:
-                     a button that can only ever fail is worse than no
-                     button. -->
-                <Button
-                  variant="outline"
-                  onclick={() => {
-                    movePool = movePoolOptions[0]?.name || '';
-                    showMove = true;
-                  }}
-                  class="w-full"
-                >
-                  <Icon name="hard-drive" size={16} class="mr-1.5" />
-                  {t('vmDetail.moveStorage')}
-                </Button>
-              {/if}
-              <Button variant="outline" onclick={openEdit} class="w-full">
-                <Pencil class="w-4 h-4 mr-1.5" />
-                {t('vmDetail.editSettings')}
-              </Button>
-              <Button variant="outline" onclick={openIdentity} class="w-full">
-                <Info class="w-4 h-4 mr-1.5" />
-                {t('vmDetail.identityNotes')}
-              </Button>
-              <Button
-                variant="outline"
-                onclick={exportVM}
-                disabled={actionLoading === 'export'}
-                class="w-full"
-              >
-                {#if actionLoading === 'export'}<Spinner size="sm" color="text-white" />{t(
-                    'vmDetail.exportingShort'
-                  )}{:else}<Download class="w-4 h-4 mr-1.5" />{t('vmDetail.exportBackup')}{/if}
-              </Button>
-            {/if}
-            {#if !isContainerVm}
               <div class="grid grid-cols-2 gap-2">
                 <Button
                   variant="outline"
-                  class="w-full justify-center"
+                  class="w-full justify-center text-xs"
                   onclick={() => downloadConsoleFile('rdp')}
                 >
                   RDP
                 </Button>
                 <Button
                   variant="outline"
-                  class="w-full justify-center"
+                  class="w-full justify-center text-xs"
                   onclick={() => downloadConsoleFile('spice')}
                   disabled={capabilities.loaded &&
                     capabilities.parsed &&
@@ -2416,6 +2331,98 @@
                 >
                   SPICE
                 </Button>
+              </div>
+            {/if}
+
+            <!-- 2. Configuration & Lifecycle Management -->
+            {#if appInfo || canMoveMember || auth.isAdmin() || auth.canMutate()}
+              <div class="pt-2.5 mt-2 border-t border-border/70 space-y-2">
+                {#if appInfo}
+                  <Button variant="outline" onclick={showAppCredentials} class="w-full">
+                    <KeyRound class="w-4 h-4 mr-1.5" />
+                    {t('vmDetail.appCredentials')}
+                  </Button>
+                {/if}
+                {#if canMoveMember}
+                  <Button
+                    variant="outline"
+                    class="w-full"
+                    onclick={() => (showMoveMember = true)}
+                    data-testid="move-member-button"
+                  >
+                    <Icon name="arrowRightLeft" size={16} />
+                    {t('remote.move.button')}
+                  </Button>
+                {/if}
+                {#if auth.isAdmin()}
+                  <Button
+                    variant="outline"
+                    onclick={resetPassword}
+                    disabled={busy || (vm && vm.state !== 'running')}
+                    title={vm && vm.state !== 'running' ? t('vmDetail.resetPasswordHint') : ''}
+                    class="w-full"
+                  >
+                    {t('vmDetail.resetPassword')}
+                  </Button>
+                {/if}
+                {#if auth.canMutate()}
+                  <div class="grid grid-cols-2 gap-2">
+                    <Button
+                      variant="outline"
+                      onclick={() => {
+                        cName = vm.name + '-clone';
+                        cLinked = false;
+                        cPool =
+                          (isContainerVm ? containerPools(pools) : vmDiskPools(pools))[0]?.name ||
+                          (isContainerVm ? 'default' : 'webkvm-disks');
+                        showClone = true;
+                      }}
+                      class="w-full text-xs"
+                    >
+                      <CopyPlus class="w-3.5 h-3.5 mr-1 shrink-0" />
+                      <span class="truncate">{t('vmDetail.cloneVM')}</span>
+                    </Button>
+                    <Button
+                      variant="outline"
+                      onclick={() => (showBatchClone = true)}
+                      class="w-full text-xs"
+                    >
+                      <CopyPlus class="w-3.5 h-3.5 mr-1 shrink-0" />
+                      <span class="truncate">{t('terminal.batchCloneBtn')}</span>
+                    </Button>
+                  </div>
+                  {#if movePoolOptions.length > 0}
+                    <Button
+                      variant="outline"
+                      onclick={() => {
+                        movePool = movePoolOptions[0]?.name || '';
+                        showMove = true;
+                      }}
+                      class="w-full"
+                    >
+                      <Icon name="hard-drive" size={16} class="mr-1.5" />
+                      {t('vmDetail.moveStorage')}
+                    </Button>
+                  {/if}
+                  <Button variant="outline" onclick={openEdit} class="w-full">
+                    <Pencil class="w-4 h-4 mr-1.5" />
+                    {t('vmDetail.editSettings')}
+                  </Button>
+                  <Button variant="outline" onclick={openIdentity} class="w-full">
+                    <Info class="w-4 h-4 mr-1.5" />
+                    {t('vmDetail.identityNotes')}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    onclick={exportVM}
+                    disabled={actionLoading === 'export'}
+                    class="w-full"
+                  >
+                    {#if actionLoading === 'export'}<Spinner size="sm" color="text-white" />{t(
+                        'vmDetail.exportingShort'
+                      )}{:else}<Download class="w-4 h-4 mr-1.5" />{t('vmDetail.exportBackup')}{/if}
+                  </Button>
+                {/if}
               </div>
             {/if}
             <!-- Autostart toggle: lives at the bottom of the
@@ -2441,6 +2448,19 @@
                       : t('vmDetail.autostartDescOff')}
               />
             </div>
+            {#if auth.canMutate()}
+              <div class="pt-3 mt-2 border-t border-border/70">
+                <Button
+                  variant="destructive"
+                  onclick={() => doAction('deleteVM')}
+                  disabled={busy || vmLocked}
+                  class="w-full"
+                >
+                  <Trash2 class="w-4 h-4 mr-1.5" />
+                  {isContainerVm ? t('vmDetail.deleteContainer') : t('vmDetail.deleteVM')}
+                </Button>
+              </div>
+            {/if}
           </div>
         </Card>
       </div>
@@ -3025,18 +3045,22 @@
           >{t('vmDetail.storagePool')}</label
         >
         <select id="clone-pool" bind:value={cPool} class="input">
-          {#each vmDiskPools(pools) as p (p.name)}<option value={p.name}>{p.name}</option>{/each}
+          {#each isContainerVm ? containerPools(pools) : vmDiskPools(pools) as p (p.name)}<option
+              value={p.name}>{p.name}</option
+            >{/each}
         </select>
       </div>
-      <div class="rounded-lg border border-border p-3 space-y-2">
-        <div class="flex items-center justify-between gap-2">
-          <span class="text-sm font-medium">{t('vmDetail.linkedClone')}</span>
-          <Switch bind:checked={cLinked} ariaLabel={t('vmDetail.linkedClone')} />
+      {#if !isContainerVm}
+        <div class="rounded-lg border border-border p-3 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-sm font-medium">{t('vmDetail.linkedClone')}</span>
+            <Switch bind:checked={cLinked} ariaLabel={t('vmDetail.linkedClone')} />
+          </div>
+          <p class="text-xs text-muted-foreground">
+            {cLinked ? t('vmDetail.linkedCloneHelperOn') : t('vmDetail.linkedCloneHelperOff')}
+          </p>
         </div>
-        <p class="text-xs text-muted-foreground">
-          {cLinked ? t('vmDetail.linkedCloneHelperOn') : t('vmDetail.linkedCloneHelperOff')}
-        </p>
-      </div>
+      {/if}
     </div>
     <Dialog.Footer class="gap-2">
       <Button

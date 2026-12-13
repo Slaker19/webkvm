@@ -5,7 +5,7 @@
 # Precompiled upstream binary + systemd unit (no toolchain needed).
 # Tag stays v0.1.13; pkgver uses underscore (hyphens are illegal in pkgver).
 pkgname=webkvm-bin
-_pkgver=0.1.21
+_pkgver=0.1.22
 pkgver=${_pkgver}
 pkgrel=1
 pkgdesc="Native libvirt+QEMU/KVM manager — Go backend with embedded Svelte UI (precompiled)"

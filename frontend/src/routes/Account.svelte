@@ -13,7 +13,7 @@
   import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
   import * as Dialog from '$lib/components/ui/dialog';
   import EmptyState from '$lib/components/EmptyState.svelte';
-  import { t, htmlVar } from '../lib/i18n.svelte.js';
+  import { t, htmlVar, getLocale } from '../lib/i18n.svelte.js';
   import {
     theme,
     setTheme,
@@ -233,7 +233,7 @@
   function fmtDate(iso) {
     if (!iso) return '—';
     try {
-      return new Date(iso).toLocaleString(undefined, {
+      return new Date(iso).toLocaleString(getLocale(), {
         dateStyle: 'medium',
         timeStyle: 'short',
       });
@@ -442,15 +442,9 @@
   {:else if me}
     <!-- Profile Hero Card -->
     <div
-      class="relative overflow-hidden rounded-2xl border border-border/80 bg-gradient-to-br from-card via-card to-card/40 p-6 sm:p-7 shadow-sm"
+      class="relative overflow-hidden rounded-2xl border border-border/80 bg-card p-6 sm:p-7 shadow-sm"
     >
-      <!-- Background Ambient Glow -->
-      <div
-        class="absolute -right-12 -top-12 w-64 h-64 rounded-full bg-accent/10 blur-3xl pointer-events-none"
-        aria-hidden="true"
-      ></div>
-
-      <div class="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
+      <div class="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
         <!-- Avatar and Identity -->
         <div class="flex items-center gap-4 sm:gap-5 min-w-0">
           <div class="relative shrink-0 group">
@@ -463,7 +457,7 @@
             {#if me.totp_enabled}
               <div
                 class="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-success text-success-foreground flex items-center justify-center ring-2 ring-background shadow-sm z-10"
-                title={t('account.twoFAActive')}
+                title={t('account.factorOn')}
               >
                 <ShieldCheck class="w-3.5 h-3.5" />
               </div>
@@ -497,12 +491,12 @@
               {#if me.totp_enabled}
                 <Badge variant="success" class="text-[11px] gap-1 py-0.5">
                   <ShieldCheck class="w-3 h-3" />
-                  {t('account.twoFAActive')}
+                  {t('account.factorOn')}
                 </Badge>
               {:else}
                 <Badge variant="warning" class="text-[11px] gap-1 py-0.5">
                   <ShieldAlert class="w-3 h-3" />
-                  {t('account.twoFAInactive')}
+                  {t('account.factorOff')}
                 </Badge>
               {/if}
             </div>
@@ -530,7 +524,9 @@
         <!-- Quick Status Indicator -->
         <div class="shrink-0 flex items-center gap-3">
           <div class="text-right hidden sm:block">
-            <div class="text-xs text-muted-foreground font-medium">{t('account.session')}</div>
+            <div class="text-xs text-muted-foreground font-medium">
+              {t('account.accountStatus')}
+            </div>
             <div
               class="text-xs text-success flex items-center justify-end gap-1.5 font-medium mt-0.5"
             >
@@ -958,13 +954,13 @@
                           >
                             <span
                               >{t('account.passkeyCreated')}: {pk.created_at
-                                ? new Date(pk.created_at).toLocaleDateString()
+                                ? new Date(pk.created_at).toLocaleDateString(getLocale())
                                 : '—'}</span
                             >
                             <span>•</span>
                             <span>
                               {t('account.passkeyLastUsed')}: {pk.last_used_at
-                                ? new Date(pk.last_used_at).toLocaleDateString()
+                                ? new Date(pk.last_used_at).toLocaleDateString(getLocale())
                                 : t('account.passkeyNeverUsed')}
                             </span>
                           </div>
@@ -1734,7 +1730,7 @@
 
           <!-- QR Code Display Box -->
           <div
-            class="flex flex-col items-center justify-center p-5 bg-slate-950/50 rounded-2xl border border-border/80 shadow-inner"
+            class="flex flex-col items-center justify-center p-5 bg-muted/40 rounded-2xl border border-border/80 shadow-inner"
           >
             {#if generatingQr}
               <div

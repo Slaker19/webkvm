@@ -109,10 +109,18 @@
     Box,
     SquareTerminal,
     LayoutGrid,
+    Rows2,
     List,
     Copy,
     Check,
     Server,
+    Play,
+    PowerOff,
+    RotateCw,
+    Pause,
+    PlayCircle,
+    Zap,
+    FolderPlus,
   } from '@lucide/svelte';
 
   let vms = $state([]);
@@ -122,7 +130,7 @@
   let remoteLoading = $state(false);
   let error = $state('');
 
-  // View mode: 'grid' (cards) vs 'table' (dense tabular)
+  // Keep the original grid and table preferences when adding compact cards.
   let viewMode = $state(
     typeof localStorage !== 'undefined'
       ? localStorage.getItem('webkvm.vmlist.view_mode') || 'grid'
@@ -968,6 +976,16 @@ apt-get update -y
       ...runningVms.map((v) => metricsByVm[v.id]?.net_tx?.points),
     ])
   );
+  function stateLabel(state) {
+    return (
+      {
+        running: t('common.running'),
+        paused: t('common.paused'),
+        shutoff: t('common.shutoff'),
+        crashed: t('common.crashed'),
+      }[state] ?? state
+    );
+  }
   const lastVal = (series) => (series.length ? series[series.length - 1].v : 0);
 
   async function openManageGroups() {
@@ -1059,19 +1077,6 @@ apt-get update -y
             await api.forceOffVM(id, vmNode(id), vmHvOf(id));
           else if (confirmBulkAction === 'delete')
             await api.deleteVM(id, false, vmNode(id), vmHvOf(id));
-          else if (confirmBulkAction === 'autostart-on')
-            await api.setVMAutostart(id, true, vmNode(id), vmHvOf(id));
-          else if (confirmBulkAction === 'autostart-off')
-            await api.setVMAutostart(id, false, vmNode(id), vmHvOf(id));
-          else if (confirmBulkAction === 'snapshot') {
-            const snapName = 'bulk-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-            await api.createSnapshot(
-              id,
-              { name: snapName, description: 'Bulk snapshot' },
-              vmNode(id),
-              vmHvOf(id)
-            );
-          }
           succeeded++;
         } catch (_) {
           failed++;
@@ -1086,9 +1091,6 @@ apt-get update -y
           resume: t('vms.bulkActions.resume'),
           forceoff: t('vms.bulkActions.forceoff'),
           delete: t('vms.bulkActions.delete'),
-          'autostart-on': t('vms.bulkActions.autostartOn'),
-          'autostart-off': t('vms.bulkActions.autostartOff'),
-          snapshot: t('vms.bulkActions.snapshot'),
         }[confirmBulkAction] || t('vms.bulkActions.processed');
       if (succeeded) toast.success(t('vms.bulkActionSummary', { count: succeeded, action: label }));
       if (failed) toast.error(t('vms.bulkActionFailed', { count: failed }));
@@ -1951,81 +1953,92 @@ apt-get update -y
   <HaReleasedList hideWhenEmpty onChanged={() => loadVMs()} />
 
   {#if !loading && vms.length > 0}
-    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
-      <StatCard label={t('vms.fleetCpu')} value={`${lastVal(fleetCpu).toFixed(0)}%`}>
-        {#snippet chart()}
-          <Chart points={fleetCpu} yMax={100} height={28} strokeWidth={1} fillOpacity={0.15} />
-        {/snippet}
-      </StatCard>
-      <StatCard label={t('vms.fleetRam')} value={`${lastVal(fleetRam).toFixed(0)}%`}>
-        {#snippet chart()}
-          <Chart
-            points={fleetRam}
-            yMax={100}
-            height={28}
-            strokeWidth={1}
-            fillOpacity={0.15}
-            color="var(--success)"
-          />
-        {/snippet}
-      </StatCard>
-      <StatCard label={t('vms.fleetDisk')} value={formatRate(lastVal(fleetDisk))}>
-        {#snippet chart()}
-          <Chart
-            points={fleetDisk}
-            height={28}
-            strokeWidth={1}
-            fillOpacity={0.15}
-            color="var(--warning)"
-          />
-        {/snippet}
-      </StatCard>
-      <StatCard label={t('vms.fleetNet')} value={formatRate(lastVal(fleetNet))}>
-        {#snippet chart()}
-          <Chart
-            points={fleetNet}
-            height={28}
-            strokeWidth={1}
-            fillOpacity={0.15}
-            color="var(--info, var(--accent))"
-          />
-        {/snippet}
-      </StatCard>
-    </div>
+    <details class="mb-3 rounded-lg border border-border bg-card px-3">
+      <summary class="cursor-pointer py-2 text-sm font-medium"
+        >{t('vms.fleetOverview')}
+        <span class="ml-3 text-xs font-normal text-muted-foreground tnum"
+          >CPU {fleetCpu.length ? Math.round(lastVal(fleetCpu)) + '%' : '—'} · RAM {fleetRam.length
+            ? Math.round(lastVal(fleetRam)) + '%'
+            : '—'}</span
+        ></summary
+      >
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-2 pt-2">
+        <StatCard
+          label={t('vms.fleetCpu')}
+          value={fleetCpu.length ? `${lastVal(fleetCpu).toFixed(0)}%` : '—'}
+        >
+          {#snippet chart()}
+            <Chart points={fleetCpu} yMax={100} height={28} strokeWidth={1} fillOpacity={0.15} />
+          {/snippet}
+        </StatCard>
+        <StatCard
+          label={t('vms.fleetRam')}
+          value={fleetRam.length ? `${lastVal(fleetRam).toFixed(0)}%` : '—'}
+        >
+          {#snippet chart()}
+            <Chart
+              points={fleetRam}
+              yMax={100}
+              height={28}
+              strokeWidth={1}
+              fillOpacity={0.15}
+              color="var(--success)"
+            />
+          {/snippet}
+        </StatCard>
+        <StatCard
+          label={t('vms.fleetDisk')}
+          value={fleetDisk.length ? formatRate(lastVal(fleetDisk)) : '—'}
+        >
+          {#snippet chart()}
+            <Chart
+              points={fleetDisk}
+              height={28}
+              strokeWidth={1}
+              fillOpacity={0.15}
+              color="var(--warning)"
+            />
+          {/snippet}
+        </StatCard>
+        <StatCard
+          label={t('vms.fleetNet')}
+          value={fleetNet.length ? formatRate(lastVal(fleetNet)) : '—'}
+        >
+          {#snippet chart()}
+            <Chart
+              points={fleetNet}
+              height={28}
+              strokeWidth={1}
+              fillOpacity={0.15}
+              color="var(--info, var(--accent))"
+            />
+          {/snippet}
+        </StatCard>
+      </div>
+    </details>
   {/if}
 
   <!-- Toolbar: kept on its own row so it never overlaps the title/subtitle -->
   {#if vms.length > 0 || auth.canMutate() || auth.isAdmin()}
-    <div class="flex flex-wrap items-center gap-2 mb-4">
+    <div class="flex flex-wrap items-center gap-2 mb-3">
       {#if vms.length > 0}
-        <!-- View mode switcher: Cards Grid vs Compact Table -->
         <div class="inline-flex items-center rounded-lg border border-border p-0.5 bg-muted/40">
-          <button
-            type="button"
-            onclick={() => setViewMode('grid')}
-            class="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors {viewMode ===
-            'grid'
-              ? 'bg-card text-foreground shadow-xs border border-border'
-              : 'text-muted-foreground hover:text-foreground'}"
-            title={t('vms.viewGrid')}
-            aria-pressed={viewMode === 'grid'}
-          >
-            <LayoutGrid class="w-3.5 h-3.5" />
-            <span class="hidden sm:inline">{t('vms.viewGrid')}</span>
-          </button>
-          <button
-            type="button"
-            onclick={() => setViewMode('table')}
-            class="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors {viewMode ===
-            'table'
-              ? 'bg-card text-foreground shadow-xs border border-border'
-              : 'text-muted-foreground hover:text-foreground'}"
-            title={t('vms.viewTable')}
-            aria-pressed={viewMode === 'table'}
-          >
-            <List class="w-3.5 h-3.5" />
-            <span class="hidden sm:inline">{t('vms.viewTable')}</span>
-          </button>
+          {#each [{ mode: 'grid', label: t('vms.viewGrid'), icon: LayoutGrid }, { mode: 'compact', label: t('vms.viewCompact'), icon: Rows2 }, { mode: 'table', label: t('vms.viewTable'), icon: List }] as option (option.mode)}
+            <button
+              type="button"
+              onclick={() => setViewMode(option.mode)}
+              class="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors {viewMode ===
+              option.mode
+                ? 'bg-card text-foreground shadow-xs border-border'
+                : 'border-transparent text-muted-foreground hover:text-foreground'}"
+              title={option.label}
+              aria-label={option.label}
+              aria-pressed={viewMode === option.mode}
+            >
+              <option.icon class="size-3.5" aria-hidden="true" />
+              <span class="hidden xl:inline">{option.label}</span>
+            </button>
+          {/each}
         </div>
 
         {#if auth.canMutate()}
@@ -2064,39 +2077,44 @@ apt-get update -y
         <SearchInput
           bind:value={search}
           placeholder={t('vms.searchPlaceholder')}
-          class="w-full sm:w-64"
+          class="order-first w-full sm:w-64"
         />
       {/if}
 
-      {#if auth.isAdmin()}
-        <Button variant="outline" onclick={openManageGroups}>{t('vms.manageGroups')}</Button>
-      {/if}
-      {#if auth.canMutate()}
-        <Button variant="outline" onclick={openInstantiate}>
-          <CopyPlus class="w-3.5 h-3.5 mr-1.5" />
-          {t('vms.fromTemplate')}
-        </Button>
-        <!-- With no instances the empty state already offers create, import
-             and community apps; repeating them here made a first run show the
-             same six buttons twice. -->
-        {#if vms.length > 0}
-          <Button variant="outline" onclick={openImport}>
-            <FileUp class="w-3.5 h-3.5 mr-1.5" />
-            {t('vms.importVm')}
-          </Button>
-          <Button variant="outline" onclick={openImportLxc}>
-            <Container class="w-3.5 h-3.5 mr-1.5" />
-            {t('vms.importLxc')}
-          </Button>
-          <Button variant="outline" onclick={openAppliances}>
-            <Download class="w-3.5 h-3.5 mr-1.5" />
-            {t('vms.communityApps')}
-          </Button>
-          <Button onclick={() => navigate('/vms/new')}>
-            <Plus class="w-3.5 h-3.5 mr-1.5" />
-            {t('vms.create')}
-          </Button>
-        {/if}
+      {#if vms.length && auth.canMutate()}
+        <Button onclick={() => navigate('/vms/new')}>
+          <Plus class="w-3.5 h-3.5 mr-1.5" />
+          {t('vms.create')}
+        </Button>{/if}
+      {#if auth.canMutate() || auth.isAdmin()}
+        <div class="flex flex-wrap gap-2">
+          {#if auth.isAdmin()}
+            <Button variant="outline" onclick={openManageGroups}>{t('vms.manageGroups')}</Button>
+          {/if}
+          {#if auth.canMutate()}
+            <Button variant="outline" onclick={openInstantiate}>
+              <CopyPlus class="w-3.5 h-3.5 mr-1.5" />
+              {t('vms.fromTemplate')}
+            </Button>
+            <!-- With no instances the empty state already offers create, import
+           and community apps; repeating them here made a first run show the
+           same six buttons twice. -->
+            {#if vms.length > 0}
+              <Button variant="outline" onclick={openImport}>
+                <FileUp class="w-3.5 h-3.5 mr-1.5" />
+                {t('vms.importVm')}
+              </Button>
+              <Button variant="outline" onclick={openImportLxc}>
+                <Container class="w-3.5 h-3.5 mr-1.5" />
+                {t('vms.importLxc')}
+              </Button>
+              <Button variant="outline" onclick={openAppliances}>
+                <Download class="w-3.5 h-3.5 mr-1.5" />
+                {t('vms.communityApps')}
+              </Button>
+            {/if}
+          {/if}
+        </div>
       {/if}
     </div>
   {/if}
@@ -2111,43 +2129,69 @@ apt-get update -y
     actions={[
       ...(auth.canMutate()
         ? [
-            { key: 'start', label: t('vms.start'), onClick: () => askBulk('start') },
-            { key: 'shutdown', label: t('vms.shutdown'), onClick: () => askBulk('shutdown') },
-            { key: 'reboot', label: t('vms.reboot'), onClick: () => askBulk('reboot') },
-            { key: 'suspend', label: t('vms.suspend'), onClick: () => askBulk('suspend') },
-            { key: 'resume', label: t('vms.resume'), onClick: () => askBulk('resume') },
-            { key: 'forceoff', label: t('vms.forceOff'), onClick: () => askBulk('forceoff') },
             {
-              key: 'snapshot',
-              label: t('vms.bulkSnapshot'),
-              onClick: () => askBulk('snapshot'),
+              key: 'start',
+              label: t('vms.start'),
+              icon: Play,
+              tone: 'success',
+              onClick: () => askBulk('start'),
             },
             {
-              key: 'autostart-on',
-              label: 'Autostart ON',
-              onClick: () => askBulk('autostart-on'),
+              key: 'shutdown',
+              label: t('vms.shutdown'),
+              icon: PowerOff,
+              onClick: () => askBulk('shutdown'),
             },
             {
-              key: 'autostart-off',
-              label: 'Autostart OFF',
-              onClick: () => askBulk('autostart-off'),
+              key: 'reboot',
+              label: t('vms.reboot'),
+              icon: RotateCw,
+              onClick: () => askBulk('reboot'),
+            },
+            {
+              key: 'suspend',
+              label: t('vms.suspend'),
+              icon: Pause,
+              onClick: () => askBulk('suspend'),
+            },
+            {
+              key: 'resume',
+              label: t('vms.resume'),
+              icon: PlayCircle,
+              onClick: () => askBulk('resume'),
             },
           ]
         : []),
       {
         key: 'assign-group',
         label: t('vms.assignToGroup'),
+        icon: FolderPlus,
+        dividerBefore: auth.canMutate(),
         onClick: () => (
           (showAssignGroup = true),
           (assignGroupNames = new Set(groupFilter !== 'all' ? [groupFilter] : []))
         ),
       },
+      ...(auth.canMutate()
+        ? [
+            {
+              key: 'forceoff',
+              label: t('vms.forceOff'),
+              icon: Zap,
+              tone: 'warning',
+              dividerBefore: true,
+              onClick: () => askBulk('forceoff'),
+            },
+          ]
+        : []),
       ...(auth.isAdmin()
         ? [
             {
               key: 'delete',
               label: t('common.delete'),
+              icon: Trash2,
               variant: 'destructive',
+              dividerBefore: !auth.canMutate(),
               onClick: () => askBulk('delete'),
             },
           ]
@@ -2208,7 +2252,7 @@ apt-get update -y
                 : 'border-border text-muted-foreground hover:text-foreground'}"
             >
               <span class="inline-block w-1.5 h-1.5 rounded-full mr-1.5 {s.c}"></span>
-              {s.l}
+              {stateLabel(s.v)}
               <span class="text-[11px] font-normal">({count})</span>
             </button>
           {/if}
@@ -2565,7 +2609,7 @@ apt-get update -y
                       class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium bg-muted/50 border border-border/50"
                     >
                       <span class="w-1.5 h-1.5 rounded-full {stateDotClass(vm.state)}"></span>
-                      {vm.state}
+                      {stateLabel(vm.state)}
                     </span>
                   </td>
                   <td class="px-3 py-2.5 whitespace-nowrap">
@@ -2635,7 +2679,8 @@ apt-get update -y
                       {#if vm.state === 'running'}
                         <button
                           type="button"
-                          onclick={() => navigate(`/vms/${vm.id}`, { query: vmQuery(vm) })}
+                          onclick={() => quickAction(vm, isContainer(vm) ? 'serial' : 'console')}
+                          disabled={memberOffline(vm)}
                           class="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
                           title={t('vms.openConsole')}
                         >
@@ -2850,19 +2895,18 @@ apt-get update -y
               }
             }}
             onkeydown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
+              if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
                 e.preventDefault();
-                if (!selectMode) navigate(`/vms/${vm.id}`, { query: vmQuery(vm) });
+                e.currentTarget.click();
               }
             }}
             aria-pressed={selectMode ? isSelected : undefined}
-            class="group relative text-left border rounded-lg bg-card transition-[border-color,box-shadow,transform] duration-200 ease-out {menuFor ===
+            class="group relative min-w-0 text-left border rounded-lg bg-card transition-[border-color,box-shadow,transform] duration-200 ease-out {menuFor ===
             vm.id
               ? 'z-50 ring-2 ring-accent/30 shadow-xl'
               : 'z-0'} {(selectMode ? isSelected : false)
               ? 'border-accent ring-1 ring-accent/40'
-              : 'border-border hover:border-border-hover hover:-translate-y-0.5 hover:shadow-md'} {draggedVmId ===
-            vm.id
+              : 'border-border hover:border-border-hover'} {draggedVmId === vm.id
               ? 'opacity-40'
               : ''} {dragOverVmId === vm.id
               ? dragOverAfter
@@ -2871,23 +2915,31 @@ apt-get update -y
               : ''}"
           >
             <div
-              class="aspect-video w-full bg-gradient-to-br from-muted to-background relative overflow-hidden"
+              class="relative overflow-hidden rounded-t-lg border-b border-border bg-muted/40 {viewMode ===
+              'grid'
+                ? 'aspect-video'
+                : 'h-14'}"
             >
-              {#if vm.cover}
-                <img src={vm.cover} alt="" class="w-full h-full object-cover" />
-              {:else}
-                <div
-                  class="absolute inset-0 flex items-center justify-center text-5xl font-bold text-muted-foreground/30 select-none"
-                  aria-hidden="true"
-                >
-                  {(vm.alias || vm.name).charAt(0).toUpperCase()}
-                </div>
+              {#if viewMode === 'grid'}
+                {#if vm.cover}
+                  <img src={vm.cover} alt="" class="w-full h-full object-cover" />
+                {:else}
+                  <div
+                    class="absolute inset-0 grid place-items-center text-5xl font-semibold text-muted-foreground/60 select-none"
+                    aria-hidden="true"
+                  >
+                    {(vm.alias || vm.name).charAt(0).toUpperCase()}
+                  </div>
+                {/if}
               {/if}
               <div
-                class="absolute top-2 left-2 inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-black/70 text-white text-[10px] uppercase tracking-wider backdrop-blur"
+                class="absolute inline-flex items-center gap-2 rounded-md px-2 py-1 text-xs font-medium {viewMode ===
+                'grid'
+                  ? 'top-2 left-2 bg-background/95'
+                  : 'top-3 left-12'}"
               >
-                <span class="w-1.5 h-1.5 rounded-full {stateDotClass(vm.state)}"></span>
-                {vm.state}
+                <span class="size-2 rounded-full {stateDotClass(vm.state)}"></span>
+                {stateLabel(vm.state)}
               </div>
               {#if !selectMode}
                 <button
@@ -2898,9 +2950,9 @@ apt-get update -y
                     e.stopPropagation();
                     togglePin(vm.id);
                   }}
-                  class="absolute bottom-2 left-2 w-6 h-6 rounded-full flex items-center justify-center backdrop-blur transition {pinned
-                    ? 'bg-accent text-white opacity-100'
-                    : 'bg-black/50 text-white/85 opacity-80 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-black/70'}"
+                  class="absolute bottom-1.5 left-1.5 size-8 rounded-md flex items-center justify-center transition {pinned
+                    ? 'bg-primary-strong text-primary-foreground'
+                    : 'bg-card text-muted-foreground hover:text-foreground'}"
                 >
                   <Icon name="pin" size={12} />
                 </button>
@@ -2949,7 +3001,10 @@ apt-get update -y
             <div class="p-3 space-y-2">
               <div class="flex items-center justify-between gap-2">
                 <div class="flex items-center gap-1.5 min-w-0 flex-1">
-                  <div class="font-medium text-sm truncate min-w-0" title={vm.alias || vm.name}>
+                  <div
+                    class="font-semibold text-base [overflow-wrap:anywhere] min-w-0"
+                    title={vm.alias || vm.name}
+                  >
                     {vm.alias || vm.name}
                   </div>
                   {#if haManaged(vm)}
@@ -2979,23 +3034,19 @@ apt-get update -y
                   {/if}
                 </div>
                 <div class="flex items-center gap-1.5 shrink-0">
-                  {#if vm.state === 'running' && vmIps(vm).length}
-                    {@const primaryIp = vmIps(vm)[0]}
+                  {#if vm.state === 'running' && !selectMode}
                     <button
                       type="button"
-                      onclick={(e) => copyIp(primaryIp, e)}
-                      class="group/ip inline-flex items-center gap-1 font-mono text-[10px] text-accent hover:text-accent-hover bg-accent/10 hover:bg-accent/20 px-1.5 py-0.5 rounded transition-colors"
-                      title="{t('vms.copyIp')}: {vmIps(vm).join(', ')}"
+                      class="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                      aria-label={t('vms.openConsole') + ' · ' + (vm.alias || vm.name)}
+                      title={t('vms.openConsole')}
+                      disabled={memberOffline(vm)}
+                      onclick={(e) => {
+                        e.stopPropagation();
+                        quickAction(vm, isContainer(vm) ? 'serial' : 'console');
+                      }}
                     >
-                      {#if copiedIp === primaryIp}
-                        <Check class="w-2.5 h-2.5 text-success" />
-                        <span class="text-success">{t('vms.ipCopied')}</span>
-                      {:else}
-                        <span class="truncate max-w-[85px]">{primaryIp}</span>
-                        <Copy
-                          class="w-2.5 h-2.5 opacity-60 group-hover/ip:opacity-100 transition-opacity"
-                        />
-                      {/if}
+                      <SquareTerminal class="size-4" aria-hidden="true" />
                     </button>
                   {/if}
                   <div class="relative shrink-0">
@@ -3172,8 +3223,8 @@ apt-get update -y
               <div
                 class="flex items-center justify-between gap-2 text-xs text-muted-foreground tnum"
               >
-                <span class="flex items-center gap-1.5 min-w-0">
-                  <span class="truncate min-w-0">{vm.vcpus} vCPU · {formatRAM(vm.ram_mb)}</span>
+                <span class="flex flex-wrap items-center gap-1.5 min-w-0">
+                  <span class="whitespace-nowrap">{vm.vcpus} vCPU · {formatRAM(vm.ram_mb)}</span>
                   {#if vmDiskGB(vm)}
                     <span class="inline-flex items-center gap-1 shrink-0">
                       <HardDrive class="w-3 h-3" />
@@ -3215,6 +3266,25 @@ apt-get update -y
                   </span>
                 </span>
               </div>
+              {#if vm.state === 'running' && !selectMode && vmIps(vm).length}
+                {@const primaryIp = vmIps(vm)[0]}
+                <button
+                  type="button"
+                  onclick={(e) => copyIp(primaryIp, e)}
+                  class="group/ip inline-flex items-center gap-1 font-mono text-xs text-accent hover:text-accent-hover bg-accent/10 hover:bg-accent/20 px-1.5 py-0.5 rounded transition-colors"
+                  title="{t('vms.copyIp')}: {vmIps(vm).join(', ')}"
+                >
+                  {#if copiedIp === primaryIp}
+                    <Check class="w-2.5 h-2.5 text-success" />
+                    <span class="text-success">{t('vms.ipCopied')}</span>
+                  {:else}
+                    <span class="break-all text-left">{primaryIp}</span>
+                    <Copy
+                      class="w-2.5 h-2.5 opacity-60 group-hover/ip:opacity-100 transition-opacity"
+                    />
+                  {/if}
+                </button>
+              {/if}
               {#if vm.state === 'running' && (cpuPts.length > 0 || ramPts.length > 0)}
                 {@const cpuNow = cpuPts.length ? cpuPts[cpuPts.length - 1].v : 0}
                 {@const ramNow = ramPts.length ? ramPts[ramPts.length - 1].v : 0}
@@ -3435,7 +3505,6 @@ apt-get update -y
       <Dialog.Title>{t('vms.appliancesTitle')}</Dialog.Title>
       <Dialog.Description>{t('vms.appliancesDesc')}</Dialog.Description>
     </Dialog.Header>
-    <Alert variant="info">{t('appstore.deployTargetNotice')}</Alert>
 
     {#if auth.isAdmin() && !appDeploying}
       <div class="mb-3 flex justify-end">

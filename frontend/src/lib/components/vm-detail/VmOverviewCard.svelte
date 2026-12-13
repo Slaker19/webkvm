@@ -4,7 +4,7 @@
   import { toast } from '$lib/components/ui/toast';
   import BlockCard from '$lib/components/BlockCard.svelte';
   import { Button } from '$lib/components/ui/button';
-  import { Pencil } from '@lucide/svelte';
+  import { Pencil, Cpu, MemoryStick, Clock } from '@lucide/svelte';
 
   let {
     vm = {},
@@ -68,30 +68,68 @@
   {/if}
 
   <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
-    <div class="border border-border rounded-md p-3 bg-background">
-      <p class="text-2xl font-semibold tnum">{vm?.vcpus ?? 0}</p>
-      <p class="text-xs text-muted-foreground mt-0.5">{t('common.vcpu')}</p>
-      {#if vm?.cpu_usage != null}<p class="text-xs text-accent mt-0.5 tnum">
-          {vm.cpu_usage.toFixed(1)}% used
-        </p>{/if}
+    <div
+      class="min-w-0 rounded-xl border border-border/80 bg-background/55 px-4 py-3 flex items-start justify-between gap-3 shadow-2xs"
+    >
+      <div class="min-w-0">
+        <p class="text-xs font-medium text-muted-foreground">{t('common.vcpu')}</p>
+        <p class="text-2xl font-semibold tracking-tight tnum mt-1">{vm?.vcpus ?? 0}</p>
+        {#if vm?.cpu_usage != null}
+          <p class="text-xs text-accent font-medium mt-1 tnum">
+            {t('vmDetail.usageValue', { value: vm.cpu_usage.toFixed(1) + '%' })}
+          </p>
+        {/if}
+      </div>
+      <div
+        class="w-9 h-9 rounded-lg bg-accent/10 border border-accent/20 text-accent flex items-center justify-center shrink-0"
+      >
+        <Cpu class="w-4 h-4" />
+      </div>
     </div>
-    <div class="border border-border rounded-md p-3 bg-background">
-      <p class="text-2xl font-semibold tnum">{vm?.ram_mb ?? 0}</p>
-      <p class="text-xs text-muted-foreground mt-0.5">{t('vmDetail.ramLabel')}</p>
-      {#if vm?.ram_used_mb != null}<p class="text-xs text-accent mt-0.5 tnum">
-          {vm.ram_used_mb} MB used
-        </p>{/if}
+
+    <div
+      class="min-w-0 rounded-xl border border-border/80 bg-background/55 px-4 py-3 flex items-start justify-between gap-3 shadow-2xs"
+    >
+      <div class="min-w-0">
+        <p class="text-xs font-medium text-muted-foreground">{t('vmDetail.ramLabel')}</p>
+        <p class="text-2xl font-semibold tracking-tight tnum mt-1">{vm?.ram_mb ?? 0}</p>
+        {#if vm?.ram_used_mb != null}
+          <p class="text-xs text-accent font-medium mt-1 tnum">
+            {t('vmDetail.usageValue', { value: vm.ram_used_mb + ' MB' })}
+          </p>
+        {/if}
+      </div>
+      <div
+        class="w-9 h-9 rounded-lg bg-accent/10 border border-accent/20 text-accent flex items-center justify-center shrink-0"
+      >
+        <MemoryStick class="w-4 h-4" />
+      </div>
     </div>
-    <div class="border border-border rounded-md p-3 bg-background">
-      <p class="text-lg font-semibold tnum">{formatUptime(vm?.uptime_sec)}</p>
-      <p class="text-xs text-muted-foreground mt-0.5">{t('vmDetail.uptime')}</p>
+
+    <div
+      class="min-w-0 rounded-xl border border-border/80 bg-background/55 px-4 py-3 flex items-start justify-between gap-3 shadow-2xs"
+    >
+      <div class="min-w-0">
+        <p class="text-xs font-medium text-muted-foreground">{t('vmDetail.uptime')}</p>
+        <p class="text-2xl font-semibold tracking-tight tnum mt-1">
+          {formatUptime(vm?.uptime_sec)}
+        </p>
+      </div>
+      <div
+        class="w-9 h-9 rounded-lg bg-muted/70 border border-border/70 text-muted-foreground flex items-center justify-center shrink-0"
+      >
+        <Clock class="w-4 h-4" />
+      </div>
     </div>
   </div>
-  <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5 text-sm">
-    <div class="flex gap-2">
-      <span class="text-muted-foreground shrink-0">{t('vmDetail.typeLabel')}</span>
+
+  <div
+    class="rounded-xl border border-border/60 bg-muted/20 px-4 py-3 grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2 text-sm"
+  >
+    <div class="flex items-center justify-between gap-3 py-1 border-b border-border/40">
+      <span class="text-xs text-muted-foreground shrink-0">{t('vmDetail.typeLabel')}</span>
       <span
-        class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] uppercase tracking-wider font-medium {isContainerVm
+        class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] uppercase tracking-wider font-semibold {isContainerVm
           ? 'border-warning/30 bg-warning/10 text-warning'
           : 'border-accent/30 bg-accent/10 text-accent'}"
       >
@@ -99,45 +137,54 @@
       </span>
     </div>
     {#if vm?.os_type}
-      <div class="flex gap-2">
-        <span class="text-muted-foreground shrink-0">{t('vmDetail.os')}</span><span class="truncate"
+      <div class="flex items-center justify-between gap-3 py-1 border-b border-border/40">
+        <span class="text-xs text-muted-foreground shrink-0">{t('vmDetail.os')}</span>
+        <span class="truncate font-medium text-foreground/90"
           >{vm.os_type}{vm.os_version ? ' ' + vm.os_version : ''}</span
         >
       </div>
     {/if}
     {#if !isContainerVm}
-      <div class="flex gap-2">
-        <span class="text-muted-foreground shrink-0">{t('vmDetail.chipset')}</span><span
-          >{vm?.chipset || ''}</span
-        >
+      <div class="flex items-center justify-between gap-3 py-1 border-b border-border/40">
+        <span class="text-xs text-muted-foreground shrink-0">{t('vmDetail.chipset')}</span>
+        <span class="font-mono text-xs text-foreground/90">{vm?.chipset || '—'}</span>
       </div>
-      <div class="flex gap-2">
-        <span class="text-muted-foreground shrink-0">{t('vmDetail.secureBoot')}</span><span
-          >{vm?.secure_boot ? t('common.yes') : t('common.no')}</span
+      <div class="flex items-center justify-between gap-3 py-1 border-b border-border/40">
+        <span class="text-xs text-muted-foreground shrink-0">{t('vmDetail.secureBoot')}</span>
+        <span
+          class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border {vm?.secure_boot
+            ? 'border-success/30 bg-success/10 text-success'
+            : 'border-border/70 bg-muted/50 text-muted-foreground'}"
         >
+          {vm?.secure_boot ? t('common.yes') : t('common.no')}
+        </span>
       </div>
-      <div class="flex gap-2">
-        <span class="text-muted-foreground shrink-0">{t('vmDetail.tpm')}</span><span
-          >{vm?.tpm_enabled ? t('common.yes') : t('common.no')}</span
+      <div class="flex items-center justify-between gap-3 py-1 border-b border-border/40">
+        <span class="text-xs text-muted-foreground shrink-0">{t('vmDetail.tpm')}</span>
+        <span
+          class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border {vm?.tpm_enabled
+            ? 'border-success/30 bg-success/10 text-success'
+            : 'border-border/70 bg-muted/50 text-muted-foreground'}"
         >
+          {vm?.tpm_enabled ? t('common.yes') : t('common.no')}
+        </span>
       </div>
-      <div class="flex gap-2">
-        <span class="text-muted-foreground shrink-0">{t('vmDetail.bios')}</span><span
-          class="capitalize">{vm?.firmware || '?'}</span
-        >
+      <div class="flex items-center justify-between gap-3 py-1 border-b border-border/40">
+        <span class="text-xs text-muted-foreground shrink-0">{t('vmDetail.bios')}</span>
+        <span class="font-mono text-xs capitalize text-foreground/90">{vm?.firmware || '?'}</span>
       </div>
-      <div class="flex gap-2">
-        <span class="text-muted-foreground shrink-0">{t('vmDetail.cpuMode')}</span><span
+      <div class="flex items-center justify-between gap-3 py-1 border-b border-border/40">
+        <span class="text-xs text-muted-foreground shrink-0">{t('vmDetail.cpuMode')}</span>
+        <span class="font-mono text-xs text-foreground/90"
           >{vm?.cpu_mode || 'host-passthrough'}</span
         >
       </div>
-      <div class="flex gap-2">
-        <span class="text-muted-foreground shrink-0">{t('vmDetail.video')}</span><span
-          >{vm?.video_model || 'virtio'}</span
-        >
+      <div class="flex items-center justify-between gap-3 py-1 border-b border-border/40">
+        <span class="text-xs text-muted-foreground shrink-0">{t('vmDetail.video')}</span>
+        <span class="font-mono text-xs text-foreground/90">{vm?.video_model || 'virtio'}</span>
       </div>
-      <div class="flex items-center gap-2">
-        <span class="text-muted-foreground shrink-0">{t('vmDetail.boot')}</span>
+      <div class="flex items-center justify-between gap-3 py-1 sm:col-span-2">
+        <span class="text-xs text-muted-foreground shrink-0">{t('vmDetail.boot')}</span>
         <select
           bind:value={bootDevice}
           onchange={() =>

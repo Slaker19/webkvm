@@ -138,3 +138,18 @@ func TestHelperScriptsMetadataAndNormalization(t *testing.T) {
 		t.Fatal("expected NUL byte rejection")
 	}
 }
+
+func TestCreateHelperWithContainerBaseWithoutDiskURL(t *testing.T) {
+	store := NewStore(filepath.Join(t.TempDir(), "catalog.json"))
+	err := store.Create(Appliance{ID: "custom-helper", Name: "Custom helper", IsHelperScript: true, BaseImage: "images:debian/13"})
+	if err != nil {
+		t.Fatalf("create helper: %v", err)
+	}
+	got, ok := store.Get("custom-helper")
+	if !ok || got.BaseImage != "images:debian/13" || got.URL != "" {
+		t.Fatalf("unexpected helper: %+v", got)
+	}
+	if err := store.Create(Appliance{ID: "missing-image", Name: "Missing image"}); err == nil {
+		t.Fatal("disk image without URL was accepted")
+	}
+}

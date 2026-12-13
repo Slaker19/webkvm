@@ -3,6 +3,7 @@ package api
 import (
 	"archive/tar"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -640,7 +641,13 @@ func (h *Handler) doDownloadISO(jobID string, name, poolName string) {
 	}
 
 	const maxDownloadBytes int64 = 10 << 30
+	registerDownloadControl(jobID)
+	defer dropDownloadControl(jobID)
 	if _, err := secureDownloadWithProgress(jobID, j.URL, destPath, 30*time.Minute, maxDownloadBytes); err != nil {
+		if errors.Is(err, errDownloadCancelled) {
+			updateJobStatus(jobID, "cancelled", "Download cancelled")
+			return
+		}
 		updateJob(jobID, 0, "error", err.Error())
 		return
 	}

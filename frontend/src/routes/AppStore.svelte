@@ -12,7 +12,7 @@
   import CardGridSkeleton from '$lib/components/CardGridSkeleton.svelte';
   import EmptyState from '$lib/components/EmptyState.svelte';
   import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
-  import Alert from '$lib/components/Alert.svelte';
+  import PageHeader from '$lib/components/PageHeader.svelte';
   import HelperScriptsPanel from '$lib/components/HelperScriptsPanel.svelte';
   import { t } from '$lib/i18n.svelte.js';
   import { navigate } from '$lib/router.svelte.js';
@@ -78,6 +78,8 @@
 
   // Script Studio (Admin Drawer) State
   let showScriptStudio = $state(false);
+  let imageEditor = $state(null);
+  let savingImage = $state(false);
   let editingApp = $state(null);
   let scriptForm = $state({
     id: '',
@@ -400,11 +402,12 @@
         id: app.id,
         name: app.name,
         description: app.description || '',
-        category: app.category || 'devops',
-        default_type: app.default_type || 'container',
-        base_image: app.base_image || 'images:ubuntu/26.04',
-        port: app.port || 8080,
-        web_path: app.web_path || '/',
+        category: app.category ?? '',
+        default_type: app.default_type ?? '',
+        base_image: app.base_image ?? '',
+        base_image_id: app.base_image_id ?? '',
+        port: app.port ?? 0,
+        web_path: app.web_path ?? '',
         vcpus: app.vcpus || 2,
         ram_mb: app.ram_mb || 2048,
         disk_gb: app.disk_gb || 10,
@@ -427,7 +430,8 @@
         category: 'devops',
         default_type: 'container',
         base_image: 'images:ubuntu/26.04',
-        port: 8080,
+        base_image_id: '',
+        port: 0,
         web_path: '/',
         vcpus: 2,
         ram_mb: 2048,
@@ -516,33 +520,56 @@ EOF\n`;
     scriptForm.provision_script += block;
   }
 
+  async function saveImageEditor() {
+    if (!imageEditor?.name?.trim() || !imageEditor?.url?.trim()) {
+      toast.error(t('appstore.imageRequired'));
+      return;
+    }
+    savingImage = true;
+    try {
+      await api.updateAppliance(imageEditor.id, imageEditor);
+      imageEditor = null;
+      await loadData();
+      toast.success(t('appstore.scriptUpdated'));
+    } catch (error) {
+      toast.error(error.message || t('appstore.deployError'));
+    } finally {
+      savingImage = false;
+    }
+  }
+
   async function saveCustomScript() {
     if (!scriptForm.id.trim() || !scriptForm.name.trim()) {
       toast.error(t('appstore.idAndNameRequired'));
       return;
     }
+    if (scriptForm.default_type === 'vm' && !scriptForm.base_image_id) {
+      toast.error(t('appstore.kvmBaseRequired'));
+      return;
+    }
     savingScript = true;
     try {
       const payload = {
+        ...(editingApp || {}),
         id: scriptForm.id.trim(),
         name: scriptForm.name.trim(),
         description: scriptForm.description.trim(),
         category: scriptForm.category,
         default_type: scriptForm.default_type,
         base_image: scriptForm.base_image,
-        port: Number(scriptForm.port) || 80,
-        web_path: scriptForm.web_path.trim() || '/',
+        port: Number(scriptForm.port) || 0,
+        web_path: scriptForm.web_path.trim(),
         vcpus: Number(scriptForm.vcpus) || 2,
         ram_mb: Number(scriptForm.ram_mb) || 2048,
         disk_gb: Number(scriptForm.disk_gb) || 10,
         documentation_url: scriptForm.documentation_url.trim(),
         is_helper_script: true,
-        cloud_init_supported: true,
+        cloud_init_supported: editingApp?.cloud_init_supported ?? true,
         provision_script: scriptForm.provision_script,
-        format: 'qcow2',
-        compression: 'none',
-        url: 'https://cloud-images.ubuntu.com/resolute/current/resolute-server-cloudimg-amd64.img',
-        base_image_id: 'ubuntu-26.04',
+        format: editingApp?.format || 'qcow2',
+        compression: editingApp?.compression || 'none',
+        url: editingApp?.url || '',
+        base_image_id: scriptForm.base_image_id || '',
       };
 
       if (editingApp) {
@@ -582,115 +609,106 @@ EOF\n`;
   }
 </script>
 
-<div class="flex-1 flex flex-col min-h-0 bg-background overflow-y-auto">
-  <!-- Top Banner & Header -->
-  <div class="p-4 sm:p-6 pb-2 sm:pb-3 border-b border-border bg-card/60 backdrop-blur-md">
-    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-      <div>
-        <div class="flex items-center gap-2.5 mb-1">
-          <div class="w-8 h-8 rounded-xl bg-accent/15 flex items-center justify-center text-accent">
-            <Icon name="package" size={20} />
-          </div>
-          <h1 class="text-xl font-bold tracking-tight text-foreground">
-            {t('appstore.title')}
-          </h1>
-          <span
-            class="text-xs px-2.5 py-0.5 rounded-full bg-success/10 text-success font-medium border border-success/20 flex items-center gap-1"
-          >
-            <Icon name="box" size={12} /> Incus LXC 1-Clic
-          </span>
-        </div>
-        <p class="text-xs text-muted-foreground max-w-2xl">
-          {t('appstore.subtitle')}
-        </p>
-      </div>
-
-      <!-- Action Buttons -->
-      <div class="flex items-center gap-2">
-        {#if auth.role === 'admin'}
-          <Button size="sm" onclick={() => openScriptStudio(null)} class="font-semibold shadow-sm">
-            <Icon name="plus" size={14} class="mr-1.5" />
-            <span>{t('appstore.createScript')}</span>
-          </Button>
-        {/if}
-        <Button variant="outline" size="sm" onclick={loadData} title={t('appstore.reloadCatalog')}>
-          <Icon name="refresh" size={14} />
+<div class="p-3 sm:p-5 w-full max-w-[1700px] mx-auto space-y-5">
+  <PageHeader title={t('appstore.title')} subtitle={t('appstore.deployTargetNotice')}>
+    {#snippet actions()}
+      <span
+        class="text-xs px-2.5 py-1 rounded-full bg-success/10 text-success font-medium border border-success/20 inline-flex items-center gap-1"
+      >
+        <Icon name="box" size={12} /> Incus LXC 1-Clic
+      </span>
+      {#if auth.role === 'admin'}
+        <Button size="sm" onclick={() => openScriptStudio(null)} class="font-semibold shadow-sm">
+          <Icon name="plus" size={14} class="mr-1.5" />
+          <span>{t('appstore.createScript').replace(/^\+\s*/, '')}</span>
         </Button>
-      </div>
-    </div>
+      {/if}
+      <Button variant="outline" size="sm" onclick={loadData} title={t('appstore.reloadCatalog')}>
+        <Icon name="refresh" size={14} />
+      </Button>
+    {/snippet}
+  </PageHeader>
 
-    <div class="mt-3">
-      <Alert variant="info">{t('appstore.deployTargetNotice')}</Alert>
-    </div>
-
-    <!--
-      Source switch. The curated catalog and the community scripts are
-      kept as separate views rather than merged into one list: they carry
-      very different trust levels (WebKVM-verified images vs third-party
-      shell run as root), and blending them would hide that distinction
-      exactly where the user is choosing what to install.
-    -->
-    {#if auth.isAdmin()}
-      <div class="mt-4 inline-flex rounded-xl bg-muted/60 p-1 border border-border text-xs gap-1">
-        <button
-          onclick={() => (sourceView = 'curated')}
-          class="px-3.5 py-1.5 rounded-lg font-medium transition-colors flex items-center gap-1.5 {sourceView ===
-          'curated'
-            ? 'bg-background text-foreground shadow-xs font-semibold'
-            : 'text-muted-foreground hover:text-foreground'}"
-        >
-          <Icon name="package" size={13} class={sourceView === 'curated' ? 'text-accent' : ''} />
-          <span>{t('appstore.officialTab')}</span>
-        </button>
-        <button
-          onclick={() => (sourceView = 'community')}
-          class="px-3.5 py-1.5 rounded-lg font-medium transition-colors flex items-center gap-1.5 {sourceView ===
-          'community'
-            ? 'bg-background text-foreground shadow-xs font-semibold'
-            : 'text-muted-foreground hover:text-foreground'}"
-        >
-          <Icon name="code" size={13} class={sourceView === 'community' ? 'text-accent' : ''} />
-          <span>{t('appstore.communityTab')}</span>
-          <span class="text-[10px] px-1.5 py-0.2 rounded-full bg-accent/15 text-accent font-bold"
-            >630+</span
+  <!--
+    Source switch. The curated catalog and the community scripts are
+    kept as separate views rather than merged into one list: they carry
+    very different trust levels (WebKVM-verified images vs third-party
+    shell run as root), and blending them would hide that distinction
+    exactly where the user is choosing what to install.
+  -->
+  <div class="rounded-2xl border border-border/80 bg-card/70 p-3.5 space-y-3 shadow-2xs">
+    <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      <div class="flex flex-wrap items-center gap-3 flex-1 min-w-0">
+        {#if auth.isAdmin()}
+          <div
+            class="inline-flex rounded-xl bg-muted/60 p-1 border border-border text-xs gap-1 shrink-0"
           >
-        </button>
-      </div>
-    {/if}
-
-    {#if sourceView === 'curated'}
-      <!-- Search & Filters Toolbar -->
-      <div class="mt-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <!-- Search Input -->
-        <div class="relative flex-1 max-w-md">
-          <Icon
-            name="search"
-            size={15}
-            class="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none"
-          />
-          <input
-            type="text"
-            placeholder={t('appstore.searchPlaceholder')}
-            aria-label={t('appstore.searchPlaceholder')}
-            bind:value={searchQuery}
-            class="w-full pl-9 pr-3 py-1.5 rounded-xl bg-background border border-border text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent"
-          />
-          {#if searchQuery}
             <button
-              onclick={() => (searchQuery = '')}
-              class="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              onclick={() => (sourceView = 'curated')}
+              class="px-3 py-1.5 rounded-lg font-medium transition-colors flex items-center gap-1.5 {sourceView ===
+              'curated'
+                ? 'bg-background text-foreground shadow-xs font-semibold'
+                : 'text-muted-foreground hover:text-foreground'}"
             >
-              <Icon name="x" size={13} />
+              <Icon
+                name="package"
+                size={13}
+                class={sourceView === 'curated' ? 'text-accent' : ''}
+              />
+              <span>{t('appstore.officialTab')}</span>
             </button>
-          {/if}
-        </div>
+            <button
+              onclick={() => (sourceView = 'community')}
+              class="px-3 py-1.5 rounded-lg font-medium transition-colors flex items-center gap-1.5 {sourceView ===
+              'community'
+                ? 'bg-background text-foreground shadow-xs font-semibold'
+                : 'text-muted-foreground hover:text-foreground'}"
+            >
+              <Icon name="code" size={13} class={sourceView === 'community' ? 'text-accent' : ''} />
+              <span>{t('appstore.communityTab')}</span>
+              <span
+                class="text-[10px] px-1.5 py-0.5 rounded-full bg-accent/15 text-accent font-bold tnum"
+                >630+</span
+              >
+            </button>
+          </div>
+        {/if}
 
-        <!-- Type Filter Buttons -->
-        <div class="inline-flex rounded-xl bg-muted/60 p-1 border border-border text-xs">
+        {#if sourceView === 'curated'}
+          <div class="relative flex-1 min-w-[220px] max-w-md">
+            <Icon
+              name="search"
+              size={15}
+              class="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none"
+            />
+            <input
+              type="text"
+              placeholder={t('appstore.searchPlaceholder')}
+              aria-label={t('appstore.searchPlaceholder')}
+              bind:value={searchQuery}
+              class="w-full pl-9 pr-8 py-1.5 rounded-xl bg-background border border-border text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent"
+            />
+            {#if searchQuery}
+              <button
+                onclick={() => (searchQuery = '')}
+                class="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                aria-label={t('appstore.clearFilters')}
+              >
+                <Icon name="x" size={13} />
+              </button>
+            {/if}
+          </div>
+        {/if}
+      </div>
+
+      {#if sourceView === 'curated'}
+        <div
+          class="inline-flex rounded-xl bg-muted/60 p-1 border border-border text-xs shrink-0 self-start lg:self-auto"
+        >
           <button
             onclick={() => (typeFilter = 'all')}
             class="px-2.5 py-1 rounded-lg font-medium transition-colors {typeFilter === 'all'
-              ? 'bg-background text-foreground shadow-sm font-semibold'
+              ? 'bg-background text-foreground shadow-xs font-semibold'
               : 'text-muted-foreground hover:text-foreground'}"
           >
             {t('appstore.filterAll')}
@@ -699,7 +717,7 @@ EOF\n`;
             onclick={() => (typeFilter = 'container')}
             class="px-2.5 py-1 rounded-lg font-medium transition-colors flex items-center gap-1.5 {typeFilter ===
             'container'
-              ? 'bg-background text-foreground shadow-sm font-semibold'
+              ? 'bg-background text-foreground shadow-xs font-semibold'
               : 'text-muted-foreground hover:text-foreground'}"
           >
             <Icon name="box" size={12} class="text-success" />
@@ -708,23 +726,27 @@ EOF\n`;
           <button
             onclick={() => (typeFilter = 'vm')}
             class="px-2.5 py-1 rounded-lg font-medium transition-colors {typeFilter === 'vm'
-              ? 'bg-background text-foreground shadow-sm font-semibold'
+              ? 'bg-background text-foreground shadow-xs font-semibold'
               : 'text-muted-foreground hover:text-foreground'}"
           >
             {t('appstore.filterKVM')}
           </button>
         </div>
-      </div>
+      {/if}
+    </div>
 
+    {#if sourceView === 'curated'}
       <!-- Category Filter Tabs -->
-      <div class="mt-4 flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none text-xs">
+      <div
+        class="pt-2.5 border-t border-border/50 flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-none text-xs"
+      >
         {#each CATEGORIES as cat (cat.id)}
           <button
             onclick={() => (activeTab = cat.id)}
-            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl transition shrink-0 font-medium {activeTab ===
+            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition shrink-0 font-medium {activeTab ===
             cat.id
-              ? 'bg-primary-strong text-primary-foreground font-semibold shadow-sm'
-              : 'bg-card text-muted-foreground hover:text-foreground hover:bg-muted border border-border'}"
+              ? 'bg-accent/15 text-accent border border-accent/30 font-semibold'
+              : 'bg-background/50 text-muted-foreground hover:text-foreground hover:bg-muted/70 border border-border/70'}"
           >
             <Icon name={cat.icon} size={13} />
             <span>{t(cat.labelKey) || cat.id}</span>
@@ -735,7 +757,7 @@ EOF\n`;
   </div>
 
   <!-- Main Content Grid -->
-  <div class="p-4 sm:p-6">
+  <div>
     {#if sourceView === 'community' && auth.isAdmin()}
       <HelperScriptsPanel onDeploy={openDeployModal} />
     {:else if loading}
@@ -766,57 +788,63 @@ EOF\n`;
       <!-- Cards Grid -->
       <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
         {#each filteredAppliances as app (app.id)}
+          {@const isLxc = app.default_type === 'container' || app.is_helper_script}
           <div
-            class="group relative flex flex-col rounded-2xl border border-border bg-card hover:border-accent/40 hover:shadow-lg transition duration-200 overflow-hidden"
+            class="group relative flex flex-col rounded-2xl border border-border/80 bg-card/90 hover:border-accent/45 hover:shadow-md hover:-translate-y-0.5 transition duration-200 overflow-hidden"
           >
             <!-- Card Header -->
             <div class="p-4 pb-3 flex items-start gap-3">
               <!-- App Icon Badge -->
               <div
-                class="w-11 h-11 rounded-xl bg-accent/10 border border-accent/20 flex items-center justify-center text-accent shrink-0 shadow-sm group-hover:scale-105 transition-transform"
+                class="w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 shadow-2xs group-hover:scale-105 transition-transform {isLxc
+                  ? 'bg-success/10 border-success/20 text-success'
+                  : 'bg-accent/10 border-accent/20 text-accent'}"
               >
                 {#if app.id.includes('docker') || app.id.includes('portainer')}
-                  <Icon name="box" size={22} />
+                  <Icon name="box" size={20} />
                 {:else if app.id.includes('pihole') || app.id.includes('adguard')}
-                  <Icon name="shield" size={22} />
+                  <Icon name="shield" size={20} />
                 {:else if app.id.includes('uptime') || app.id.includes('beszel') || app.id.includes('grafana')}
-                  <Icon name="activity" size={22} />
+                  <Icon name="activity" size={20} />
                 {:else if app.id.includes('wireguard') || app.id.includes('openvpn')}
-                  <Icon name="lock" size={22} />
+                  <Icon name="lock" size={20} />
                 {:else if app.id.includes('n8n')}
-                  <Icon name="zap" size={22} />
+                  <Icon name="zap" size={20} />
                 {:else if app.id.includes('jellyfin')}
-                  <Icon name="play" size={22} />
+                  <Icon name="play" size={20} />
                 {:else}
-                  <Icon name="package" size={22} />
+                  <Icon name="package" size={20} />
                 {/if}
               </div>
 
               <!-- Title & Category -->
               <div class="flex-1 min-w-0">
-                <div class="flex items-center justify-between gap-1">
-                  <h3 class="font-bold text-sm text-foreground truncate" title={app.name}>
+                <div class="flex items-center justify-between gap-1.5">
+                  <h3 class="font-semibold text-sm text-foreground truncate" title={app.name}>
                     {app.name}
                   </h3>
-                  {#if app.default_type === 'container' || app.is_helper_script}
+                  {#if isLxc}
                     <span
-                      class="px-1.5 py-0.5 rounded-md bg-success/10 text-success font-mono text-[10px] font-medium border border-success/20 shrink-0 flex items-center gap-1"
+                      class="px-1.5 py-0.5 rounded-md bg-success/10 text-success font-mono text-[10px] font-semibold border border-success/20 shrink-0 flex items-center gap-1"
                     >
                       <Icon name="box" size={10} /> LXC
                     </span>
                   {:else}
                     <span
-                      class="px-1.5 py-0.5 rounded-md bg-accent/10 text-accent font-mono text-[10px] font-medium border border-accent/20 shrink-0 flex items-center gap-1"
+                      class="px-1.5 py-0.5 rounded-md bg-accent/10 text-accent font-mono text-[10px] font-semibold border border-accent/20 shrink-0 flex items-center gap-1"
                     >
                       <Icon name="cpu" size={10} /> KVM
                     </span>
                   {/if}
                 </div>
-                <div class="flex items-center gap-1.5 text-[11px] text-muted-foreground mt-0.5">
-                  <span class="capitalize">{app.category}</span>
+                <div class="flex items-center gap-1.5 text-[11px] text-muted-foreground mt-1">
+                  <span class="capitalize truncate">{app.category}</span>
                   {#if app.port}
-                    <span>•</span>
-                    <span class="font-mono text-accent font-semibold">:{app.port}</span>
+                    <span
+                      class="px-1.5 py-0.5 rounded bg-accent/10 text-accent font-mono text-[10px] font-semibold tnum"
+                    >
+                      :{app.port}
+                    </span>
                   {/if}
                 </div>
               </div>
@@ -829,65 +857,80 @@ EOF\n`;
               </p>
             </div>
 
-            <!-- Card Metadata Badges -->
-            <div
-              class="px-4 py-2.5 mt-2 flex items-center gap-2 border-t border-border/50 text-[11px] font-mono text-muted-foreground bg-muted/20"
-            >
-              <span class="flex items-center gap-1">
-                <Icon name="cpu" size={12} class="text-muted-foreground" />
+            <!-- Card Metadata Specs -->
+            <div class="px-4 py-3 flex flex-wrap items-center gap-1.5 text-[11px] font-mono tnum">
+              <span
+                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-muted/50 border border-border/60 text-muted-foreground"
+              >
+                <Icon name="cpu" size={11} />
                 {app.vcpus}C
               </span>
-              <span>•</span>
-              <span>{Math.round((app.ram_mb / 1024) * 10) / 10} GB</span>
-              <span>•</span>
-              <span>{app.disk_gb} GB</span>
-              {#if app.base_image}
-                <span
-                  class="ml-auto text-[10px] text-muted-foreground/80 truncate max-w-[90px]"
-                  title={app.base_image}>{app.base_image}</span
-                >
-              {/if}
+              <span
+                class="inline-flex items-center px-2 py-0.5 rounded-md bg-muted/50 border border-border/60 text-muted-foreground"
+              >
+                {Math.round((app.ram_mb / 1024) * 10) / 10} GB
+              </span>
+              <span
+                class="inline-flex items-center px-2 py-0.5 rounded-md bg-muted/50 border border-border/60 text-muted-foreground"
+              >
+                {app.disk_gb} GB
+              </span>
             </div>
 
             <!-- Card Actions -->
-            <div class="p-3 pt-2 flex items-center justify-between gap-2 border-t border-border">
-              {#if auth.role === 'admin'}
-                <button
-                  onclick={() => openScriptStudio(app)}
-                  class="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
-                  title={t('appstore.editScriptConfig')}
-                >
-                  <Icon name="pencil" size={13} />
-                </button>
-                {#if !app.builtin}
-                  <button
-                    onclick={() => deleteApp(app)}
-                    class="p-1.5 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
-                    aria-label={t('appstore.deleteAppTitle')}
-                    title={t('appstore.deleteAppTitle')}
-                  >
-                    <Icon name="trash" size={13} />
-                  </button>
+            <div
+              class="px-3.5 py-2.5 flex items-center justify-between gap-2 border-t border-border/60 bg-muted/15"
+            >
+              <div class="flex items-center gap-1">
+                {#if auth.role === 'admin'}
+                  {#if app.is_helper_script}
+                    <button
+                      onclick={() => openScriptStudio(app)}
+                      class="w-7 h-7 rounded-lg inline-flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                      title={t('appstore.editScriptConfig')}
+                    >
+                      <Icon name="pencil" size={13} />
+                    </button>
+                  {:else}
+                    <button
+                      onclick={() => (imageEditor = { ...app })}
+                      class="w-7 h-7 rounded-lg inline-flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                      aria-label={t('appstore.imageEdit')}
+                      title={t('appstore.imageEdit')}
+                    >
+                      <Icon name="pencil" size={13} />
+                    </button>
+                  {/if}
+                  {#if !app.builtin}
+                    <button
+                      onclick={() => deleteApp(app)}
+                      class="w-7 h-7 rounded-lg inline-flex items-center justify-center text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
+                      aria-label={t('appstore.deleteAppTitle')}
+                      title={t('appstore.deleteAppTitle')}
+                    >
+                      <Icon name="trash" size={13} />
+                    </button>
+                  {/if}
                 {/if}
-              {/if}
 
-              {#if app.documentation_url}
-                <a
-                  href={safeHref(app.documentation_url)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="p-1.5 rounded-lg text-muted-foreground hover:text-accent hover:bg-muted transition-colors inline-flex items-center"
-                  title={t('appstore.officialDocs')}
-                >
-                  <Icon name="externalLink" size={13} />
-                </a>
-              {/if}
+                {#if app.documentation_url}
+                  <a
+                    href={safeHref(app.documentation_url)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="w-7 h-7 rounded-lg inline-flex items-center justify-center text-muted-foreground hover:text-accent hover:bg-muted transition-colors"
+                    title={t('appstore.officialDocs')}
+                  >
+                    <Icon name="externalLink" size={13} />
+                  </a>
+                {/if}
+              </div>
 
               <Button
-                size="xs"
-                variant="primary"
+                size="sm"
+                variant="outline"
                 onclick={() => openDeployModal(app)}
-                class="ml-auto font-semibold flex items-center gap-1 shadow-sm"
+                class="ml-auto h-7 px-3 text-xs font-semibold border-accent/35 bg-accent/10 text-accent hover:bg-accent hover:text-white transition-colors gap-1"
               >
                 <span>{t('appstore.deployOneClick')}</span>
                 <Icon name="arrowRight" size={12} />
@@ -1535,19 +1578,30 @@ EOF\n`;
             </select>
           </div>
           <div>
-            <label for="script-base-select" class="text-xs font-semibold text-foreground block mb-1"
-              >{t('appstore.scriptBaseImage')}</label
-            >
-            <select
-              id="script-base-select"
-              bind:value={scriptForm.base_image}
-              class="input w-full text-xs font-mono"
-            >
-              <option value="images:ubuntu/26.04">images:ubuntu/26.04</option>
-              <option value="images:ubuntu/24.04">images:ubuntu/24.04</option>
-              <option value="images:debian/12">images:debian/12</option>
-              <option value="images:alpine/3.20">images:alpine/3.20</option>
-            </select>
+            {#if scriptForm.default_type === 'vm'}
+              <label for="script-kvm-base" class="text-xs font-semibold block mb-1"
+                >{t('appstore.kvmBase')}</label
+              >
+              <select
+                id="script-kvm-base"
+                bind:value={scriptForm.base_image_id}
+                class="input w-full text-xs"
+              >
+                <option value="">{t('appstore.kvmBaseChoose')}</option>
+                {#each appliances.filter((a) => a.id !== scriptForm.id && !a.is_helper_script && a.cloud_init_supported && a.url && a.format === 'qcow2') as base (base.id)}
+                  <option value={base.id}>{base.name}</option>
+                {/each}
+              </select>
+            {:else}
+              <label for="script-base-select" class="text-xs font-semibold block mb-1"
+                >{t('appstore.scriptBaseImage')}</label
+              >
+              <input
+                id="script-base-select"
+                bind:value={scriptForm.base_image}
+                class="input w-full text-xs font-mono"
+              />
+            {/if}
           </div>
         </div>
 
@@ -1674,3 +1728,49 @@ EOF\n`;
   loading={confirmState.loading}
   onConfirm={confirmState.onConfirm}
 />
+
+<Dialog.Root
+  open={!!imageEditor}
+  onOpenChange={(open) => {
+    if (!open) imageEditor = null;
+  }}
+>
+  <Dialog.Content class="sm:max-w-xl">
+    {#if imageEditor}
+      <Dialog.Header
+        ><Dialog.Title>{t('appstore.imageEdit')} · {imageEditor.name}</Dialog.Title></Dialog.Header
+      >
+      <div class="space-y-3">
+        <label class="block text-sm"
+          >{t('appstore.scriptNameRequired')}<Input bind:value={imageEditor.name} /></label
+        >
+        <label class="block text-sm"
+          >{t('appstore.applianceDescription')}<Input bind:value={imageEditor.description} /></label
+        >
+        <label class="block text-sm"
+          >{t('appstore.imageURL')}<Input type="url" bind:value={imageEditor.url} /></label
+        >
+        <label class="block text-sm"
+          >{t('appstore.imageFormat')}<select class="input w-full" bind:value={imageEditor.format}
+            ><option value="qcow2">qcow2</option><option value="raw">raw</option></select
+          ></label
+        >
+        <label class="block text-sm"
+          >{t('appstore.imageCompression')}<select
+            class="input w-full"
+            bind:value={imageEditor.compression}
+            ><option value="none">none</option><option value="gz">gz</option><option value="xz"
+              >xz</option
+            ><option value="bz2">bz2</option></select
+          ></label
+        >
+      </div>
+      <Dialog.Footer
+        ><Button variant="outline" onclick={() => (imageEditor = null)}>{t('common.cancel')}</Button
+        ><Button onclick={saveImageEditor} disabled={savingImage}
+          >{t('appstore.saveToCatalog')}</Button
+        ></Dialog.Footer
+      >
+    {/if}
+  </Dialog.Content>
+</Dialog.Root>

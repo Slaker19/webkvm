@@ -624,3 +624,41 @@ func TestInstanceRootPool(t *testing.T) {
 		})
 	}
 }
+
+func TestParseIncusGuestTelemetry(t *testing.T) {
+	raw := `6.8.0-45-generic
+x86_64
+NAME="Ubuntu"
+VERSION="24.04.1 LTS (Noble Numbat)"
+ID=ubuntu
+VERSION_ID="24.04"
+PRETTY_NAME="Ubuntu 24.04.1 LTS"
+---DF---
+/dev/sda1      10485760   3145728   7340032      30% /
+`
+	var info compute.GuestInfo
+	parseIncusGuestTelemetry(raw, &info)
+	if info.OS == nil {
+		t.Fatal("expected OS info to be populated")
+	}
+	if info.OS.ID != "ubuntu" || info.OS.PrettyName != "Ubuntu 24.04.1 LTS" || info.OS.KernelRelease != "6.8.0-45-generic" || info.OS.Machine != "x86_64" {
+		t.Errorf("unexpected OS info: %+v", info.OS)
+	}
+	if len(info.Filesystems) != 1 {
+		t.Fatalf("expected 1 filesystem, got %d", len(info.Filesystems))
+	}
+	fs := info.Filesystems[0]
+	if fs.Mountpoint != "/" || fs.TotalBytes != 10485760*1024 || fs.UsedBytes != 3145728*1024 || fs.UsedPct != 30 {
+		t.Errorf("unexpected filesystem: %+v", fs)
+	}
+}
+
+func TestIncusGuestStubsRequireClient(t *testing.T) {
+	b := &IncusBackend{}
+	if _, err := b.GetGuestInfo("ct1"); !errors.Is(err, compute.ErrNotImplemented) {
+		t.Errorf("GetGuestInfo err = %v, want ErrNotImplemented", err)
+	}
+	if _, err := b.GuestExec("ct1", "id", nil, 5); !errors.Is(err, compute.ErrNotImplemented) {
+		t.Errorf("GuestExec err = %v, want ErrNotImplemented", err)
+	}
+}

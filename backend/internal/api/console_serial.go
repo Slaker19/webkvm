@@ -299,7 +299,11 @@ func (h *Handler) HostTerminal(w http.ResponseWriter, r *http.Request) {
 	cmd := exec.Command("/bin/login", "-p")
 	cmd.Env = hostTerminalEnv()
 
-	ptmx, err := pty.StartWithAttrs(cmd, &pty.Winsize{Cols: uint16(cols), Rows: uint16(rows)}, &syscall.SysProcAttr{Setsid: true})
+	// Default attrs (Setsid + Setctty): login needs a controlling
+	// terminal. Passing a custom SysProcAttr with only Setsid created a
+	// pty WITHOUT a ctty, so /bin/login authenticated and then the shell
+	// died, closing the WebSocket.
+	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: uint16(cols), Rows: uint16(rows)})
 	if err != nil {
 		slog.Error("host_terminal_pty_failed", "err", err, "user", user, "ip", ip)
 		_ = ws.WriteMessage(websocket.TextMessage, []byte("failed to start login: "+err.Error()))
@@ -485,16 +489,20 @@ func (h *Handler) ResetVMPassword(w http.ResponseWriter, r *http.Request) {
 	// guest agent. A shut-off VM has no agent, so a real reset is not
 	// possible there.
 	if vm.State != "running" {
-		jsonErr(w, http.StatusConflict, "the VM must be running with qemu-guest-agent installed to reset its password")
+		jsonErr(w, http.StatusConflict, "the instance must be running to reset its password")
 		return
 	}
 
 	// The cloud-init username provisioned at creation (stored in meta).
-	// If it is missing (e.g. the VM was imported, not created through
-	// WebKVM), we cannot guess it — guessing "admin" is wrong now that
-	// system-group names are rejected, so fail with a clear instruction.
+	// For Incus containers without a recorded cloud-init user, default to
+	// root (the standard container login account). For KVM VMs, we cannot
+	// guess it — guessing "admin" is wrong now that system-group names are
+	// rejected, so fail with a clear instruction.
 	meta, _ := target.backend.GetVMMeta(target.id)
 	username := meta.CiUser
+	if username == "" && vm.Hypervisor == "incus" {
+		username = "root"
+	}
 	if username == "" {
 		jsonErr(w, http.StatusConflict, "this VM was not created with a WebKVM cloud-init user, so WebKVM does not know which user to reset. Log in with the serial console and change the password there, or re-create the VM with cloud-init provisioning.")
 		return

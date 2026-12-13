@@ -150,7 +150,7 @@
 >
   <!-- Console Control Header Toolbar -->
   <div
-    class="flex items-center justify-between px-3 py-2 border-b border-border bg-muted/30 shrink-0 gap-2 flex-wrap"
+    class="flex items-center justify-between px-3.5 py-2 border-b border-border/80 bg-card/85 backdrop-blur-sm shrink-0 gap-2 flex-wrap"
   >
     <div class="flex items-center gap-2">
       {#if isRunning}
@@ -170,12 +170,15 @@
       {/if}
 
       {#if graphicsType === 'both'}
-        <div class="inline-flex items-center rounded-md border border-border p-0.5 bg-background">
+        <div
+          class="inline-flex items-center rounded-xl border border-border/80 p-0.5 bg-muted/60 gap-0.5"
+        >
           <button
             type="button"
             onclick={() => (consoleMode = 'vnc')}
-            class="px-2 py-0.5 text-xs font-medium rounded transition-colors {consoleMode === 'vnc'
-              ? 'bg-accent/15 text-accent font-semibold'
+            class="px-2.5 py-1 text-xs font-medium rounded-lg transition-colors {consoleMode ===
+            'vnc'
+              ? 'bg-background text-foreground shadow-xs font-semibold'
               : 'text-muted-foreground hover:text-foreground'}"
           >
             noVNC
@@ -183,9 +186,9 @@
           <button
             type="button"
             onclick={() => (consoleMode = 'spice')}
-            class="px-2 py-0.5 text-xs font-medium rounded transition-colors {consoleMode ===
+            class="px-2.5 py-1 text-xs font-medium rounded-lg transition-colors {consoleMode ===
             'spice'
-              ? 'bg-accent/15 text-accent font-semibold'
+              ? 'bg-background text-foreground shadow-xs font-semibold'
               : 'text-muted-foreground hover:text-foreground'}"
           >
             SPICE

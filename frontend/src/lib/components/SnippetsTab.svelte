@@ -368,7 +368,7 @@ write_files:
             <h3 class="text-sm font-bold text-foreground">
               {isNew
                 ? t('snippets.studioNewTitle')
-                : t('snippets.studioEditTitle', { name: editingSnippet.name })}
+                : t('snippets.studioEditTitle', { name: editingSnippet?.name ?? '' })}
             </h3>
             <p class="text-[11px] text-muted-foreground">
               {t('snippets.interactiveEditor')}
@@ -377,7 +377,7 @@ write_files:
         </div>
 
         <div class="flex items-center gap-2">
-          {#if !editingSnippet.is_preset}
+          {#if !editingSnippet?.is_preset}
             <Button
               size="sm"
               variant="primary"
@@ -395,6 +395,8 @@ write_files:
             </Button>
           {/if}
           <button
+            type="button"
+            aria-label={t('common.close')}
             onclick={closeDrawer}
             class="text-muted-foreground hover:text-foreground p-1.5 rounded-lg"
           >
@@ -419,7 +421,7 @@ write_files:
               <Input
                 id="snippet-name-input"
                 bind:value={formName}
-                disabled={editingSnippet.is_preset}
+                disabled={editingSnippet?.is_preset}
                 placeholder={t('snippets.namePlaceholder')}
                 class="w-full text-xs"
               />
@@ -433,7 +435,7 @@ write_files:
               <select
                 id="snippet-type-select"
                 bind:value={formType}
-                disabled={editingSnippet.is_preset}
+                disabled={editingSnippet?.is_preset}
                 class="input w-full text-xs"
               >
                 <option value="user-data">user-data (#cloud-config)</option>
@@ -450,7 +452,7 @@ write_files:
             <Input
               id="snippet-desc-input"
               bind:value={formDescription}
-              disabled={editingSnippet.is_preset}
+              disabled={editingSnippet?.is_preset}
               placeholder={t('snippets.descriptionPlaceholder')}
               class="w-full text-xs"
             />
@@ -492,7 +494,7 @@ write_files:
               id="snippet-content-textarea"
               bind:value={formContent}
               oninput={triggerLivePreview}
-              disabled={editingSnippet.is_preset}
+              disabled={editingSnippet?.is_preset}
               rows="16"
               class="w-full flex-1 p-3 font-mono text-xs rounded-xl bg-background border border-border text-foreground focus:outline-none focus:ring-2 focus:ring-accent/40 leading-relaxed resize-none"
               placeholder="#cloud-config..."

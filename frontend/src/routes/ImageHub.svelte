@@ -10,6 +10,7 @@
   import CardGridSkeleton from '$lib/components/CardGridSkeleton.svelte';
   import EmptyState from '$lib/components/EmptyState.svelte';
   import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
+  import PageHeader from '$lib/components/PageHeader.svelte';
   import SnippetsTab from '$lib/components/SnippetsTab.svelte';
   import { formatBytes } from '$lib/format.js';
   import { t } from '$lib/i18n.svelte.js';
@@ -484,101 +485,86 @@
   }
 </script>
 
-<div class="flex-1 flex flex-col min-h-0 bg-background overflow-y-auto">
-  <!-- Top Banner Header -->
-  <div class="p-4 sm:p-6 pb-2 border-b border-border bg-card/60 backdrop-blur-md shrink-0">
-    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-      <div>
-        <div class="flex items-center gap-2.5 mb-1">
-          <div class="w-8 h-8 rounded-xl bg-accent/15 flex items-center justify-center text-accent">
-            <Icon name="disc" size={20} />
-          </div>
-          <h1 class="text-xl font-bold tracking-tight text-foreground">
-            {t('imagehub.title')}
-          </h1>
-          <span
-            class="text-xs px-2 py-0.5 rounded-full bg-accent/15 text-accent font-semibold border border-accent/30 font-mono"
-          >
-            {t('imagehub.unifiedPool')}
-          </span>
-        </div>
-        <p class="text-xs text-muted-foreground max-w-2xl">
-          {t('imagehub.subtitle')}
-        </p>
-      </div>
-
-      <div class="flex items-center gap-2">
-        <Button variant="outline" size="sm" onclick={loadData} title={t('imagehub.reloadHub')}>
-          <Icon name="refresh" size={14} />
-        </Button>
-      </div>
-    </div>
-
-    <!-- Navigation Tabs -->
-    <div class="mt-5 flex items-center gap-2 overflow-x-auto border-b border-border/50 text-xs">
-      <button
-        onclick={() => (activeTab = 'containers')}
-        class="flex items-center gap-2 px-3.5 py-2.5 font-medium border-b-2 -mb-px transition shrink-0 whitespace-nowrap {activeTab ===
-        'containers'
-          ? 'border-accent text-accent font-bold'
-          : 'border-transparent text-muted-foreground hover:text-foreground'}"
+<div class="p-3 sm:p-5 w-full max-w-[1700px] mx-auto space-y-5">
+  <PageHeader title={t('imagehub.title')} subtitle={t('imagehub.subtitle')}>
+    {#snippet actions()}
+      <span
+        class="text-xs px-2.5 py-1 rounded-full bg-accent/15 text-accent font-semibold border border-accent/30 font-mono"
       >
-        <Icon name="box" size={15} class="text-success" />
-        <span>{t('imagehub.tabLXC')}</span>
-        <span
-          class="text-[10px] px-1.5 py-0.2 rounded-full bg-success/10 text-success font-mono font-bold"
-        >
-          {t('imagehub.inCache', { count: localContainerImages.length })}
-        </span>
-      </button>
+        {t('imagehub.unifiedPool')}
+      </span>
+      <Button variant="outline" size="sm" onclick={loadData} title={t('imagehub.reloadHub')}>
+        <Icon name="refresh" size={14} />
+      </Button>
+    {/snippet}
+  </PageHeader>
 
-      <button
-        onclick={() => (activeTab = 'cloud-base')}
-        class="flex items-center gap-2 px-3.5 py-2.5 font-medium border-b-2 -mb-px transition shrink-0 whitespace-nowrap {activeTab ===
-        'cloud-base'
-          ? 'border-accent text-accent font-bold'
-          : 'border-transparent text-muted-foreground hover:text-foreground'}"
+  <!-- Navigation Tabs -->
+  <div
+    class="inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-xl bg-muted/60 p-1 border border-border text-xs"
+  >
+    <button
+      onclick={() => (activeTab = 'containers')}
+      class="flex items-center gap-2 px-3 py-1.5 rounded-lg font-medium transition-colors shrink-0 whitespace-nowrap {activeTab ===
+      'containers'
+        ? 'bg-background text-foreground shadow-xs font-semibold'
+        : 'text-muted-foreground hover:text-foreground'}"
+    >
+      <Icon name="box" size={15} class="text-success" />
+      <span>{t('imagehub.tabLXC')}</span>
+      <span
+        class="text-[10px] px-1.5 py-0.5 rounded-full bg-success/10 text-success font-mono font-bold tnum"
       >
-        <Icon name="hardDrive" size={14} />
-        <span>{t('imagehub.tabCloudBase')}</span>
-        <span
-          class="text-[10px] px-1.5 py-0.2 rounded-full bg-accent/10 text-accent font-mono font-bold"
-        >
-          {t('imagehub.localCount', { count: baseCloudImages.filter((b) => b.is_cached).length })}
-        </span>
-      </button>
+        {t('imagehub.inCache', { count: localContainerImages.length })}
+      </span>
+    </button>
 
-      <button
-        onclick={() => (activeTab = 'isos')}
-        class="flex items-center gap-2 px-3.5 py-2.5 font-medium border-b-2 -mb-px transition shrink-0 whitespace-nowrap {activeTab ===
-        'isos'
-          ? 'border-accent text-accent font-bold'
-          : 'border-transparent text-muted-foreground hover:text-foreground'}"
+    <button
+      onclick={() => (activeTab = 'cloud-base')}
+      class="flex items-center gap-2 px-3 py-1.5 rounded-lg font-medium transition-colors shrink-0 whitespace-nowrap {activeTab ===
+      'cloud-base'
+        ? 'bg-background text-foreground shadow-xs font-semibold'
+        : 'text-muted-foreground hover:text-foreground'}"
+    >
+      <Icon name="hardDrive" size={14} class={activeTab === 'cloud-base' ? 'text-accent' : ''} />
+      <span>{t('imagehub.tabCloudBase')}</span>
+      <span
+        class="text-[10px] px-1.5 py-0.5 rounded-full bg-accent/10 text-accent font-mono font-bold tnum"
       >
-        <Icon name="disc" size={14} />
-        <span>{t('imagehub.tabISOs')}</span>
-        <span
-          class="text-[10px] px-1.5 py-0.2 rounded-full bg-muted text-muted-foreground font-mono"
-        >
-          {isos.length}
-        </span>
-      </button>
+        {t('imagehub.localCount', { count: baseCloudImages.filter((b) => b.is_cached).length })}
+      </span>
+    </button>
 
-      <button
-        onclick={() => (activeTab = 'cloud-init')}
-        class="flex items-center gap-2 px-3.5 py-2.5 font-medium border-b-2 -mb-px transition shrink-0 whitespace-nowrap {activeTab ===
-        'cloud-init'
-          ? 'border-accent text-accent font-bold'
-          : 'border-transparent text-muted-foreground hover:text-foreground'}"
+    <button
+      onclick={() => (activeTab = 'isos')}
+      class="flex items-center gap-2 px-3 py-1.5 rounded-lg font-medium transition-colors shrink-0 whitespace-nowrap {activeTab ===
+      'isos'
+        ? 'bg-background text-foreground shadow-xs font-semibold'
+        : 'text-muted-foreground hover:text-foreground'}"
+    >
+      <Icon name="disc" size={14} class={activeTab === 'isos' ? 'text-accent' : ''} />
+      <span>{t('imagehub.tabISOs')}</span>
+      <span
+        class="text-[10px] px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground font-mono tnum"
       >
-        <Icon name="code" size={14} />
-        <span>{t('imagehub.tabCloudInit')}</span>
-      </button>
-    </div>
+        {isos.length}
+      </span>
+    </button>
+
+    <button
+      onclick={() => (activeTab = 'cloud-init')}
+      class="flex items-center gap-2 px-3 py-1.5 rounded-lg font-medium transition-colors shrink-0 whitespace-nowrap {activeTab ===
+      'cloud-init'
+        ? 'bg-background text-foreground shadow-xs font-semibold'
+        : 'text-muted-foreground hover:text-foreground'}"
+    >
+      <Icon name="code" size={14} class={activeTab === 'cloud-init' ? 'text-accent' : ''} />
+      <span>{t('imagehub.tabCloudInit')}</span>
+    </button>
   </div>
 
   <!-- Tab Content Area -->
-  <div class="p-4 sm:p-6 flex-1 min-h-0">
+  <div>
     {#if loading}
       <CardGridSkeleton count={8} cols="grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4" />
     {:else if activeTab === 'containers'}

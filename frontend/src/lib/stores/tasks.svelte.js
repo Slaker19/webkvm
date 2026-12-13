@@ -22,6 +22,14 @@ function initialDrawerHeight() {
   return 280;
 }
 
+// Job APIs report progress as a float; the drawer renders the raw value, so
+// 8.453636476358657 would show as a long string of decimals.
+function toPct(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return undefined;
+  return Math.min(100, Math.max(0, Math.round(n)));
+}
+
 export const taskDrawer = $state({
   open: false,
   height: initialDrawerHeight(),
@@ -46,6 +54,7 @@ function upsertTask(task) {
       ...existing,
       ...task,
       logs: newLogs,
+      pct: toPct(task.pct) ?? existing.pct,
     };
   } else {
     const initialLog = task.message
@@ -54,12 +63,12 @@ function upsertTask(task) {
     tasks.unshift({
       minimized: false,
       status: 'running',
-      pct: 0,
       message: '',
       startedAt: now,
       endedAt: null,
       logs: initialLog,
       ...task,
+      pct: toPct(task.pct) ?? 0,
     });
     unread.value += 1;
     if (!taskDrawer.selectedId) {
@@ -70,7 +79,11 @@ function upsertTask(task) {
 
 function updateTask(id, patch) {
   const i = tasks.findIndex((t) => t.id === id);
-  if (i >= 0) tasks[i] = { ...tasks[i], ...patch };
+  if (i >= 0) {
+    const next = { ...tasks[i], ...patch };
+    if (patch.pct !== undefined) next.pct = toPct(patch.pct) ?? tasks[i].pct;
+    tasks[i] = next;
+  }
 }
 
 function removeTask(id) {
@@ -109,7 +122,7 @@ function finishTask(id, status, message, pct) {
     ...existing,
     status,
     message: finalMsg,
-    pct: pct ?? existing.pct ?? (status === 'success' ? 100 : existing.pct),
+    pct: toPct(pct) ?? existing.pct ?? (status === 'success' ? 100 : existing.pct),
     minimized: false,
     endedAt: Date.now(),
     logs: updatedLogs,

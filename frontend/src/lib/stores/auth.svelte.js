@@ -732,6 +732,13 @@ export const api = {
   },
 
   getDownloadJob: (jobId) => request(`/storage/jobs/${jobId}`),
+  verifyAudit: () => request('/audit/verify'),
+  pauseDownloadJob: (jobId) =>
+    request(`/storage/jobs/${encodeURIComponent(jobId)}/pause`, { method: 'POST' }),
+  resumeDownloadJob: (jobId) =>
+    request(`/storage/jobs/${encodeURIComponent(jobId)}/resume`, { method: 'POST' }),
+  cancelDownloadJob: (jobId) =>
+    request(`/storage/jobs/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' }),
   getJob: (jobId) => request(`/jobs/${encodeURIComponent(jobId)}`),
   listJobs: () => request('/jobs'),
   getJobHistory: (limit = 50) => request(`/jobs/history?limit=${limit}`),

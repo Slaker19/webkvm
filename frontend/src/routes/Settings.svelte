@@ -249,17 +249,41 @@
     return translated !== key ? translated : name || '';
   }
 
+  function tabIcon(name) {
+    const map = {
+      server: 'server',
+      auth: 'lock',
+      security: 'shield',
+      tls: 'lock',
+      storage: 'hardDrive',
+      network: 'network',
+      metrics: 'activity',
+      logging: 'fileText',
+      audit: 'fileText',
+      backup: 'archive',
+      notifications: 'bell',
+      snippets: 'code',
+      jail: 'shield',
+      hardware: 'cpu',
+      updates: 'download',
+    };
+    return map[(name || '').toLowerCase()] || 'settings';
+  }
+
   const tabs = $derived([
     ...sections.map((s) => ({
       name: (s.name || '').toLowerCase(),
       label: sectionLabel(s.name),
+      icon: tabIcon(s.name),
     })),
-    { name: 'notifications', label: t('settings.notifications') },
-    { name: 'snippets', label: t('settings.snippets') },
-    { name: 'jail', label: t('settings.securityJail') },
-    { name: 'hardware', label: t('settings.hardwareVfio') },
-    { name: 'updates', label: t('settings.hostUpdates') },
+    { name: 'notifications', label: t('settings.notifications'), icon: 'bell' },
+    { name: 'snippets', label: t('settings.snippets'), icon: 'code' },
+    { name: 'jail', label: t('settings.securityJail'), icon: 'shield' },
+    { name: 'hardware', label: t('settings.hardwareVfio'), icon: 'cpu' },
+    { name: 'updates', label: t('settings.hostUpdates'), icon: 'download' },
   ]);
+
+  const activeTabObj = $derived(tabs.find((tab) => tab.name === activeTab) || tabs[0]);
 </script>
 
 <div class="p-4 sm:p-6 w-full max-w-7xl mx-auto">
@@ -337,24 +361,37 @@
       </div>
     {/if}
 
-    <div class="grid grid-cols-1 md:grid-cols-4 gap-6 items-start">
+    <div class="grid grid-cols-1 lg:grid-cols-[15rem_minmax(0,1fr)] gap-6 items-start">
+      <select
+        aria-label={t('nav.settings')}
+        class="lg:hidden w-full h-11 rounded-xl border border-input bg-card px-3 text-sm"
+        bind:value={activeTab}
+      >
+        {#each tabs as tab (tab.name)}<option value={tab.name}>{tab.label}</option>{/each}
+      </select>
       <nav
-        class="flex flex-row md:flex-col gap-1 overflow-x-auto pb-2 md:pb-0 border-b md:border-b-0 md:border-r border-border md:pr-4"
+        aria-label={t('nav.settings')}
+        class="hidden lg:flex flex-col gap-1 rounded-2xl border border-border/80 bg-card/70 p-2 shadow-2xs sticky top-4"
       >
         {#each tabs as tab (tab.name)}
+          {@const isActive = activeTab === tab.name}
           <button
-            class="flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-lg text-left transition whitespace-nowrap shrink-0 {activeTab ===
-            tab.name
-              ? 'bg-accent/15 text-accent font-semibold border-l-2 md:border-l-2 border-accent'
-              : 'text-muted-foreground hover:bg-muted/30 hover:text-foreground'}"
+            class="flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-xl text-left transition-colors break-words shrink-0 {isActive
+              ? 'bg-accent/15 text-accent font-semibold border border-accent/25 shadow-2xs'
+              : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground border border-transparent'}"
             onclick={() => (activeTab = tab.name)}
           >
-            <span>{tab.label}</span>
+            <Icon
+              name={tab.icon}
+              size={14}
+              class={isActive ? 'text-accent shrink-0' : 'shrink-0'}
+            />
+            <span class="truncate">{tab.label}</span>
           </button>
         {/each}
       </nav>
 
-      <div class="md:col-span-3">
+      <div class="min-w-0">
         {#if activeTab === 'notifications'}
           <NotificationsTab />
         {:else if activeTab === 'snippets'}
@@ -366,6 +403,18 @@
         {:else if activeTab === 'updates'}
           <HostUpdatesTab />
         {:else}
+          <div class="flex items-center gap-2.5 mb-3 px-1">
+            <div
+              class="w-8 h-8 rounded-xl bg-accent/10 border border-accent/20 text-accent flex items-center justify-center shrink-0"
+            >
+              <Icon name={activeTabObj?.icon || 'settings'} size={16} />
+            </div>
+            <div class="min-w-0">
+              <h2 class="text-base font-semibold tracking-tight text-foreground truncate">
+                {activeTabObj?.label}
+              </h2>
+            </div>
+          </div>
           <SettingsTab fields={activeFields} {values} {editing} {errors} onChange={setEdit} />
           {#if activeTab === 'metrics'}
             <div class="mt-6 border border-border rounded-lg p-5 bg-card space-y-4">

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"sync"
@@ -87,7 +88,7 @@ func updateJobErrorAtProgress(id, code, text string, progress float64) {
 	notify := false
 	jobsMu.Lock()
 	if j, ok := isoJobs[id]; ok {
-		wasTerminal := j.Status == "completed" || j.Status == "done" || j.Status == "error"
+		wasTerminal := jobTerminal(j.Status)
 		j.Status = "error"
 		j.Error = text
 		j.ErrorCode = code
@@ -123,7 +124,7 @@ func updateJobFull(id string, progress float64, status string, text string, byte
 	notify := false
 	jobsMu.Lock()
 	if j, ok := isoJobs[id]; ok {
-		wasTerminal := j.Status == "completed" || j.Status == "done" || j.Status == "error"
+		wasTerminal := jobTerminal(j.Status)
 		j.Progress = progress
 		j.Status = status
 		if status == "error" {
@@ -160,6 +161,11 @@ func updateJobFull(id string, progress float64, status string, text string, byte
 	}
 }
 
+// jobTerminal reports whether a status ends a job's lifecycle.
+func jobTerminal(status string) bool {
+	return status == "completed" || status == "done" || status == "error" || status == "cancelled"
+}
+
 // pruneExpiredJobs removes jobs that reached a terminal state
 // (completed/error) more than ttl ago. queued/running jobs are never
 // touched. Thread-safe. Returns the number of purged jobs.
@@ -173,7 +179,7 @@ func pruneExpiredJobs(now time.Time, ttl time.Duration) int {
 		// jobs use "completed", while submitJob (clone/snapshot/deploy/
 		// probe) uses "done". Purging only "completed"/"error" leaked
 		// every "done" job forever — an unbounded map growth.
-		terminal := j.Status == "completed" || j.Status == "done" || j.Status == "error"
+		terminal := jobTerminal(j.Status)
 		if terminal && j.UpdatedAt > 0 && j.UpdatedAt <= cutoff {
 			delete(isoJobs, id)
 			n++
@@ -258,4 +264,156 @@ func (h *Handler) isJobOwnerOrAdmin(r *http.Request, owner string) bool {
 		return true
 	}
 	return r.Header.Get("X-User") == owner
+}
+
+// ---- Pause / resume / cancel for in-flight downloads ----
+//
+// A download is a single io.Copy over the response body, so pausing is a
+// reader that blocks before each Read and cancelling is closing the body
+// to break a read already in flight. No partial range resume: the file is
+// deleted on cancel.
+var errDownloadCancelled = errors.New("download cancelled")
+
+type downloadControl struct {
+	mu        sync.Mutex
+	cond      *sync.Cond
+	paused    bool
+	cancelled bool
+	closer    io.Closer
+}
+
+var (
+	dlMu       sync.Mutex
+	dlControls = map[string]*downloadControl{}
+)
+
+func registerDownloadControl(id string) *downloadControl {
+	c := &downloadControl{}
+	c.cond = sync.NewCond(&c.mu)
+	dlMu.Lock()
+	dlControls[id] = c
+	dlMu.Unlock()
+	return c
+}
+
+func getDownloadControl(id string) *downloadControl {
+	dlMu.Lock()
+	defer dlMu.Unlock()
+	return dlControls[id]
+}
+
+func dropDownloadControl(id string) {
+	dlMu.Lock()
+	delete(dlControls, id)
+	dlMu.Unlock()
+}
+
+func (c *downloadControl) setCloser(cl io.Closer) {
+	c.mu.Lock()
+	c.closer = cl
+	c.mu.Unlock()
+}
+
+func (c *downloadControl) aborted() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.cancelled
+}
+
+func (c *downloadControl) wait() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for c.paused && !c.cancelled {
+		c.cond.Wait()
+	}
+	if c.cancelled {
+		return errDownloadCancelled
+	}
+	return nil
+}
+
+func (c *downloadControl) pause() {
+	c.mu.Lock()
+	c.paused = true
+	c.mu.Unlock()
+}
+
+func (c *downloadControl) resume() {
+	c.mu.Lock()
+	c.paused = false
+	c.cond.Broadcast()
+	c.mu.Unlock()
+}
+
+func (c *downloadControl) cancel() {
+	c.mu.Lock()
+	c.cancelled = true
+	c.paused = false
+	cl := c.closer
+	c.cond.Broadcast()
+	c.mu.Unlock()
+	if cl != nil {
+		_ = cl.Close()
+	}
+}
+
+// updateJobStatus changes only the status/message of a job, preserving the
+// progress and byte counters of a paused or cancelled transfer.
+func updateJobStatus(id, status, text string) {
+	jobsMu.Lock()
+	if j, ok := isoJobs[id]; ok {
+		j.Status = status
+		j.Message = text
+		j.UpdatedAt = time.Now().Unix()
+	}
+	jobsMu.Unlock()
+}
+
+func (h *Handler) jobForControl(w http.ResponseWriter, r *http.Request) (string, *downloadControl, bool) {
+	id := chi.URLParam(r, "id")
+	job, ok := getJob(id)
+	if !ok || (job.Owner != "" && !h.isJobOwnerOrAdmin(r, job.Owner)) {
+		jsonErr(w, http.StatusNotFound, "job not found")
+		return "", nil, false
+	}
+	ctl := getDownloadControl(id)
+	if ctl == nil {
+		jsonErr(w, http.StatusConflict, "this job cannot be paused or cancelled")
+		return "", nil, false
+	}
+	return id, ctl, true
+}
+
+// PauseDownloadJob handles POST /api/storage/jobs/{id}/pause.
+func (h *Handler) PauseDownloadJob(w http.ResponseWriter, r *http.Request) {
+	id, ctl, ok := h.jobForControl(w, r)
+	if !ok {
+		return
+	}
+	ctl.pause()
+	updateJobStatus(id, "paused", "Paused")
+	jsonResp(w, http.StatusOK, map[string]string{"status": "paused"})
+}
+
+// ResumeDownloadJob handles POST /api/storage/jobs/{id}/resume.
+func (h *Handler) ResumeDownloadJob(w http.ResponseWriter, r *http.Request) {
+	id, ctl, ok := h.jobForControl(w, r)
+	if !ok {
+		return
+	}
+	ctl.resume()
+	updateJobStatus(id, "downloading", "")
+	jsonResp(w, http.StatusOK, map[string]string{"status": "downloading"})
+}
+
+// CancelDownloadJob handles POST /api/storage/jobs/{id}/cancel. The copy
+// loop removes the partial file and leaves the job in "cancelled".
+func (h *Handler) CancelDownloadJob(w http.ResponseWriter, r *http.Request) {
+	id, ctl, ok := h.jobForControl(w, r)
+	if !ok {
+		return
+	}
+	ctl.cancel()
+	updateJobStatus(id, "cancelling", "Cancelling")
+	jsonResp(w, http.StatusAccepted, map[string]string{"status": "cancelling"})
 }

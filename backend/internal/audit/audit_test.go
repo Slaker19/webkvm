@@ -114,12 +114,21 @@ func TestLog_EnforcesEncodedRecordSize(t *testing.T) {
 	}
 	defer logger.Close()
 
-	entry := Entry{Time: "2026-12-09T12:00:00Z", Action: "test", Resource: "x"}
-	encoded, err := json.Marshal(entry)
+	entry := Entry{Time: "2026-12-09T12:00:00Z", Action: "test"}
+	// The chain fields (seq/prev/hash) are added by Log, so size the
+	// resource against a probe that already carries placeholders of the
+	// same length; otherwise the "exactly at the limit" case is off by
+	// the hash overhead.
+	probe := entry
+	probe.Seq = 1
+	probe.Prev = ""
+	probe.Hash = strings.Repeat("h", 64)
+	probeJSON, err := json.Marshal(probe)
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry.Resource = strings.Repeat("x", maxRecordBytes-len(encoded))
+	const resourceJSON = len(`,"resource":""`)
+	entry.Resource = strings.Repeat("x", maxRecordBytes-1-len(probeJSON)-resourceJSON)
 	logger.Log(entry) // Exactly the limit, including its newline.
 	entry.Resource = strings.Repeat("<", maxRecordBytes/6)
 	logger.Log(entry) // HTML escaping alone pushes it over the limit.

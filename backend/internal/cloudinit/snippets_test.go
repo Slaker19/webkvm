@@ -3,6 +3,7 @@ package cloudinit
 import (
 	"strings"
 	"testing"
+	"testing/synctest"
 )
 
 func TestSnippetsBuiltinPresets(t *testing.T) {
@@ -190,4 +191,27 @@ func TestBuildUserDataWithCustomContent(t *testing.T) {
 	if !strings.Contains(ud2, "users:\n  - name: demo") || !strings.Contains(ud2, "systemctl restart myapp") {
 		t.Errorf("merged user-data malformed:\n%s", ud2)
 	}
+}
+
+func TestSnippetIDsWithFrozenClock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store, err := NewSnippetStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen := make(map[string]bool)
+		for _, name := range []string{"first", "second", "third"} {
+			sn, err := store.Create(Snippet{Name: name, Content: "#cloud-config"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sn.ID == "" || seen[sn.ID] {
+				t.Fatalf("invalid generated ID %q", sn.ID)
+			}
+			seen[sn.ID] = true
+			if _, err := store.Create(sn); err == nil {
+				t.Fatal("accepted a duplicate explicit ID")
+			}
+		}
+	})
 }

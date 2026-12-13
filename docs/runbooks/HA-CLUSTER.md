@@ -1122,7 +1122,7 @@ the UI/accessibility pass. Nothing in `backend/internal/ha`,
 router contract test that follows the new handler wiring.
 
 Environment: development host (Debian 13, Go 1.26.9, Node 20.19.2) and the lab
-host `192.168.1.4` running the 0.1.19 build.
+host `192.0.2.10` running the 0.1.19 build.
 
 | Check | Result | Evidence |
 |---|---|---|
@@ -1148,7 +1148,7 @@ check behind the System status update card. `git diff` over
 `backend/internal/hostsched` is empty.
 
 Environment: development host (Debian 13, Go 1.26.9, Node 20.19.2) and the
-disposable lab instance `pw-ui-020` (Incus container on `192.168.1.4`, built
+disposable lab instance `pw-ui-020` (Incus container on `192.0.2.10`, built
 from this tree with `make build VERSION=0.1.20`).
 
 | Check | Result | Evidence |
@@ -1176,9 +1176,9 @@ jail (and legacy bans are removed at startup), and formation parks the
 placeholder on registered members over the managed SSH channel. `git diff` over
 `backend/internal/ha` is limited to those files.
 
-Environment: two three-node labs on the mini (`192.168.1.4`, nested KVM,
-watchdog `i6300esb`): Debian 13 (`.211`–`.213`) and Ubuntu 26.04.1
-(`.221`–`.223`), WebKVM `0.1.21`.
+Environment: two three-node labs on the lab host (`192.0.2.10`, nested KVM,
+watchdog `i6300esb`): Debian 13 (`192.0.2.11`–`192.0.2.13`) and Ubuntu 26.04.1
+(`192.0.2.21`–`192.0.2.23`), WebKVM `0.1.21`.
 
 | Check | Result | Evidence |
 |---|---|---|

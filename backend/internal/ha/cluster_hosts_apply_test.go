@@ -2,9 +2,12 @@ package ha
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -129,4 +132,20 @@ func TestRevertHostsFixRejectsDirectoryOutsideRoot(t *testing.T) {
 			t.Fatalf("dir %q must be rejected", dir)
 		}
 	}
+	t.Run("symlink", func(t *testing.T) {
+		if err := os.WriteFile(filepath.Join(outside, hostsFixBackupFile), []byte("backup fixture\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(backupRoot, "escape")
+		if err := os.Symlink(outside, link); err != nil {
+			if errors.Is(err, os.ErrPermission) || runtime.GOOS == "windows" {
+				t.Skipf("cannot create symlink: %v", err)
+			}
+			t.Fatal(err)
+		}
+		want := fmt.Sprintf("backup directory %q is not inside %q", link, backupRoot)
+		if err := env.RevertHostsFix(backupRoot, link); err == nil || err.Error() != want {
+			t.Fatalf("revert via symlink: got %v, want %s", err, want)
+		}
+	})
 }

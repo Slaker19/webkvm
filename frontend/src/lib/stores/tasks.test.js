@@ -4,6 +4,7 @@ import {
   taskDrawer,
   getActiveCount,
   upsertTask,
+  updateTask,
   finishTask,
   clearFinished,
   addLog,
@@ -32,6 +33,19 @@ describe('tasks store (node env)', () => {
     expect(tasks[0].status).toBe('running');
     expect(tasks[0].pct).toBe(10);
     expect(tasks[0].logs.length).toBe(1);
+  });
+
+  it('rounds progress to a whole percentage and clamps it', () => {
+    upsertTask({ id: 'job:3', title: 'Download ISO', pct: 8.453636476358657 });
+    expect(tasks[0].pct).toBe(8);
+    updateTask('job:3', { pct: 42.7 });
+    expect(tasks[0].pct).toBe(43);
+    updateTask('job:3', { pct: 140 });
+    expect(tasks[0].pct).toBe(100);
+    updateTask('job:3', { message: 'no pct in this patch' });
+    expect(tasks[0].pct).toBe(100);
+    finishTask('job:3', 'success', 'done', 99.6);
+    expect(tasks[0].pct).toBe(100);
   });
 
   it('finishes task and updates status', () => {

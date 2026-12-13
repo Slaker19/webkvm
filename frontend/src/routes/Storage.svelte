@@ -344,6 +344,22 @@
     <!-- Border and background live on the wrapper: the mask that hints
          "there is more" must not fade the strip's bottom edge. -->
     <div class="border-b border-border bg-muted/15">
+      <select
+        class="lg:hidden m-2 w-[calc(100%-1rem)] h-11 rounded-md border border-input bg-card px-3 text-sm"
+        aria-label={t('storage.title')}
+        value={activeTab}
+        onchange={(e) => switchTab(e.currentTarget.value)}
+      >
+        <option value="pools">{t('storage.storagePools')}</option><option value="host-disks"
+          >{t('storage.tabHostDisks')}</option
+        ><option value="zfs">{t('storage.tabZfs')}</option><option value="vm-disks"
+          >{t('storage.tabVmDisks')}</option
+        ><option value="lxc-disks">{t('storage.tabLxcDisks')}</option><option value="isos"
+          >{t('storage.tabIsos')}</option
+        ><option value="lxc-templates">{t('storage.tabLxcTemplates')}</option><option
+          value="cloud-init">{t('storage.tabCloudInit')}</option
+        ></select
+      >
       <div
         bind:this={tabsEl}
         onscroll={syncTabOverflow}
@@ -351,7 +367,7 @@
         style:--fade-right={tabOverflow.right ? '28px' : '0px'}
         role="tablist"
         aria-label={t('storage.title')}
-        class="scroll-fade flex items-center gap-1 sm:gap-1.5 px-3 sm:px-4 overflow-x-auto text-xs sm:text-sm font-medium"
+        class="scroll-fade hidden lg:flex items-center gap-1 sm:gap-1.5 px-3 sm:px-4 overflow-x-auto text-xs sm:text-sm font-medium"
       >
         <button
           type="button"

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"syscall"
@@ -61,6 +62,18 @@ func mustContainerVersion(b *incus.IncusBackend) string {
 		return ""
 	}
 	return v
+}
+
+// tuneRuntimeMemory tightens Go's GC and soft memory limit when the
+// operator hasn't overridden GOGC / GOMEMLIMIT via environment variables,
+// keeping idle RSS low without sacrificing peak burst capacity.
+func tuneRuntimeMemory() {
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(40)
+	}
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(48 << 20)
+	}
 }
 
 func main() {
@@ -127,6 +140,7 @@ func main() {
 	logging.Init(logFormat, logLevel)
 	logger := slog.Default().With("component", "main")
 	slog.SetDefault(logger)
+	tuneRuntimeMemory()
 
 	cfg, err := config.Load()
 	if err != nil {
@@ -1204,6 +1218,9 @@ func main() {
 			// would recreate the amplification we just fixed.
 			fmt.Fprintf(tlsErrLog, "conn limit reached for %s: %d active\n", ip, active)
 		}
+
+		// Return temporary startup allocations to the OS before serving.
+		debug.FreeOSMemory()
 
 		var serveErr error
 		if tlsConfig != nil {

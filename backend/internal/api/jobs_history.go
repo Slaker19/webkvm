@@ -262,7 +262,7 @@ func isEvacuateJob(j models.DownloadJob) bool {
 func evacuateCount24(cutoff int64) int {
 	count := func(j models.DownloadJob) bool {
 		return isEvacuateJob(j) && j.UpdatedAt >= cutoff &&
-			(j.Status == "done" || j.Status == "completed" || j.Status == "error")
+			jobTerminal(j.Status)
 	}
 	seen := map[string]bool{}
 	n := 0

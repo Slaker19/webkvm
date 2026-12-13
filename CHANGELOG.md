@@ -8,6 +8,18 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 ## [Unreleased]
 
+## [0.1.22] — 2026-12-13
+
+- The VM inventory now offers direct console access and collapsible fleet charts. Network cards, console columns, settings and storage navigation adapt to smaller screens.
+- Cloud-init now assigns distinct IDs to snippets created at the same clock tick. Explicit duplicate IDs are still rejected.
+- ISO downloads support pause, resume, and cancel (`POST /api/storage/jobs/{id}/pause|resume|cancel`) with live speed, size, and ETA in the UI, and the task drawer filters persisted history by tab (`Running`, `Completed`, `Errors`).
+- Audit log entries are chained with SHA-256 (`seq`, `prev`, `hash`) plus a periodic `audit.log.seal` and a `GET /api/audit/verify` integrity check in the UI.
+- Host terminal PTY attaches a controlling terminal (`Setctty` via `pty.StartWithSize`) so `/bin/login` and interactive shells stay connected after authentication.
+- Incus containers now support automatic force-stop before deletion (`DeleteDomain`), password reset via `chpasswd` (`SetUserPassword`, defaulting to `root` when no `ci_user` is set), guest telemetry and command execution (`GetGuestInfo` / `GuestExec`), and the Clone / Batch Clone dialogs in VM Detail.
+- Graceful shutdown in VM Detail offers an immediate force-off confirmation if the guest OS does not confirm shutdown within the timeout, and the noVNC console attempts direct clipboard writes (`navigator.clipboard.writeText`) with automatic fallback to the Copy banner when blocked by the browser.
+- Runtime memory footprint tuned in `cmd/server` (`SetGCPercent(40)`, `SetMemoryLimit(48 MiB)` when unset, and `FreeOSMemory()` after startup).
+- UI polish across `VmOverviewCard`, `BulkActionBar` (removed bulk autostart/snapshot), `AppStore`, `Settings`/`SettingsTab`, `Media`, `MultiView`, `InitDiskDialog`, `AuditLog`, `ImageHub`, `Users`, the `/console/{id}` viewer (`noVNC`/`spice-html5`), and unified panel-config backup (`/opt/webkvm`) under the Backup page.
+
 ## [0.1.21] — 2026-12-11
 
 - Restoring (and therefore verifying) an archive whose disk keeps a backing file outside the pool is refused by the import guard with `backing chain leaves the pool`; flatten the disk or keep its base inside the pool.

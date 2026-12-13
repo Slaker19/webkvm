@@ -470,13 +470,18 @@ func (s *SnippetStore) Create(sn Snippet) (Snippet, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	now := time.Now().UTC()
 	if sn.ID == "" {
-		sn.ID = fmt.Sprintf("snip-%d", time.Now().UnixNano())
-	}
-	if _, exists := s.snippets[sn.ID]; exists {
+		// The clock can return the same timestamp for successive creates.
+		for n := now.UnixNano(); ; n++ {
+			sn.ID = fmt.Sprintf("snip-%d", n)
+			if _, exists := s.snippets[sn.ID]; !exists {
+				break
+			}
+		}
+	} else if _, exists := s.snippets[sn.ID]; exists {
 		return Snippet{}, fmt.Errorf("snippet ID %q already exists", sn.ID)
 	}
-	now := time.Now().UTC()
 	sn.IsPreset = false
 	sn.CreatedAt = now
 	sn.UpdatedAt = now

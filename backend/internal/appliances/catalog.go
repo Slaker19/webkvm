@@ -374,11 +374,16 @@ func (s *Store) SetProvision(id, script string) error {
 // Create adds a new appliance. It rejects a duplicate ID and validates
 // the source URL against the official whitelist.
 func (s *Store) Create(a Appliance) error {
-	if a.ID == "" || a.Name == "" || a.URL == "" {
-		return fmt.Errorf("id, name and url are required")
+	if a.ID == "" || a.Name == "" {
+		return fmt.Errorf("id and name are required")
 	}
-	if err := ValidateSourceURL(a.URL); err != nil {
-		return err
+	if a.URL == "" && (!a.IsHelperScript || (a.BaseImage == "" && a.BaseImageID == "")) {
+		return fmt.Errorf("an image URL or a helper script base image is required")
+	}
+	if a.URL != "" {
+		if err := ValidateSourceURL(a.URL); err != nil {
+			return err
+		}
 	}
 	if err := ValidateLinkURL(a.DocumentationURL); err != nil {
 		return fmt.Errorf("documentation_url: %w", err)

@@ -1,7 +1,7 @@
 # WebKVM — Contexto para desarrollo (AGENTS)
 
 > Documento vivo para agentes y humanos.
-> Rama `main`; release en preparación, `v0.1.21` (2026-12-11); última publicada, `v0.1.20`.
+> Rama `main`; release en preparación, `v0.1.22` (2026-12-13); última publicada, `v0.1.21`.
 
 ## 1. Qué es
 
@@ -101,6 +101,10 @@ Ficheros grandes (orientación, no editar monolitos sin descomponer):
 - Datadir `/opt/webkvm` es única fuente de estado (users, jwt.key, config, pools-meta). Backup sin qcow2/iso.
 
 ## 6. Estado actual
+
+- **Interfaz (2026-12-12)**. Inventario compacto con métricas y acciones secundarias plegables, consola directa y barras por defecto. El detalle mantiene visibles las acciones de alimentación y eliminación. Redes y Multiconsola se adaptan al ancho disponible. Pendiente comprobar visualmente el nuevo diseño en el laboratorio.
+
+- **Cloud-init (2026-12-12)**. Si el reloj repite una marca de tiempo, el almacén de snippets busca el siguiente ID libre bajo bloqueo. Una prueba con reloj detenido cubre tres altas y el rechazo de duplicados explícitos.
 
 Para el historial detallado de cambios, releases y fases de desarrollo, consulta [CHANGELOG.md](CHANGELOG.md) y [CHANGELOG.es.md](CHANGELOG.es.md).
 

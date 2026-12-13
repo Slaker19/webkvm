@@ -465,6 +465,7 @@
       : vms.filter((v) => selectedVmIds.includes(v.id))
   );
 
+  let gridWidth = $state(0);
   // Dynamic Responsive Grid Layout Engine
   let gridStyle = $derived.by(() => {
     if (focusedVmId) {
@@ -476,8 +477,12 @@
     const gapMap = { none: '0px', compact: '6px', normal: '12px' };
     const gap = gapMap[density] || '6px';
 
-    const cols = columns > 0 ? columns : count === 1 ? 1 : 2;
-    return `display: grid; grid-template-columns: repeat(${cols}, minmax(0, 1fr)); gap: ${gap}; width: 100%; auto-rows: ${tileHeight}px;`;
+    const minWidth = 320;
+    const capacity = gridWidth
+      ? Math.max(1, Math.floor((gridWidth + parseInt(gap)) / (minWidth + parseInt(gap))))
+      : columns;
+    const cols = Math.min(count, columns, capacity);
+    return `display: grid; grid-template-columns: repeat(${cols}, minmax(0, 1fr)); gap: ${gap}; width: 100%;`;
   });
 </script>
 
@@ -549,7 +554,7 @@
         {/if}
         <Button
           size="xs"
-          variant="primary"
+          variant="default"
           onclick={() => (focusedVmId = null)}
           class="font-semibold"
         >
@@ -834,47 +839,50 @@
     {:else}
       <!-- Full Spacious Header Card -->
       <div
-        class="rounded-2xl bg-card border border-border p-3.5 sm:p-4 shadow-md space-y-3 shrink-0 mb-2"
+        class="rounded-2xl bg-card/85 backdrop-blur-md border border-border/80 px-4 py-3 shadow-2xs space-y-3 shrink-0 mb-2"
       >
         <!-- Top Row -->
         <div
-          class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-border"
+          class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-border/70"
         >
           <div class="flex items-center gap-3">
             <div
-              class="w-9 h-9 rounded-xl bg-accent/15 border border-accent/30 flex items-center justify-center text-accent shadow-sm shrink-0"
+              class="w-9 h-9 rounded-xl bg-accent/15 border border-accent/25 flex items-center justify-center text-accent shadow-2xs shrink-0"
             >
               <Icon name="monitor" size={18} />
             </div>
             <div>
               <div class="flex items-center gap-2 flex-wrap">
-                <h1 class="text-sm sm:text-base font-bold text-foreground tracking-tight">
+                <h1 class="text-sm sm:text-base font-semibold text-foreground tracking-tight">
                   {t('multiview.title')}
                 </h1>
                 <span
-                  class="px-2 py-0.2 text-[10px] font-semibold uppercase rounded-full bg-accent/15 text-accent border border-accent/30"
+                  class="px-2 py-0.5 text-[10px] font-semibold uppercase rounded-full bg-accent/12 text-accent border border-accent/25 font-mono"
                 >
                   KVM RFB
                 </span>
               </div>
-              <p class="text-[11px] text-muted-foreground">{t('multiview.subtitle')}</p>
+              <p class="text-xs text-muted-foreground mt-0.5">{t('multiview.subtitle')}</p>
             </div>
           </div>
 
           <!-- Actions -->
           <div class="flex items-center flex-wrap gap-2">
-            <button
-              class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-primary-strong hover:brightness-110 text-primary-foreground text-xs font-semibold shadow-sm transition active:scale-95"
+            <Button
+              size="sm"
               onclick={() => (showVmSelectorModal = true)}
+              class="h-8 gap-1.5 rounded-xl text-xs font-semibold shadow-2xs"
             >
               <Icon name="server" size={14} />
-              <span>{t('multiview.selectStations', { count: selectedVmIds.length })}</span>
-            </button>
+              <span class="tnum"
+                >{t('multiview.selectStations', { count: selectedVmIds.length })}</span
+              >
+            </Button>
 
             <!-- Broadcast -->
             <div class="relative">
               <button
-                class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-muted hover:bg-muted/80 text-foreground text-xs font-medium border border-border transition"
+                class="inline-flex items-center gap-1.5 h-8 px-3 rounded-xl bg-muted/60 hover:bg-muted text-foreground text-xs font-medium border border-border/80 transition-colors"
                 onclick={() => (showBroadcastMenu = !showBroadcastMenu)}
                 aria-label={t('multiview.broadcast')}
                 aria-expanded={showBroadcastMenu}
@@ -913,7 +921,7 @@
 
             <!-- Fullscreen & Collapse Toolbar -->
             <button
-              class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-muted hover:bg-muted/80 text-foreground text-xs font-medium border border-border transition"
+              class="inline-flex items-center gap-1.5 h-8 px-3 rounded-xl bg-muted/60 hover:bg-muted text-foreground text-xs font-medium border border-border/80 transition-colors"
               onclick={toggleFullscreen}
               title={t('multiview.fullscreenTitle')}
               aria-pressed={isFullscreen}
@@ -923,7 +931,7 @@
             </button>
 
             <button
-              class="p-1.5 rounded-xl text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+              class="h-8 w-8 inline-flex items-center justify-center rounded-xl text-muted-foreground hover:text-foreground hover:bg-muted/70 border border-transparent hover:border-border/70 transition-colors"
               onclick={toggleHeaderCompact}
               title={t('multiview.compactToolbar')}
               aria-label={t('multiview.compactToolbar')}
@@ -936,20 +944,20 @@
         <!-- Bottom Controls -->
         <div class="flex flex-wrap items-center justify-between gap-3 text-xs">
           <!-- Timer & Mode -->
-          <div class="flex items-center flex-wrap gap-2.5">
+          <div class="flex items-center flex-wrap gap-2">
             <div
-              class="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-background border border-border font-mono"
+              class="inline-flex items-center gap-2 h-8 px-3 rounded-xl bg-muted/40 border border-border/80 font-mono tnum"
             >
               <Icon
                 name="clock"
                 size={14}
                 class={timerActive ? 'text-warning animate-pulse' : 'text-muted-foreground'}
               />
-              <span class="font-bold {timerActive ? 'text-warning' : 'text-foreground'}"
+              <span class="font-semibold {timerActive ? 'text-warning' : 'text-foreground'}"
                 >{formatTimer(timerSeconds)}</span
               >
               <button
-                class="p-0.5 hover:text-accent"
+                class="p-0.5 hover:text-accent transition-colors"
                 onclick={toggleTimer}
                 title={timerActive
                   ? t('multiview.timerPauseTitle')
@@ -963,7 +971,7 @@
               </button>
               {#if timerSeconds > 0}
                 <button
-                  class="p-0.5 hover:text-destructive"
+                  class="p-0.5 hover:text-destructive transition-colors"
                   onclick={resetTimer}
                   title={t('multiview.timerResetTitle')}
                   aria-label={t('multiview.timerResetTitle')}
@@ -974,9 +982,9 @@
             </div>
 
             <button
-              class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border font-medium transition {viewOnlyMode
+              class="inline-flex items-center gap-1.5 h-8 px-3 rounded-xl border font-medium transition-colors {viewOnlyMode
                 ? 'bg-warning/15 border-warning/40 text-warning'
-                : 'bg-background border-border text-foreground'}"
+                : 'bg-muted/40 border-border/80 text-foreground hover:bg-muted/70'}"
               onclick={() => (viewOnlyMode = !viewOnlyMode)}
               title={viewOnlyMode
                 ? t('multiview.viewOnlyOnTitle')
@@ -989,15 +997,17 @@
           </div>
 
           <!-- Layout Controls & Interactive Height -->
-          <div class="flex items-center flex-wrap gap-3">
+          <div class="flex items-center flex-wrap gap-2.5">
             <!-- Columns -->
-            <div class="inline-flex items-center gap-1">
+            <div class="inline-flex items-center gap-1.5">
               <span class="text-muted-foreground hidden sm:inline">{t('multiview.columns')}:</span>
-              <div class="inline-flex rounded-xl bg-background border border-border p-1 text-xs">
+              <div
+                class="inline-flex rounded-xl bg-muted/60 border border-border/80 p-1 text-xs gap-0.5"
+              >
                 <button
                   onclick={() => setColumns(1)}
-                  class="px-2.5 py-0.5 rounded-lg {columns === 1
-                    ? 'bg-primary-strong text-primary-foreground font-bold'
+                  class="px-2.5 py-0.5 rounded-lg transition-colors {columns === 1
+                    ? 'bg-background text-foreground shadow-xs font-semibold'
                     : 'text-muted-foreground hover:text-foreground'}"
                   title={t('multiview.colOneTitle')}
                   aria-label={t('multiview.colOneTitle')}
@@ -1005,8 +1015,8 @@
                 >
                 <button
                   onclick={() => setColumns(2)}
-                  class="px-2.5 py-0.5 rounded-lg {columns === 2
-                    ? 'bg-primary-strong text-primary-foreground font-bold'
+                  class="px-2.5 py-0.5 rounded-lg transition-colors {columns === 2
+                    ? 'bg-background text-foreground shadow-xs font-semibold'
                     : 'text-muted-foreground hover:text-foreground'}"
                   title={t('multiview.colTwoDefaultTitle')}
                   aria-label={t('multiview.colTwoDefaultTitle')}
@@ -1014,8 +1024,8 @@
                 >
                 <button
                   onclick={() => setColumns(3)}
-                  class="px-2.5 py-0.5 rounded-lg {columns === 3
-                    ? 'bg-primary-strong text-primary-foreground font-bold'
+                  class="px-2.5 py-0.5 rounded-lg transition-colors {columns === 3
+                    ? 'bg-background text-foreground shadow-xs font-semibold'
                     : 'text-muted-foreground hover:text-foreground'}"
                   title={t('multiview.colThreeTitle')}
                   aria-label={t('multiview.colThreeTitle')}
@@ -1023,8 +1033,8 @@
                 >
                 <button
                   onclick={() => setColumns(4)}
-                  class="px-2.5 py-0.5 rounded-lg {columns === 4
-                    ? 'bg-primary-strong text-primary-foreground font-bold'
+                  class="px-2.5 py-0.5 rounded-lg transition-colors {columns === 4
+                    ? 'bg-background text-foreground shadow-xs font-semibold'
                     : 'text-muted-foreground hover:text-foreground'}"
                   title={t('multiview.colFourTitle')}
                   aria-label={t('multiview.colFourTitle')}
@@ -1035,7 +1045,7 @@
 
             <!-- Altura Interactiva -->
             <div
-              class="inline-flex items-center gap-2 px-3 py-1 rounded-xl bg-background border border-border text-xs"
+              class="inline-flex items-center gap-2 h-8 px-3 rounded-xl bg-muted/40 border border-border/80 text-xs"
             >
               <span class="text-muted-foreground">{t('multiview.heightLabel')}</span>
               <input
@@ -1045,21 +1055,23 @@
                 step="10"
                 bind:value={tileHeight}
                 oninput={saveTileHeight}
-                class="w-28 sm:w-36 h-1.5 bg-muted rounded-lg accent-accent cursor-pointer"
+                class="w-24 sm:w-32 h-1.5 bg-muted rounded-lg accent-accent cursor-pointer"
                 title={t('multiview.heightTooltip')}
                 aria-label={t('multiview.heightTooltip')}
               />
-              <span class="font-mono text-foreground font-bold min-w-[40px] text-right"
+              <span class="font-mono text-foreground font-semibold min-w-[42px] text-right tnum"
                 >{tileHeight}px</span
               >
-              <div class="hidden lg:inline-flex items-center gap-1 border-l border-border pl-2">
+              <div
+                class="hidden lg:inline-flex items-center gap-0.5 border-l border-border/80 pl-2"
+              >
                 <button
                   onclick={() => {
                     tileHeight = 360;
                     saveTileHeight();
                   }}
-                  class="px-1.5 py-0.5 rounded text-[10px] {tileHeight === 360
-                    ? 'bg-primary-strong text-primary-foreground font-bold'
+                  class="px-1.5 py-0.5 rounded-md text-[10px] transition-colors {tileHeight === 360
+                    ? 'bg-background text-foreground shadow-xs font-semibold'
                     : 'text-muted-foreground hover:text-foreground'}"
                   title={t('multiview.heightPresetTitle', { height: 360 })}
                   aria-label={t('multiview.heightPresetTitle', { height: 360 })}
@@ -1070,50 +1082,50 @@
                     tileHeight = 480;
                     saveTileHeight();
                   }}
-                  class="px-1.5 py-0.5 rounded text-[10px] {tileHeight === 480
-                    ? 'bg-primary-strong text-primary-foreground font-bold'
+                  class="px-1.5 py-0.5 rounded-md text-[10px] transition-colors {tileHeight === 480
+                    ? 'bg-background text-foreground shadow-xs font-semibold'
                     : 'text-muted-foreground hover:text-foreground'}"
                   title={t('multiview.heightPresetTitle', { height: 480 })}
                   aria-label={t('multiview.heightPresetTitle', { height: 480 })}
-                  aria-pressed={tileHeight === 480}>M (480px)</button
+                  aria-pressed={tileHeight === 480}>M</button
                 >
                 <button
                   onclick={() => {
                     tileHeight = 620;
                     saveTileHeight();
                   }}
-                  class="px-1.5 py-0.5 rounded text-[10px] {tileHeight === 620
-                    ? 'bg-primary-strong text-primary-foreground font-bold'
+                  class="px-1.5 py-0.5 rounded-md text-[10px] transition-colors {tileHeight === 620
+                    ? 'bg-background text-foreground shadow-xs font-semibold'
                     : 'text-muted-foreground hover:text-foreground'}"
                   title={t('multiview.heightPresetTitle', { height: 620 })}
                   aria-label={t('multiview.heightPresetTitle', { height: 620 })}
-                  aria-pressed={tileHeight === 620}>L (620px)</button
+                  aria-pressed={tileHeight === 620}>L</button
                 >
               </div>
             </div>
 
             <!-- Density -->
-            <div class="inline-flex items-center gap-1">
+            <div class="inline-flex items-center gap-1.5">
               <span class="text-muted-foreground hidden sm:inline">{t('multiview.density')}:</span>
-              <div class="inline-flex rounded-xl bg-background border border-border p-1">
+              <div class="inline-flex rounded-xl bg-muted/60 border border-border/80 p-1 gap-0.5">
                 <button
                   onclick={() => setDensity('none')}
-                  class="px-2 py-0.5 rounded-lg {density === 'none'
-                    ? 'bg-primary-strong text-primary-foreground font-bold'
+                  class="px-2 py-0.5 rounded-lg transition-colors {density === 'none'
+                    ? 'bg-background text-foreground shadow-xs font-semibold'
                     : 'text-muted-foreground hover:text-foreground'}"
                   aria-pressed={density === 'none'}>{t('multiview.densityNone')}</button
                 >
                 <button
                   onclick={() => setDensity('compact')}
-                  class="px-2 py-0.5 rounded-lg {density === 'compact'
-                    ? 'bg-primary-strong text-primary-foreground font-bold'
+                  class="px-2 py-0.5 rounded-lg transition-colors {density === 'compact'
+                    ? 'bg-background text-foreground shadow-xs font-semibold'
                     : 'text-muted-foreground hover:text-foreground'}"
                   aria-pressed={density === 'compact'}>{t('multiview.densityCompact')}</button
                 >
                 <button
                   onclick={() => setDensity('normal')}
-                  class="px-2 py-0.5 rounded-lg {density === 'normal'
-                    ? 'bg-primary-strong text-primary-foreground font-bold'
+                  class="px-2 py-0.5 rounded-lg transition-colors {density === 'normal'
+                    ? 'bg-background text-foreground shadow-xs font-semibold'
                     : 'text-muted-foreground hover:text-foreground'}"
                   aria-pressed={density === 'normal'}>{t('multiview.densityNormal')}</button
                 >
@@ -1154,7 +1166,7 @@
     </div>
   {:else if activeVms.length === 0}
     <div
-      class="flex-1 flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-card/40"
+      class="flex-1 flex flex-col items-center justify-center rounded-2xl border border-dashed border-border/80 bg-card/40 py-12"
     >
       <EmptyState
         icon="monitor"
@@ -1177,20 +1189,20 @@
     </div>
   {:else}
     <!-- Zero-Scroll 100% Viewport Fill Grid -->
-    <div class="flex-1 min-h-0 min-w-0" style={gridStyle}>
+    <div class="flex-1 min-h-0 min-w-0" bind:clientWidth={gridWidth} style={gridStyle}>
       {#each activeVms as vm, index (vm.id)}
         <div
-          class="group flex flex-col rounded-xl overflow-hidden border border-border bg-card shadow-sm transition w-full min-w-0 {focusedVmId ===
+          class="group flex flex-col rounded-xl overflow-hidden border border-border/80 bg-card shadow-2xs transition w-full min-w-0 {focusedVmId ===
           vm.id
             ? 'border-accent ring-2 ring-accent/40 flex-1 h-full min-h-0'
-            : 'hover:border-border-hover'}"
+            : 'hover:border-accent/40'}"
           style={focusedVmId ? 'height: 100%; min-height: 0;' : `height: ${tileHeight}px;`}
           ondblclick={() => (focusedVmId = focusedVmId === vm.id ? null : vm.id)}
           role="presentation"
         >
-          <!-- Compact Tile Header (30px) -->
+          <!-- Compact Tile Header -->
           <div
-            class="h-7 px-2 flex items-center justify-between bg-muted/40 border-b border-border select-none shrink-0 gap-1.5"
+            class="h-8 px-2.5 flex items-center justify-between bg-muted/35 border-b border-border/70 select-none shrink-0 gap-1.5"
           >
             <!-- Left: Status indicator & Name -->
             <div class="flex items-center gap-1.5 min-w-0 pr-1">
@@ -1203,7 +1215,7 @@
                   : t('multiview.stoppedStationTitle')}
               ></span>
               <span
-                class="text-[10px] font-mono font-bold px-1.5 py-0.2 rounded bg-accent/15 text-accent shrink-0"
+                class="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-accent/15 text-accent shrink-0 tnum"
               >
                 #{index + 1}
               </span>

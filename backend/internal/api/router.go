@@ -449,6 +449,9 @@ func NewRouter(
 			r.Post("/upload-iso/raw", h.UploadISOByCURL)
 			r.Post("/upload-disk", h.UploadDisk)
 			r.Post("/download-iso", h.DownloadISO)
+			r.Post("/jobs/{id}/pause", h.PauseDownloadJob)
+			r.Post("/jobs/{id}/resume", h.ResumeDownloadJob)
+			r.Post("/jobs/{id}/cancel", h.CancelDownloadJob)
 			r.Post("/probe-disk", h.ProbeStorageDisk)
 			// Moving a volume or ISO between pools stays at operator
 			// level, subject to pool ACLs and source volume access.
@@ -587,6 +590,7 @@ func NewRouter(
 		r.Use(auth.RequireRole(modelsRoleAdmin()))
 		r.Get("/", h.ListAudit)
 		r.Get("/export", h.ExportAudit)
+		r.Get("/verify", h.VerifyAudit)
 	})
 
 	// Settings (config store). Restricted to admins.

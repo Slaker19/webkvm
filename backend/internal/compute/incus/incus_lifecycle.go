@@ -86,6 +86,13 @@ func (b *IncusBackend) DomainExists(name string) (bool, error) {
 }
 
 func (b *IncusBackend) DeleteDomain(id string) error {
+	// Incus refuses DeleteInstance while the instance is running; stop it
+	// first to match libvirt's DeleteDomain semantics.
+	if state, _, err := b.client.GetInstanceState(id); err == nil && !strings.EqualFold(state.Status, "Stopped") {
+		if err := b.ForceOffDomain(id); err != nil {
+			return err
+		}
+	}
 	finish := b.trackInstanceMutation(id, api.EventLifecycleInstanceDeleted)
 	op, err := b.client.DeleteInstance(id)
 	defer finish(err == nil)

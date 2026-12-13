@@ -81,3 +81,12 @@ func (h *Handler) ExportAudit(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(e)
 	}
 }
+
+// VerifyAudit checks the audit hash chain and its seal. Admin only.
+func (h *Handler) VerifyAudit(w http.ResponseWriter, r *http.Request) {
+	if h.audit == nil {
+		jsonErr(w, http.StatusServiceUnavailable, "audit log not initialized")
+		return
+	}
+	jsonResp(w, http.StatusOK, audit.Verify(h.audit.Path()))
+}

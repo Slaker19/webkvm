@@ -2,9 +2,9 @@
  * Per-browser preference for how CPU/RAM load is visualised.
  *
  * Modes:
- *   - 'radial' — circular ring gauges (default; compact and easy to
+ *   - 'radial' — circular ring gauges (compact and easy to
  *     scan across a grid of VM cards).
- *   - 'linear' — horizontal bars (denser vertically, closer to the
+ *   - 'linear' — horizontal bars (default; denser vertically, closer to the
  *     classic progress-bar look some operators prefer).
  *
  * Persisted to localStorage so the choice survives reloads. Kept in
@@ -18,14 +18,14 @@ const KEY = 'webkvm.gauge.style.v1';
 const VALID = ['radial', 'linear'];
 
 function initial() {
-  if (!browser) return { mode: 'radial' };
+  if (!browser) return { mode: 'linear' };
   try {
     const raw = localStorage.getItem(KEY);
     if (VALID.includes(raw)) return { mode: raw };
   } catch {
     /* private mode / storage disabled → default */
   }
-  return { mode: 'radial' };
+  return { mode: 'linear' };
 }
 
 export const gaugeStyle = $state(initial());

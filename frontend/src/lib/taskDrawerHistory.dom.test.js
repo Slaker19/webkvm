@@ -84,3 +84,22 @@ it('keeps the previous history if refreshing it fails', async () => {
   await vi.waitFor(() => expect(target.querySelector('[role="alert"]')).not.toBeNull());
   expect(target.textContent).toContain('saved-job');
 });
+
+it('filters the persisted history with the same tabs as live tasks', async () => {
+  api.getJobHistory.mockResolvedValueOnce({
+    jobs: [
+      { id: 'ok-job', name: 'backup', status: 'done', updated_at: 1700000001 },
+      { id: 'bad-job', name: 'clone:x', status: 'error', updated_at: 1700000002 },
+    ],
+  });
+  showDrawer();
+  await vi.waitFor(() => expect(target.textContent).toContain('ok-job'));
+
+  flushSync(() => (taskDrawer.filter = 'error'));
+  expect(target.textContent).toContain('bad-job');
+  expect(target.textContent).not.toContain('ok-job');
+
+  flushSync(() => (taskDrawer.filter = 'success'));
+  expect(target.textContent).toContain('ok-job');
+  expect(target.textContent).not.toContain('bad-job');
+});

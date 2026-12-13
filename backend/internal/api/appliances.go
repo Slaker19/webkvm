@@ -341,6 +341,21 @@ func (h *Handler) DeployAppliance(w http.ResponseWriter, r *http.Request) {
 	}
 	deployingContainer := targetType == "container" && supportsContainers
 
+	// A helper VM needs a usable cloud image. Reject it before creating a job.
+	if targetType == "vm" && app.IsHelperScript {
+		if app.BaseImageID == "" && app.URL == "" {
+			jsonErr(w, http.StatusBadRequest, "KVM helper requires a cloud image")
+			return
+		}
+		if app.BaseImageID != "" {
+			base, ok := h.appStore.Get(app.BaseImageID)
+			if !ok || base.URL == "" || base.Format != "qcow2" || !base.CloudInitSupported || base.IsHelperScript {
+				jsonErr(w, http.StatusBadRequest, "KVM helper requires a valid qcow2 cloud image")
+				return
+			}
+		}
+	}
+
 	// A container deploy was silently downgraded to a VM when Incus is
 	// not installed; the operator asked for one thing and received
 	// another. Fail loudly instead.
@@ -511,7 +526,8 @@ func (h *Handler) DeployAppliance(w http.ResponseWriter, r *http.Request) {
 
 		baseImg := app.BaseImage
 		if baseImg == "" {
-			baseImg = "images:ubuntu/26.04"
+			jsonErr(w, http.StatusBadRequest, "container base image is required")
+			return
 		}
 		scope := h.mediaScope(r)
 		autostart := true

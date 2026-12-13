@@ -50,6 +50,15 @@ describe('MultiView accessibility and i18n', () => {
     setLocale('en');
   });
 
+  it('gives a single station the entire grid without overwriting the preferred columns', async () => {
+    localStorage.setItem('webkvm.multiview.cols.v3', '4');
+    app = mount(MultiView, { target });
+    await settle();
+    const grid = target.querySelector('[style*="grid-template-columns"]');
+    expect(grid.style.gridTemplateColumns).toContain('repeat(1,');
+    expect(localStorage.getItem('webkvm.multiview.cols.v3')).toBe('4');
+  });
+
   it('exposes accessible broadcast trigger, menu, and tile action labels in spacious mode', async () => {
     app = mount(MultiView, { target });
     await settle();

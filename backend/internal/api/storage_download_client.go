@@ -195,7 +195,13 @@ func downloadWithClient(client *http.Client, jobID, url, destPath string, maxByt
 
 	// Read one byte beyond the advertised limit so an oversized response is
 	// detected instead of being silently truncated and marked completed.
-	limitReader := io.LimitReader(resp.Body, maxBytes+1)
+	var body io.Reader = resp.Body
+	if ctl := getDownloadControl(jobID); ctl != nil {
+		ctl.setCloser(resp.Body)
+		defer ctl.setCloser(nil)
+		body = &pausableReader{r: resp.Body, ctl: ctl}
+	}
+	limitReader := io.LimitReader(body, maxBytes+1)
 	dst, err := createUploadFile(destPath, 0o666)
 	if err != nil {
 		if errors.Is(err, os.ErrExist) {
@@ -257,6 +263,9 @@ func downloadWithClient(client *http.Client, jobID, url, destPath string, maxByt
 	written, err := io.Copy(prog, limitReader)
 	if err != nil {
 		_ = os.Remove(destPath)
+		if errors.Is(err, errDownloadCancelled) {
+			return written, errDownloadCancelled
+		}
 		return written, fmt.Errorf("download interrupted: %w", err)
 	}
 	if written > maxBytes {
@@ -265,4 +274,22 @@ func downloadWithClient(client *http.Client, jobID, url, destPath string, maxByt
 		return written, fmt.Errorf("download exceeds the %d byte limit", maxBytes)
 	}
 	return written, nil
+}
+
+// pausableReader blocks before each Read while the job is paused and turns
+// the error caused by closing the body on cancel into errDownloadCancelled.
+type pausableReader struct {
+	r   io.Reader
+	ctl *downloadControl
+}
+
+func (p *pausableReader) Read(b []byte) (int, error) {
+	if err := p.ctl.wait(); err != nil {
+		return 0, err
+	}
+	n, err := p.r.Read(b)
+	if err != nil && p.ctl.aborted() {
+		return n, errDownloadCancelled
+	}
+	return n, err
 }

@@ -134,17 +134,21 @@ describe('toast store', () => {
 });
 
 describe('DeleteVmDialog step 2', () => {
-  it('requires a running container to be stopped before deletion', async () => {
+  it('allows a running container to proceed to step 2 confirmation with a force-stop warning', async () => {
     app = mount(DeleteVmDialog, {
       target,
       props: { open: true, vmId: 'v1', vmName: 'web', isContainer: true, active: true },
     });
     await settle();
     const dialog = document.querySelector('[role=dialog]');
-    expect(dialog.textContent).toMatch(/stop.*before/i);
-    expect(
-      [...dialog.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Delete').disabled
-    ).toBe(true);
+    expect(dialog.textContent).toMatch(/force-stopped/i);
+    const deleteBtn = [...dialog.querySelectorAll('button')].find(
+      (b) => b.textContent.trim() === 'Delete'
+    );
+    expect(deleteBtn.disabled).toBe(false);
+    deleteBtn.click();
+    await settle();
+    expect(document.querySelector('#delete-vm-confirm-name')).not.toBeNull();
   });
 
   it('allows a stopped container to proceed to step 2 confirmation', async () => {

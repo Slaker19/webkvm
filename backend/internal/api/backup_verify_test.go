@@ -1,11 +1,66 @@
 package api
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
 	"webkvm/internal/backupstore"
+	"webkvm/internal/config"
 )
+
+func TestVerifyRestoreBackupRejectsInvalidFilename(t *testing.T) {
+	h := &Handler{backupStore: &backupstore.Store{}, compute: &scopeBackend{}}
+	r := chi.NewRouter()
+	r.Post("/backup/targets/{id}/verify-restore", h.VerifyRestoreBackup)
+	const archive = "webkvm-host-20260625T120000.000000000Z-deadbe-vm.tar.zst"
+	for _, tt := range []struct {
+		name     string
+		filename string
+	}{
+		{"separator", "nested/" + archive},
+		{"parent directory", "../" + archive},
+		{"invalid format", "backup.tar.zst"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"vm":"vm","filename":%q}`, tt.filename)
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/backup/targets/test/verify-restore", strings.NewReader(body)))
+			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid filename format") {
+				t.Fatalf("status %d: %s", rec.Code, rec.Body)
+			}
+		})
+	}
+}
+
+func TestSaveVerifyRecordKeepsFilesInRecordsDir(t *testing.T) {
+	dir := t.TempDir()
+	h := &Handler{cfg: &config.Config{DataDir: dir}}
+	for _, tt := range []struct {
+		vm   string
+		file string
+	}{
+		{"vm-a", "vm-a.json"},
+		{"nested/vm-b", "nested-vm-b.json"},
+	} {
+		if err := h.saveVerifyRecord(verifyRecord{VM: tt.vm}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "backup-verify", tt.file)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "backup-verify", "nested")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected nested record directory: %v", err)
+	}
+}
 
 func TestLatestJobArchivePicksTheNewestVMArchive(t *testing.T) {
 	jobs := []backupstore.Job{

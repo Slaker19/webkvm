@@ -111,7 +111,6 @@
   }
 
   function onStep1Confirm() {
-    if (isContainer && active) return;
     if (!withDisks && !isContainer) {
       performDelete(false);
       return;
@@ -151,11 +150,7 @@
       <Button variant="outline" onclick={() => (open = false)} disabled={busy}>
         {t('common.cancel')}
       </Button>
-      <Button
-        variant="destructive"
-        onclick={onStep1Confirm}
-        disabled={busy || (isContainer && active)}
-      >
+      <Button variant="destructive" onclick={onStep1Confirm} disabled={busy}>
         {#if busy}<Loader2 class="h-4 w-4 animate-spin" />{:else}{t('common.delete')}{/if}
       </Button>
     </Dialog.Footer>
@@ -193,7 +188,7 @@
       </Button>
       <Button
         variant="destructive"
-        disabled={!nameOk || busy || (isContainer && active)}
+        disabled={!nameOk || busy}
         onclick={() => performDelete(!isContainer)}
       >
         {#if busy}<Loader2 class="h-4 w-4 animate-spin" />{:else}{isContainer

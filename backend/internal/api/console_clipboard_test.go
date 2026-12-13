@@ -27,15 +27,15 @@ func renderConsolePageAt(t *testing.T, path string) (*httptest.ResponseRecorder,
 	return rr, rr.Body.String()
 }
 
-// #19: the noVNC clipboard event must not write navigator.clipboard by
-// itself; only a click on the banner's Copy button may.
-func TestConsolePage_GuestClipboardNeedsUserClick(t *testing.T) {
+// syncClipToHost attempts a direct clipboard write first (for Chrome/Edge with
+// permission) and falls back to the Copy/Dismiss banner when the browser
+// rejects background writes.
+func TestConsolePage_GuestClipboardAutoWritesWithBannerFallback(t *testing.T) {
 	_, body := renderConsolePage(t)
 
 	if !strings.Contains(body, `id="clip-banner"`) || !strings.Contains(body, `id="clip-banner-copy"`) {
 		t.Fatal("copy banner missing")
 	}
-	// syncClipToHost (the 'clipboard' event handler) must not touch the clipboard.
 	start := strings.Index(body, "function syncClipToHost")
 	if start < 0 {
 		t.Fatal("syncClipToHost missing")
@@ -44,16 +44,11 @@ func TestConsolePage_GuestClipboardNeedsUserClick(t *testing.T) {
 	if end < 0 {
 		t.Fatal("cannot delimit syncClipToHost")
 	}
-	if strings.Contains(body[start:start+end], "navigator.clipboard") {
-		t.Fatal("syncClipToHost must not write navigator.clipboard automatically")
+	fn := body[start : start+end]
+	if !strings.Contains(fn, "navigator.clipboard.writeText") {
+		t.Fatal("syncClipToHost must attempt direct clipboard write")
 	}
-	// The only clipboard write is inside the Copy button's onclick.
-	if n := strings.Count(body, "navigator.clipboard.writeText"); n != 1 {
-		t.Fatalf("expected exactly 1 navigator.clipboard.writeText (the click handler), got %d", n)
-	}
-	cb := strings.Index(body, "accept.onclick")
-	w := strings.Index(body, "navigator.clipboard.writeText")
-	if cb < 0 || w < cb {
-		t.Fatal("clipboard write must live inside accept.onclick")
+	if !strings.Contains(fn, "showClipBanner") {
+		t.Fatal("syncClipToHost must fall back to showClipBanner on rejection")
 	}
 }

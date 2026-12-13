@@ -122,11 +122,6 @@
   let showUpdateResult = $state(false);
   let updateResult = $state('');
 
-  let showBackupConfirm = $state(false);
-  let backupLoading = $state(false);
-  let backupsList = $state({ mounted: false, backups: [] });
-  let backupsLoading = $state(false);
-
   let logInterval = null;
   // One-shot timers (restart/backup feedback) are tracked and
   // cancelled on unmount so they never touch an unmounted component.
@@ -255,40 +250,6 @@
     }
   }
 
-  async function loadBackups() {
-    backupsLoading = true;
-    try {
-      backupsList = await api.systemBackups();
-    } catch (_e) {
-      // Non-fatal: list stays at its last value
-    } finally {
-      backupsLoading = false;
-    }
-  }
-
-  async function doBackup() {
-    backupLoading = true;
-    try {
-      const r = await api.systemBackup();
-      showBackupConfirm = false;
-      actionMsg = t('status.backupReady', {
-        filename: r.filename,
-        size: fmtBytes(r.size),
-        duration: (r.duration_ms / 1000).toFixed(1),
-      });
-      toast.success(t('status.backupCompleted'));
-      await loadBackups();
-      later(() => {
-        actionMsg = '';
-      }, 8000);
-    } catch (e) {
-      actionErr = errText(e);
-      toast.error(errText(e));
-    } finally {
-      backupLoading = false;
-    }
-  }
-
   function fmtBytes(n) {
     if (!n && n !== 0) return '—';
     const u = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
@@ -324,7 +285,6 @@
     if (auth.isAdmin()) {
       loadStatus();
       loadLogs();
-      loadBackups();
     } else {
       loading = false;
     }
@@ -594,21 +554,21 @@
               'firing'
                 ? inc.severity === 'critical'
                   ? 'bg-destructive/10 border-destructive/30'
-                  : 'bg-amber-500/10 border-amber-500/30'
+                  : 'bg-warning/10 border-warning/30'
                 : 'bg-muted/30 border-border text-muted-foreground'}"
             >
               <span
                 class="w-2 h-2 rounded-full shrink-0 mt-1 {inc.status === 'firing'
                   ? inc.severity === 'critical'
                     ? 'bg-destructive animate-pulse'
-                    : 'bg-amber-500 animate-pulse'
+                    : 'bg-warning animate-pulse'
                   : 'bg-muted-foreground'}"
               ></span>
               <div class="flex-1 min-w-0 space-y-0.5">
                 <div class="flex items-center justify-between gap-1">
                   <span class="font-medium truncate">{inc.alertname || inc.summary}</span>
                   <span
-                    class="text-[11px] px-1 py-0.2 rounded font-mono uppercase {inc.status ===
+                    class="text-[11px] px-1.5 py-0.5 rounded font-mono uppercase {inc.status ===
                     'firing'
                       ? 'bg-destructive/20 text-destructive'
                       : 'bg-muted text-muted-foreground'}"
@@ -946,23 +906,6 @@
               </div>
             </button>
           {/if}
-          <button
-            onclick={() => (showBackupConfirm = true)}
-            data-testid="backup-now-btn"
-            class="w-full flex items-start gap-3 px-3 py-2.5 text-sm rounded-md border border-border bg-background hover:bg-muted hover:border-border-hover transition text-left"
-          >
-            <Icon name="archive" size={16} class="text-muted-foreground mt-0.5 shrink-0" />
-            <div class="min-w-0 flex-1">
-              <div class="font-medium">{t('status.createBackup')}</div>
-              <div class="text-xs text-muted-foreground mt-0.5">
-                {#if backupsList.mounted}
-                  {t('status.backupNowDesc')}
-                {:else}
-                  {t('status.backupShareUnmounted')}
-                {/if}
-              </div>
-            </div>
-          </button>
         </div>
       </Card>
 
@@ -999,9 +942,9 @@
 
     <!-- Logs -->
     <Card class="p-5 mb-4">
-      <div class="flex items-center justify-between mb-3">
+      <div class="flex items-center justify-between flex-wrap gap-3 mb-3">
         <h2 class="text-sm font-semibold">{t('status.logs')}</h2>
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" onclick={loadLogs} disabled={logsLoading}>
             <Icon name="refresh" size={14} />
             {logsLoading ? t('common.loading') : t('status.refresh')}
@@ -1014,40 +957,6 @@
       <pre
         class="bg-muted/30 border border-border rounded-md p-3 text-xs font-mono text-muted-foreground overflow-auto max-h-96 whitespace-pre-wrap break-all">{logs ||
           t('status.noLogs')}</pre>
-    </Card>
-
-    <!-- Backups -->
-    <Card class="p-5 mb-4">
-      <div class="flex items-center justify-between mb-3">
-        <h2 class="text-sm font-semibold">{t('status.backups')}</h2>
-        <Button variant="outline" size="sm" onclick={loadBackups} disabled={backupsLoading}>
-          <Icon name="refresh" size={14} />
-          {backupsLoading ? t('common.loading') : t('status.refresh')}
-        </Button>
-      </div>
-      {#if !backupsList.mounted}
-        <Alert variant="info">{t('status.smbNotMounted')}</Alert>
-      {:else if !backupsList.backups || backupsList.backups.length === 0}
-        <p class="text-sm text-muted-foreground">
-          {t('status.noBackupsYet', { host: backupsList.host })}
-        </p>
-      {:else}
-        <div class="space-y-1.5 text-sm">
-          {#each backupsList.backups.slice(0, 5) as b (b)}
-            <div class="flex justify-between gap-2 items-baseline">
-              <span class="font-mono text-xs truncate" title={b.filename}>{b.filename}</span>
-              <span class="text-muted-foreground text-xs tnum shrink-0">
-                {fmtBytes(b.size)} · {fmtDate(b.modified)}
-              </span>
-            </div>
-          {/each}
-          {#if backupsList.backups.length > 5}
-            <div class="text-xs text-muted-foreground pt-1">
-              {t('status.more', { n: backupsList.backups.length - 5 })}
-            </div>
-          {/if}
-        </div>
-      {/if}
     </Card>
   {/if}
 </div>
@@ -1074,17 +983,6 @@
   variant="default"
   loading={updateLoading}
   onConfirm={doUpdate}
-/>
-
-<!-- Backup confirm -->
-<ConfirmDialog
-  bind:open={showBackupConfirm}
-  title={t('status.backupNowTitle')}
-  description={t('status.backupNowDesc')}
-  confirmLabel={t('status.backup')}
-  variant="default"
-  loading={backupLoading}
-  onConfirm={doBackup}
 />
 
 <!-- Update result -->

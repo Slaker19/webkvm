@@ -99,6 +99,15 @@
     return tasks;
   });
 
+  // The persisted history is rendered in the same list, so it has to honour
+  // the same tab; otherwise "Errors" still showed successful jobs below.
+  let filteredHistory = $derived.by(() => {
+    if (taskDrawer.filter === 'running') return [];
+    if (taskDrawer.filter === 'error') return history.filter((j) => j.status === 'error');
+    if (taskDrawer.filter === 'success') return history.filter((j) => j.status !== 'error');
+    return history;
+  });
+
   let selectedTask = $derived(
     tasks.find((t) => t.id === taskDrawer.selectedId) || filteredTasks[0] || null
   );
@@ -349,7 +358,7 @@
         <div
           class="w-full md:w-[45%] lg:w-[40%] overflow-y-auto divide-y divide-border/40 shrink-0"
         >
-          {#if filteredTasks.length === 0 && history.length === 0 && !historyLoading && !historyFailed}
+          {#if filteredTasks.length === 0 && filteredHistory.length === 0 && !historyLoading && !historyFailed}
             <EmptyState compact icon="activity" title={t('taskDrawer.noTasks')} />
           {:else}
             {#each filteredTasks as task (task.id)}
@@ -456,13 +465,13 @@
               </button>
             </div>
           {/if}
-          {#if history.length > 0}
+          {#if filteredHistory.length > 0}
             <div class="px-2.5 pt-2 pb-1">
               <p class="text-[10px] font-semibold text-muted-foreground uppercase tracking-wide">
                 {t('taskCenter.history')}
               </p>
             </div>
-            {#each history as job (job.id)}
+            {#each filteredHistory as job (job.id)}
               <div class="p-2.5 flex items-start gap-2.5 text-xs">
                 <div class="mt-0.5 shrink-0">
                   {#if job.status === 'error'}

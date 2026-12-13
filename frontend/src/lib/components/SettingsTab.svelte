@@ -84,35 +84,38 @@
   }
 </script>
 
-<Card class="gap-0 py-0 divide-y divide-border max-w-3xl">
+<Card
+  class="gap-0 py-0 rounded-2xl border border-border/80 bg-card shadow-2xs divide-y divide-border/60 max-w-4xl overflow-hidden"
+>
   {#each fields as f (f.key)}
     {@const label = f[`label_${locale}`] || f.label}
     {@const description = f[`description_${locale}`] || f.description}
     <div
-      class="grid grid-cols-1 sm:grid-cols-[200px_1fr] gap-2 sm:gap-4 px-4 py-3 {errors[f.key]
+      class="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(14rem,22rem)] gap-3 md:gap-6 px-5 py-4 items-start hover:bg-muted/20 transition-colors {errors[
+        f.key
+      ]
         ? 'bg-destructive/5'
         : ''}"
     >
-      <div class="flex items-center gap-1.5">
-        <label for={f.key} class="text-sm font-medium">{label}</label>
+      <div class="min-w-0 space-y-1">
+        <div class="flex items-center gap-2">
+          <label for={f.key} class="text-sm font-medium text-foreground">{label}</label>
+          {#if isModified(f)}
+            <button
+              type="button"
+              title={t('settings.resetToDefault')}
+              aria-label={t('settings.resetToDefault')}
+              onclick={() => resetField(f)}
+              class="text-muted-foreground hover:text-accent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 rounded p-0.5"
+            >
+              <Icon name="resetDefault" size={13} />
+            </button>
+          {/if}
+        </div>
         {#if description}
-          <span
-            class="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-muted text-muted-foreground text-[10px] cursor-help"
-            title={description}
-          >
-            ?
-          </span>
-        {/if}
-        {#if isModified(f)}
-          <button
-            type="button"
-            title={t('settings.resetToDefault')}
-            aria-label={t('settings.resetToDefault')}
-            onclick={() => resetField(f)}
-            class="text-muted-foreground hover:text-accent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 rounded"
-          >
-            <Icon name="resetDefault" size={13} />
-          </button>
+          <p class="text-xs text-muted-foreground leading-relaxed" title={description}>
+            {description}
+          </p>
         {/if}
       </div>
       <div class="flex flex-col gap-1.5">

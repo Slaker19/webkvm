@@ -121,8 +121,10 @@ func listLinuxBridges() []string {
 	for _, e := range entries {
 		name := e.Name()
 		// docker* — Docker's default bridge (docker0) and
-		// user-defined Docker bridges (br-<name>).
-		if strings.HasPrefix(name, "docker") || strings.HasPrefix(name, "br-") {
+		// user-defined Docker bridges (br-<name>). virbr* is libvirt's
+		// own NAT bridge; suggesting it to the operator is always wrong.
+		if strings.HasPrefix(name, "docker") || strings.HasPrefix(name, "br-") ||
+			strings.HasPrefix(name, "virbr") {
 			continue
 		}
 		if _, err := os.Stat("/sys/class/net/" + name + "/bridge"); err == nil {

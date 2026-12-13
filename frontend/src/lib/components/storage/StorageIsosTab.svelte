@@ -14,6 +14,7 @@
   import { api } from '$lib/stores/auth.svelte.js';
   import { t, htmlVar } from '$lib/i18n.svelte.js';
   import { hasPurpose, movablePools } from '$lib/purpose.js';
+  import { formatRate, formatBytes, formatETA, formatTransferSummary } from '$lib/utils/format.js';
 
   let {
     pools = [],
@@ -34,6 +35,8 @@
   let downloadProgress = $state(0);
   let downloadMessage = $state('');
   let downloadInterval = $state(null);
+  let downloadJobId = $state('');
+  let downloadPaused = $state(false);
 
   // Upload ISO State
   let uploadFiles = $state(null);
@@ -157,6 +160,53 @@
     });
   }
 
+  // Progress line shared by the inline panel and the task drawer: speed,
+  // transferred/total and ETA, falling back to the bare percentage when the
+  // server sends no Content-Length.
+  function transferMessage(job, pct) {
+    const parts = [];
+    if (job.speed_bps > 0) parts.push(formatRate(job.speed_bps));
+    if (job.bytes_done > 0 && job.bytes_total > 0) {
+      parts.push(`${formatBytes(job.bytes_done)} / ${formatBytes(job.bytes_total)}`);
+    } else if (job.bytes_done > 0) {
+      parts.push(formatBytes(job.bytes_done));
+    }
+    if (job.eta_seconds > 0) parts.push(`ETA ${formatETA(job.eta_seconds)}`);
+    return parts.length
+      ? `${parts.join(' · ')} (${Math.round(pct)}%)`
+      : `${t('storage.downloadingButton')}... ${Math.round(pct)}%`;
+  }
+
+  async function pauseDownload() {
+    if (!downloadJobId || downloadPaused) return;
+    try {
+      await api.pauseDownloadJob(downloadJobId);
+      downloadPaused = true;
+    } catch (e) {
+      toast.error(e.message);
+    }
+  }
+
+  async function resumeDownload() {
+    if (!downloadJobId || !downloadPaused) return;
+    try {
+      await api.resumeDownloadJob(downloadJobId);
+      downloadPaused = false;
+    } catch (e) {
+      toast.error(e.message);
+    }
+  }
+
+  async function cancelDownload() {
+    if (!downloadJobId) return;
+    try {
+      await api.cancelDownloadJob(downloadJobId);
+      downloadMessage = `${t('storage.downloadCancelled')}...`;
+    } catch (e) {
+      toast.error(e.message);
+    }
+  }
+
   async function handleDownloadISO() {
     if (!downloadURL) return;
     if (!isoTargetPool) {
@@ -164,14 +214,20 @@
       return;
     }
     downloading = true;
+    downloadPaused = false;
+    downloadJobId = '';
     downloadProgress = 0;
     downloadMessage = t('storage.startingDownload');
     let taskId = null;
     let completed = false;
+    const startedAt = Date.now();
+    let lastDone = 0;
+    let lastTotal = 0;
     try {
       const data = await api.downloadISO(downloadURL, downloadName || undefined, isoTargetPool);
       const jobId = data.job_id;
       if (!jobId) throw new Error(t('storage.noJobId'));
+      downloadJobId = jobId;
       taskId = 'download:' + jobId;
       upsertTask({
         id: taskId,
@@ -199,17 +255,42 @@
             const job = await api.getDownloadJob(jobId);
             if (!job) return;
             consecutiveErrors = 0;
+            if (job.bytes_done > 0) lastDone = job.bytes_done;
+            if (job.bytes_total > 0) lastTotal = job.bytes_total;
             if (job.status === 'queued') {
               downloadMessage = t('storage.waitingInQueue');
             } else if (job.status === 'downloading') {
+              downloadPaused = false;
               downloadProgress = job.progress || 0;
-              downloadMessage = `${t('storage.downloadingButton')}... ${Math.round(downloadProgress)}%`;
+              downloadMessage = transferMessage(job, downloadProgress);
+              updateTask(taskId, {
+                pct: downloadProgress,
+                message: downloadMessage,
+                speed_bps: job.speed_bps,
+                bytes_done: job.bytes_done,
+                bytes_total: job.bytes_total,
+                eta_seconds: job.eta_seconds,
+              });
+            } else if (job.status === 'paused') {
+              downloadPaused = true;
+              downloadProgress = job.progress || downloadProgress;
+              downloadMessage = `${t('storage.downloadPaused')} (${Math.round(downloadProgress)}%)`;
               updateTask(taskId, { pct: downloadProgress, message: downloadMessage });
+            } else if (job.status === 'cancelling') {
+              downloadMessage = `${t('storage.downloadCancelled')}...`;
+            } else if (job.status === 'cancelled') {
+              stopPolling();
+              finishTask(taskId, 'error', t('storage.downloadCancelled'), downloadProgress);
+              toast.info(t('storage.downloadCancelled'));
+              resolve();
             } else if (job.status === 'completed') {
               completed = true;
               stopPolling();
-              finishTask(taskId, 'success', t('storage.downloadComplete'), 100);
-              toast.success(t('storage.downloadComplete'));
+              const size = job.bytes_total || lastTotal || job.bytes_done || lastDone;
+              const seconds = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+              const summary = formatTransferSummary(size, seconds) || t('storage.downloadComplete');
+              finishTask(taskId, 'success', summary, 100);
+              toast.success(summary);
               loadIsos(selectedISOPool);
               resolve();
             } else if (job.status === 'error') {
@@ -406,6 +487,19 @@
           size="sm"
           variant="success"
         />
+        <div class="flex flex-wrap gap-2 pt-1">
+          <Button
+            size="sm"
+            variant="outline"
+            class="!h-7 !text-xs"
+            onclick={downloadPaused ? resumeDownload : pauseDownload}
+          >
+            {downloadPaused ? t('storage.downloadResume') : t('storage.downloadPause')}
+          </Button>
+          <Button size="sm" variant="outline" class="!h-7 !text-xs" onclick={cancelDownload}>
+            {t('storage.downloadCancel')}
+          </Button>
+        </div>
       {/if}
     </div>
   {/if}

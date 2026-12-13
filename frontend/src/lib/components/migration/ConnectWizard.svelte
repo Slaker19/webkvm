@@ -548,7 +548,7 @@
   novalidate
 >
   <nav aria-label={t('migration.wizardStepsLabel')}>
-    <ol class="grid grid-cols-2 sm:grid-cols-4 gap-2 list-none m-0 p-0">
+    <ol class="grid grid-cols-2 lg:grid-cols-4 gap-2 list-none m-0 p-0">
       {#each steps as s (s.num)}
         {@const isCurrent = step === s.num}
         {@const isDone = (step > s.num && !s.skipped) || (s.num === 4 && Boolean(connectedSource))}

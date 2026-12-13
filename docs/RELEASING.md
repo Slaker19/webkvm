@@ -3,7 +3,7 @@
 [**English**](RELEASING.md) • [**Español**](RELEASING.es.md)
 
 Maintainer checklist for a public release. The current target is
-**`v0.1.21`**; the release and Docker workflows trigger on `v*` tags.
+**`v0.1.22`**; the release and Docker workflows trigger on `v*` tags.
 
 > The commands below are documentation. Do not run the commit, tag or push
 > steps until the release has been reviewed and approved.
@@ -58,11 +58,10 @@ git diff --check
 
 ## 3. Version and changelog
 
-All of these must say `0.1.21` (the git tag keeps the `v`):
+All of these must say `0.1.22` (the git tag keeps the `v`):
 
-- `CHANGELOG.md` / `CHANGELOG.es.md` — section `[0.1.21]`, dated and with the
-  security round (the bot's 58 pull requests), the KVM snapshot/backup fixes,
-  the Proxmox Backup Server target and the container-restore fixes.
+- `CHANGELOG.md` / `CHANGELOG.es.md` — section `[0.1.22]`, dated and with the
+  changes shipped in this release.
 - `frontend/package.json` and `package-lock.json`.
 - `packaging/arch/PKGBUILD` (`_pkgver`, source URL).
 - `README`/docs examples that show a release version.

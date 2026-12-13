@@ -1,6 +1,7 @@
 package incus
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -351,7 +353,50 @@ func (b *IncusBackend) OpenSerialConsole(id string) (compute.ConsoleStream, erro
 }
 
 func (b *IncusBackend) SetUserPassword(id, user, password string) error {
-	return compute.ErrNotImplemented
+	if b == nil || b.client == nil {
+		return compute.ErrNotImplemented
+	}
+	if user == "" || strings.ContainsAny(user, ":\r\n\x00") {
+		return fmt.Errorf("invalid username")
+	}
+	if password == "" || strings.ContainsAny(password, "\r\n\x00") {
+		return fmt.Errorf("invalid password")
+	}
+	state, _, err := b.client.GetInstanceState(id)
+	if err != nil {
+		return mapLXErr(err)
+	}
+	if !strings.EqualFold(state.Status, "Running") {
+		return compute.ErrDomainNotRunning
+	}
+
+	done := make(chan bool)
+	stdin := io.NopCloser(strings.NewReader(user + ":" + password + "\n"))
+	post := api.InstanceExecPost{
+		Command:   []string{"chpasswd"},
+		WaitForWS: true,
+	}
+	args := incus.InstanceExecArgs{
+		Stdin:    stdin,
+		Stdout:   io.Discard,
+		Stderr:   io.Discard,
+		DataDone: done,
+	}
+	op, err := b.client.ExecInstance(id, post, &args)
+	if err != nil {
+		return mapLXErr(err)
+	}
+	if err := waitOperation(op); err != nil {
+		return err
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+	}
+	if rc, ok := op.Get().Metadata["return"].(float64); ok && int(rc) != 0 {
+		return fmt.Errorf("chpasswd exited with status %d", int(rc))
+	}
+	return nil
 }
 
 const (
@@ -512,14 +557,236 @@ func (b *IncusBackend) GuestGetClipboard(id string) (string, error) {
 }
 func (b *IncusBackend) GuestSetClipboard(id, text string) error { return compute.ErrNotImplemented }
 
-func (b *IncusBackend) GetGuestInfo(id string) (compute.GuestInfo, error) {
-	return compute.GuestInfo{}, compute.ErrNotImplemented
+type limitedBuffer struct {
+	buf bytes.Buffer
+	max int
 }
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	if l.buf.Len() < l.max {
+		rem := l.max - l.buf.Len()
+		if len(p) > rem {
+			_, _ = l.buf.Write(p[:rem])
+		} else {
+			_, _ = l.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func (b *IncusBackend) GuestExec(id, path string, args []string, timeoutSec int) (compute.GuestExecResult, error) {
+	if b == nil || b.client == nil {
+		return compute.GuestExecResult{}, compute.ErrNotImplemented
+	}
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return compute.GuestExecResult{}, fmt.Errorf("command path is required")
+	}
+	state, _, err := b.client.GetInstanceState(id)
+	if err != nil {
+		return compute.GuestExecResult{}, mapLXErr(err)
+	}
+	if !strings.EqualFold(state.Status, "Running") {
+		return compute.GuestExecResult{}, compute.ErrDomainNotRunning
+	}
+
+	if timeoutSec <= 0 {
+		timeoutSec = 15
+	}
+	if timeoutSec > 120 {
+		timeoutSec = 120
+	}
+
+	const maxOut = 256 * 1024
+	var stdoutBuf, stderrBuf limitedBuffer
+	stdoutBuf.max = maxOut
+	stderrBuf.max = maxOut
+	done := make(chan bool)
+
+	cmd := make([]string, 0, 1+len(args))
+	cmd = append(cmd, path)
+	cmd = append(cmd, args...)
+
+	post := api.InstanceExecPost{
+		Command:   cmd,
+		WaitForWS: true,
+	}
+	execArgs := incus.InstanceExecArgs{
+		Stdin:    io.NopCloser(strings.NewReader("")),
+		Stdout:   &stdoutBuf,
+		Stderr:   &stderrBuf,
+		DataDone: done,
+	}
+	op, err := b.client.ExecInstance(id, post, &execArgs)
+	if err != nil {
+		return compute.GuestExecResult{}, mapLXErr(err)
+	}
+
+	waitCh := make(chan error, 1)
+	go func() {
+		waitCh <- op.Wait()
+	}()
+
+	select {
+	case err := <-waitCh:
+		if err != nil {
+			return compute.GuestExecResult{}, err
+		}
+	case <-time.After(time.Duration(timeoutSec) * time.Second):
+		return compute.GuestExecResult{
+			Stdout: stdoutBuf.buf.String(),
+			Stderr: stderrBuf.buf.String(),
+			Exited: false,
+		}, nil
+	}
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+	}
+
+	exitCode := 0
+	if rc, ok := op.Get().Metadata["return"].(float64); ok {
+		exitCode = int(rc)
+	}
+	return compute.GuestExecResult{
+		ExitCode: exitCode,
+		Stdout:   stdoutBuf.buf.String(),
+		Stderr:   stderrBuf.buf.String(),
+		Exited:   true,
+	}, nil
+}
+
+func (b *IncusBackend) GetGuestInfo(id string) (compute.GuestInfo, error) {
+	if b == nil || b.client == nil {
+		return compute.GuestInfo{}, compute.ErrNotImplemented
+	}
+	inst, _, err := b.client.GetInstance(id)
+	if err != nil {
+		return compute.GuestInfo{}, mapLXErr(err)
+	}
+	state, _, err := b.client.GetInstanceState(id)
+	if err != nil {
+		return compute.GuestInfo{}, mapLXErr(err)
+	}
+	if !strings.EqualFold(state.Status, "Running") {
+		return compute.GuestInfo{
+			Available: false,
+			Error:     "the VM is not running",
+		}, nil
+	}
+
+	info := compute.GuestInfo{
+		Available: true,
+		Hostname:  inst.Name,
+	}
+	if inst.Architecture != "" {
+		info.OS = &compute.GuestOSInfo{Machine: inst.Architecture}
+	}
+
+	if len(state.Network) > 0 {
+		ifNames := make([]string, 0, len(state.Network))
+		for name := range state.Network {
+			if name == "lo" {
+				continue
+			}
+			ifNames = append(ifNames, name)
+		}
+		sort.Strings(ifNames)
+		for _, name := range ifNames {
+			netState := state.Network[name]
+			iface := compute.GuestNetworkInterface{
+				Name: name,
+				MAC:  netState.Hwaddr,
+			}
+			for _, addr := range netState.Addresses {
+				if addr.Scope == "link" && addr.Family == "inet6" {
+					continue
+				}
+				switch addr.Family {
+				case "inet":
+					iface.IPv4 = append(iface.IPv4, addr.Address)
+				case "inet6":
+					iface.IPv6 = append(iface.IPv6, addr.Address)
+				}
+			}
+			info.Interfaces = append(info.Interfaces, iface)
+		}
+	}
+
+	// Best-effort OS release, kernel, and root filesystem telemetry via ExecInstance.
+	// Works on both Debian/Ubuntu and Alpine/BusyBox containers.
+	res, execErr := b.GuestExec(id, "sh", []string{
+		"-c",
+		"uname -r; uname -m; cat /etc/os-release 2>/dev/null; echo '---DF---'; df -P -k / 2>/dev/null | tail -n +2",
+	}, 5)
+	if execErr == nil && res.Exited && res.ExitCode == 0 {
+		parseIncusGuestTelemetry(res.Stdout, &info)
+	}
+
+	return info, nil
+}
+
 func (b *IncusBackend) FSTrim(id string) (compute.GuestFSTrimResult, error) {
 	return compute.GuestFSTrimResult{}, compute.ErrNotImplemented
 }
-func (b *IncusBackend) GuestExec(id, path string, args []string, timeoutSec int) (compute.GuestExecResult, error) {
-	return compute.GuestExecResult{}, compute.ErrNotImplemented
+
+func parseIncusGuestTelemetry(out string, info *compute.GuestInfo) {
+	parts := strings.SplitN(out, "---DF---", 2)
+	osPart := strings.Split(strings.TrimSpace(parts[0]), "\n")
+	if info.OS == nil {
+		info.OS = &compute.GuestOSInfo{}
+	}
+	for i, line := range osPart {
+		line = strings.TrimSpace(line)
+		if i == 0 && line != "" {
+			info.OS.KernelRelease = line
+			continue
+		}
+		if i == 1 && line != "" {
+			info.OS.Machine = line
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		v = strings.Trim(v, `"'`)
+		switch k {
+		case "ID":
+			info.OS.ID = v
+		case "NAME":
+			info.OS.Name = v
+		case "PRETTY_NAME":
+			info.OS.PrettyName = v
+		case "VERSION":
+			info.OS.Version = v
+		case "VERSION_ID":
+			info.OS.VersionID = v
+		}
+	}
+
+	if len(parts) == 2 {
+		for _, line := range strings.Split(strings.TrimSpace(parts[1]), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) < 6 {
+				continue
+			}
+			totalKB, err1 := strconv.ParseInt(fields[1], 10, 64)
+			usedKB, err2 := strconv.ParseInt(fields[2], 10, 64)
+			if err1 != nil || err2 != nil || totalKB <= 0 || usedKB < 0 {
+				continue
+			}
+			usedPct := int((usedKB * 100) / totalKB)
+			info.Filesystems = append(info.Filesystems, compute.GuestFilesystem{
+				Name:       fields[0],
+				Mountpoint: fields[5],
+				TotalBytes: totalKB * 1024,
+				UsedBytes:  usedKB * 1024,
+				UsedPct:    usedPct,
+			})
+		}
+	}
 }
 func (b *IncusBackend) FSFreeze(id string, freeze bool) (int, error) {
 	return 0, compute.ErrNotImplemented

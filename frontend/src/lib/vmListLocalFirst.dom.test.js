@@ -87,6 +87,43 @@ afterEach(async () => {
 });
 
 describe('VmList: local first, then the other nodes', () => {
+  it('keeps charts folded while the actions stay visible', async () => {
+    await render();
+    const sections = [...target.querySelectorAll('details')];
+    const fleet = sections.find((el) =>
+      el.querySelector('summary')?.textContent.includes('Fleet metrics')
+    );
+    expect(fleet).toBeDefined();
+    expect(fleet.hasAttribute('open')).toBe(false);
+    expect(
+      sections.find((el) => el.querySelector('summary')?.textContent.includes('Actions'))
+    ).toBeUndefined();
+    const consoleButton = [...target.querySelectorAll('button')].find(
+      (el) => el.getAttribute('aria-label') === 'Open Console · alpha'
+    );
+    expect(consoleButton).toBeDefined();
+    expect(consoleButton.closest('details')).toBeNull();
+  });
+
+  it('preserves covers and aliases when switching between compact and full cards', async () => {
+    const key = 'webkvm.vmlist.view_mode';
+    localStorage.removeItem(key);
+    fx.local[0] = { ...fx.local[0], cover: '/media/alpha.png', alias: 'My server' };
+    await render();
+    const cover = () => target.querySelector('img[src="/media/alpha.png"]');
+    expect(cover()).not.toBeNull();
+    target.querySelector('button[aria-label="Compact cards"]').click();
+    flushSync();
+    expect(localStorage.getItem(key)).toBe('compact');
+    expect(cover()).toBeNull();
+    expect(target.textContent).toContain('My server');
+    target.querySelector('button[aria-label="Cards View"]').click();
+    flushSync();
+    expect(cover()).not.toBeNull();
+    expect(localStorage.getItem(key)).toBe('grid');
+    localStorage.removeItem(key);
+  });
+
   it('shows local VMs at once with a "loading other nodes" note, then merges', async () => {
     await render();
     expect(fx.calls).toContain('local');

@@ -265,7 +265,7 @@
 </script>
 
 <Dialog.Root bind:open>
-  <Dialog.Content class="sm:max-w-lg">
+  <Dialog.Content class="sm:max-w-4xl">
     <Dialog.Header>
       <Dialog.Title>{t('storage.initDiskTitle')}</Dialog.Title>
       <Dialog.Description>
@@ -273,369 +273,388 @@
       </Dialog.Description>
     </Dialog.Header>
 
-    <div class="space-y-3.5 my-2 text-xs">
-      <div>
-        <label for="init-disk-select" class="block font-semibold mb-1"
-          >{t('storage.physicalDiskLabel')}</label
-        >
-        <select
-          id="init-disk-select"
-          bind:value={initDiskPath}
-          class="input w-full font-mono text-xs"
-        >
-          {#each hostDisks.filter((d) => !d.is_system) as d (d.path)}
-            <option value={d.path}>
-              {d.path} ({d.size_human} · {d.model || t('storage.genericDiskFallback')})
-            </option>
-          {/each}
-        </select>
-      </div>
+    <div
+      class="grid grid-cols-1 lg:grid-cols-2 gap-5 my-2 text-xs max-h-[72vh] overflow-y-auto pr-1"
+    >
+      <!-- Left column: Disk, Mode, Filesystem, Mount Options -->
+      <div class="space-y-3.5">
+        <div>
+          <label for="init-disk-select" class="block font-semibold mb-1"
+            >{t('storage.physicalDiskLabel')}</label
+          >
+          <select
+            id="init-disk-select"
+            bind:value={initDiskPath}
+            class="input w-full font-mono text-xs"
+          >
+            {#each hostDisks.filter((d) => !d.is_system) as d (d.path)}
+              <option value={d.path}>
+                {d.path} ({d.size_human} · {d.model || t('storage.genericDiskFallback')})
+              </option>
+            {/each}
+          </select>
+        </div>
 
-      <div>
-        <label for="init-vol-name" class="block font-semibold mb-1"
-          >{t('storage.volumeNameIdLabel')}</label
-        >
-        <Input
-          id="init-vol-name"
-          bind:value={initDiskName}
-          oninput={() => {
-            initDiskMount = `/mnt/${initDiskName.trim() || 'storage'}`;
-          }}
-          placeholder={t('storage.volumeNamePlaceholder')}
-          class="w-full font-medium"
-        />
-      </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label for="init-vol-name" class="block font-semibold mb-1"
+              >{t('storage.volumeNameIdLabel')}</label
+            >
+            <Input
+              id="init-vol-name"
+              bind:value={initDiskName}
+              oninput={() => {
+                initDiskMount = `/mnt/${initDiskName.trim() || 'storage'}`;
+              }}
+              placeholder={t('storage.volumeNamePlaceholder')}
+              class="w-full font-medium"
+            />
+          </div>
 
-      <div>
-        <label for="init-mount-point" class="block font-semibold mb-1"
-          >{t('storage.hostMountPointLabel')}</label
-        >
-        <Input
-          id="init-mount-point"
-          bind:value={initDiskMount}
-          placeholder={t('storage.mountPointPlaceholder')}
-          class="w-full font-mono"
-        />
-        <p class="text-[11px] text-muted-foreground mt-0.5">
+          <div>
+            <label for="init-mount-point" class="block font-semibold mb-1"
+              >{t('storage.hostMountPointLabel')}</label
+            >
+            <Input
+              id="init-mount-point"
+              bind:value={initDiskMount}
+              placeholder={t('storage.mountPointPlaceholder')}
+              class="w-full font-mono"
+            />
+          </div>
+        </div>
+        <p class="text-[11px] text-muted-foreground -mt-2">
           {t('storage.systemdAutoHint')}
         </p>
-      </div>
 
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-        <button
-          type="button"
-          onclick={() => (initDiskMode = 'format')}
-          class="flex flex-col items-start gap-0.5 p-2.5 rounded-lg border text-left transition-colors {initDiskMode ===
-          'format'
-            ? 'border-destructive bg-destructive/10'
-            : 'border-border hover:bg-muted/30'}"
-        >
-          <span class="flex items-center gap-1.5 font-semibold text-xs">
-            <Icon
-              name="trash"
-              size={13}
-              class={initDiskMode === 'format' ? 'text-destructive' : 'text-muted-foreground'}
-            />
-            {t('storage.formatDiskOption')}
-          </span>
-          <span class="text-[10px] text-muted-foreground">{t('storage.formatDiskOptionDesc')}</span>
-        </button>
-        <button
-          type="button"
-          onclick={() => (initDiskMode = 'mount')}
-          class="flex flex-col items-start gap-0.5 p-2.5 rounded-lg border text-left transition-colors {initDiskMode ===
-          'mount'
-            ? 'border-success bg-success/10'
-            : 'border-border hover:bg-muted/30'}"
-        >
-          <span class="flex items-center gap-1.5 font-semibold text-xs">
-            <Icon
-              name="shield"
-              size={13}
-              class={initDiskMode === 'mount' ? 'text-success' : 'text-muted-foreground'}
-            />
-            {t('storage.mountExistingOption')}
-          </span>
-          <span class="text-[10px] text-muted-foreground"
-            >{t('storage.mountExistingOptionDesc')}</span
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <button
+            type="button"
+            onclick={() => (initDiskMode = 'format')}
+            class="flex flex-col items-start gap-0.5 p-2.5 rounded-xl border text-left transition-colors {initDiskMode ===
+            'format'
+              ? 'border-destructive bg-destructive/10'
+              : 'border-border hover:bg-muted/30'}"
           >
-        </button>
-      </div>
-
-      {#if initDiskMode === 'format' && initDiskExistingFs.length > 0}
-        <div class="rounded-lg border border-destructive/40 bg-destructive/5 p-2.5">
-          <p class="text-[11px] text-destructive flex items-start gap-1.5">
-            <Icon name="alertTriangle" size={12} class="mt-0.5 shrink-0" />
-            <span
-              >{t('storage.existingDataWarning', {
-                fstypes: initDiskExistingFs.map((f) => f.fstype).join(', '),
-              })}</span
-            >
-          </p>
-        </div>
-      {/if}
-
-      {#if initDiskMode === 'mount'}
-        <div class="rounded-lg border border-success/30 bg-success/5 p-2.5">
-          <p class="text-[11px] text-success flex items-start gap-1.5">
-            <Icon name="shield" size={12} class="mt-0.5 shrink-0" />
-            <span>{t('storage.mountOnlyNotice')}</span>
-          </p>
-          {#if initDiskExistingFs.length > 0}
-            <div class="mt-2">
-              <label for="init-existing-fs" class="block font-semibold mb-1 text-[11px]"
-                >{t('storage.deviceFsLabel')}</label
-              >
-              <select
-                id="init-existing-fs"
-                bind:value={initDiskDevice}
-                class="input w-full text-xs font-mono"
-              >
-                {#each initDiskExistingFs as fs (fs.path)}
-                  <option value={fs.path}>{fs.label}</option>
-                {/each}
-              </select>
-            </div>
-          {:else}
-            <p class="text-[11px] text-warning mt-2">
-              {t('storage.noFsDetectedWarning')}
-            </p>
-          {/if}
-        </div>
-      {/if}
-
-      <div>
-        <label for="init-disk-fs" class="block font-semibold mb-1"
-          >{t('storage.filesystemTitle')}</label
-        >
-        <select
-          id="init-disk-fs"
-          bind:value={initDiskFs}
-          class="input w-full text-xs"
-          disabled={initDiskMode === 'mount' || availableFilesystems.length === 0}
-        >
-          {#each availableFilesystems as fs (fs.id)}
-            {@const descKey = `storage.fs${fs.id[0].toUpperCase()}${fs.id.slice(1)}Desc`}
-            <option value={fs.id}>
-              {fsDescKeys.has(descKey) ? t(descKey) : fs.label}
-            </option>
-          {/each}
-        </select>
-        {#if availableFilesystems.length === 0}
-          <p class="text-[10px] text-warning mt-1">{t('storage.fsNoneAvailable')}</p>
-        {/if}
-      </div>
-
-      <!-- Mount / boot options -->
-      <div class="pt-2 border-t border-border space-y-2">
-        <p class="font-semibold flex items-center gap-1.5">
-          <Icon name="power" size={13} class="text-accent" />
-          {t('storage.mountOptionsTitle')}
-        </p>
-
-        <label class="flex items-start gap-2.5 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            bind:checked={initDiskNoFail}
-            class="w-4 h-4 rounded border-border mt-0.5"
-          />
-          <div class="min-w-0">
-            <span class="text-xs font-medium">{t('storage.optNoFail')}</span>
-            <span class="text-[11px] text-muted-foreground block">{t('storage.optNoFailDesc')}</span
-            >
-          </div>
-        </label>
-
-        <label class="flex items-start gap-2.5 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            bind:checked={initDiskAutomount}
-            class="w-4 h-4 rounded border-border mt-0.5"
-          />
-          <div class="min-w-0">
-            <span class="text-xs font-medium">{t('storage.optAutomount')}</span>
-            <span class="text-[11px] text-muted-foreground block"
-              >{t('storage.optAutomountDesc')}</span
-            >
-          </div>
-        </label>
-
-        <label class="flex items-start gap-2.5 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            bind:checked={initDiskReadOnly}
-            class="w-4 h-4 rounded border-border mt-0.5"
-          />
-          <div class="min-w-0">
-            <span class="text-xs font-medium">{t('storage.optReadOnly')}</span>
-            <span class="text-[11px] text-muted-foreground block"
-              >{t('storage.optReadOnlyDesc')}</span
-            >
-          </div>
-        </label>
-
-        {#if activeFsPresets.length > 0}
-          <div>
-            <p class="font-semibold mb-1 text-[11px] flex items-center gap-1.5">
-              <Icon name="gauge" size={12} class="text-accent" />
-              {t('storage.presetsTitle')}
-            </p>
-            <div class="flex flex-wrap gap-1.5">
-              {#each activeFsPresets as preset (preset.opt)}
-                {@const active = isPresetActive(preset.opt)}
-                <button
-                  type="button"
-                  onclick={() => togglePreset(preset.opt)}
-                  title={t(preset.descKey)}
-                  class="group inline-flex items-center gap-1 px-2 py-1 rounded-full border text-[11px] font-mono transition duration-150 active:scale-95 {active
-                    ? 'border-accent bg-accent/15 text-accent font-semibold'
-                    : 'border-border text-muted-foreground hover:text-foreground hover:border-foreground/30 hover:bg-muted/40'}"
-                >
-                  <Icon
-                    name={active ? 'check' : 'plus'}
-                    size={10}
-                    class="shrink-0 transition-transform duration-150 {active
-                      ? ''
-                      : 'group-hover:rotate-90'}"
-                  />
-                  {preset.opt}
-                </button>
-              {/each}
-            </div>
-            <p class="text-[10px] text-muted-foreground mt-1">{t('storage.presetsHint')}</p>
-          </div>
-        {/if}
-
-        <div>
-          <label for="init-extra-opts" class="block font-semibold mb-1 text-[11px]"
-            >{t('storage.extraMountOptions')}</label
-          >
-          <Input
-            id="init-extra-opts"
-            bind:value={initDiskExtraOptions}
-            placeholder={t('storage.extraOptsPlaceholder')}
-            class="w-full font-mono text-xs"
-          />
-        </div>
-
-        <div class="rounded-lg border border-border bg-muted/30 p-2 flex items-start gap-1.5">
-          <Icon name="fileText" size={12} class="text-muted-foreground mt-0.5 shrink-0" />
-          <code class="text-[11px] font-mono break-all text-foreground"
-            >Options={initDiskOptionsPreview}</code
-          >
-        </div>
-      </div>
-
-      <!-- Subcarpetas estándar del pool -->
-      <div class="pt-2 border-t border-border">
-        <p class="font-semibold mb-2 flex items-center gap-1.5">
-          <Icon name="layers" size={13} class="text-accent" />
-          {t('storage.subfoldersTitle')}
-        </p>
-        <p class="text-[11px] text-muted-foreground mb-2">
-          {t('storage.natureMultiHint')}
-        </p>
-        <div class="space-y-1.5">
-          {#each initDiskSubfolders as sub (sub.id)}
-            {@const active = initDiskSelectedSubfolders.includes(sub.id)}
-            {@const pool = poolForFolder(
-              sub.id,
-              initDiskName,
-              t('storage.poolPreviewNamePlaceholder')
-            )}
-            <label
-              class="flex items-start gap-2.5 p-2 rounded-lg border cursor-pointer transition-colors {active
-                ? 'border-accent/50 bg-accent/5'
-                : 'border-border hover:bg-muted/30'}"
-            >
-              <input
-                type="checkbox"
-                checked={active}
-                onchange={() => toggleInitSubfolder(sub.id)}
-                class="w-4 h-4 rounded border-border mt-0.5"
+            <span class="flex items-center gap-1.5 font-semibold text-xs">
+              <Icon
+                name="trash"
+                size={13}
+                class={initDiskMode === 'format' ? 'text-destructive' : 'text-muted-foreground'}
               />
-              <div class="min-w-0 flex-1">
-                <span class="font-mono text-xs font-semibold">{sub.path}</span>
-                <span class="text-[11px] text-muted-foreground"> — {sub.desc}</span>
-                {#if pool}
-                  <span
-                    class="flex items-center gap-1.5 mt-1 text-[11px] {active
-                      ? 'text-foreground'
-                      : 'text-muted-foreground/60'}"
+              {t('storage.formatDiskOption')}
+            </span>
+            <span class="text-[10px] text-muted-foreground"
+              >{t('storage.formatDiskOptionDesc')}</span
+            >
+          </button>
+          <button
+            type="button"
+            onclick={() => (initDiskMode = 'mount')}
+            class="flex flex-col items-start gap-0.5 p-2.5 rounded-xl border text-left transition-colors {initDiskMode ===
+            'mount'
+              ? 'border-success bg-success/10'
+              : 'border-border hover:bg-muted/30'}"
+          >
+            <span class="flex items-center gap-1.5 font-semibold text-xs">
+              <Icon
+                name="shield"
+                size={13}
+                class={initDiskMode === 'mount' ? 'text-success' : 'text-muted-foreground'}
+              />
+              {t('storage.mountExistingOption')}
+            </span>
+            <span class="text-[10px] text-muted-foreground"
+              >{t('storage.mountExistingOptionDesc')}</span
+            >
+          </button>
+        </div>
+
+        {#if initDiskMode === 'format' && initDiskExistingFs.length > 0}
+          <div class="rounded-xl border border-destructive/40 bg-destructive/5 p-2.5">
+            <p class="text-[11px] text-destructive flex items-start gap-1.5">
+              <Icon name="alertTriangle" size={12} class="mt-0.5 shrink-0" />
+              <span
+                >{t('storage.existingDataWarning', {
+                  fstypes: initDiskExistingFs.map((f) => f.fstype).join(', '),
+                })}</span
+              >
+            </p>
+          </div>
+        {/if}
+
+        {#if initDiskMode === 'mount'}
+          <div class="rounded-xl border border-success/30 bg-success/5 p-2.5">
+            <p class="text-[11px] text-success flex items-start gap-1.5">
+              <Icon name="shield" size={12} class="mt-0.5 shrink-0" />
+              <span>{t('storage.mountOnlyNotice')}</span>
+            </p>
+            {#if initDiskExistingFs.length > 0}
+              <div class="mt-2">
+                <label for="init-existing-fs" class="block font-semibold mb-1 text-[11px]"
+                  >{t('storage.deviceFsLabel')}</label
+                >
+                <select
+                  id="init-existing-fs"
+                  bind:value={initDiskDevice}
+                  class="input w-full text-xs font-mono"
+                >
+                  {#each initDiskExistingFs as fs (fs.path)}
+                    <option value={fs.path}>{fs.label}</option>
+                  {/each}
+                </select>
+              </div>
+            {:else}
+              <p class="text-[11px] text-warning mt-2">
+                {t('storage.noFsDetectedWarning')}
+              </p>
+            {/if}
+          </div>
+        {/if}
+
+        {#if initDiskMode === 'format'}
+          <div>
+            <label for="init-disk-fs" class="block font-semibold mb-1"
+              >{t('storage.filesystemTitle')}</label
+            >
+            <select
+              id="init-disk-fs"
+              bind:value={initDiskFs}
+              class="input w-full text-xs"
+              disabled={availableFilesystems.length === 0}
+            >
+              {#each availableFilesystems as fs (fs.id)}
+                {@const descKey = `storage.fs${fs.id[0].toUpperCase()}${fs.id.slice(1)}Desc`}
+                <option value={fs.id}>
+                  {fsDescKeys.has(descKey) ? t(descKey) : fs.label}
+                </option>
+              {/each}
+            </select>
+            {#if availableFilesystems.length === 0}
+              <p class="text-[10px] text-warning mt-1">{t('storage.fsNoneAvailable')}</p>
+            {/if}
+          </div>
+        {/if}
+
+        <!-- Mount / boot options -->
+        <div class="rounded-xl border border-border/80 bg-muted/15 p-3.5 space-y-2.5">
+          <p class="font-semibold flex items-center gap-1.5">
+            <Icon name="power" size={13} class="text-accent" />
+            {t('storage.mountOptionsTitle')}
+          </p>
+
+          <label class="flex items-start gap-2.5 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              bind:checked={initDiskNoFail}
+              class="w-4 h-4 rounded border-border accent-accent mt-0.5"
+            />
+            <div class="min-w-0">
+              <span class="text-xs font-medium">{t('storage.optNoFail')}</span>
+              <span class="text-[11px] text-muted-foreground block"
+                >{t('storage.optNoFailDesc')}</span
+              >
+            </div>
+          </label>
+
+          <label class="flex items-start gap-2.5 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              bind:checked={initDiskAutomount}
+              class="w-4 h-4 rounded border-border accent-accent mt-0.5"
+            />
+            <div class="min-w-0">
+              <span class="text-xs font-medium">{t('storage.optAutomount')}</span>
+              <span class="text-[11px] text-muted-foreground block"
+                >{t('storage.optAutomountDesc')}</span
+              >
+            </div>
+          </label>
+
+          <label class="flex items-start gap-2.5 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              bind:checked={initDiskReadOnly}
+              class="w-4 h-4 rounded border-border accent-accent mt-0.5"
+            />
+            <div class="min-w-0">
+              <span class="text-xs font-medium">{t('storage.optReadOnly')}</span>
+              <span class="text-[11px] text-muted-foreground block"
+                >{t('storage.optReadOnlyDesc')}</span
+              >
+            </div>
+          </label>
+
+          {#if activeFsPresets.length > 0}
+            <div>
+              <p class="font-semibold mb-1 text-[11px] flex items-center gap-1.5">
+                <Icon name="gauge" size={12} class="text-accent" />
+                {t('storage.presetsTitle')}
+              </p>
+              <div class="flex flex-wrap gap-1.5">
+                {#each activeFsPresets as preset (preset.opt)}
+                  {@const active = isPresetActive(preset.opt)}
+                  <button
+                    type="button"
+                    onclick={() => togglePreset(preset.opt)}
+                    title={t(preset.descKey)}
+                    class="group inline-flex items-center gap-1 px-2 py-1 rounded-full border text-[11px] font-mono transition duration-150 active:scale-95 {active
+                      ? 'border-accent bg-accent/15 text-accent font-semibold'
+                      : 'border-border text-muted-foreground hover:text-foreground hover:border-foreground/30 hover:bg-muted/40'}"
                   >
                     <Icon
-                      name={pool.icon}
-                      size={12}
-                      class={active ? 'text-accent shrink-0' : 'shrink-0'}
+                      name={active ? 'check' : 'plus'}
+                      size={10}
+                      class="shrink-0 transition-transform duration-150 {active
+                        ? ''
+                        : 'group-hover:rotate-90'}"
                     />
-                    <span class="shrink-0">{t('storage.poolArrow')}</span>
-                    <code class="font-semibold truncate">{pool.name}</code>
-                    <span class="shrink-0 text-muted-foreground">· {pool.backend}</span>
-                    {#if !active}
-                      <span class="shrink-0 text-muted-foreground/70"
-                        >· {t('storage.poolNotCreated')}</span
-                      >
-                    {/if}
-                  </span>
-                {/if}
+                    {preset.opt}
+                  </button>
+                {/each}
               </div>
-            </label>
-          {/each}
+              <p class="text-[10px] text-muted-foreground mt-1">{t('storage.presetsHint')}</p>
+            </div>
+          {/if}
+
+          <div>
+            <label for="init-extra-opts" class="block font-semibold mb-1 text-[11px]"
+              >{t('storage.extraMountOptions')}</label
+            >
+            <Input
+              id="init-extra-opts"
+              bind:value={initDiskExtraOptions}
+              placeholder={t('storage.extraOptsPlaceholder')}
+              class="w-full font-mono text-xs"
+            />
+          </div>
+
+          <div
+            class="rounded-lg border border-border bg-background/60 p-2 flex items-start gap-1.5"
+          >
+            <Icon name="fileText" size={12} class="text-muted-foreground mt-0.5 shrink-0" />
+            <code class="text-[11px] font-mono break-all text-foreground"
+              >Options={initDiskOptionsPreview}</code
+            >
+          </div>
         </div>
-        {#if initDiskSelectedSubfolders.length > 0}
-          <p class="text-[11px] text-muted-foreground mt-2 font-mono break-all">
-            {(initDiskMount.trim() || `/mnt/${initDiskName.trim() || 'storage'}`) +
-              '/' +
-              initDiskSelectedSubfolders.join('  ·  ')}
-          </p>
-        {/if}
       </div>
 
-      <div class="pt-2 border-t border-border space-y-2">
-        <label class="flex items-center gap-2 cursor-pointer font-medium select-none">
-          <input
-            type="checkbox"
-            bind:checked={initDiskCreatePool}
-            class="w-4 h-4 rounded border-border"
-          />
-          <span>{t('storage.autoCreatePoolLabel')}</span>
-        </label>
-        {#if initDiskCreatePool}
-          {#if poolsToCreate.length > 0}
-            <p class="text-[11px] text-muted-foreground flex items-center gap-1.5 flex-wrap">
-              <Icon name="check" size={12} class="text-success shrink-0" />
-              <span>{t('storage.poolsToCreateCount', { count: poolsToCreate.length })}</span>
-              {#each poolsToCreate as pool (pool.name)}
-                <code class="text-foreground">{pool.name}</code>
-              {/each}
+      <!-- Right column: Standard Subfolders & Auto Pool Creation -->
+      <div class="space-y-3.5">
+        <div class="rounded-xl border border-border/80 bg-muted/15 p-3.5 space-y-2.5">
+          <div>
+            <p class="font-semibold flex items-center gap-1.5">
+              <Icon name="layers" size={13} class="text-accent" />
+              {t('storage.subfoldersTitle')}
             </p>
-          {:else}
-            <p
-              class="text-[11px] text-warning flex items-start gap-1.5 rounded-lg border border-warning/30 bg-warning/5 p-2"
-            >
-              <Icon name="alertTriangle" size={12} class="mt-0.5 shrink-0" />
-              <span>{t('storage.poolsToCreateNone')}</span>
+            <p class="text-[11px] text-muted-foreground mt-1">
+              {t('storage.natureMultiHint')}
+            </p>
+          </div>
+          <div class="space-y-1.5">
+            {#each initDiskSubfolders as sub (sub.id)}
+              {@const active = initDiskSelectedSubfolders.includes(sub.id)}
+              {@const pool = poolForFolder(
+                sub.id,
+                initDiskName,
+                t('storage.poolPreviewNamePlaceholder')
+              )}
+              <label
+                class="flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition-colors {active
+                  ? 'border-accent/50 bg-accent/10'
+                  : 'border-border/80 bg-background/40 hover:bg-muted/30'}"
+              >
+                <input
+                  type="checkbox"
+                  checked={active}
+                  onchange={() => toggleInitSubfolder(sub.id)}
+                  class="w-4 h-4 rounded border-border accent-accent mt-0.5"
+                />
+                <div class="min-w-0 flex-1">
+                  <span class="font-mono text-xs font-semibold">{sub.path}</span>
+                  <span class="text-[11px] text-muted-foreground"> — {sub.desc}</span>
+                  {#if pool}
+                    <span
+                      class="flex items-center gap-1.5 mt-1 text-[11px] {active
+                        ? 'text-foreground'
+                        : 'text-muted-foreground/60'}"
+                    >
+                      <Icon
+                        name={pool.icon}
+                        size={12}
+                        class={active ? 'text-accent shrink-0' : 'shrink-0'}
+                      />
+                      <span class="shrink-0">{t('storage.poolArrow')}</span>
+                      <code class="font-semibold truncate">{pool.name}</code>
+                      <span class="shrink-0 text-muted-foreground">· {pool.backend}</span>
+                      {#if !active}
+                        <span class="shrink-0 text-muted-foreground/70"
+                          >· {t('storage.poolNotCreated')}</span
+                        >
+                      {/if}
+                    </span>
+                  {/if}
+                </div>
+              </label>
+            {/each}
+          </div>
+          {#if initDiskSelectedSubfolders.length > 0}
+            <p class="text-[11px] text-muted-foreground font-mono break-all pt-1">
+              {(initDiskMount.trim() || `/mnt/${initDiskName.trim() || 'storage'}`) +
+                '/' +
+                initDiskSelectedSubfolders.join('  ·  ')}
             </p>
           {/if}
-        {/if}
-        {#if initDiskSelectedSubfolders.includes('backups')}
+        </div>
+
+        <div class="rounded-xl border border-border/80 bg-muted/15 p-3.5 space-y-2">
           <label class="flex items-center gap-2 cursor-pointer font-medium select-none">
             <input
               type="checkbox"
-              bind:checked={initDiskRegisterBackup}
-              class="w-4 h-4 rounded border-border"
+              bind:checked={initDiskCreatePool}
+              class="w-4 h-4 rounded border-border accent-accent"
             />
-            <span>{t('storage.registerBackupTarget')}</span>
+            <span>{t('storage.autoCreatePoolLabel')}</span>
           </label>
-        {/if}
+          {#if initDiskCreatePool}
+            {#if poolsToCreate.length > 0}
+              <p class="text-[11px] text-muted-foreground flex items-center gap-1.5 flex-wrap">
+                <Icon name="check" size={12} class="text-success shrink-0" />
+                <span>{t('storage.poolsToCreateCount', { count: poolsToCreate.length })}</span>
+                {#each poolsToCreate as pool (pool.name)}
+                  <code class="text-foreground">{pool.name}</code>
+                {/each}
+              </p>
+            {:else}
+              <p
+                class="text-[11px] text-warning flex items-start gap-1.5 rounded-lg border border-warning/30 bg-warning/5 p-2"
+              >
+                <Icon name="alertTriangle" size={12} class="mt-0.5 shrink-0" />
+                <span>{t('storage.poolsToCreateNone')}</span>
+              </p>
+            {/if}
+          {/if}
+          {#if initDiskSelectedSubfolders.includes('backups')}
+            <label class="flex items-center gap-2 cursor-pointer font-medium select-none">
+              <input
+                type="checkbox"
+                bind:checked={initDiskRegisterBackup}
+                class="w-4 h-4 rounded border-border accent-accent"
+              />
+              <span>{t('storage.registerBackupTarget')}</span>
+            </label>
+          {/if}
+        </div>
       </div>
     </div>
 
-    <Dialog.Footer class="gap-2">
+    <Dialog.Footer class="gap-2 pt-3 border-t border-border/70">
       <Button variant="outline" onclick={() => (open = false)} disabled={initDiskBusy}>
         {t('common.cancel')}
       </Button>
       <Button
+        variant={initDiskMode === 'format' ? 'destructive' : 'default'}
         onclick={performInitDisk}
         disabled={initDiskBusy || !initDiskPath || !initDiskName.trim()}
       >

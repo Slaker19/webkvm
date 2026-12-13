@@ -19,8 +19,8 @@
 </script>
 
 <!-- Horizontal strip: phones and tablets -->
-<nav class="lg:hidden overflow-x-auto pb-1 scrollbar-none" aria-label={t('vmCreate.stepsNavLabel')}>
-  <ul class="flex items-center gap-1.5 list-none m-0 p-0">
+<nav class="lg:hidden pb-1" aria-label={t('vmCreate.stepsNavLabel')}>
+  <ul class="flex flex-wrap items-center gap-1.5 list-none m-0 p-0">
     {#each steps as s (s.id)}
       {@const isActive = activeId === s.id}
       <li class="shrink-0">

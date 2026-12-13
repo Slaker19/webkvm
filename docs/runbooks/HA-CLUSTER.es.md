@@ -1171,7 +1171,7 @@ sobre esas rutas está vacío); el único cambio cercano a HA es el test de
 contrato del router, que sigue el nuevo cableado del handler.
 
 Entorno: host de desarrollo (Debian 13, Go 1.26.9, Node 20.19.2) y el host de
-laboratorio `192.168.1.4` con la build 0.1.19.
+laboratorio `192.0.2.10` con la build 0.1.19.
 
 | Comprobación | Resultado | Evidencia |
 |---|---|---|
@@ -1197,7 +1197,7 @@ actualización del panel. `git diff` sobre `backend/internal/ha`,
 `backend/internal/hainstall` y `backend/internal/hostsched` está vacío.
 
 Entorno: host de desarrollo (Debian 13, Go 1.26.9, Node 20.19.2) y la instancia
-desechable `pw-ui-020` (contenedor Incus en `192.168.1.4`, construida desde este
+desechable `pw-ui-020` (contenedor Incus en `192.0.2.10`, construida desde este
 árbol con `make build VERSION=0.1.20`).
 
 | Comprobación | Resultado | Evidencia |
@@ -1226,9 +1226,9 @@ SSH (y los baneos heredados se retiran al arrancar), y la formación aparta el
 placeholder en los miembros registrados por la SSH gestionada. El `git diff`
 sobre `backend/internal/ha` se limita a esos ficheros.
 
-Entorno: dos laboratorios de tres nodos en el mini (`192.168.1.4`, KVM anidado,
-watchdog `i6300esb`): Debian 13 (`.211`–`.213`) y Ubuntu 26.04.1
-(`.221`–`.223`), WebKVM `0.1.21`.
+Entorno: dos laboratorios de tres nodos en el host de laboratorio (`192.0.2.10`, KVM anidado,
+watchdog `i6300esb`): Debian 13 (`192.0.2.11`–`192.0.2.13`) y Ubuntu 26.04.1
+(`192.0.2.21`–`192.0.2.23`), WebKVM `0.1.21`.
 
 | Comprobación | Resultado | Evidencia |
 |---|---|---|

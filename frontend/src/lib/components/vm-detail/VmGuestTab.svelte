@@ -12,6 +12,7 @@
   import { Input } from '$lib/components/ui/input';
   import RemoteUnsupportedNotice from '$lib/components/RemoteUnsupportedNotice.svelte';
   import { isRemoteUnsupported, remoteErrorText } from '$lib/utils/remoteRoutes.js';
+  import { isContainer } from '$lib/utils/computeType.js';
 
   // node: registry entry of the VM's node (remote VMs), for the 501 notice.
   // infoUnsupported: known up front that /guest-info answers 501 for this VM
@@ -122,7 +123,7 @@
 <BlockCard bid="guest" title={t('vmDetail.guestTab')} anchor="guest">
   {#snippet headerActions()}
     <div class="flex items-center gap-1.5">
-      {#if vm?.state === 'running' && guestInfo?.available}
+      {#if vm?.state === 'running' && guestInfo?.available && !isContainer(vm)}
         <Button
           size="xs"
           variant="outline"

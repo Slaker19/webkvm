@@ -686,6 +686,18 @@
         .finally(() => (toggling = { ...toggling, [net.name]: false }));
     }
   }
+  const visibleNetworks = $derived(
+    searchQuery.trim()
+      ? networks.filter(
+          (n) =>
+            n.name.toLowerCase().includes(searchQuery.trim().toLowerCase()) ||
+            (n.cidr && n.cidr.toLowerCase().includes(searchQuery.trim().toLowerCase())) ||
+            (n.kind && n.kind.toLowerCase().includes(searchQuery.trim().toLowerCase())) ||
+            (n.interface && n.interface.toLowerCase().includes(searchQuery.trim().toLowerCase()))
+        )
+      : networks
+  );
+  let tableWidth = $state(0);
 </script>
 
 <div class="p-3 sm:p-5 w-full max-w-[1700px] mx-auto">
@@ -705,7 +717,9 @@
   </PageHeader>
 
   {#if !loading && networks.length > 0}
-    <div class="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3 mb-4">
+    <div
+      class="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-2 mb-4 max-lg:[&>div]:p-2 max-lg:[&>div:last-child]:col-span-full"
+    >
       <StatCard label={t('networks.title')} value={String(networks.length)} />
       <StatCard
         label={t('networks.nat')}
@@ -1253,28 +1267,53 @@
         <SearchInput bind:value={searchQuery} placeholder={t('common.search')} />
       </div>
     </div>
-    <DataTable
-      columns={[
-        { key: 'name', label: t('networks.name'), width: 'minmax(180px, 1fr)', render: nameCell },
-        { key: 'kind', label: t('networks.forwardMode'), width: '110px', render: kindCell },
-        { key: 'cidr', label: 'CIDR', width: '170px', render: cidrCell },
-        { key: 'gateway', label: t('networks.gatewayCol'), width: '150px', render: gatewayCell },
-        { key: 'dhcp', label: 'DHCP', width: '130px', render: dhcpCell },
-        { key: 'actions', label: '', align: 'right', width: '160px', render: actionsCell },
-      ]}
-      rows={searchQuery.trim()
-        ? networks.filter(
-            (n) =>
-              n.name.toLowerCase().includes(searchQuery.trim().toLowerCase()) ||
-              (n.cidr && n.cidr.toLowerCase().includes(searchQuery.trim().toLowerCase())) ||
-              (n.kind && n.kind.toLowerCase().includes(searchQuery.trim().toLowerCase())) ||
-              (n.interface && n.interface.toLowerCase().includes(searchQuery.trim().toLowerCase()))
-          )
-        : networks}
-      rowKey="name"
-      emptyMessage={t('networks.noNetworks')}
-      emptyIcon="network"
-    />
+    <div bind:clientWidth={tableWidth}>
+      {#if tableWidth && tableWidth < 920}
+        <div class="grid gap-3">
+          {#each visibleNetworks as net (net.name)}
+            <Card class="p-4 space-y-3 min-w-0">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                {@render nameCell(net)}{@render kindCell(net)}
+              </div>
+              <dl class="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-2 text-sm">
+                <dt class="text-muted-foreground">CIDR</dt>
+                <dd class="break-all">{@render cidrCell(net)}</dd>
+                <dt class="text-muted-foreground">{t('networks.gatewayCol')}</dt>
+                <dd class="break-all">{@render gatewayCell(net)}</dd>
+                <dt class="text-muted-foreground">DHCP</dt>
+                <dd>{@render dhcpCell(net)}</dd>
+              </dl>
+              <div class="pt-2 border-t border-border">{@render actionsCell(net)}</div>
+            </Card>
+          {:else}<p class="text-sm text-muted-foreground">{t('common.noResults')}</p>{/each}
+        </div>
+      {:else}
+        <DataTable
+          columns={[
+            {
+              key: 'name',
+              label: t('networks.name'),
+              width: 'minmax(180px, 1fr)',
+              render: nameCell,
+            },
+            { key: 'kind', label: t('networks.forwardMode'), width: '110px', render: kindCell },
+            { key: 'cidr', label: 'CIDR', width: '170px', render: cidrCell },
+            {
+              key: 'gateway',
+              label: t('networks.gatewayCol'),
+              width: '150px',
+              render: gatewayCell,
+            },
+            { key: 'dhcp', label: 'DHCP', width: '130px', render: dhcpCell },
+            { key: 'actions', label: '', align: 'right', width: '160px', render: actionsCell },
+          ]}
+          rows={visibleNetworks}
+          rowKey="name"
+          emptyMessage={t('networks.noNetworks')}
+          emptyIcon="network"
+        />
+      {/if}
+    </div>
   {/if}
 
   <!-- Topology Mapping Card -->
@@ -1900,7 +1939,7 @@
               {t('networks.attachBridgeHelper', { bridge: targetBridge })}
             </p>
             <div
-              class="mt-2.5 p-2.5 rounded border border-amber-500/30 bg-amber-500/10 text-amber-500 text-xs space-y-1"
+              class="mt-2.5 p-2.5 rounded border border-warning/30 bg-warning/10 text-warning text-xs space-y-1"
             >
               <span class="font-semibold flex items-center gap-1.5">
                 <Icon name="warning" size={13} />
