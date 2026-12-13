@@ -1196,6 +1196,10 @@ VM whose disks live on NFS/iSCSI); fencing was exercised with the virtual
 watchdog only; automatic failover remains **not validated**; dnf/pacman were not
 exercised.
 
+### 10.16 Scope of v0.1.22 (2026-12-13)
+
+No HA code paths changed in this release (`git diff v0.1.21..HEAD -- backend/internal/ha` is empty). The v0.1.21 cut above still applies; this release covers UI, audit chaining, ISO download controls, the host terminal PTY and Incus guest/clone support.
+
 ## 11. Troubleshooting
 
 | Symptom | Cause | Fix |

@@ -1245,6 +1245,10 @@ Límites: la HA por carga sigue exigiendo DRBD (una caída de nodo no reinicia u
 VM con discos en NFS/iSCSI); el fencing se probó solo con el watchdog virtual;
 el failover automático sigue **sin validar**; dnf/pacman no se ejercitaron.
 
+### 10.16 Alcance de v0.1.22 (2026-12-13)
+
+Esta versión no toca rutas de HA (`git diff v0.1.21..HEAD -- backend/internal/ha` está vacío). Sigue vigente el corte de v0.1.21 de arriba; esta versión cubre interfaz, cadena de auditoría, controles de descarga de ISOs, PTY del terminal del host y soporte de invitado/clonado en Incus.
+
 ## 11. Resolución de problemas
 
 | Síntoma | Causa | Solución |
