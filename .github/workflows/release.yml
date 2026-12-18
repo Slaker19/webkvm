@@ -104,10 +104,10 @@ jobs:
           echo "embedded dist hash verified: $a"
           cd backend
           BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          CGO_ENABLED=1 go build -buildvcs=false \
+          CGO_ENABLED=1 go build -trimpath -buildvcs=false \
             -ldflags "-s -w -X 'main.Version=$VERSION' -X 'main.BuildTime=$BUILD_TIME' -X 'main.Commit=$COMMIT'" \
             -o webkvm ./cmd/server/
-          CGO_ENABLED=0 go build -buildvcs=false \
+          CGO_ENABLED=0 go build -trimpath -buildvcs=false \
             -ldflags "-s -w -X 'main.Version=$VERSION' -X 'main.BuildTime=$BUILD_TIME' -X 'main.Commit=$COMMIT'" \
             -o webkvm-cli ./cmd/cli/
 
@@ -127,6 +127,7 @@ jobs:
             scripts/webkvm.service \
             scripts/Caddyfile scripts/generate-self-signed.sh \
             scripts/install-caddy-systemd.sh scripts/install-webkvm.sh \
+            scripts/install-ha-stack.sh \
             scripts/smoke.sh \
             Makefile
           # Raw binaries for update.sh (it installs a binary, not a tarball).

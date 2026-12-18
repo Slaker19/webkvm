@@ -64,7 +64,28 @@ const REMOTE_CODES = new Set([
   'volumes_unavailable',
 ]);
 
+export function backupFailure(message) {
+  if (!message) return message;
+  const key = message.includes('thaw guest filesystems:')
+    ? 'thawFailed'
+    : message.includes('not enough free space on target')
+      ? 'diskFull'
+      : message.includes('restore requires zstd')
+        ? 'missingZstd'
+        : null;
+  return key ? t('apiErrors.' + key) + ' ' + message : message;
+}
+
 export function localizedApiErrorMessage(data, fallback = 'Request failed') {
+  if (
+    data?.code === 'migration_location_unknown' &&
+    data.warning === 'residual_definition' &&
+    data.running_node &&
+    data.residual_node
+  )
+    return t('apiErrors.residual', { active: data.running_node, inactive: data.residual_node });
+  if (typeof data?.error === 'string' && backupFailure(data.error) !== data.error)
+    return backupFailure(data.error);
   if (REMOTE_CODES.has(data?.code)) {
     const key = `remote.errors.${data.code}`;
     const out = t(key);

@@ -10,6 +10,17 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 ## [0.1.23] — 2026-12-15
 
+**Clústeres con versiones mixtas.** Actualiza todos los nodos en la misma ventana de mantenimiento. Evita operar con versiones distintas. WebKVM 0.1.22 devuelve HTTP 405 en `POST /api/users/sync` y en ese ciclo tampoco se envían los cambios de equipos. Aplica las revocaciones urgentes manualmente en cada nodo antiguo o restringe el acceso hasta completar la actualización. Verifica usuarios y equipos en cada nodo antes de reabrir el acceso.
+
+### Migración y recuperación de copias
+
+- Instala GNU tar, zstd y qemu-img en el host. La migración KVM en vivo requiere CPU compatibles, almacenamiento compartido visible en las mismas rutas y acceso SSH a los nodos implicados. En esta validación se usó un único servidor físico. Falta validar esta candidata entre generaciones de CPU físicas distintas.
+- Para congelar los sistemas de archivos, instala e inicia qemu-guest-agent en el invitado y habilita su canal. Si falla la congelación, la copia puede continuar sin ella. La congelación por sí sola no garantiza la consistencia transaccional de las bases de datos. Usa también los procedimientos de copia de la aplicación.
+- Si falla el descongelado, Copias muestra un aviso crítico local. Comprueba guest-fsfreeze-status de inmediato. Solo se verificó la alerta local. Quedan sin validar la entrega externa y la verificación automática de contenedores privilegiados.
+- Ante un conflicto de migración, el panel puede identificar una definición apagada junto a un invitado activo. Comprueba ambos nodos antes de reintentar. WebKVM conserva ambas definiciones. Las comprobaciones de espacio estiman los requisitos sin reservar capacidad.
+
+### Otros cambios
+
 - **Página de movimiento de clúster**: nueva vista solo para admin en `#/cluster-move` con una barra única de estado, disponibilidad KVM/Incus por nodo, detección del pool `netfs` compartido, movimiento en lote de discos KVM locales al pool compartido (aplanando cadenas de *backing*) y migración por VM con elección de destino.
 - **Migración KVM desde el detalle de VM**: nuevo diálogo Migrar VM con detección de almacenamiento compartido, gestión en vivo/frío, aviso de aceleración 3D y bloqueo de migración en frío con la VM encendida; la interfaz navega a la VM en el nodo destino. Las VMs remotas en Multiconsola usan la consola VNC remota con tickets atados al nodo y ventana emergente.
 - **Mejoras al mover Incus**: el diálogo detecta pools raíz compartidos, solo activa migración en vivo para VMs con pool compartido soportado y ofrece parar → mover → arrancar para instancias en marcha.

@@ -154,3 +154,16 @@ describe('RAM rule error codes', () => {
     expect(localizedApiErrorMessage({ code: 'ram_below_minimum', error: 'x' })).toContain('512 MB');
   });
 });
+
+it('identifies active and residual nodes and preserves generic conflicts', () => {
+  const data = { code: 'migration_location_unknown', error: 'unknown' };
+  expect(localizedApiErrorMessage(data)).toBe('unknown');
+  const msg = localizedApiErrorMessage({
+    ...data,
+    warning: 'residual_definition',
+    running_node: 'node-alpha',
+    residual_node: 'node-beta',
+  });
+  expect(msg).toContain('node-alpha');
+  expect(msg).toContain('node-beta');
+});

@@ -10,6 +10,17 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 ## [0.1.23] — 2026-12-15
 
+**Mixed-version clusters.** Upgrade every node in the same maintenance window. Avoid normal operation with mixed versions. WebKVM 0.1.22 returns HTTP 405 for `POST /api/users/sync`, which also prevents team changes from being sent in that cycle. Apply urgent revocations manually on every older node or restrict access until all nodes are updated. Verify users and teams on each node before reopening access.
+
+### Migration and backup recovery
+
+- Install GNU tar, zstd and qemu-img on the host. Live KVM migration requires compatible CPUs, shared storage visible at the same paths and SSH access to the participating nodes. Testing in this validation round used a single physical host. Migration between different physical CPU generations remains unverified for this candidate.
+- Install and start qemu-guest-agent inside the guest and enable its channel for filesystem freezing. If freezing fails, the backup can continue without quiescing. Freezing alone does not ensure database transaction consistency. Use application-specific backup procedures.
+- A failed thaw raises a local critical warning in Backups. Check guest-fsfreeze-status immediately. Only local reporting was verified. External delivery and automatic verification of privileged containers remain untested.
+- Migration conflicts can identify a stopped definition alongside a running guest. Check both nodes before retrying. WebKVM preserves both definitions. Free-space checks estimate requirements without reserving space.
+
+### Other changes
+
 - **Cluster move page**: new admin-only `#/cluster-move` view with one compact status bar, per-node KVM/Incus availability, shared `netfs` pool detection, batch move of local KVM disks to the shared pool (backing files are flattened before publishing) and per-VM migration with destination selection.
 - **KVM migration from VM Detail**: new Migrate VM dialog with shared-storage detection, live/offline handling, 3D-acceleration warning and guard against offline migration of a running VM; the UI navigates to the VM on its destination node. Remote VMs in MultiView use the remote VNC console with node-bound tickets and pop-out support.
 - **Incus move improvements**: move dialog detects shared root pools, enables live migration only for supported shared-pool VMs, and offers optional stop → move → start for running instances.

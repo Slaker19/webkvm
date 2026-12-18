@@ -185,7 +185,7 @@ func (r *Runner) withGuestQuiesced(vm models.VM, write func() error) (err error)
 			err = errors.Join(err, errors.New("guest freeze budget exceeded"))
 		}
 		if thawErr := <-thawed; thawErr != nil {
-			err = errors.Join(err, fmt.Errorf("thaw guest filesystems: %w", thawErr))
+			err = errors.Join(err, fmt.Errorf("thaw guest filesystems: VM %s: %w", vm.ID, thawErr))
 		}
 	}()
 	return write()
@@ -2694,6 +2694,11 @@ func isRunSuffix(s string) bool {
 // on the file extension. .tar.gz uses the built-in -z;
 // .tar.zst uses the zstd CLI via tar -I.
 func extractOne(ctx context.Context, tgt Target, f restoreFile, destDir string) (string, error) {
+	if strings.HasSuffix(f.name, ".tar.zst") {
+		if _, err := exec.LookPath("zstd"); err != nil {
+			return "", fmt.Errorf("restore requires zstd: install zstd on the WebKVM host and check the service PATH: %w", err)
+		}
+	}
 	src := filepath.Join(tgt.Path, f.name)
 	if MaxRestoreSourceBytes > 0 && f.size > MaxRestoreSourceBytes {
 		return "", fmt.Errorf("source archive %s is %d bytes, exceeds cap of %d", f.name, f.size, MaxRestoreSourceBytes)

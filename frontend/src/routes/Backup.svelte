@@ -1,4 +1,5 @@
 <script>
+  import { backupFailure } from '$lib/apiErrors.js';
   import { SvelteMap } from 'svelte/reactivity';
   /**
    * Backup — multi-target / per-VM / schedule / manual cleanup.
@@ -231,7 +232,7 @@
         if (j.status === 'success' || j.status === 'error') {
           const tgtId = activeBackup.targetId;
           const ok = j.status === 'success';
-          const errMsg = j.error;
+          const errMsg = backupFailure(j.error);
           finishTask('job:' + activeBackup.jobId, j.status, j.message || errMsg, j.progress ?? 100);
           activeBackup = null;
           stopJobsPoller();
@@ -278,7 +279,7 @@
           toast.success(t('backup.restored', { name: vmName, id: vmId.slice(0, 8) }));
           if (vmId) navigate('/vms/' + vmId);
         } else if (j.status === 'error') {
-          const errMsg = j.error;
+          const errMsg = backupFailure(j.error);
           finishTask('job:' + activeRestore.jobId, 'error', errMsg, j.progress ?? 0);
           activeRestore = null;
           restoreLoading = false;
@@ -1388,6 +1389,11 @@
       {/if}
     {/snippet}
   </PageHeader>
+  {#each jobs.filter((job) => job.error?.includes('thaw guest filesystems:')) as failed (failed.id)}
+    <div class="rounded-md border border-destructive p-3 text-destructive break-words" role="alert">
+      {backupFailure(failed.error)}
+    </div>
+  {/each}
 
   {#if loadError}
     <Alert variant="error" class="mb-4">
@@ -2084,7 +2090,7 @@
                   </div>
                 {/if}
                 {#if j.error}
-                  <div class="text-xs text-destructive mt-1">{j.error}</div>
+                  <div class="text-xs text-destructive mt-1">{backupFailure(j.error)}</div>
                 {/if}
               </div>
             </div>
@@ -2257,7 +2263,7 @@
             >{t('backup.host')}
             <span class="font-normal text-muted-foreground">({t('backup.optional')})</span></label
           >
-          <Input id="add-tgt-net-host" bind:value={newTargetHost} placeholder="192.168.1.2" />
+          <Input id="add-tgt-net-host" bind:value={newTargetHost} placeholder="192.0.2.2" />
         </div>
         <div>
           <label class="text-sm font-medium block mb-1" for="add-tgt-net-dir">

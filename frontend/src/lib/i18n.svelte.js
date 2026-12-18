@@ -243,6 +243,12 @@ export const messages = {
       },
     },
     apiErrors: {
+      residual:
+        'Running on {active}. A stopped definition remains on {inactive}. Check both nodes before retrying.',
+      thawFailed:
+        'Critical backup failure. The guest may still be frozen. Check guest-fsfreeze-status immediately.',
+      diskFull: 'Insufficient disk space. Free space on the indicated filesystem before retrying.',
+      missingZstd: 'Install zstd on the WebKVM host before restoring.',
       invalidName: 'The node name is not valid. Use letters, digits, dots, dashes or underscores.',
       localNode: 'The local node cannot be disabled, deleted or have its address changed.',
       installInProgress:
@@ -325,14 +331,14 @@ export const messages = {
       optKvmLive: 'KVM: live migration when running',
       optKvmShared: 'KVM: move stopped local disks to {pool} first',
       optKvmNoShared: 'KVM: no shared netfs pool detected',
+      allowStorageStop: 'KVM: allow shutdown and restart when moving local disks',
+      checkLocation: 'Check the instance location and state before restarting.',
       optIncusAuto: 'Incus: auto-stop, move, and restart running containers',
       optIncusLive: 'Incus: live migration for VMs on shared pools',
       selectedCount: '{count} selected',
       moveToSharedBtn: 'Move local disks to {pool} ({count})',
       sharedKvmOnly: 'KVM only (Incus uses webkvm-incus)',
       sharedLocalOnly: 'Run from {node} WebKVM to move its local disks',
-      allowStorageStop: 'KVM: allow shutdown and restart when moving local disks',
-      checkLocation: 'Check the instance location and state before restarting.',
       alreadyShared: 'Already on {pool}',
       sharedBatchDone: '{ok} VM(s) moved to {pool}',
       moveSelectedBtn: 'Move selected ({count})',
@@ -7190,6 +7196,13 @@ export const messages = {
       },
     },
     apiErrors: {
+      residual:
+        'En ejecución en {active}. Queda una definición apagada en {inactive}. Comprueba ambos nodos antes de reintentar.',
+      thawFailed:
+        'Fallo crítico de copia. El invitado podría seguir congelado. Comprueba guest-fsfreeze-status de inmediato.',
+      diskFull:
+        'Espacio insuficiente. Libera espacio en el sistema de archivos indicado antes de reintentar.',
+      missingZstd: 'Instala zstd en el host WebKVM antes de restaurar.',
       invalidName:
         'El nombre del nodo no es válido. Usa letras, dígitos, puntos, guiones o guiones bajos.',
       localNode: 'El nodo local no se puede deshabilitar, eliminar ni cambiar de dirección.',
@@ -7277,6 +7290,8 @@ export const messages = {
       optKvmLive: 'KVM: migración en vivo si está en marcha',
       optKvmShared: 'KVM: mover primero discos locales parados a {pool}',
       optKvmNoShared: 'KVM: sin pool netfs compartido detectado',
+      allowStorageStop: 'KVM: permitir apagar y arrancar al mover discos locales',
+      checkLocation: 'Comprueba el nodo y el estado de la instancia antes de arrancarla.',
       optIncusAuto: 'Incus: parar, mover y arrancar automáticamente si está en marcha',
       optIncusLive: 'Incus: migración en vivo para VMs en pools compartidos',
       selectedCount: '{count} seleccionada(s)',
@@ -7290,8 +7305,6 @@ export const messages = {
       tableTitle: 'Cargas del Clúster',
       searchPlaceholder: 'Buscar instancia o nodo...',
       filterAllNodes: 'Todos los nodos',
-      allowStorageStop: 'KVM: permitir apagar y arrancar al mover discos locales',
-      checkLocation: 'Comprueba el nodo y el estado de la instancia antes de arrancarla.',
       filterAllTypes: 'Todos los tipos',
       filterAllStates: 'Todos los estados',
       stateRunning: 'En marcha',
@@ -14251,6 +14264,13 @@ export const messages = {
       },
     },
     apiErrors: {
+      residual:
+        'En execució a {active}. Queda una definició apagada a {inactive}. Comprova els dos nodes abans de tornar-ho a provar.',
+      thawFailed:
+        'Error crític de còpia. El convidat podria continuar congelat. Comprova guest-fsfreeze-status immediatament.',
+      diskFull:
+        'Espai insuficient. Allibera espai al sistema de fitxers indicat abans de tornar-ho a provar.',
+      missingZstd: 'Instal·la zstd al host WebKVM abans de restaurar.',
       invalidName:
         'El nom del node no és vàlid. Usa lletres, dígits, punts, guions o guions baixos.',
       localNode: 'El node local no es pot deshabilitar, eliminar ni canviar d’adreça.',
@@ -14337,6 +14357,8 @@ export const messages = {
       optKvmLive: 'KVM: migració en viu si està en marxa',
       optKvmShared: 'KVM: mou primer discos locals aturats a {pool}',
       optKvmNoShared: 'KVM: sense pool netfs compartit detectat',
+      allowStorageStop: 'KVM: permet apagar i arrencar quan es mouen discos locals',
+      checkLocation: 'Comprova el node i l’estat de la instància abans d’arrencar-la.',
       optIncusAuto: 'Incus: atura, mou i arrenca automàticament si està en marxa',
       optIncusLive: 'Incus: migració en viu per a VMs en pools compartits',
       selectedCount: '{count} seleccionada(es)',
@@ -14357,8 +14379,6 @@ export const messages = {
       bridgesLocal: 'Ponts actius',
       colInstance: 'Instància',
       colRoute: 'Ruta i Pla',
-      allowStorageStop: 'KVM: permet apagar i arrencar quan es mouen discos locals',
-      checkLocation: 'Comprova el node i l’estat de la instància abans d’arrencar-la.',
       colNode: 'Node',
       colStorage: 'Emmagatzematge i Ruta',
       colNetwork: 'Xarxes',

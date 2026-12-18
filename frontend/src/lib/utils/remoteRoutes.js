@@ -129,6 +129,13 @@ export const REMOTE_ERROR_CODES = [
 // {code,message}). Raw backend text is only shown for codes we do not know.
 export function remoteErrorText(t, e) {
   const code = e?.code;
+  if (
+    code === 'migration_location_unknown' &&
+    e.data?.warning === 'residual_definition' &&
+    e.data.running_node &&
+    e.data.residual_node
+  )
+    return t('apiErrors.residual', { active: e.data.running_node, inactive: e.data.residual_node });
   if (code) {
     const key = `remote.errors.${code}`;
     const out = t(key);
@@ -278,10 +285,14 @@ export function vmUsesSharedStorage(vm, pools = []) {
     .filter((p) => String(p.type || '').toLowerCase() === 'netfs' && p.path)
     .map((p) => String(p.path).replace(/\/+$/, '') + '/');
   if (sharedPaths.length === 0 || disks.length === 0) return false;
-  return disks.some((d) => {
-    const src = String(d.source || d.path || '');
-    return src && sharedPaths.some((prefix) => src.startsWith(prefix));
-  });
+  const data = disks.filter((d) => d.device !== 'cdrom');
+  return (
+    data.length > 0 &&
+    data.every((d) => {
+      const src = String(d.source || d.path || '');
+      return src && sharedPaths.some((prefix) => src.startsWith(prefix));
+    })
+  );
 }
 
 // Why an Incus member cannot be evacuated/restored right now ('' = it can).

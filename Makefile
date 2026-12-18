@@ -85,13 +85,13 @@ build-backend: build-frontend
 	  rm -rf internal/frontend/dist && \
 	  mkdir -p internal/frontend/dist && \
 	  cp -r ../frontend/dist/* internal/frontend/dist/
-	cd backend && CGO_ENABLED=1 go build -buildvcs=false -ldflags "$(LDFLAGS)" -o webkvm ./cmd/server/
+	cd backend && CGO_ENABLED=1 go build -trimpath -buildvcs=false -ldflags "$(LDFLAGS)" -o webkvm ./cmd/server/
 	@echo "Backend built -> backend/webkvm (v$(VERSION))"
 
 # cli — build the standalone REST client (webkvm-cli). It is a pure Go
 # client (no CGO, no libvirt headers), statically buildable.
 build-cli:
-	cd backend && CGO_ENABLED=0 go build -buildvcs=false -ldflags "-s -w" -o webkvm-cli ./cmd/cli/
+	cd backend && CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "-s -w" -o webkvm-cli ./cmd/cli/
 	@echo "CLI built -> backend/webkvm-cli"
 
 build: build-backend build-cli
