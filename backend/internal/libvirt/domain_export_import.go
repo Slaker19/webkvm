@@ -585,15 +585,11 @@ func (c *Connector) ImportDomain(tarPath, newName, poolName string, opts ImportO
 	// always resolves to the latest available machine type for the chipset.
 	xmlStr = normalizeMachineType(xmlStr)
 
-	// Optional overrides: rewiring the NICs to a different libvirt
-	// network and/or overriding the vCPU / RAM allocation. Each is a
-	// no-op when the caller leaves the corresponding field zeroed.
-	// The regexes are safe: `<source network=` only ever appears on
-	// <interface> elements (disk sources use `file=`), and the
-	// vcpu/memory tags are single-element in libvirt XML.
+	// Optional overrides: rewiring the NICs to a different network
+	// and/or overriding the vCPU / RAM allocation. Each is a no-op
+	// when the caller leaves the corresponding field zeroed.
 	if opts.Network != "" {
-		xmlStr = regexp.MustCompile(`<source\s+network=['"][^'"]*['"]\s*/>`).
-			ReplaceAllString(xmlStr, "<source network='"+xmlEscape(opts.Network)+"'/>")
+		xmlStr = rewriteImportNetwork(xmlStr, opts.Network, c.bridgeExists(opts.Network))
 	}
 	if opts.VCPUs > 0 {
 		xmlStr = regexp.MustCompile(`<vcpu[^>]*>[\s\S]*?</vcpu>`).
@@ -854,8 +850,12 @@ func (c *Connector) ImportDomain(tarPath, newName, poolName string, opts ImportO
 	// (qcow2 backing file / data-file pointing at host files).
 	if cerr := verifyImportedDisks(dom, poolPath, diskWritten); cerr != nil {
 		_ = dom.Undefine()
-		for _, dst := range diskWritten {
-			_ = os.Remove(dst)
+		if cleanupErr := artifacts.cleanup(); cleanupErr != nil {
+			cerr = errors.Join(cerr, cleanupErr)
+		}
+		if pool, perr := c.conn.LookupStoragePoolByName(poolName); perr == nil {
+			_ = pool.Refresh(0)
+			pool.Free()
 		}
 		return "", "", nil, fmt.Errorf("imported disk rejected: %w", cerr)
 	}
@@ -863,6 +863,38 @@ func (c *Connector) ImportDomain(tarPath, newName, poolName string, opts ImportO
 	opts.report(100, "done", nil)
 
 	return uuid, resolvedName, warnings, nil
+}
+
+// rewriteImportNetwork points every NIC in imported XML at the selected
+// network. WebKVM networks are Linux bridges (<source bridge='...'>), while
+// older archives may reference a libvirt network (<source network='...'>);
+// the interface type and source element must agree.
+func rewriteImportNetwork(xmlStr, network string, bridge bool) string {
+	if network == "" {
+		return xmlStr
+	}
+	netType := "network"
+	srcTag := "<source network='" + xmlEscape(network) + "'/>"
+	if bridge {
+		netType = "bridge"
+		srcTag = "<source bridge='" + xmlEscape(network) + "'/>"
+	}
+	typeRe := regexp.MustCompile(`(\btype=['"])[^'"]*(['"])`)
+	srcRe := regexp.MustCompile(`<source\s+(?:network|bridge)=['"][^'"]*['"]\s*/>`)
+	ifaceRe := regexp.MustCompile(`(?s)<interface\b[^>]*>.*?</interface>`)
+	return ifaceRe.ReplaceAllStringFunc(xmlStr, func(block string) string {
+		openEnd := strings.Index(block, ">")
+		if openEnd < 0 {
+			return block
+		}
+		open := block[:openEnd]
+		if typeRe.MatchString(open) {
+			open = typeRe.ReplaceAllString(open, "${1}"+netType+"${2}")
+		} else {
+			open += " type='" + netType + "'"
+		}
+		return open + srcRe.ReplaceAllString(block[openEnd:], srcTag)
+	})
 }
 
 // clearImportedDomainIdentity removes the original UUID, NVRAM path and MACs.
@@ -1189,7 +1221,7 @@ func (c *Connector) restoreSnapshots(tarPath, resolvedName, poolName, poolPath, 
 		volPath := sr.volumePath
 		if prevPath != "" {
 			// Fix the backing file reference.
-			cmd := exec.Command(qemuImg, "rebase", "-u", "-b", prevPath, volPath)
+			cmd := exec.Command(qemuImg, "rebase", "-u", "-b", prevPath, "-F", "qcow2", volPath)
 			if output, rerr := cmd.CombinedOutput(); rerr != nil {
 				return fmt.Sprintf("restore snapshots: rebase %s: %v: %s", name, rerr, string(output))
 			}
@@ -1210,7 +1242,7 @@ func (c *Connector) restoreSnapshots(tarPath, resolvedName, poolName, poolPath, 
 		return "restore snapshots: archive has no active disk"
 	}
 	if prevPath != "" {
-		cmd := exec.Command(qemuImg, "rebase", "-u", "-b", prevPath, activePath)
+		cmd := exec.Command(qemuImg, "rebase", "-u", "-b", prevPath, "-F", "qcow2", activePath)
 		if output, rerr := cmd.CombinedOutput(); rerr != nil {
 			return fmt.Sprintf("restore snapshots: rebase active disk: %v: %s", rerr, string(output))
 		}

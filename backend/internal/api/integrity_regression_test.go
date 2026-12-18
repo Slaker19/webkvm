@@ -74,6 +74,9 @@ func (b *regressionBackend) GetGuestInfo(id string) (compute.GuestInfo, error) {
 	return compute.GuestInfo{Hostname: "lab"}, nil
 }
 func (b *regressionBackend) GetDomain(id string) (models.VM, error) { return models.VM{ID: id}, nil }
+func (b *regressionBackend) SnapshotDiskVolumes(string) ([]models.DiskVolumeRef, error) {
+	return nil, nil
+}
 func (b *regressionBackend) DeleteDomain(id string) error {
 	b.deleted = true
 	return errors.New("fixture: cannot clean up")

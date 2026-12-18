@@ -13,9 +13,10 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 - **Cluster account sync status**: the Users page shows per-peer sync state (synced, pending, conflict or upgrade required), with `GET /api/users/sync/status` and `webkvm-cli users sync-status`. Peers returning HTTP 405 on the sync endpoint are reported as requiring an upgrade while local changes stay pending and retry automatically.
 - **Migration CPU preflight**: `POST /api/vms/{id}/migrate/preflight` and the Migrate dialog check guest CPU compatibility before live migration and explain when the VM must be shut down and migrated offline.
 - **Backup verification scope**: automatic restore verification now identifies native Incus container backups and records them as `unsupported` with a clear message instead of failing under the privileged-archive path; KVM verification is unchanged.
+- **Backup chain integrity and restore isolation**: KVM backups archive the root cached base image of the disk backing chain (standalone disks are no longer duplicated as `_base`), and restore rebases snapshot/base chains with an explicit qcow2 backing format; failed imports and automatic verification remove extracted base/snapshot layers. Restore-as-VM and automatic verification rewrite bridge-attached NICs to the selected network, keeping verification on the isolated `webkvm-verify` bridge.
 - **Security CI**: `govulncheck` runs in CI and in a weekly Security workflow; Go 1.26.12 and the updated `golang.org/x/*` modules are covered.
 - **Security baseline**: includes the v0.1.23-fix01 toolchain/dependency refresh (Go 1.26.12, `golang.org/x/net` 0.64.0, Vite 6.4.6).
-- **Verification and limits**: validated with Go short tests, race tests in CI, frontend unit + DOM tests, lint, Prettier, i18n symmetry, build and `govulncheck`. Live mixed-version two-node upgrade, real S3/SFTP/PBS restore, and full browser E2E remain follow-up validation.
+- **Verification and limits**: validated with Go short tests, race tests in CI, frontend unit + DOM tests, lint, Prettier, i18n symmetry, build and `govulncheck`; lab validation covered real KVM backup and cross-host restore with a cached base image plus isolated restore verification. Live mixed-version two-node upgrade, real S3/SFTP/PBS restore, and full browser E2E remain follow-up validation.
 
 ## [0.1.23-fix01] — 2026-12-18
 

@@ -349,6 +349,10 @@ func (h *Handler) cleanupVerifyVM(uuid string, rec *verifyRecord) {
 			return
 		}
 	}
+	snapshotVolumes, snapErr := h.compute.SnapshotDiskVolumes(uuid)
+	if snapErr != nil {
+		rec.CleanupError += "enumerate verification snapshot volumes: " + snapErr.Error() + " "
+	}
 	if err := h.compute.DeleteDomain(uuid); err != nil {
 		rec.CleanupError = "delete the verification domain: " + err.Error()
 		return
@@ -363,6 +367,14 @@ func (h *Handler) cleanupVerifyVM(uuid string, rec *verifyRecord) {
 		}
 		if err := h.compute.DeleteStorageVolume(disk.Pool, base); err != nil {
 			rec.CleanupError += "delete " + base + ": " + err.Error() + " "
+		}
+	}
+	for _, ref := range snapshotVolumes {
+		if ref.Pool == "" || ref.Name == "" || !filepath.IsLocal(ref.Name) || ref.Name == "." {
+			continue
+		}
+		if err := h.compute.DeleteStorageVolume(ref.Pool, ref.Name); err != nil {
+			rec.CleanupError += "delete " + ref.Name + ": " + err.Error() + " "
 		}
 	}
 

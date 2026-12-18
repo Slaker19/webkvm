@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"webkvm/internal/backupstore"
+	"webkvm/internal/fsutil"
 	"webkvm/internal/models"
 	"webkvm/internal/sysutil"
 
@@ -63,20 +64,45 @@ func (c *Connector) ExportSnapshots(domainID string) ([]backupstore.SnapshotBack
 
 	result := make([]backupstore.SnapshotBackup, 0, len(snaps)+1)
 
-	// Include the root base disk (<vmname>.qcow2 or <vmname>.img)
-	// if it exists in the pool and is not the current active disk.
-	// The root is the backing file origin of the entire chain and is
-	// needed during restore to rebuild the backing chain correctly.
+	// Include the root base disk of each disk's backing chain when it
+	// differs from the active disk: a snapshot overlay or a cached cloud
+	// base image. Standalone disks are already archived as disks/.
 	if domainName != "" {
-		for _, ext := range []string{".qcow2", ".img"} {
-			if vol, err := c.lookupSnapshotVolume(poolName, domainName+ext); err == nil {
-				// Synthetic snapshot named "_base" holds the root disk.
-				result = append(result, backupstore.SnapshotBackup{
-					Name:       "_base",
-					VolumePath: vol.Path,
-				})
-				break
+		xmlDesc, err := dom.GetXMLDesc(0)
+		if err != nil {
+			return nil, fmt.Errorf("domain XML: %w", err)
+		}
+		poolPath, err := c.GetPoolPath(poolName)
+		if err != nil {
+			return nil, fmt.Errorf("resolve pool path: %w", err)
+		}
+		roots := []string{poolPath}
+		if c.cfg != nil && c.cfg.DataDir != "" {
+			roots = append(roots, filepath.Join(c.cfg.DataDir, "base-images"))
+		}
+		baseVolume := ""
+		for _, disk := range c.parseDisksFiltered(xmlDesc, true) {
+			if disk.Device != "disk" || disk.Source == "" {
+				continue
 			}
+			base, err := rootBackingVolume(disk.Source, roots)
+			if err != nil {
+				return nil, fmt.Errorf("backing chain of %s: %w", disk.Source, err)
+			}
+			if base == "" {
+				continue
+			}
+			if baseVolume != "" && baseVolume != base {
+				return nil, fmt.Errorf("multiple backing base images are not supported")
+			}
+			baseVolume = base
+		}
+		if baseVolume != "" {
+			// Synthetic snapshot named "_base" holds the root disk.
+			result = append(result, backupstore.SnapshotBackup{
+				Name:       "_base",
+				VolumePath: baseVolume,
+			})
 		}
 	}
 
@@ -180,6 +206,49 @@ func snapshotBackingChain(vmName, pool, poolPath, active string) ([]models.DiskV
 		return nil, fmt.Errorf("qemu-img backing chain: %w", err)
 	}
 	return snapshotBackingRefs(out, vmName, pool, poolPath, active)
+}
+
+func qemuImgBackingLayers(active string) ([]string, error) {
+	out, err := sysutil.DefaultRunner.RunWithTimeout("qemu-img", 5*time.Second,
+		"info", "-U", "--backing-chain", "--output=json", "--", active)
+	if err != nil {
+		return nil, fmt.Errorf("qemu-img backing chain: %w", err)
+	}
+	var chain []struct {
+		Filename string `json:"filename"`
+	}
+	if err := json.Unmarshal(out, &chain); err != nil {
+		return nil, fmt.Errorf("parse backing chain: %w", err)
+	}
+	if len(chain) == 0 || filepath.Clean(chain[0].Filename) != filepath.Clean(active) {
+		return nil, errors.New("invalid backing chain root")
+	}
+	layers := make([]string, 0, len(chain))
+	for _, layer := range chain {
+		layers = append(layers, layer.Filename)
+	}
+	return layers, nil
+}
+
+// rootBackingVolume returns the root base image when active has a backing
+// chain and the root lives inside one of roots.
+func rootBackingVolume(active string, roots []string) (string, error) {
+	layers, err := qemuImgBackingLayers(active)
+	if err != nil {
+		return "", err
+	}
+	if len(layers) < 2 {
+		return "", nil
+	}
+	root := layers[len(layers)-1]
+	resolved, err := fsutil.ResolveInRoots(root, roots)
+	if err != nil {
+		return "", fmt.Errorf("base image %s: %w", root, err)
+	}
+	if resolved == filepath.Clean(layers[0]) {
+		return "", nil
+	}
+	return resolved, nil
 }
 
 func snapshotBackingRefs(data []byte, vmName, pool, poolPath, active string) ([]models.DiskVolumeRef, error) {

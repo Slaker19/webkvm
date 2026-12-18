@@ -112,9 +112,30 @@ func TestRestoreSnapshotsRebasesAllocatedActiveDisk(t *testing.T) {
 	var c Connector
 	activePath := filepath.Join(dir, "vm-2.qcow2")
 	warning := c.restoreSnapshots(archive, "vm", "pool", dir, activePath, nil, nil)
-	want := strings.Join([]string{"rebase", "-u", "-b", filepath.Join(dir, "vm.base"), activePath}, "\n")
+	want := strings.Join([]string{"rebase", "-u", "-b", filepath.Join(dir, "vm.base"), "-F", "qcow2", activePath}, "\n")
 	if !strings.Contains(warning, want) {
 		t.Fatalf("expected rebase of the allocated active disk, got %q", warning)
+	}
+}
+
+func TestRewriteImportNetwork(t *testing.T) {
+	const xml = `<domain><devices>
+    <interface type='bridge'><mac address='52:54:00:00:00:01'/><source bridge='br0'/><model type='virtio'/></interface>
+    <interface type="network"><source network="default"/></interface>
+  </devices></domain>`
+	bridge := rewriteImportNetwork(xml, "webkvm-verify", true)
+	if strings.Count(bridge, "<source bridge='webkvm-verify'/>") != 2 {
+		t.Fatalf("bridge rewrite missed an interface: %s", bridge)
+	}
+	if strings.Contains(bridge, "source network=") || strings.Contains(bridge, "type='network'") || strings.Contains(bridge, `type="network"`) {
+		t.Fatalf("bridge rewrite left a network source/type: %s", bridge)
+	}
+	network := rewriteImportNetwork(xml, "default", false)
+	if strings.Count(network, "<source network='default'/>") != 2 {
+		t.Fatalf("network rewrite missed an interface: %s", network)
+	}
+	if strings.Contains(network, "source bridge=") || strings.Contains(network, "type='bridge'") {
+		t.Fatalf("network rewrite left a bridge source/type: %s", network)
 	}
 }
 
