@@ -336,7 +336,7 @@ func (s *Store) Merge(remote []models.User) (SyncSummary, error) {
 				continue
 			}
 			if cur, ok := s.users[username]; ok {
-				if revisionNewer(in.Revision, in.RevisionNode, cur.Revision, cur.RevisionNode) {
+				if in.Revision > 0 && in.Revision == cur.Revision || revisionNewer(in.Revision, in.RevisionNode, cur.Revision, cur.RevisionNode) {
 					delete(s.users, username)
 					s.tombstones[username] = tombstone{Revision: in.Revision, RevisionNode: in.RevisionNode}
 					sum.Deleted++
@@ -370,6 +370,9 @@ func (s *Store) Merge(remote []models.User) (SyncSummary, error) {
 			}
 			if revisionNewer(in.Revision, in.RevisionNode, cur.Revision, cur.RevisionNode) {
 				applyRemoteUser(cur, in)
+				if cur.SessionEpoch > in.SessionEpoch || cur.TOTPLastStep > in.TOTPLastStep {
+					s.stampLocked(cur)
+				}
 				delete(s.tombstones, username)
 				sum.Applied++
 				changed = true
@@ -379,7 +382,7 @@ func (s *Store) Merge(remote []models.User) (SyncSummary, error) {
 			continue
 		}
 		if old, ok := s.tombstones[username]; ok {
-			if revisionNewer(in.Revision, in.RevisionNode, old.Revision, old.RevisionNode) {
+			if in.Revision > old.Revision {
 				s.users[username] = newUserFromRemote(in)
 				delete(s.tombstones, username)
 				sum.Applied++

@@ -182,7 +182,7 @@ func (s *Store) Merge(remote []Team) (SyncSummary, error) {
 		}
 		if in.Deleted {
 			if cur, ok := s.teams[name]; ok {
-				if revisionNewer(in.Revision, in.RevisionNode, cur.Revision, cur.RevisionNode) {
+				if in.Revision > 0 && in.Revision == cur.Revision || revisionNewer(in.Revision, in.RevisionNode, cur.Revision, cur.RevisionNode) {
 					delete(s.teams, name)
 					s.retired[name] = true
 					s.tombstones[name] = tombstone{Revision: in.Revision, RevisionNode: in.RevisionNode}
@@ -219,7 +219,7 @@ func (s *Store) Merge(remote []Team) (SyncSummary, error) {
 			continue
 		}
 		if old, had := s.tombstoneForLocked(name); had {
-			if revisionNewer(in.Revision, in.RevisionNode, old.Revision, old.RevisionNode) {
+			if in.Revision > old.Revision {
 				s.teams[name] = cloneTeam(in)
 				delete(s.retired, name)
 				delete(s.tombstones, name)

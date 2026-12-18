@@ -1,6 +1,8 @@
 package teams
 
 import (
+	"webkvm/internal/fsutil"
+
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,6 +59,10 @@ func New(dataDir string) (*Store, error) {
 		tombstones:    make(map[string]tombstone),
 	}
 	if err := os.MkdirAll(dataDir, 0755); err != nil {
+		s.loadErr = err
+		return s, err
+	}
+	if err := fsutil.RecoverPair(s.path, s.tombstonePath); err != nil {
 		s.loadErr = err
 		return s, err
 	}
@@ -184,28 +190,6 @@ func (s *Store) stampLocked(t *Team) {
 	t.Revision, t.RevisionNode = s.nextRevisionLocked()
 }
 
-func writeTeamsFile(path string, data []byte) error {
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp)
-	if err = f.Chmod(0600); err == nil {
-		_, err = f.Write(data)
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
-}
-
 func (s *Store) save() error {
 	if s.loadErr != nil {
 		return s.loadErr
@@ -223,9 +207,6 @@ func (s *Store) save() error {
 	if err != nil {
 		return err
 	}
-	if err := writeTeamsFile(s.path, data); err != nil {
-		return err
-	}
 	tombs := make([]Team, 0, len(s.tombstones))
 	for name, t := range s.tombstones {
 		tombs = append(tombs, Team{Name: name, Revision: t.Revision, RevisionNode: t.RevisionNode, Deleted: true})
@@ -235,7 +216,7 @@ func (s *Store) save() error {
 	if err != nil {
 		return err
 	}
-	return writeTeamsFile(s.tombstonePath, tdata)
+	return fsutil.WritePair(s.path, data, s.tombstonePath, tdata)
 }
 
 func (s *Store) Get(name string) (Team, bool) {

@@ -1,6 +1,8 @@
 package user
 
 import (
+	"webkvm/internal/fsutil"
+
 	"crypto/rand"
 	"crypto/subtle"
 	"embed"
@@ -78,6 +80,9 @@ func NewStore(dataDir string) (*Store, error) {
 		nodeID:        host,
 	}
 
+	if err := fsutil.RecoverPair(s.filePath, s.tombstonePath); err != nil {
+		return nil, err
+	}
 	if err := s.load(); err != nil {
 		return nil, err
 	}
@@ -356,7 +361,10 @@ func (s *Store) Import(in models.User) (bool, error) {
 		RevisionNode:       in.RevisionNode,
 	}
 	oldTombstone, hadTombstone := s.tombstones[username]
-	if u.Revision == 0 || (hadTombstone && !revisionNewer(u.Revision, u.RevisionNode, oldTombstone.Revision, oldTombstone.RevisionNode)) {
+	if hadTombstone {
+		return false, fmt.Errorf("deleted account requires explicit recreation")
+	}
+	if u.Revision == 0 {
 		s.stampLocked(u)
 	} else if u.Revision > s.maxRev {
 		s.maxRev = u.Revision
@@ -383,7 +391,8 @@ func (s *Store) Update(username string, req models.UpdateUserRequest) (*models.U
 	if !ok {
 		return nil, fmt.Errorf("user not found")
 	}
-	before := cloneUser(u)
+	before := u
+	u = cloneUser(u)
 
 	var adminPasswordChanged bool
 	if req.Password != nil {
@@ -497,7 +506,9 @@ func (s *Store) Update(username string, req models.UpdateUserRequest) (*models.U
 		s.stampLocked(u)
 	}
 
+	s.users[username] = u
 	if err := s.save(); err != nil {
+		s.users[username] = before
 		return nil, err
 	}
 	if adminPasswordChanged {
@@ -840,18 +851,6 @@ func (s *Store) load() error {
 	return nil
 }
 
-func writeStoreFile(path string, data []byte) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return nil
-}
-
 // loadTombstones reads the separate delete-tombstone file. Keeping it out of
 // users.json makes users.json backward-compatible with older binaries during
 // a rollback: they ignore the file and keep the active accounts array intact.
@@ -894,9 +893,6 @@ func (s *Store) save() error {
 	if err != nil {
 		return err
 	}
-	if err := writeStoreFile(s.filePath, data); err != nil {
-		return err
-	}
 	tombs := make([]models.User, 0, len(s.tombstones))
 	for name, t := range s.tombstones {
 		tombs = append(tombs, models.User{
@@ -909,7 +905,7 @@ func (s *Store) save() error {
 	if err != nil {
 		return err
 	}
-	return writeStoreFile(s.tombstonePath, tdata)
+	return fsutil.WritePair(s.filePath, data, s.tombstonePath, tdata)
 }
 
 // assertAtLeastOneAdminLocked verifies there's at least one admin
