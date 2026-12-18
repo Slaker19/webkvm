@@ -271,7 +271,7 @@ export function kvmMigrateTargets(nodes, vm) {
   });
 }
 
-// True when any attached disk path lives inside a shared (netfs) pool.
+// True when every attached data disk path lives inside a shared (netfs) pool.
 export function vmUsesSharedStorage(vm, pools = []) {
   const disks = Array.isArray(vm?.disks) ? vm.disks : [];
   const sharedPaths = (Array.isArray(pools) ? pools : [])

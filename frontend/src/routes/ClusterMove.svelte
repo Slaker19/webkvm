@@ -40,7 +40,8 @@
   let destTarget = $state('');
   let kvmLive = $state(true);
   let kvmMoveToShared = $state(true);
-  let incusAutoStopRestart = $state(true);
+  let incusAutoStopRestart = $state(false);
+  let allowStorageStop = $state(false);
   let incusLive = $state(false);
 
   let runningBatch = $state(false);
@@ -112,7 +113,7 @@
     ) {
       return true;
     }
-    if (list.length === 0) return true;
+
     return false;
   }
 
@@ -179,7 +180,7 @@
       destDiskPath = dstPoolObj?.path || disk.path;
       const canLive = vm.type === 'vm' && disk.shared && incusLive;
       if (isRun && !canLive) {
-        if (incusAutoStopRestart) {
+        if (incusAutoStopRestart && vm.state === 'running') {
           steps.push(
             t('clusterMove.planStop'),
             t('clusterMove.planTransfer'),
@@ -211,6 +212,7 @@
           t('clusterMove.planOfflineMigrate')
         );
       } else if (isRun) {
+        if (!kvmLive) blockedReason = t('remote.move.mustStop');
         steps.push(
           kvmLive
             ? disk.shared
@@ -281,7 +283,7 @@
         online: false,
       };
       cur.incus = m.status === 'Online';
-      cur.online = cur.online || m.status === 'Online';
+      if (!byName[m.name]) cur.online = cur.incus;
       byName[m.name] = cur;
     }
     return Object.values(byName);
@@ -307,7 +309,12 @@
   const selectedVms = $derived(vms.filter((vm) => selectedKeys.includes(vmKey(vm))));
   const selectedMovableToShared = $derived(
     selectedVms.filter(
-      (vm) => vm.hypervisor !== 'incus' && !isRemoteVm(vm) && !vmUsesSharedStorage(vm, pools)
+      (vm) =>
+        vm.hypervisor !== 'incus' &&
+        !isRemoteVm(vm) &&
+        !vmUsesSharedStorage(vm, pools) &&
+        !isHaManaged(vm, haWorkloads.workloads) &&
+        (vm.state === 'shutoff' || (allowStorageStop && vm.state === 'running'))
     )
   );
   const allFilteredSelected = $derived(
@@ -319,8 +326,11 @@
     loadError = '';
     try {
       const [vmRes, nodeRes, poolRes, netRes, memberRes, haRes] = await Promise.all([
-        api.listVMs().catch(() => []),
-        api.listNodes().catch(() => []),
+        api.listVMs().catch((e) => {
+          loadError = remoteErrorText(t, e);
+          return [];
+        }),
+        api.listNodes(),
         api.listPools().catch(() => []),
         api.listNetworks().catch(() => []),
         api.getIncusClusterMembers().catch(() => ({ members: [] })),
@@ -352,12 +362,13 @@
       nodeNetworks = nn;
 
       if (haRes?.enabled) {
-        await refreshHaWorkloads().catch(() => {});
+        await refreshHaWorkloads();
       }
       if (!destTarget && targetChoices.length > 0) {
         destTarget = targetChoices[0].name;
       }
     } catch (e) {
+      vms = [];
       loadError = remoteErrorText(t, e);
     } finally {
       loading = false;
@@ -395,6 +406,20 @@
     rowStatus = { ...rowStatus, [key]: { state, detail } };
   }
 
+  async function afterStop(vm, action) {
+    try {
+      await action();
+    } catch (error) {
+      // A transport failure can mean a completed move. Never start a second copy.
+      const current = await api.listVMs().catch(() => null);
+      const rows = Array.isArray(current) ? current : current?.vms;
+      const matches = rows?.filter((v) => v.id === vm.id && v.hypervisor === vm.hypervisor);
+      const observed = matches?.length === 1 ? matches[0] : null;
+      const detail = observed ? ' (' + vmCurrentNode(observed) + ' / ' + observed.state + ')' : '';
+      throw new Error(remoteErrorText(t, error) + ' ' + t('clusterMove.checkLocation') + detail);
+    }
+  }
+
   async function waitShutoff(id, node, hv) {
     for (let i = 0; i < 30; i++) {
       await new Promise((r) => setTimeout(r, 1000));
@@ -409,9 +434,22 @@
     const curNode = vmCurrentNode(vm);
     if (curNode === targetName) {
       setStatus(key, 'skipped', t('clusterMove.alreadyOnTarget'));
-      return;
+      return false;
     }
 
+    const plan = vmRoutePlan(vm);
+    const dest = targetChoices.find((c) => c.name === targetName);
+    if (
+      !dest?.online ||
+      !(vm.hypervisor === 'incus' ? dest.incus : dest.kvm) ||
+      plan.blockedReason ||
+      plan.hasMissingNet
+    ) {
+      throw new Error(
+        plan.blockedReason ||
+          t('clusterMove.colNetwork') + ' / ' + targetName + ' (' + (vm.hypervisor || 'kvm') + ')'
+      );
+    }
     const ha = isHaManaged(vm, haWorkloads.workloads);
     if (ha) {
       setStatus(key, 'working', t('clusterMove.stepHaMove'));
@@ -425,7 +463,7 @@
     if (vm.hypervisor === 'incus') {
       const node = vm.node || '';
       const isRun = vm.state === 'running' || vm.state === 'paused';
-      const rp = instanceRootPool(vm, pools);
+      const rp = instanceRootPool(vm, poolsForNode(curNode));
       const canLive = vm.type === 'vm' && isSharedIncusPool(rp) && incusLive;
       if (isRun && !canLive) {
         if (!incusAutoStopRestart) {
@@ -433,11 +471,13 @@
         }
         setStatus(key, 'working', t('clusterMove.stepStop'));
         await api.shutdownVM(vm.id, node, 'incus');
-        await waitShutoff(vm.id, node, 'incus');
-        setStatus(key, 'working', t('clusterMove.stepMove'));
-        await api.moveVM(vm.id, targetName, false, node, 'incus');
-        setStatus(key, 'working', t('clusterMove.stepStart'));
-        await api.startVM(vm.id, targetName, 'incus');
+        await afterStop(vm, async () => {
+          await waitShutoff(vm.id, node, 'incus');
+          setStatus(key, 'working', t('clusterMove.stepMove'));
+          await api.moveVM(vm.id, targetName, false, node, 'incus');
+          setStatus(key, 'working', t('clusterMove.stepStart'));
+          await api.startVM(vm.id, targetName, 'incus');
+        });
       } else {
         setStatus(key, 'working', t('clusterMove.stepMove'));
         await api.moveVM(vm.id, targetName, canLive, node, 'incus');
@@ -448,7 +488,7 @@
 
     // KVM / libvirt
     const isRun = vm.state === 'running' || vm.state === 'paused';
-    const shared = vmUsesSharedStorage(vm, pools);
+    const shared = vmUsesSharedStorage(vm, poolsForNode(curNode));
     const sourceNode = isRemoteVm(vm) ? vm.node || '' : '';
     const destNodeObj = nodes.find((n) => n.name === targetName);
     const destArg =
@@ -499,34 +539,39 @@
     if (wasRunning) {
       setStatus(key, 'working', t('clusterMove.stepStop'));
       await api.shutdownVM(vm.id, '', 'kvm');
-      await waitShutoff(vm.id, '', 'kvm');
     }
-    setStatus(key, 'working', t('clusterMove.stepMoveStorage', { pool: defaultSharedNetfsName }));
-    const job = await api.moveVMStorage(vm.id, defaultSharedNetfsName);
-    if (job?.id) {
-      await api.waitJob(job.id, {
-        title: t('vms.movingStorage', { name: vm.name || vm.id, pool: defaultSharedNetfsName }),
-        kind: 'storage',
-        timeout: 4 * 60 * 60 * 1000,
-      });
-    }
-    if (wasRunning) {
-      setStatus(key, 'working', t('clusterMove.stepStart'));
-      await api.startVM(vm.id, '', 'kvm');
-    }
+    const transfer = async () => {
+      if (wasRunning) await waitShutoff(vm.id, '', 'kvm');
+      setStatus(key, 'working', t('clusterMove.stepMoveStorage', { pool: defaultSharedNetfsName }));
+      const job = await api.moveVMStorage(vm.id, defaultSharedNetfsName);
+      if (job?.id) {
+        await api.waitJob(job.id, {
+          title: t('vms.movingStorage', { name: vm.name || vm.id, pool: defaultSharedNetfsName }),
+          kind: 'storage',
+          timeout: 4 * 60 * 60 * 1000,
+        });
+      }
+      if (wasRunning) {
+        setStatus(key, 'working', t('clusterMove.stepStart'));
+        await api.startVM(vm.id, '', 'kvm');
+      }
+    };
+    if (wasRunning) await afterStop(vm, transfer);
+    else await transfer();
+
     const sharedBase = (defaultSharedNetfs?.path || '/mnt/kvm-shared').replace(/\/+$/, '');
     setStatus(key, 'done', `${defaultSharedNetfsName} (${sharedBase})`);
   }
 
   async function runMoveToSharedBatch() {
-    if (runningBatch || selectedVms.length === 0 || !defaultSharedNetfsName) return;
+    if (runningBatch || selectedMovableToShared.length === 0 || !defaultSharedNetfsName) return;
     runningBatch = true;
     let okCount = 0;
     let failCount = 0;
-    for (const vm of selectedVms) {
+    for (const vm of selectedMovableToShared) {
       setStatus(vmKey(vm), 'pending', '');
     }
-    for (const vm of selectedVms) {
+    for (const vm of selectedMovableToShared) {
       const k = vmKey(vm);
       try {
         await moveOneToShared(vm);
@@ -559,8 +604,7 @@
     for (const vm of selectedVms) {
       const k = vmKey(vm);
       try {
-        await moveOne(vm, destTarget);
-        okCount++;
+        if ((await moveOne(vm, destTarget)) !== false) okCount++;
       } catch (e) {
         failCount++;
         setStatus(k, 'error', remoteErrorText(t, e));
@@ -699,6 +743,10 @@
 
         <div class="space-y-2 text-xs">
           <label class="flex items-center gap-2">
+            <input type="checkbox" bind:checked={allowStorageStop} disabled={runningBatch} />
+            <span>{t('clusterMove.allowStorageStop')}</span>
+          </label>
+          <label class="flex items-center gap-2">
             <input type="checkbox" bind:checked={incusAutoStopRestart} disabled={runningBatch} />
             <span>{t('clusterMove.optIncusAuto')}</span>
           </label>
@@ -801,7 +849,9 @@
           </tr>
         </thead>
         <tbody class="divide-y divide-border/60">
-          {#if filteredVms.length === 0}
+          {#if loadError}
+            <tr><td colspan="6">{loadError}</td></tr>
+          {:else if filteredVms.length === 0}
             <tr>
               <td colspan="6" class="p-6 text-center text-xs text-muted-foreground">
                 {loading ? t('common.loading') : t('clusterMove.empty')}
