@@ -113,6 +113,10 @@ grep -F 'gdisk' "${ROOT}/Dockerfile" >/dev/null
 # update.sh must match what `make dist` actually publishes (raw binary
 # asset + SHA256SUMS with bare filenames), never a tarball as binary.
 grep -F 'webkvm-cli' "${ROOT}/packaging/standalone/update.sh" >/dev/null
+# The CLI asset must actually be fetched and installed, not only mentioned in a comment.
+grep -F 'CLI_NAME="webkvm-cli-${TAG#v}-linux_amd64"' "${ROOT}/packaging/standalone/update.sh" >/dev/null
+grep -F 'fetch_asset "${CLI_NAME}"' "${ROOT}/packaging/standalone/update.sh" >/dev/null
+grep -F 'mv -fT -- "${CLI_STAGE}" "${CLI}"' "${ROOT}/packaging/standalone/update.sh" >/dev/null
 grep -F 'SHA256SUMS' "${ROOT}/packaging/standalone/update.sh" >/dev/null
 bash -n "${ROOT}/packaging/standalone/update.sh"
 bash -n "${ROOT}/packaging/standalone/uninstall.sh"

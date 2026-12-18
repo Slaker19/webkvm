@@ -67,10 +67,12 @@ fi
 
 TMP=""
 BIN_STAGE=""
+CLI_STAGE=""
 UPDATER_STAGE=""
 cleanup() {
   if [[ -n "${TMP}" ]]; then rm -rf -- "${TMP}"; fi
   if [[ -n "${BIN_STAGE}" ]]; then rm -f -- "${BIN_STAGE}"; fi
+  if [[ -n "${CLI_STAGE}" ]]; then rm -f -- "${CLI_STAGE}"; fi
   if [[ -n "${UPDATER_STAGE}" ]]; then rm -f -- "${UPDATER_STAGE}"; fi
   return 0
 }
@@ -89,7 +91,16 @@ fi
 [[ -f "${BIN}" && -x "${BIN}" && ! -L "${BIN}" ]] || die "expected a regular executable at ${BIN}"
 BIN="$(realpath -e -- "${BIN}")"
 UPDATER="${BIN%/*}/webkvm-update"
+CLI="${WEBKVM_CLI:-${BIN%/*}/webkvm-cli}"
 [[ "${UPDATER}" != "${BIN}" && ! -L "${UPDATER}" ]] || die "unexpected updater path: ${UPDATER}"
+CLI_UPDATABLE=1
+if [[ -e "${CLI}" ]]; then
+  if [[ -L "${CLI}" || ! -f "${CLI}" || ! -x "${CLI}" ]]; then
+    CLI_UPDATABLE=0
+  else
+    CLI="$(realpath -e -- "${CLI}")"
+  fi
+fi
 
 # Native packages can install in /usr/local/bin too. Check both paths even
 # when the updater was launched from a checkout or a downloaded asset.
@@ -193,8 +204,12 @@ if [[ "${SOURCE_MODE}" == 1 ]]; then
     log "building backend..."
     (cd backend && CGO_ENABLED=1 go build -trimpath \
       -ldflags "-s -w -X main.Version=${VERSION} -X main.Commit=${COMMIT}" -o webkvm ./cmd/server)
+    log "building CLI..."
+    (cd backend && CGO_ENABLED=0 go build -trimpath \
+      -ldflags "-s -w -X main.Version=${VERSION} -X main.Commit=${COMMIT}" -o webkvm-cli ./cmd/cli)
   )
   INSTALL_SRC="${REPO_DIR}/backend/webkvm"
+  INSTALL_CLI_SRC="${REPO_DIR}/backend/webkvm-cli"
 else
   download() {
     curl --fail --silent --show-error --location --retry 3 --proto '=https' --tlsv1.2 "$@"
@@ -218,6 +233,16 @@ else
   fetch_asset "${BIN_NAME}" || die "could not download and verify ${BIN_NAME}"
   INSTALL_SRC="${TMP}/${BIN_NAME}"
 
+  CLI_NAME="webkvm-cli-${TAG#v}-linux_amd64"
+  INSTALL_CLI_SRC=""
+  CLI_HASH=$(awk -v name="${CLI_NAME}" '$2 == name { print $1 }' "${TMP}/SHA256SUMS" || true)
+  if [[ -n "${CLI_HASH}" ]]; then
+    fetch_asset "${CLI_NAME}" || die "could not download and verify ${CLI_NAME}"
+    INSTALL_CLI_SRC="${TMP}/${CLI_NAME}"
+  else
+    log "WARNING: ${CLI_NAME} not present in SHA256SUMS; leaving webkvm-cli unchanged"
+  fi
+
   # Only refresh the installed copy that launched this run. Releases from
   # before the updater asset was introduced contain only the binary.
   if [[ "${BASH_SOURCE[0]}" -ef "${UPDATER}" ]] &&
@@ -232,10 +257,26 @@ fi
 # Existing units require this directory even if the new unit makes it optional.
 mkdir -p -m 0755 /etc/webkvm || die "cannot create /etc/webkvm; service left unchanged"
 
+if [[ -n "${INSTALL_CLI_SRC:-}" && ! -f "${INSTALL_CLI_SRC}" ]]; then
+  INSTALL_CLI_SRC=""
+fi
+if [[ -n "${INSTALL_CLI_SRC:-}" && "${CLI_UPDATABLE}" != 1 ]]; then
+  log "WARNING: ${CLI} is not a regular executable; leaving webkvm-cli unchanged"
+  INSTALL_CLI_SRC=""
+fi
+
 # Stage and back up while the old service still runs.
 BIN_STAGE="$(stage_file "${INSTALL_SRC}" "${BIN}")" || die "staging the new binary failed; service left unchanged"
 PREV="${BIN}.previous"
 replace_file "${BIN}" "${PREV}" || die "could not back up ${BIN}; service left unchanged"
+CLI_PREV=""
+if [[ -n "${INSTALL_CLI_SRC:-}" ]]; then
+  CLI_STAGE="$(stage_file "${INSTALL_CLI_SRC}" "${CLI}")" || die "staging the new CLI failed; service left unchanged"
+  if [[ -e "${CLI}" ]]; then
+    CLI_PREV="${CLI}.previous"
+    replace_file "${CLI}" "${CLI_PREV}" || die "could not back up ${CLI}; service left unchanged"
+  fi
+fi
 
 # ── Health check ───────────────────────────────────────────────────────
 CONFIG_PATH="${DATA_DIR}/config.json"
@@ -269,11 +310,19 @@ wait_for_health() {
 }
 
 binary_replaced=0
+cli_replaced=0
 recover() {
   local reason="$1"
   log "WARNING: ${reason}; recovering the previous service"
   if [[ "${binary_replaced}" == 1 ]] && ! replace_file "${PREV}" "${BIN}"; then
     die "${reason}; could not restore the previous binary from ${PREV}"
+  fi
+  if [[ "${cli_replaced}" == 1 ]]; then
+    if [[ -n "${CLI_PREV}" && -f "${CLI_PREV}" ]]; then
+      replace_file "${CLI_PREV}" "${CLI}" || die "${reason}; could not restore the previous CLI from ${CLI_PREV}"
+    else
+      rm -f -- "${CLI}"
+    fi
   fi
   if ! systemctl restart "${SERVICE}"; then
     die "${reason}; previous binary in place but service restart failed"
@@ -288,6 +337,10 @@ log "stopping service..."
 systemctl stop "${SERVICE}" || recover "service stop failed"
 mv -fT -- "${BIN_STAGE}" "${BIN}" || recover "could not move the new binary into place"
 binary_replaced=1
+if [[ -n "${CLI_STAGE}" ]]; then
+  mv -fT -- "${CLI_STAGE}" "${CLI}" || recover "could not move the new webkvm-cli into place"
+  cli_replaced=1
+fi
 systemctl daemon-reload || recover "systemd daemon-reload failed"
 systemctl start "${SERVICE}" || recover "new service start failed"
 wait_for_health || recover "new service health check failed"

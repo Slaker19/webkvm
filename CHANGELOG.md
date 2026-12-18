@@ -8,6 +8,19 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 ## [Unreleased]
 
+## [0.1.23] — 2026-12-15
+
+- **Cluster move page**: new admin-only `#/cluster-move` view with one compact status bar, per-node KVM/Incus availability, shared `netfs` pool detection, batch move of local KVM disks to the shared pool (backing files are flattened before publishing) and per-VM migration with destination selection.
+- **KVM migration from VM Detail**: new Migrate VM dialog with shared-storage detection, live/offline handling, 3D-acceleration warning and guard against offline migration of a running VM; the UI navigates to the VM on its destination node. Remote VMs in MultiView use the remote VNC console with node-bound tickets and pop-out support.
+- **Incus move improvements**: move dialog detects shared root pools, enables live migration only for supported shared-pool VMs, and offers optional stop → move → start for running instances.
+- **Actionable errors**: specific migration, Incus cluster and VM start error codes (video 3D/SPICE, CPU, machine type, firmware/TPM, bridges, storage/ISO paths, permissions/lock, cache, space, RAM, passthrough, SELinux/AppArmor, SSH/transport, busy, transfer interrupted) translated in `en`/`es`/`ca`, instead of raw libvirt/QEMU text.
+- **Cluster-wide user accounts**: account changes replicate across enabled libvirt nodes over the managed cluster SSH channel, with Lamport revisions plus node tie-breaker, persistent tombstones in a separate `users-tombstones.json` (rollback-safe for older binaries), bidirectional merge after downtime, immediate and periodic sync, and protection against leaving no active admin. Legacy diverging accounts are kept as conflicts and can be resolved explicitly with `webkvm-cli users promote <user...>`; APIs `POST /api/users/sync`, `/sync/now`, `/sync/promote` and CLI `users export|import|sync-state|apply|sync|promote` are available. WebAuthn passkeys, OIDC subject, avatar and last-login time stay node-local.
+- **Cluster-wide teams**: teams and their member lists replicate across nodes with the same Lamport revision, tombstone and offline-merge rules as users (separate `teams-tombstones.json`), so group-based access and legacy retired names stay consistent on every node.
+- **VM migration ownership**: migrating a VM carries its owner account to the destination without overwriting existing local accounts, and the destination re-registers disk ownership from VM metadata after the move.
+- **Updater**: `update.sh` now installs the matching `webkvm-cli` release asset (with backup and rollback) alongside the server, and source mode rebuilds both binaries.
+- **UI presets**: OS preset picker offers Linux, Windows 11, FreeBSD and legacy Windows profiles again.
+- **Documentation**: new cluster migration guide (`docs/CLUSTER-MIGRATION.md` / `.es.md`) covering shared storage, node migration, cluster user directory and conflict resolution.
+
 ## [0.1.22] — 2026-12-13
 
 - The VM inventory now offers direct console access and collapsible fleet charts. Network cards, console columns, settings and storage navigation adapt to smaller screens.

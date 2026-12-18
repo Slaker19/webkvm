@@ -41,11 +41,20 @@ var dummyPasswordHash = func() []byte {
 	return h
 }()
 
+type tombstone struct {
+	Revision     uint64
+	RevisionNode string
+}
+
 type Store struct {
-	mu       sync.RWMutex
-	filePath string
-	dataDir  string
-	users    map[string]*models.User
+	mu            sync.RWMutex
+	filePath      string
+	tombstonePath string
+	dataDir       string
+	users         map[string]*models.User
+	tombstones    map[string]tombstone
+	maxRev        uint64
+	nodeID        string
 }
 
 // NewStore loads (or seeds) the user store at {dataDir}/users.json.
@@ -55,10 +64,18 @@ func NewStore(dataDir string) (*Store, error) {
 		return nil, fmt.Errorf("create data dir: %w", err)
 	}
 	path := filepath.Join(dataDir, "users.json")
+	host, _ := os.Hostname()
+	host = strings.TrimSpace(host)
+	if host == "" {
+		host = "local"
+	}
 	s := &Store{
-		filePath: path,
-		dataDir:  dataDir,
-		users:    make(map[string]*models.User),
+		filePath:      path,
+		tombstonePath: filepath.Join(dataDir, "users-tombstones.json"),
+		dataDir:       dataDir,
+		users:         make(map[string]*models.User),
+		tombstones:    make(map[string]tombstone),
+		nodeID:        host,
 	}
 
 	if err := s.load(); err != nil {
@@ -110,6 +127,25 @@ func NewStore(dataDir string) (*Store, error) {
 	}
 
 	return s, nil
+}
+
+// SetNodeID sets the identifier stamped on local user revisions. It is
+// called once at startup with the node's cluster name.
+func (s *Store) SetNodeID(id string) {
+	if id = strings.TrimSpace(id); id != "" {
+		s.mu.Lock()
+		s.nodeID = id
+		s.mu.Unlock()
+	}
+}
+
+func (s *Store) nextRevisionLocked() (uint64, string) {
+	s.maxRev++
+	return s.maxRev, s.nodeID
+}
+
+func (s *Store) stampLocked(u *models.User) {
+	u.Revision, u.RevisionNode = s.nextRevisionLocked()
 }
 
 func (s *Store) List() []models.UserResponse {
@@ -185,9 +221,12 @@ func (s *Store) BumpSessionEpoch(username, callerUsername string) (int, error) {
 	if !ok {
 		return 0, fmt.Errorf("user not found")
 	}
+	prevRev, prevNode := u.Revision, u.RevisionNode
 	u.SessionEpoch++
+	s.stampLocked(u)
 	if err := s.save(); err != nil {
 		u.SessionEpoch--
+		u.Revision, u.RevisionNode = prevRev, prevNode
 		return 0, err
 	}
 	return u.SessionEpoch, nil
@@ -246,13 +285,92 @@ func (s *Store) Create(req models.CreateUserRequest) (*models.User, error) {
 		AllowedGroups:      req.AllowedGroups,
 		MustChangePassword: req.MustChangePassword,
 	}
+	s.stampLocked(u)
+	oldTombstone, hadTombstone := s.tombstones[req.Username]
+	delete(s.tombstones, req.Username)
 	s.users[req.Username] = u
 	if err := s.save(); err != nil {
+		delete(s.users, req.Username)
+		if hadTombstone {
+			s.tombstones[req.Username] = oldTombstone
+		}
 		return nil, err
 	}
 
 	cp := *u
 	return &cp, nil
+}
+
+// Import registers an account carried from another cluster node without
+// rehashing its password or overwriting an existing local account. Secrets
+// that are bound to the source node (OIDC link, WebAuthn credentials,
+// avatar, session epoch) are deliberately not carried.
+func (s *Store) Import(in models.User) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	username := strings.TrimSpace(in.Username)
+	if err := validateUsername(username); err != nil {
+		return false, err
+	}
+	if _, ok := s.users[username]; ok {
+		return false, nil
+	}
+	role := in.Role
+	if !models.IsValidRole(role) {
+		return false, fmt.Errorf("invalid role %q (must be admin/operator/viewer)", role)
+	}
+	if _, err := bcrypt.Cost([]byte(in.PasswordHash)); err != nil {
+		return false, fmt.Errorf("invalid password hash")
+	}
+	for _, c := range in.TOTPBackupCodes {
+		if c != "" {
+			if _, err := bcrypt.Cost([]byte(c)); err != nil {
+				return false, fmt.Errorf("invalid TOTP backup code hash")
+			}
+		}
+	}
+	created := in.CreatedAt
+	if created == "" {
+		created = time.Now().UTC().Format(time.RFC3339)
+	}
+	u := &models.User{
+		Username:           username,
+		PasswordHash:       in.PasswordHash,
+		Role:               role,
+		CreatedAt:          created,
+		Email:              in.Email,
+		Active:             in.Active,
+		MustChangePassword: in.MustChangePassword,
+		Permissions:        in.Permissions,
+		Quota:              cloneQuota(in.Quota),
+		AllowedPools:       append([]string(nil), in.AllowedPools...),
+		AllowedNetworks:    append([]string(nil), in.AllowedNetworks...),
+		AllowedTags:        append([]string(nil), in.AllowedTags...),
+		AllowedGroups:      append([]string(nil), in.AllowedGroups...),
+		TOTPSecret:         in.TOTPSecret,
+		TOTPEnabled:        in.TOTPEnabled,
+		TOTPBackupCodes:    append([]string(nil), in.TOTPBackupCodes...),
+		TOTPLastStep:       in.TOTPLastStep,
+		Revision:           in.Revision,
+		RevisionNode:       in.RevisionNode,
+	}
+	oldTombstone, hadTombstone := s.tombstones[username]
+	if u.Revision == 0 || (hadTombstone && !revisionNewer(u.Revision, u.RevisionNode, oldTombstone.Revision, oldTombstone.RevisionNode)) {
+		s.stampLocked(u)
+	} else if u.Revision > s.maxRev {
+		s.maxRev = u.Revision
+	}
+	delete(s.tombstones, username)
+	s.users[username] = u
+	if err := s.save(); err != nil {
+		delete(s.users, username)
+		if hadTombstone {
+			s.tombstones[username] = oldTombstone
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 // Update applies partial changes. The caller is responsible for RBAC
@@ -265,6 +383,7 @@ func (s *Store) Update(username string, req models.UpdateUserRequest) (*models.U
 	if !ok {
 		return nil, fmt.Errorf("user not found")
 	}
+	before := cloneUser(u)
 
 	var adminPasswordChanged bool
 	if req.Password != nil {
@@ -374,6 +493,9 @@ func (s *Store) Update(username string, req models.UpdateUserRequest) (*models.U
 		}
 		u.AllowedGroups = *req.AllowedGroups
 	}
+	if !syncContentEqual(before, u) {
+		s.stampLocked(u)
+	}
 
 	if err := s.save(); err != nil {
 		return nil, err
@@ -454,14 +576,17 @@ func (s *Store) ChangePassword(username, oldPassword, newPassword string) error 
 	if err != nil {
 		return err
 	}
+	prevRev, prevNode := u.Revision, u.RevisionNode
 	u.PasswordHash = string(hash)
 	u.MustChangePassword = false
 	// Close every other session of this account: a stolen token must not
 	// survive a password change. The caller re-issues a token for the
 	// session that made the change.
 	u.SessionEpoch++
+	s.stampLocked(u)
 	if err := s.save(); err != nil {
 		u.SessionEpoch--
+		u.Revision, u.RevisionNode = prevRev, prevNode
 		// Strictly transactional — only after a successful
 		// persist may the initial-secret files be destroyed.
 		return err
@@ -531,8 +656,20 @@ func (s *Store) Delete(username, callerUsername string) error {
 			return err
 		}
 	}
+	oldTombstone, hadTombstone := s.tombstones[username]
+	rev, node := s.nextRevisionLocked()
+	s.tombstones[username] = tombstone{Revision: rev, RevisionNode: node}
 	delete(s.users, username)
-	return s.save()
+	if err := s.save(); err != nil {
+		s.users[username] = u
+		if hadTombstone {
+			s.tombstones[username] = oldTombstone
+		} else {
+			delete(s.tombstones, username)
+		}
+		return err
+	}
+	return nil
 }
 
 // Validate checks the credentials and returns the user on success.
@@ -559,8 +696,16 @@ func (s *Store) UpgradePasswordHash(username, password string) error {
 	if err != nil {
 		return err
 	}
+	prevHash := u.PasswordHash
+	prevRev, prevNode := u.Revision, u.RevisionNode
 	u.PasswordHash = string(hash)
-	return s.save()
+	s.stampLocked(u)
+	if err := s.save(); err != nil {
+		u.PasswordHash = prevHash
+		u.Revision, u.RevisionNode = prevRev, prevNode
+		return err
+	}
+	return nil
 }
 
 func (s *Store) Validate(username, password string) (*models.User, bool) {
@@ -595,6 +740,9 @@ func (s *Store) Validate(username, password string) (*models.User, bool) {
 // (without password_hash) are migrated in-memory: admin is re-seeded
 // with the default hash and MustChangePassword=true.
 func (s *Store) load() error {
+	if err := s.loadTombstones(); err != nil {
+		return err
+	}
 	data, err := os.ReadFile(s.filePath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -610,6 +758,19 @@ func (s *Store) load() error {
 
 	needsMigration := false
 	for _, u := range users {
+		if u.Deleted {
+			needsMigration = true
+			if err := validateUsername(strings.TrimSpace(u.Username)); err != nil {
+				continue
+			}
+			if u.Revision > s.maxRev {
+				s.maxRev = u.Revision
+			}
+			if old, ok := s.tombstones[u.Username]; !ok || revisionNewer(u.Revision, u.RevisionNode, old.Revision, old.RevisionNode) {
+				s.tombstones[u.Username] = tombstone{Revision: u.Revision, RevisionNode: u.RevisionNode}
+			}
+			continue
+		}
 		// Older files stored backup codes verbatim. Hash them once at load;
 		// the codes themselves keep working for the user who wrote them down.
 		for _, c := range u.TOTPBackupCodes {
@@ -654,7 +815,21 @@ func (s *Store) load() error {
 				continue
 			}
 		}
+		if u.Revision > s.maxRev {
+			s.maxRev = u.Revision
+		}
 		s.users[u.Username] = &u
+	}
+	for name, t := range s.tombstones {
+		u, ok := s.users[name]
+		if !ok {
+			continue
+		}
+		if name == "admin" || !revisionNewer(t.Revision, t.RevisionNode, u.Revision, u.RevisionNode) {
+			delete(s.tombstones, name)
+		} else {
+			delete(s.users, name)
+		}
 	}
 
 	if needsMigration {
@@ -665,25 +840,76 @@ func (s *Store) load() error {
 	return nil
 }
 
-// save writes the store to disk atomically with 0600 permissions.
+func writeStoreFile(path string, data []byte) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// loadTombstones reads the separate delete-tombstone file. Keeping it out of
+// users.json makes users.json backward-compatible with older binaries during
+// a rollback: they ignore the file and keep the active accounts array intact.
+func (s *Store) loadTombstones() error {
+	data, err := os.ReadFile(s.tombstonePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("read users-tombstones.json: %w", err)
+	}
+	var recs []models.User
+	if err := json.Unmarshal(data, &recs); err != nil {
+		return fmt.Errorf("parse users-tombstones.json: %w", err)
+	}
+	for _, u := range recs {
+		name := strings.TrimSpace(u.Username)
+		if err := validateUsername(name); err != nil {
+			continue
+		}
+		if u.Revision > s.maxRev {
+			s.maxRev = u.Revision
+		}
+		if old, ok := s.tombstones[name]; !ok || revisionNewer(u.Revision, u.RevisionNode, old.Revision, old.RevisionNode) {
+			s.tombstones[name] = tombstone{Revision: u.Revision, RevisionNode: u.RevisionNode}
+		}
+	}
+	return nil
+}
+
+// save writes the store to disk atomically with 0600 permissions. Active
+// accounts stay in users.json; tombstones live in users-tombstones.json.
 func (s *Store) save() error {
 	users := make([]models.User, 0, len(s.users))
 	for _, u := range s.users {
 		users = append(users, *u)
 	}
+	sort.Slice(users, func(i, j int) bool { return users[i].Username < users[j].Username })
 	data, err := json.MarshalIndent(users, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := s.filePath + ".tmp"
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
+	if err := writeStoreFile(s.filePath, data); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, s.filePath); err != nil {
-		os.Remove(tmp)
+	tombs := make([]models.User, 0, len(s.tombstones))
+	for name, t := range s.tombstones {
+		tombs = append(tombs, models.User{
+			Username: name, Deleted: true,
+			Revision: t.Revision, RevisionNode: t.RevisionNode,
+		})
+	}
+	sort.Slice(tombs, func(i, j int) bool { return tombs[i].Username < tombs[j].Username })
+	tdata, err := json.MarshalIndent(tombs, "", "  ")
+	if err != nil {
 		return err
 	}
-	return nil
+	return writeStoreFile(s.tombstonePath, tdata)
 }
 
 // assertAtLeastOneAdminLocked verifies there's at least one admin
@@ -876,6 +1102,7 @@ func (s *Store) EnableTOTP(username, secret string, backupCodes []string, verifi
 	if !ok {
 		return fmt.Errorf("user not found")
 	}
+	prev := *u
 	u.TOTPSecret = secret
 	u.TOTPEnabled = true
 	// Backup codes are one-time credentials: only their bcrypt hash is kept.
@@ -885,7 +1112,12 @@ func (s *Store) EnableTOTP(username, secret string, backupCodes []string, verifi
 	// The code that proved the secret during setup must not be replayable
 	// at login.
 	u.TOTPLastStep = verifiedStep
-	return s.save()
+	s.stampLocked(u)
+	if err := s.save(); err != nil {
+		*u = prev
+		return err
+	}
+	return nil
 }
 
 // DisableTOTP deactivates 2FA for the user.
@@ -896,11 +1128,17 @@ func (s *Store) DisableTOTP(username string) error {
 	if !ok {
 		return fmt.Errorf("user not found")
 	}
+	prev := *u
 	u.TOTPSecret = ""
 	u.TOTPEnabled = false
 	u.TOTPBackupCodes = nil
 	u.TOTPLastStep = 0
-	return s.save()
+	s.stampLocked(u)
+	if err := s.save(); err != nil {
+		*u = prev
+		return err
+	}
+	return nil
 }
 
 // ErrMFAUserInactive indicates that an MFA login's account is missing or inactive.
@@ -970,9 +1208,12 @@ func (s *Store) consumeTOTPLocked(u *models.User, code string) (bool, error) {
 		return false, nil
 	}
 	prev := u.TOTPLastStep
+	prevRev, prevNode := u.Revision, u.RevisionNode
 	u.TOTPLastStep = step
+	s.stampLocked(u)
 	if err := s.save(); err != nil {
 		u.TOTPLastStep = prev
+		u.Revision, u.RevisionNode = prevRev, prevNode
 		return false, err
 	}
 	return true, nil
@@ -1007,9 +1248,12 @@ func (s *Store) consumeBackupCodeLocked(u *models.User, code string) (bool, erro
 			remaining := make([]string, 0, len(prev)-1)
 			remaining = append(remaining, prev[:i]...)
 			remaining = append(remaining, prev[i+1:]...)
+			prevRev, prevNode := u.Revision, u.RevisionNode
 			u.TOTPBackupCodes = remaining
+			s.stampLocked(u)
 			if err := s.save(); err != nil {
 				u.TOTPBackupCodes = prev
+				u.Revision, u.RevisionNode = prevRev, prevNode
 				return false, err
 			}
 			return true, nil

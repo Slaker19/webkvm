@@ -54,6 +54,7 @@
   import { fetchConsoleFile, consoleFileErrorText, saveBlob } from '$lib/utils/consoleFile.js';
   import RemoteUnsupportedNotice from '$lib/components/RemoteUnsupportedNotice.svelte';
   import MoveMemberDialog from '$lib/components/MoveMemberDialog.svelte';
+  import MigrateVmDialog from '$lib/components/MigrateVmDialog.svelte';
   import {
     isRemoteVm,
     isRemoteUnsupported,
@@ -62,6 +63,7 @@
     needsClusterAccess,
     vmHv,
     remoteLoadUnsupported,
+    kvmMigrateTargets,
   } from '$lib/utils/remoteRoutes.js';
   import { vmNodeName } from '$lib/utils/nodes.js';
   import { safeStorage } from '$lib/utils/storage.js';
@@ -103,6 +105,7 @@
   let loadError = $state(null);
   let incusMembers = $state([]);
   let showMoveMember = $state(false);
+  let showMigrateVm = $state(false);
   const remoteVm = $derived(isRemoteVm(vm));
   const registryNode = $derived(findNode(clusterNodes, vm));
   const isIncusInstance = $derived(vm?.hypervisor === 'incus');
@@ -110,6 +113,10 @@
   const nodeLabel = $derived(vmNodeName(vm, clusterNodes, localNodeName));
   const canMoveMember = $derived(
     isIncusInstance && !remoteVm && auth.isAdmin() && incusMembers.length > 1
+  );
+  const migrateTargets = $derived(kvmMigrateTargets(clusterNodes, vm));
+  const canMigrateVm = $derived(
+    !isIncusInstance && auth.isAdmin() && migrateTargets.length > 0 && !vmLocked
   );
   const tabBlocked = (id) => tabSupport(id, vm) === 'none';
   const vmLocked = $derived(isHaManaged(vm, haWorkloads.workloads));
@@ -2335,7 +2342,7 @@
             {/if}
 
             <!-- 2. Configuration & Lifecycle Management -->
-            {#if appInfo || canMoveMember || auth.isAdmin() || auth.canMutate()}
+            {#if appInfo || canMoveMember || canMigrateVm || auth.isAdmin() || auth.canMutate()}
               <div class="pt-2.5 mt-2 border-t border-border/70 space-y-2">
                 {#if appInfo}
                   <Button variant="outline" onclick={showAppCredentials} class="w-full">
@@ -2352,6 +2359,17 @@
                   >
                     <Icon name="arrowRightLeft" size={16} />
                     {t('remote.move.button')}
+                  </Button>
+                {/if}
+                {#if canMigrateVm}
+                  <Button
+                    variant="outline"
+                    class="w-full"
+                    onclick={() => (showMigrateVm = true)}
+                    data-testid="migrate-vm-button"
+                  >
+                    <Icon name="arrowRightLeft" size={16} />
+                    {t('remote.migrate.button')}
                   </Button>
                 {/if}
                 {#if auth.isAdmin()}
@@ -2534,7 +2552,22 @@
   bind:open={showMoveMember}
   {vm}
   members={incusMembers}
-  onMoved={() => load(true)}
+  {pools}
+  onMoved={(target) =>
+    navigate(`/vms/${encodeURIComponent(vm.id)}`, { query: { node: target, hv: 'incus' } })}
+/>
+
+<MigrateVmDialog
+  bind:open={showMigrateVm}
+  {vm}
+  nodes={clusterNodes}
+  {pools}
+  onMigrated={(destNode) => {
+    const destIsLocal = destNode?.type === 'local' || destNode?.id === 'local';
+    navigate(`/vms/${encodeURIComponent(vm.id)}`, {
+      query: destIsLocal ? { hv: 'kvm' } : { node: destNode.name, hv: 'kvm' },
+    });
+  }}
 />
 
 <DeleteVmDialog

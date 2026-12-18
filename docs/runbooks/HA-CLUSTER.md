@@ -1200,6 +1200,10 @@ exercised.
 
 No HA code paths changed in this release (`git diff v0.1.21..HEAD -- backend/internal/ha` is empty). The v0.1.21 cut above still applies; this release covers UI, audit chaining, ISO download controls, the host terminal PTY and Incus guest/clone support.
 
+### 10.17 Scope of v0.1.23 (2026-12-15)
+
+No HA code paths changed in this release (`git diff v0.1.22..HEAD -- backend/internal/ha` is empty). The v0.1.21 cut above still applies; this release covers the cluster move page, KVM migration dialog and remote MultiView consoles, actionable migration/start errors, cluster-wide user account replication with offline merge and tombstones, migration owner/disk ownership carry, netfs qcow2 flattening, and updater CLI installation.
+
 ## 11. Troubleshooting
 
 | Symptom | Cause | Fix |

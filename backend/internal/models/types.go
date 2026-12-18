@@ -1418,6 +1418,14 @@ type User struct {
 
 	// WebAuthn / Passkeys support
 	WebAuthnCredentials []WebAuthnCredential `json:"webauthn_credentials,omitempty"`
+
+	// Revision/RevisionNode order cluster-wide user replication: a Lamport
+	// counter plus the originating node id as tie-breaker. Deleted marks a
+	// tombstone kept in users.json so a returning node cannot resurrect a
+	// deleted account.
+	Revision     uint64 `json:"revision,omitempty"`
+	RevisionNode string `json:"revision_node,omitempty"`
+	Deleted      bool   `json:"deleted,omitempty"`
 }
 
 // WebAuthnCredential represents a registered WebAuthn / Passkey credential for a user.

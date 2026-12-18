@@ -58,6 +58,7 @@ const ROUTES = [
   { pattern: 'media', name: 'media' },
   { pattern: 'networks', name: 'networks' },
   { pattern: 'migration', name: 'migration', roles: ['admin'] },
+  { pattern: 'cluster-move', name: 'cluster-move', roles: ['admin'] },
   { pattern: 'backup', name: 'backup', roles: ['admin'] },
   { pattern: 'firewall', name: 'firewall', roles: ['admin'] },
   { pattern: 'audit', name: 'audit', roles: ['admin'] },

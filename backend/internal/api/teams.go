@@ -42,6 +42,62 @@ func (h *Handler) migrateTeams() {
 		created++
 	}
 	slog.Info("team migration complete", "created", created)
+	if created > 0 {
+		h.scheduleClusterUserSync()
+	}
+}
+
+// SyncTeams merges a peer node's replicated teams snapshot (admin only; the
+// cluster sync loop authenticates with a local admin JWT).
+func (h *Handler) SyncTeams(w http.ResponseWriter, r *http.Request) {
+	if h.teams == nil {
+		jsonErr(w, http.StatusServiceUnavailable, "teams unavailable")
+		return
+	}
+	var records []teams.Team
+	if err := decodeBody(r, &records); err != nil {
+		jsonErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	sum, err := h.teams.Merge(records)
+	if err != nil {
+		jsonErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if h.audit != nil && (sum.Applied > 0 || sum.Deleted > 0) {
+		h.audit.Log(auditFor(r, "team.sync", "teams", map[string]any{
+			"applied": sum.Applied, "deleted": sum.Deleted, "conflicts": len(sum.Conflicts),
+		}))
+	}
+	jsonResp(w, http.StatusOK, sum)
+}
+
+// PromoteTeams stamps selected local teams or tombstones with a newer
+// revision to resolve legacy sync conflicts in favour of this node.
+func (h *Handler) PromoteTeams(w http.ResponseWriter, r *http.Request) {
+	if h.teams == nil {
+		jsonErr(w, http.StatusServiceUnavailable, "teams unavailable")
+		return
+	}
+	var req struct {
+		Names []string `json:"names"`
+	}
+	if err := decodeBody(r, &req); err != nil {
+		jsonErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	n, err := h.teams.Promote(req.Names)
+	if err != nil {
+		jsonErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if h.audit != nil && n > 0 {
+		h.audit.Log(auditFor(r, "team.sync_promote", "teams", map[string]any{"count": n, "names": req.Names}))
+	}
+	if n > 0 {
+		h.scheduleClusterUserSync()
+	}
+	jsonResp(w, http.StatusOK, map[string]any{"promoted": n})
 }
 
 func (h *Handler) ListTeams(w http.ResponseWriter, r *http.Request) {
@@ -92,6 +148,7 @@ func (h *Handler) PutTeam(w http.ResponseWriter, r *http.Request) {
 	if h.audit != nil {
 		h.audit.Log(auditFor(r, "team.update", name, nil))
 	}
+	h.scheduleClusterUserSync()
 	jsonResp(w, http.StatusOK, t)
 }
 
@@ -112,5 +169,6 @@ func (h *Handler) DeleteTeam(w http.ResponseWriter, r *http.Request) {
 	if h.audit != nil {
 		h.audit.Log(auditFor(r, "team.delete", name, nil))
 	}
+	h.scheduleClusterUserSync()
 	jsonResp(w, http.StatusOK, map[string]string{"status": "ok"})
 }

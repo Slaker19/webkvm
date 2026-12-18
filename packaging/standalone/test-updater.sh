@@ -99,7 +99,11 @@ case "${0##*/}" in
     ;;
   go)
     [[ "$*" == *'-X main.Version=1.2.3 -X main.Commit=1234567'* ]]
-    cp "$FIXTURE/assets/webkvm-1.2.3-fix01-linux_amd64" webkvm
+    if [[ "$*" == *'-o webkvm-cli'* ]]; then
+      cp "$FIXTURE/assets/webkvm-cli-1.2.3-fix01-linux_amd64" webkvm-cli
+    else
+      cp "$FIXTURE/assets/webkvm-1.2.3-fix01-linux_amd64" webkvm
+    fi
     ;;
   sleep) ;;
   *) exit 99 ;;
@@ -120,10 +124,14 @@ setup() {
   cp "$WORK/update" "$UPDATER"
   chmod +x "$UPDATER"
   local binary=webkvm-1.2.3-fix01-linux_amd64
+  local cli=webkvm-cli-1.2.3-fix01-linux_amd64
   printf '#!/usr/bin/env bash\necho next\n' > "$FIXTURE/assets/$binary"
+  printf '#!/usr/bin/env bash\necho cli-next\n' > "$FIXTURE/assets/$cli"
+  printf '#!/usr/bin/env bash\necho cli-fix01\n' > "$FIXTURE/bin/webkvm-cli"
+  chmod +x "$FIXTURE/bin/webkvm-cli"
   cp "$WORK/update" "$FIXTURE/assets/webkvm-update"
   sed -i '/^set -Eeuo pipefail$/a printf "next updater\\n"' "$FIXTURE/assets/webkvm-update"
-  (cd "$FIXTURE/assets" && sha256sum "$binary" webkvm-update > SHA256SUMS)
+  (cd "$FIXTURE/assets" && sha256sum "$binary" "$cli" webkvm-update > SHA256SUMS)
 }
 
 run_update() {
@@ -144,6 +152,7 @@ for fail in daemon-reload start health stop binary-move updater-move; do
   [[ "$(tail -1 "$FIXTURE/service")" == restart ]]
   cmp "$WORK/update" "$UPDATER"
   [[ "$("$WEBKVM_BIN.previous" version)" == fix01 ]]
+  [[ "$("$FIXTURE/bin/webkvm-cli")" == cli-fix01 ]]
 done
 
 setup mkdir-fails
@@ -155,6 +164,8 @@ mkdir -p "$FIXTURE/etc/webkvm"
 chmod 0700 "$FIXTURE/etc/webkvm"
 run_update 0 next 'update complete: fix01 -> next' "$UPDATER"
 [[ "$(stat -c %a "$FIXTURE/etc/webkvm")" == 700 ]]
+[[ "$("$FIXTURE/bin/webkvm-cli")" == cli-next ]]
+[[ "$("$FIXTURE/bin/webkvm-cli.previous")" == cli-fix01 ]]
 
 setup stage
 run_update 1 fix01 'staging the new binary failed; service left unchanged' "$UPDATER"
@@ -185,12 +196,18 @@ sed -i '/webkvm-update$/d' "$FIXTURE/assets/SHA256SUMS"
 run_update 0 next 'update complete: fix01 -> next' "$UPDATER"
 cmp "$WORK/update" "$UPDATER"
 
+setup legacy-no-cli
+sed -i '/webkvm-cli-/d' "$FIXTURE/assets/SHA256SUMS"
+run_update 0 next 'webkvm-cli-1.2.3-fix01-linux_amd64 not present in SHA256SUMS' "$UPDATER"
+[[ "$("$FIXTURE/bin/webkvm-cli")" == cli-fix01 ]]
+
 setup source
 export WEBKVM_REPO_DIR="$FIXTURE/checkout"
 mkdir -p "$WEBKVM_REPO_DIR"/{.git,frontend,backend/internal/frontend}
 printf 'WEBKVM_VERSION=fix01\n' > "$FIXTURE/.env"
 run_update 0 next 'update complete: fix01 -> next' "$UPDATER" --source
 grep -Fxq 'WEBKVM_VERSION=fix01' "$FIXTURE/.env"
+[[ "$("$FIXTURE/bin/webkvm-cli")" == cli-next ]]
 
 setup transition
 printf '#!/usr/bin/env bash\necho legacy updater\n' > "$UPDATER"
@@ -207,6 +224,8 @@ setup success
 run_update 0 next 'update complete: fix01 -> next' "$UPDATER"
 cmp "$FIXTURE/assets/webkvm-update" "$UPDATER"
 cmp "$WORK/update" "$UPDATER.previous"
+cmp "$FIXTURE/assets/webkvm-cli-1.2.3-fix01-linux_amd64" "$FIXTURE/bin/webkvm-cli"
+[[ "$("$FIXTURE/bin/webkvm-cli.previous")" == cli-fix01 ]]
 run_update 0 next 'next updater' "$UPDATER"
 cmp "$WORK/update" "$UPDATER.previous"
 

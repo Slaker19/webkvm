@@ -27,6 +27,7 @@ const shutdownConfirmTimeout = 30 * time.Second
 // after a fresh import (a CDROM ISO is missing on the destination).
 func humanizeStartError(err error) string {
 	msg := err.Error()
+	lower := strings.ToLower(msg)
 	switch {
 	case strings.Contains(msg, "Cannot access storage file"):
 		// Pull the path out of the libvirt error blob so we can
@@ -42,10 +43,38 @@ func humanizeStartError(err error) string {
 			}
 		}
 		return "Cannot start VM: one of the configured storage files is missing or unreadable. Check the VM's disk and CDROM configuration."
+	case strings.Contains(lower, "virtio-vga-gl"),
+		(strings.Contains(lower, "opengl") || strings.Contains(lower, "egl")) &&
+			(strings.Contains(lower, "not supported") || strings.Contains(lower, "disabled") || strings.Contains(lower, "failed to initialize")):
+		return "Cannot start VM: this host's QEMU does not support 3D/OpenGL video (virtio-vga-gl). Disable 3D acceleration in Hardware & Settings (use standard virtio/vga/qxl) or install qemu-system-gui/EGL."
+	case strings.Contains(lower, "spice graphics are not supported"),
+		strings.Contains(lower, "spicevmc"),
+		strings.Contains(lower, "spice") && (strings.Contains(lower, "not supported") || strings.Contains(lower, "unsupported")):
+		return "Cannot start VM: this host's QEMU does not support SPICE graphics or spicevmc channels. Switch display to VNC only in Hardware & Settings or install SPICE/qemu-system-gui."
+	case strings.Contains(lower, "cannot get interface mtu"),
+		strings.Contains(lower, "bridge") && strings.Contains(lower, "does not exist"),
+		strings.Contains(lower, "network not found"),
+		strings.Contains(lower, "cannot find bridge"):
+		return "Cannot start VM: a configured network bridge does not exist on this host. Create the bridge or update the VM's network interface."
 	case strings.Contains(msg, "machine type"):
 		return fmt.Sprintf("Cannot start VM: %s. The destination hypervisor does not support the machine type in the VM definition. Re-import the VM from a host with a compatible qemu version.", msg)
-	case strings.Contains(msg, "Cannot find 'efi' firmware"):
+	case strings.Contains(msg, "Cannot find 'efi' firmware"),
+		strings.Contains(lower, "unable to find any master var store"):
 		return "Cannot start VM: OVMF/EFI firmware is not installed on this host. Install the ovmf package (e.g. apt install ovmf) and try again."
+	case strings.Contains(lower, "swtpm") || (strings.Contains(lower, "tpm") && (strings.Contains(lower, "not found") || strings.Contains(lower, "failed") || strings.Contains(lower, "unavailable"))):
+		return "Cannot start VM: TPM emulator (swtpm) is missing or failed on this host. Install swtpm or remove the TPM device."
+	case strings.Contains(lower, "failed to get \"write\" lock"),
+		strings.Contains(lower, "is another process using the image"),
+		strings.Contains(lower, "permission denied"):
+		return "Cannot start VM: cannot open or lock disk image (permission denied or already in use). Check file ownership (libvirt-qemu:libvirt-qemu) and ensure no other VM is using it."
+	case strings.Contains(lower, "cannot allocate memory"),
+		strings.Contains(lower, "not enough memory"),
+		strings.Contains(lower, "insufficient memory"):
+		return "Cannot start VM: not enough free RAM (or hugepages) on this host."
+	case strings.Contains(lower, "node device not found"),
+		strings.Contains(lower, "vfio"),
+		strings.Contains(lower, "hostdev") && (strings.Contains(lower, "not found") || strings.Contains(lower, "in use")):
+		return "Cannot start VM: a physical PCI/USB passthrough device is missing, unbound from VFIO, or already in use on this host."
 	}
 	return msg
 }

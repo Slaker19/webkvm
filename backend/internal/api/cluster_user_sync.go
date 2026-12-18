@@ -1,0 +1,161 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"webkvm/internal/nodes"
+)
+
+type clusterUserSync struct {
+	mu   sync.Mutex
+	kick chan struct{}
+}
+
+type userSyncPeerResult struct {
+	Node          string   `json:"node"`
+	Applied       int      `json:"applied"`
+	Deleted       int      `json:"deleted"`
+	Conflicts     []string `json:"conflicts,omitempty"`
+	TeamsApplied  int      `json:"teams_applied,omitempty"`
+	TeamsDeleted  int      `json:"teams_deleted,omitempty"`
+	TeamConflicts []string `json:"team_conflicts,omitempty"`
+	Error         string   `json:"error,omitempty"`
+}
+
+func (h *Handler) ensureUserSync() *clusterUserSync {
+	sharedInitMu.Lock()
+	defer sharedInitMu.Unlock()
+	if h.userSync == nil {
+		h.userSync = &clusterUserSync{kick: make(chan struct{}, 1)}
+	}
+	return h.userSync
+}
+
+// scheduleClusterUserSync nudges the background replication loop after a
+// local account change. It never blocks the request and is nil-safe in tests.
+func (h *Handler) scheduleClusterUserSync() {
+	if h == nil || h.isRemote() || h.nodes == nil || h.userStore == nil {
+		return
+	}
+	s := h.ensureUserSync()
+	select {
+	case s.kick <- struct{}{}:
+	default:
+	}
+}
+
+func (h *Handler) clusterUserSyncLoop(ctx context.Context) {
+	s := h.ensureUserSync()
+	initial := time.NewTimer(5 * time.Second)
+	defer initial.Stop()
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-initial.C:
+			h.syncClusterUsersOnce(ctx)
+		case <-ticker.C:
+			h.syncClusterUsersOnce(ctx)
+		case <-s.kick:
+			h.syncClusterUsersOnce(ctx)
+		}
+	}
+}
+
+// syncClusterUsersOnce pulls each peer's account state, merges it locally and
+// pushes local changes back. Per-node failures are recorded and retried on the
+// next cycle; a returning node never overwrites newer local records.
+func (h *Handler) syncClusterUsersOnce(ctx context.Context) []userSyncPeerResult {
+	if h.isRemote() || h.nodes == nil || h.userStore == nil {
+		return nil
+	}
+	s := h.ensureUserSync()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var results []userSyncPeerResult
+	for _, n := range h.nodes.List() {
+		if n.IsLocal() || n.IsSelf || !n.Enabled || n.Driver() != nodes.BackendLibvirt {
+			continue
+		}
+		if !strings.HasPrefix(n.URI, "qemu+ssh://") {
+			continue
+		}
+		res := userSyncPeerResult{Node: n.Name}
+		pctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		snap, err := h.pullRemoteNodeUsers(pctx, n)
+		if err != nil {
+			cancel()
+			res.Error = err.Error()
+			slog.Debug("user_sync_pull_failed", "node", n.Name, "err", err)
+			results = append(results, res)
+			continue
+		}
+		remote := snap.Records
+		sum, err := h.userStore.Merge(remote)
+		if err != nil {
+			cancel()
+			res.Error = err.Error()
+			slog.Warn("user_sync_merge_failed", "node", n.Name, "err", err)
+			results = append(results, res)
+			continue
+		}
+		res.Applied, res.Deleted, res.Conflicts = sum.Applied, sum.Deleted, sum.Conflicts
+		if sum.Applied > 0 || sum.Deleted > 0 {
+			slog.Info("user_sync_merged", "node", n.Name, "applied", sum.Applied, "deleted", sum.Deleted)
+		}
+		needUsersPush := h.userStore.HasUnpushed(remote)
+		needTeamsPush := false
+		if h.teams != nil {
+			teamSum, terr := h.teams.Merge(snap.Teams)
+			if terr != nil {
+				cancel()
+				res.Error = terr.Error()
+				slog.Warn("team_sync_merge_failed", "node", n.Name, "err", terr)
+				results = append(results, res)
+				continue
+			}
+			res.TeamsApplied, res.TeamsDeleted, res.TeamConflicts = teamSum.Applied, teamSum.Deleted, teamSum.Conflicts
+			if teamSum.Applied > 0 || teamSum.Deleted > 0 {
+				slog.Info("team_sync_merged", "node", n.Name, "applied", teamSum.Applied, "deleted", teamSum.Deleted)
+			}
+			needTeamsPush = h.teams.HasUnpushed(snap.Teams)
+		}
+		if needUsersPush || needTeamsPush {
+			auth, aerr := h.readRemoteNodeAuth(pctx, n, snap)
+			if aerr != nil {
+				res.Error = aerr.Error()
+				slog.Debug("user_sync_auth_failed", "node", n.Name, "err", aerr)
+			} else {
+				if needUsersPush {
+					payload, merr := json.Marshal(h.userStore.SyncRecords())
+					if merr != nil {
+						res.Error = merr.Error()
+					} else if _, perr := h.postRemoteNodeAPI(pctx, n, auth, "/api/users/sync", payload); perr != nil {
+						res.Error = perr.Error()
+						slog.Debug("user_sync_push_failed", "node", n.Name, "err", perr)
+					}
+				}
+				if needTeamsPush && res.Error == "" {
+					payload, merr := json.Marshal(h.teams.SyncRecords())
+					if merr != nil {
+						res.Error = merr.Error()
+					} else if _, perr := h.postRemoteNodeAPI(pctx, n, auth, "/api/teams/sync", payload); perr != nil {
+						res.Error = perr.Error()
+						slog.Debug("team_sync_push_failed", "node", n.Name, "err", perr)
+					}
+				}
+			}
+		}
+		cancel()
+		results = append(results, res)
+	}
+	return results
+}

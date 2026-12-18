@@ -37,6 +37,7 @@ func (h *Handler) mountIncusCluster(r chi.Router) {
 
 // clusterErr maps the compute cluster errors to HTTP. Never raw text.
 func clusterErr(w http.ResponseWriter, err error) {
+	lower := strings.ToLower(err.Error())
 	switch {
 	case errors.Is(err, compute.ErrMemberNotFound):
 		jsonErrCode(w, http.StatusNotFound, "member_not_found", "cluster member not found")
@@ -50,6 +51,33 @@ func clusterErr(w http.ResponseWriter, err error) {
 		jsonErrCode(w, http.StatusConflict, "not_clustered", "Incus is not clustered")
 	case errors.Is(err, compute.ErrNotImplemented):
 		jsonErrCode(w, http.StatusNotImplemented, "not_implemented", "not supported by this backend")
+	case strings.Contains(lower, "criu"),
+		strings.Contains(lower, "stateful") && strings.Contains(lower, "not supported"),
+		strings.Contains(lower, "cannot migrate running"):
+		jsonErrCode(w, http.StatusConflict, "cluster_live_criu_unsupported",
+			"Live migration is not supported for this container (CRIU missing or stateful stop disabled). Stop the container or enable auto-stop/restart.")
+	case strings.Contains(lower, "parent") && (strings.Contains(lower, "not found") || strings.Contains(lower, "does not exist")),
+		strings.Contains(lower, "bridge") && (strings.Contains(lower, "not found") || strings.Contains(lower, "does not exist")),
+		strings.Contains(lower, "network") && strings.Contains(lower, "not found"):
+		jsonErrCode(w, http.StatusConflict, "cluster_dest_network_missing",
+			"A network bridge required by the container does not exist on the target member.")
+	case strings.Contains(lower, "storage pool") && strings.Contains(lower, "not found"),
+		strings.Contains(lower, "storage volume") && strings.Contains(lower, "not found"):
+		jsonErrCode(w, http.StatusConflict, "cluster_dest_storage_missing",
+			"The container's storage pool is missing or unavailable on the target member.")
+	case strings.Contains(lower, "no space left on device"):
+		jsonErrCode(w, http.StatusConflict, "cluster_dest_no_space",
+			"The target cluster member ran out of disk space during the move.")
+	case strings.Contains(lower, "busy"),
+		strings.Contains(lower, "in progress"):
+		jsonErrCode(w, http.StatusConflict, "cluster_instance_busy",
+			"The container is busy with another operation. Wait for it to finish and try again.")
+	case strings.Contains(lower, "connection refused"),
+		strings.Contains(lower, "connection timed out"),
+		strings.Contains(lower, "no route to host"),
+		strings.Contains(lower, "i/o timeout"):
+		jsonErrCode(w, http.StatusBadGateway, "cluster_dest_unreachable",
+			"Could not reach the target cluster member over the cluster network.")
 	default:
 		jsonErrCode(w, http.StatusInternalServerError, "cluster_operation_failed", "the cluster operation failed")
 	}

@@ -251,6 +251,7 @@ func (h *Handler) Login2FA(w http.ResponseWriter, r *http.Request) {
 
 	h.loginLimiter.RecordSuccess(r, u.Username)
 	h.userStore.MarkLogin(u.Username)
+	h.scheduleClusterUserSync()
 
 	token, expiresAt, err := h.auth.GenerateTokenWithMustChange(u.Username, u.Role, u.MustChangePassword, epoch)
 	if err != nil {
@@ -356,6 +357,7 @@ func (h *Handler) Enable2FA(w http.ResponseWriter, r *http.Request) {
 	h.audit.Log(audit.Entry{
 		User: username, Role: role, IP: ip, Action: "user.2fa_enabled", Resource: username,
 	})
+	h.scheduleClusterUserSync()
 	jsonResp(w, http.StatusOK, map[string]string{"status": "enabled"})
 }
 
@@ -386,6 +388,7 @@ func (h *Handler) Disable2FA(w http.ResponseWriter, r *http.Request) {
 	h.audit.Log(audit.Entry{
 		User: username, Role: role, IP: ip, Action: "user.2fa_disabled", Resource: username,
 	})
+	h.scheduleClusterUserSync()
 	jsonResp(w, http.StatusOK, map[string]string{"status": "disabled"})
 }
 

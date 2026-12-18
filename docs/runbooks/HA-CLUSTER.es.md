@@ -1249,6 +1249,10 @@ el failover automático sigue **sin validar**; dnf/pacman no se ejercitaron.
 
 Esta versión no toca rutas de HA (`git diff v0.1.21..HEAD -- backend/internal/ha` está vacío). Sigue vigente el corte de v0.1.21 de arriba; esta versión cubre interfaz, cadena de auditoría, controles de descarga de ISOs, PTY del terminal del host y soporte de invitado/clonado en Incus.
 
+### 10.17 Alcance de v0.1.23 (2026-12-15)
+
+Esta versión no toca rutas de HA (`git diff v0.1.22..HEAD -- backend/internal/ha` está vacío). Sigue vigente el corte de v0.1.21 de arriba; esta versión cubre la página de movimiento de clúster, el diálogo de migración KVM y consolas remotas en Multiconsola, errores accionables de migración/arranque, replicación de usuarios de clúster con fusión offline y tombstones, traspaso de propiedad de VM/discos al migrar, aplanado qcow2 en netfs e instalación de la CLI desde el actualizador.
+
 ## 11. Resolución de problemas
 
 | Síntoma | Causa | Solución |

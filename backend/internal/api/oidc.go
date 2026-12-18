@@ -146,6 +146,7 @@ func (h *Handler) OIDCCallback(w http.ResponseWriter, r *http.Request) {
 			oidcErrorRedirect(w, r, "provision")
 			return
 		}
+		h.scheduleClusterUserSync()
 	} else if !u.Active {
 		oidcErrorRedirect(w, r, "inactive")
 		return

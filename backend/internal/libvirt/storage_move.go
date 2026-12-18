@@ -1,6 +1,7 @@
 package libvirt
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"math"
@@ -14,6 +15,7 @@ import (
 
 	"webkvm/internal/fsutil"
 	"webkvm/internal/models"
+	"webkvm/internal/sysutil"
 )
 
 // Storage relocation between libvirt pools.
@@ -155,6 +157,7 @@ func (c *Connector) MoveDomainStorage(id, destPool string, onProgress func(pct f
 	if err != nil {
 		return fmt.Errorf("destination pool %q: %w", destPool, err)
 	}
+	destShared := c.isNetfsPool(destPool)
 
 	xmlDesc, err := dom.GetXMLDesc(0)
 	if err != nil {
@@ -263,6 +266,15 @@ func (c *Connector) MoveDomainStorage(id, destPool string, onProgress func(pct f
 			_ = os.Remove(newPath)
 			rollback()
 			return fmt.Errorf("copy %s: %w", filepath.Base(d.path), cerr)
+		}
+		// A shared netfs pool must not depend on a local backing file that
+		// other cluster nodes cannot see.
+		if destShared && (d.format == "qcow2" || strings.EqualFold(ext, ".qcow2")) {
+			if ferr := flattenQcow2IfBacked(newPath); ferr != nil {
+				_ = os.Remove(newPath)
+				rollback()
+				return fmt.Errorf("flatten %s: %w", filepath.Base(newPath), ferr)
+			}
 		}
 
 		// Repoint before touching the source: if this fails, the VM is
@@ -530,5 +542,29 @@ func (c *Connector) MoveVolume(srcPool, volName, destPool string, opts MoveVolum
 
 	c.refreshPoolsFor([]string{srcDir, destDir})
 	report(100, "move_done")
+	return nil
+}
+
+func (c *Connector) isNetfsPool(name string) bool {
+	if err := c.ensureConnected(); err != nil {
+		return false
+	}
+	pool, err := c.conn.LookupStoragePoolByName(name)
+	if err != nil {
+		return false
+	}
+	defer pool.Free()
+	xmlStr, err := pool.GetXMLDesc(0)
+	if err != nil {
+		return false
+	}
+	return strings.Contains(xmlStr, "type='netfs'") || strings.Contains(xmlStr, `type="netfs"`)
+}
+
+func flattenQcow2IfBacked(path string) error {
+	out, err := sysutil.DefaultRunner.Run(context.Background(), "qemu-img", "rebase", "-b", "", path)
+	if err != nil {
+		return fmt.Errorf("qemu-img rebase: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
 	return nil
 }

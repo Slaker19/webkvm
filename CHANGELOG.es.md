@@ -8,6 +8,19 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Sin publicar]
 
+## [0.1.23] — 2026-12-15
+
+- **Página de movimiento de clúster**: nueva vista solo para admin en `#/cluster-move` con una barra única de estado, disponibilidad KVM/Incus por nodo, detección del pool `netfs` compartido, movimiento en lote de discos KVM locales al pool compartido (aplanando cadenas de *backing*) y migración por VM con elección de destino.
+- **Migración KVM desde el detalle de VM**: nuevo diálogo Migrar VM con detección de almacenamiento compartido, gestión en vivo/frío, aviso de aceleración 3D y bloqueo de migración en frío con la VM encendida; la interfaz navega a la VM en el nodo destino. Las VMs remotas en Multiconsola usan la consola VNC remota con tickets atados al nodo y ventana emergente.
+- **Mejoras al mover Incus**: el diálogo detecta pools raíz compartidos, solo activa migración en vivo para VMs con pool compartido soportado y ofrece parar → mover → arrancar para instancias en marcha.
+- **Errores accionables**: códigos específicos de migración, clúster Incus y arranque de VM (vídeo 3D/SPICE, CPU, tipo de máquina, firmware/TPM, puentes, discos/ISO, permisos/bloqueo, caché, espacio, RAM, passthrough, SELinux/AppArmor, SSH/transporte, ocupado, transferencia interrumpida) traducidos en `en`/`es`/`ca`, en lugar del texto crudo de libvirt/QEMU.
+- **Cuentas de usuario de clúster**: los cambios de usuarios se replican entre nodos libvirt habilitados por el canal SSH del clúster, con revisiones Lamport y desempate por nodo, tombstones persistentes en `users-tombstones.json` aparte (compatible con rollback a binarios anteriores), fusión bidireccional tras una caída, sincronización inmediata y periódica y protección para no dejar el clúster sin ningún admin activo. Las cuentas antiguas divergentes quedan como conflicto y se resuelven explícitamente con `webkvm-cli users promote <usuario...>`; APIs `POST /api/users/sync`, `/sync/now`, `/sync/promote` y CLI `users export|import|sync-state|apply|sync|promote`. Passkeys WebAuthn, subject OIDC, avatar y último login quedan locales en cada nodo.
+- **Equipos de clúster**: los equipos y sus miembros se replican entre nodos con las mismas reglas de revisión Lamport, tombstones y fusión offline que los usuarios (`teams-tombstones.json` aparte), manteniendo consistentes en todos los nodos el acceso por grupo y los nombres heredados retirados.
+- **Propiedad al migrar VMs**: al migrar una VM se copia su cuenta propietaria al destino sin sobrescribir cuentas locales existentes y el destino vuelve a registrar la propiedad de los discos a partir de los metadatos de la VM.
+- **Actualizador**: `update.sh` instala ahora el asset `webkvm-cli` correspondiente (con copia anterior y rollback) junto al servidor, y el modo source recompila ambos binarios.
+- **Presets de interfaz**: el selector de perfiles de SO vuelve a ofrecer Linux, Windows 11, FreeBSD y Windows heredado.
+- **Documentación**: nueva guía de migración de clúster (`docs/CLUSTER-MIGRATION.md` / `.es.md`) con almacenamiento compartido, migración entre nodos, directorio de usuarios y resolución de conflictos.
+
 ## [0.1.22] — 2026-12-13
 
 - El inventario permite abrir la consola directamente y plegar los gráficos de la flota. Redes, Multiconsola, Ajustes y Almacenamiento se adaptan a pantallas estrechas.

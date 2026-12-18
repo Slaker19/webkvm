@@ -179,6 +179,13 @@
           icon: 'server',
           roles: ['admin'],
         },
+        {
+          id: 'cluster-move',
+          path: '/cluster-move',
+          labelKey: 'nav.clusterMove',
+          icon: 'arrowRightLeft',
+          roles: ['admin'],
+        },
       ],
     },
     {

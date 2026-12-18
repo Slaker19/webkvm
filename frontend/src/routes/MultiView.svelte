@@ -13,6 +13,8 @@
   import { toast } from '$lib/components/ui/toast';
   import { browser } from '$lib/utils/browser.js';
   import { safeStorage } from '$lib/utils/storage.js';
+  import { isRemoteVm, vmHv, vmQuery } from '$lib/utils/remoteRoutes.js';
+  import RemoteVncConsole from '$lib/components/vm-detail/RemoteVncConsole.svelte';
 
   let vms = $state([]);
   let loading = $state(true);
@@ -302,7 +304,23 @@
     }
   }
 
+  function reticketVm(vm) {
+    const next = { ...tickets };
+    delete next[vm.id];
+    tickets = next;
+    fetchTicketFor(vm.id, vm.node, vm.hypervisor);
+  }
+
   function popoutConsole(vm) {
+    if (isRemoteVm(vm)) {
+      const q = new URLSearchParams({ ...vmQuery(vm), tab: 'console' }).toString();
+      window.open(
+        `/#/vms/${encodeURIComponent(vm.id)}?${q}`,
+        `console_${vm.id}`,
+        'width=1024,height=768,menubar=no,toolbar=no,location=no'
+      );
+      return;
+    }
     const ticket = tickets[vm.id] || '';
     const url = `/console/${vm.id}?vt=${encodeURIComponent(ticket)}`;
     window.open(url, `console_${vm.id}`, 'width=1024,height=768,menubar=no,toolbar=no,location=no');
@@ -325,7 +343,11 @@
       el.src = el.src;
     } else {
       const vm = vms.find((v) => v.id === vmId);
-      fetchTicketFor(vmId, vm?.node, vm?.hypervisor);
+      if (vm) {
+        reticketVm(vm);
+      } else {
+        fetchTicketFor(vmId);
+      }
     }
     toast.info(t('multiview.reconnectingStation'));
   }
@@ -570,13 +592,30 @@
     >
       {#if focusedVm && focusedVm.state === 'running'}
         {#if tickets[focusedVm.id]}
-          <iframe
-            src="/console/{focusedVm.id}?vt={encodeURIComponent(tickets[focusedVm.id])}&embedded=1"
-            data-vm-id={focusedVm.id}
-            title={t('multiview.consoleTitle', { name: focusedVm.name })}
-            class="w-full h-full border-0 bg-black {viewOnlyMode ? 'pointer-events-none' : ''}"
-            allow="fullscreen; clipboard-read; clipboard-write"
-          ></iframe>
+          {#if isRemoteVm(focusedVm)}
+            <div class="w-full h-full {viewOnlyMode ? 'pointer-events-none' : ''}">
+              {#key tickets[focusedVm.id]}
+                <RemoteVncConsole
+                  vmId={focusedVm.id}
+                  ticket={tickets[focusedVm.id]}
+                  node={focusedVm.node || ''}
+                  hv={vmHv(focusedVm)}
+                  name={focusedVm.name}
+                  onReticket={() => reticketVm(focusedVm)}
+                />
+              {/key}
+            </div>
+          {:else}
+            <iframe
+              src="/console/{focusedVm.id}?vt={encodeURIComponent(
+                tickets[focusedVm.id]
+              )}&embedded=1"
+              data-vm-id={focusedVm.id}
+              title={t('multiview.consoleTitle', { name: focusedVm.name })}
+              class="w-full h-full border-0 bg-black {viewOnlyMode ? 'pointer-events-none' : ''}"
+              allow="fullscreen; clipboard-read; clipboard-write"
+            ></iframe>
+          {/if}
         {:else}
           <div class="flex flex-col items-center gap-2 text-muted-foreground text-sm font-mono">
             <Spinner size="md" />
@@ -1298,16 +1337,31 @@
           >
             {#if vm.state === 'running'}
               {#if tickets[vm.id]}
-                <iframe
-                  src="/console/{vm.id}?vt={encodeURIComponent(tickets[vm.id])}&embedded=1"
-                  data-vm-id={vm.id}
-                  title={t('multiview.consoleTitle', { name: vm.name })}
-                  class="w-full h-full border-0 bg-background {viewOnlyMode
-                    ? 'pointer-events-none'
-                    : ''}"
-                  allow="fullscreen; clipboard-read; clipboard-write"
-                  loading="lazy"
-                ></iframe>
+                {#if isRemoteVm(vm)}
+                  <div class="w-full h-full {viewOnlyMode ? 'pointer-events-none' : ''}">
+                    {#key tickets[vm.id]}
+                      <RemoteVncConsole
+                        vmId={vm.id}
+                        ticket={tickets[vm.id]}
+                        node={vm.node || ''}
+                        hv={vmHv(vm)}
+                        name={vm.name}
+                        onReticket={() => reticketVm(vm)}
+                      />
+                    {/key}
+                  </div>
+                {:else}
+                  <iframe
+                    src="/console/{vm.id}?vt={encodeURIComponent(tickets[vm.id])}&embedded=1"
+                    data-vm-id={vm.id}
+                    title={t('multiview.consoleTitle', { name: vm.name })}
+                    class="w-full h-full border-0 bg-background {viewOnlyMode
+                      ? 'pointer-events-none'
+                      : ''}"
+                    allow="fullscreen; clipboard-read; clipboard-write"
+                    loading="lazy"
+                  ></iframe>
+                {/if}
 
                 {#if viewOnlyMode}
                   <div

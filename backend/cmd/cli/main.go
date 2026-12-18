@@ -124,11 +124,15 @@ func main() {
 // and the Settings page) so a host-local admin on a custom port or plain
 // HTTP does not have to pass --server (GitHub issue #5). Falls back to the
 // historical default when the file is missing or unreadable (non-root).
-func detectLocalServer() string {
-	dataDir := os.Getenv("DATA_DIR")
-	if dataDir == "" {
-		dataDir = "/opt/webkvm"
+func localDataDir() string {
+	if dataDir := os.Getenv("DATA_DIR"); dataDir != "" {
+		return dataDir
 	}
+	return "/opt/webkvm"
+}
+
+func detectLocalServer() string {
+	dataDir := localDataDir()
 	raw, err := os.ReadFile(filepath.Join(dataDir, "config.json"))
 	if err == nil {
 		var f struct {
@@ -263,6 +267,12 @@ User & Token Commands:
   users create <user> <pass> [--role admin|operator|viewer]
   users update <user> [--password <p>] [--role <r>] [--email <e>] [--active <bool>]
   users delete <user>
+  users export <user>  Print a local user account record as JSON (root, cluster sync)
+  users import         Import a user JSON record from stdin (admin, cluster sync)
+  users sync-state     Print all local account records and tombstones as JSON
+  users apply          Merge a peer account snapshot from stdin (admin)
+  users sync           Run one cluster user sync cycle now (admin)
+  users promote <user...>  Make these local accounts win sync conflicts (admin)
   tokens list          List API tokens
   tokens create <name> Create new API token
   tokens revoke <id>   Revoke an API token by id (from 'tokens list --json')
@@ -411,10 +421,7 @@ func resolveToken(server, tokenFlag string) string {
 	}
 
 	if isLocal {
-		dataDir := os.Getenv("DATA_DIR")
-		if dataDir == "" {
-			dataDir = "/opt/webkvm"
-		}
+		dataDir := localDataDir()
 		candidates := []string{
 			filepath.Join(dataDir, "jwt.key"),
 			"/opt/webkvm/jwt.key",
@@ -1716,7 +1723,7 @@ func runAudit(c *client, cmd []string) error {
 
 func runUsers(c *client, cmd []string) error {
 	if len(cmd) < 2 {
-		return fmt.Errorf("users requires a subcommand (list|create|update|delete)")
+		return fmt.Errorf("users requires a subcommand (list|create|update|delete|export|import)")
 	}
 	switch cmd[1] {
 	case "list":
@@ -1799,6 +1806,147 @@ func runUsers(c *client, cmd []string) error {
 			return err
 		}
 		fmt.Printf("deleted user %s\n", cmd[2])
+		return nil
+
+	case "export":
+		if len(cmd) < 3 {
+			return fmt.Errorf("users export requires a username")
+		}
+		data, err := os.ReadFile(filepath.Join(localDataDir(), "users.json"))
+		if err != nil {
+			return fmt.Errorf("read local users.json: %w", err)
+		}
+		var raw []json.RawMessage
+		if err := json.Unmarshal(data, &raw); err != nil {
+			return fmt.Errorf("parse local users.json: %w", err)
+		}
+		for _, entry := range raw {
+			var probe struct {
+				Username string `json:"username"`
+				Deleted  bool   `json:"deleted"`
+			}
+			if json.Unmarshal(entry, &probe) != nil || probe.Deleted {
+				continue
+			}
+			if probe.Username != cmd[2] {
+				continue
+			}
+			if jsonOutput {
+				return printRawJSON(entry)
+			}
+			fmt.Printf("user %s exported (use --json for the full record)\n", cmd[2])
+			return nil
+		}
+		return fmt.Errorf("user %q not found on this node", cmd[2])
+
+	case "import":
+		data, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
+		if err != nil {
+			return fmt.Errorf("read stdin: %w", err)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(data, &body); err != nil {
+			return fmt.Errorf("invalid user JSON: %w", err)
+		}
+		out, err := c.post("/api/users/import", json.RawMessage(data))
+		if err != nil {
+			return err
+		}
+		if jsonOutput {
+			return printRawJSON(out)
+		}
+		fmt.Printf("user %v imported\n", body["username"])
+		return nil
+
+	case "sync-state":
+		dir := localDataDir()
+		var combined []json.RawMessage
+		if data, err := os.ReadFile(filepath.Join(dir, "users.json")); err == nil {
+			var raw []json.RawMessage
+			if err := json.Unmarshal(data, &raw); err != nil {
+				return fmt.Errorf("parse local users.json: %w", err)
+			}
+			combined = append(combined, raw...)
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("read local users.json: %w", err)
+		}
+		if data, err := os.ReadFile(filepath.Join(dir, "users-tombstones.json")); err == nil {
+			var raw []json.RawMessage
+			if err := json.Unmarshal(data, &raw); err != nil {
+				return fmt.Errorf("parse local users-tombstones.json: %w", err)
+			}
+			combined = append(combined, raw...)
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("read local users-tombstones.json: %w", err)
+		}
+		if combined == nil {
+			combined = []json.RawMessage{}
+		}
+		if jsonOutput {
+			out, err := json.Marshal(combined)
+			if err != nil {
+				return err
+			}
+			return printRawJSON(out)
+		}
+		var active, deleted int
+		for _, entry := range combined {
+			var probe struct {
+				Deleted bool `json:"deleted"`
+			}
+			if json.Unmarshal(entry, &probe) == nil {
+				if probe.Deleted {
+					deleted++
+				} else {
+					active++
+				}
+			}
+		}
+		fmt.Printf("users=%d tombstones=%d\n", active, deleted)
+		return nil
+
+	case "apply":
+		data, err := io.ReadAll(io.LimitReader(os.Stdin, 4<<20))
+		if err != nil {
+			return fmt.Errorf("read stdin: %w", err)
+		}
+		var records []json.RawMessage
+		if err := json.Unmarshal(data, &records); err != nil {
+			return fmt.Errorf("invalid user snapshot JSON: %w", err)
+		}
+		out, err := c.post("/api/users/sync", json.RawMessage(data))
+		if err != nil {
+			return err
+		}
+		if jsonOutput {
+			return printRawJSON(out)
+		}
+		fmt.Println("user snapshot applied")
+		return nil
+
+	case "sync":
+		out, err := c.post("/api/users/sync/now", nil)
+		if err != nil {
+			return err
+		}
+		if jsonOutput {
+			return printRawJSON(out)
+		}
+		fmt.Println("user sync requested")
+		return nil
+
+	case "promote":
+		if len(cmd) < 3 {
+			return fmt.Errorf("users promote requires at least one username")
+		}
+		out, err := c.post("/api/users/sync/promote", map[string]any{"usernames": cmd[2:]})
+		if err != nil {
+			return err
+		}
+		if jsonOutput {
+			return printRawJSON(out)
+		}
+		fmt.Printf("promoted %d local account(s)\n", len(cmd[2:]))
 		return nil
 	}
 	return fmt.Errorf("unknown users subcommand %q", cmd[1])

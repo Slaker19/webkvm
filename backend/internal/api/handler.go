@@ -119,6 +119,9 @@ type Handler struct {
 	// workloads persists per-(node,hv,id) workload state (managed flag).
 	workloads   *workloadStore
 	netProfiles *netprofiles.Store
+	// userSync serializes cluster-wide user replication (nil-safe, shared by
+	// handler clones).
+	userSync *clusterUserSync
 }
 
 // deployState serializes appliance deployments per VM name. It lives behind

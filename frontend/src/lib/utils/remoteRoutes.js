@@ -237,6 +237,53 @@ export function moveNeedsStop(vm, live) {
   return running && !live;
 }
 
+const SHARED_INCUS_POOL_TYPES = new Set(['linstor', 'ceph', 'cephfs', 'netfs']);
+
+export function isSharedIncusPool(pool) {
+  if (!pool) return false;
+  if (pool.shared) return true;
+  return SHARED_INCUS_POOL_TYPES.has(String(pool.type || '').toLowerCase());
+}
+
+export function instanceRootPool(vm, pools = []) {
+  const disks = Array.isArray(vm?.disks) ? vm.disks : [];
+  const rootDisk =
+    disks.find((d) => d.target === 'root' || d.name === 'root' || d.path === '/') ||
+    disks.find((d) => d.pool);
+  const poolName = rootDisk?.pool || '';
+  if (!poolName) return null;
+  return (Array.isArray(pools) ? pools : []).find((p) => p.name === poolName) || null;
+}
+
+// Enabled libvirt nodes other than the VM's current node.
+export function kvmMigrateTargets(nodes, vm) {
+  const list = Array.isArray(nodes) ? nodes : [];
+  const remote = isRemoteVm(vm);
+  const curId = vm?.node_id || '';
+  const curName = String(vm?.node || '').toLowerCase();
+  return list.filter((n) => {
+    if (n.enabled === false) return false;
+    if (n.backend && n.backend !== 'libvirt') return false;
+    if (!remote) return n.type !== 'local' && n.id !== 'local';
+    if (curId && n.id === curId) return false;
+    if (curName && String(n.name || '').toLowerCase() === curName) return false;
+    return true;
+  });
+}
+
+// True when any attached disk path lives inside a shared (netfs) pool.
+export function vmUsesSharedStorage(vm, pools = []) {
+  const disks = Array.isArray(vm?.disks) ? vm.disks : [];
+  const sharedPaths = (Array.isArray(pools) ? pools : [])
+    .filter((p) => String(p.type || '').toLowerCase() === 'netfs' && p.path)
+    .map((p) => String(p.path).replace(/\/+$/, '') + '/');
+  if (sharedPaths.length === 0 || disks.length === 0) return false;
+  return disks.some((d) => {
+    const src = String(d.source || d.path || '');
+    return src && sharedPaths.some((prefix) => src.startsWith(prefix));
+  });
+}
+
 // Why an Incus member cannot be evacuated/restored right now ('' = it can).
 // hostsHa: it hosts Pacemaker-managed workloads (backend answers 409).
 export function memberOpBlock(member, op, hostsHa = false) {

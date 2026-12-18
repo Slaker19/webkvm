@@ -285,6 +285,9 @@ func (h *Handler) MigrateVM(w http.ResponseWriter, r *http.Request) {
 		jsonErrCode(w, http.StatusServiceUnavailable, "pool_unavailable", "remote libvirt connections are not initialized")
 		return
 	}
+	// Capture the owner account before the source definition disappears so
+	// the destination panel can have the same user after the move.
+	carriedOwner := h.captureMigrationOwner(r.Context(), srcNode, id)
 	// Client-orchestrated: this process talks to both libvirtds, so any
 	// direction works (remote->local included) with no node-to-node SSH.
 	if err := h.libvirtPool.MigrateDomain(r.Context(), srcNode, dstNode, id, req.Live, req.SharedStorage); err != nil {
@@ -308,6 +311,15 @@ func (h *Handler) MigrateVM(w http.ResponseWriter, r *http.Request) {
 		jsonErrCode(w, status, code, msg)
 		return
 	}
+	if carriedOwner != nil {
+		syncCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 20*time.Second)
+		if serr := h.restoreMigrationOwner(syncCtx, dstNode, carriedOwner); serr != nil {
+			slog.Warn("vm_owner_sync_failed", "vm_id", id, "owner", carriedOwner.Username, "to", dstNode.Name, "err", serr)
+		} else {
+			slog.Info("vm_owner_synced", "vm_id", id, "owner", carriedOwner.Username, "to", dstNode.Name)
+		}
+		cancel()
+	}
 	if h.audit != nil {
 		h.audit.Log(auditFor(r, "vm.migrate", id, map[string]any{"to_node": dstNode.Name, "to_node_id": dstNode.ID, "live": req.Live, "shared_storage": req.SharedStorage}))
 	}
@@ -319,24 +331,107 @@ func (h *Handler) MigrateVM(w http.ResponseWriter, r *http.Request) {
 // The raw text (paths, daemon internals) is only logged, never returned.
 func migrateErrorResponse(err error) (int, string, string) {
 	msg := err.Error()
+	lower := strings.ToLower(msg)
 	switch {
-	case strings.Contains(msg, "no storage pool with matching target path"),
-		strings.Contains(msg, "Could not open") && strings.Contains(msg, "No such file or directory"),
-		strings.Contains(msg, "Cannot access storage file"),
-		strings.Contains(msg, "Failed to create storage"):
+	case strings.Contains(lower, "unsupported machine type"),
+		strings.Contains(lower, "machine type") && strings.Contains(lower, "is not supported"),
+		strings.Contains(lower, "cannot find suitable emulator"):
+		return http.StatusConflict, "migration_dest_machine_unsupported",
+			"The destination node's QEMU version does not support this VM's machine type or emulator. Use an older machine version (e.g. q35/i440fx) or align QEMU versions across nodes."
+	case strings.Contains(lower, "node device not found"),
+		strings.Contains(lower, "vfio"),
+		strings.Contains(lower, "hostdev") && (strings.Contains(lower, "not found") || strings.Contains(lower, "cannot") || strings.Contains(lower, "unsupported") || strings.Contains(lower, "in use")):
+		return http.StatusConflict, "migration_hostdev_passthrough",
+			"The VM has physical PCI/USB passthrough devices attached, which cannot be migrated or do not exist on the destination node. Detach the physical devices before migrating."
+	case strings.Contains(lower, "security driver model"),
+		strings.Contains(lower, "unable to set security context"),
+		(strings.Contains(lower, "selinux") || strings.Contains(lower, "apparmor")) && (strings.Contains(lower, "denied") || strings.Contains(lower, "failed") || strings.Contains(lower, "unsupported")):
+		return http.StatusConflict, "migration_security_label",
+			"The destination node's security driver (SELinux or AppArmor) rejected the VM's security label or disk context. Check security confinement settings on the destination host."
+	case strings.Contains(lower, "no space left on device"):
+		return http.StatusConflict, "migration_dest_no_space",
+			"The destination node ran out of disk space during migration. Free up space on the target storage pool and try again."
+	case strings.Contains(lower, "virgl is not yet migratable"),
+		strings.Contains(lower, "virgl") && strings.Contains(lower, "migrat"):
+		return http.StatusConflict, "migration_virgl_not_migratable",
+			"The VM has 3D acceleration enabled (virtio-vga-gl / virgl), which QEMU cannot live-migrate. Disable 3D acceleration in Hardware & Settings, or shut down the VM and migrate it offline."
+	case strings.Contains(lower, "virtio-vga-gl"),
+		(strings.Contains(lower, "opengl") || strings.Contains(lower, "egl")) &&
+			(strings.Contains(lower, "not supported") || strings.Contains(lower, "disabled") || strings.Contains(lower, "failed to initialize")):
+		return http.StatusConflict, "migration_dest_video_unsupported",
+			"The destination node's QEMU does not support 3D/OpenGL video (virtio-vga-gl). Disable 3D acceleration in Hardware & Settings (use standard virtio/vga/qxl) or install qemu-system-gui/EGL on the destination."
+	case strings.Contains(lower, "spice graphics are not supported"),
+		strings.Contains(lower, "spicevmc"),
+		strings.Contains(lower, "spice") && (strings.Contains(lower, "not supported") || strings.Contains(lower, "unsupported")):
+		return http.StatusConflict, "migration_dest_spice_unsupported",
+			"The destination node's QEMU does not support SPICE graphics or spicevmc channels. Switch the VM's display to VNC only in Hardware & Settings or install SPICE/qemu-system-gui on the destination."
+	case strings.Contains(lower, "cpu is incompatible"),
+		strings.Contains(lower, "host cpu does not provide required features"),
+		strings.Contains(lower, "guest cpu is not compatible"),
+		strings.Contains(lower, "unknown cpu model"),
+		strings.Contains(lower, "baseline cpu"):
+		return http.StatusConflict, "migration_dest_cpu_incompatible",
+			"The VM's CPU model or flags are incompatible with the destination host CPU. Switch the CPU mode to a compatible model (e.g. qemu64) or shut down the VM before migrating."
+	case strings.Contains(lower, "cannot get interface mtu"),
+		strings.Contains(lower, "bridge") && strings.Contains(lower, "does not exist"),
+		strings.Contains(lower, "network not found"),
+		strings.Contains(lower, "cannot find bridge"):
+		return http.StatusConflict, "migration_dest_network_missing",
+			"A network bridge required by the VM does not exist on the destination node. Create the matching bridge there or update the VM's network interface."
+	case strings.Contains(lower, "unable to find any master var store"),
+		strings.Contains(lower, "ovmf") && (strings.Contains(lower, "not found") || strings.Contains(lower, "no such file")),
+		strings.Contains(lower, "swtpm") || (strings.Contains(lower, "tpm") && (strings.Contains(lower, "not found") || strings.Contains(lower, "failed") || strings.Contains(lower, "unavailable"))):
+		return http.StatusConflict, "migration_dest_firmware_missing",
+			"UEFI (OVMF) or TPM (swtpm) firmware required by the VM is missing on the destination node. Install the required firmware packages on the destination."
+	case strings.Contains(lower, "no storage pool with matching target path"),
+		(strings.Contains(lower, "could not open") || strings.Contains(lower, "failed to open file")) && strings.Contains(lower, "no such file or directory"),
+		strings.Contains(lower, "cannot access storage file"),
+		strings.Contains(lower, "failed to create storage"):
 		return http.StatusConflict, "migration_dest_storage_missing",
-			"The destination node does not have the VM's disk at the same path. Without shared storage, create or copy the disk there first (same path and size), then try again."
-	case strings.Contains(msg, "cannot acquire state change lock"),
-		strings.Contains(msg, "another operation is in progress"),
-		strings.Contains(msg, "domain is already running a job"):
+			"The destination node does not have the VM's disk or ISO at the same path. Move the disk to shared storage or eject local ISOs first, then try again."
+	case strings.Contains(lower, "failed to get \"write\" lock"),
+		strings.Contains(lower, "is another process using the image"),
+		strings.Contains(lower, "permission denied") && (strings.Contains(lower, "qcow2") || strings.Contains(lower, "storage") || strings.Contains(lower, "image") || strings.Contains(lower, "blockdev")):
+		return http.StatusConflict, "migration_storage_permission",
+			"The destination node cannot open or lock the VM's disk image (permission denied or write lock held). Check shared storage permissions (libvirt-qemu:libvirt-qemu) and ensure no other VM is using the disk."
+	case strings.Contains(lower, "unsafe migration"),
+		strings.Contains(lower, "migration may lead to data corruption"):
+		return http.StatusConflict, "migration_unsafe_cache",
+			"Live migration was blocked because a disk uses unsafe/writeback caching. Set disk cache to none or shut down the VM for offline migration."
+	case strings.Contains(lower, "already exists") && (strings.Contains(lower, "domain") || strings.Contains(lower, "uuid")):
+		return http.StatusConflict, "migration_dest_already_exists",
+			"A VM with the same name or UUID already exists on the destination node."
+	case strings.Contains(lower, "cannot allocate memory"),
+		strings.Contains(lower, "not enough memory"),
+		strings.Contains(lower, "insufficient memory"),
+		strings.Contains(lower, "hugepages") && strings.Contains(lower, "not enough"):
+		return http.StatusConflict, "migration_dest_no_memory",
+			"The destination node does not have enough free RAM (or hugepages) to host this VM."
+	case strings.Contains(lower, "cannot acquire state change lock"),
+		strings.Contains(lower, "another operation is in progress"),
+		strings.Contains(lower, "domain is already running a job"):
 		return http.StatusConflict, "vm_busy", "The VM is busy with another operation. Wait for it to finish and try again."
-	case strings.Contains(msg, "unable to connect to server"),
-		strings.Contains(msg, "Connection refused"),
-		strings.Contains(msg, "Connection timed out"),
-		strings.Contains(msg, "No route to host"),
-		strings.Contains(msg, "Name or service not known"):
+	case strings.Contains(lower, "host key verification failed"),
+		strings.Contains(lower, "remote host identification has changed"),
+		strings.Contains(lower, "permission denied (publickey"),
+		strings.Contains(lower, "cannot recv data"):
+		return http.StatusBadGateway, "migration_ssh_auth_failed",
+			"SSH authentication or host key verification failed between the source and destination nodes. Check /root/.ssh/known_hosts and authorized_keys on both hosts."
+	case strings.Contains(lower, "unable to connect to server"),
+		strings.Contains(lower, "connection refused"),
+		strings.Contains(lower, "connection timed out"),
+		strings.Contains(lower, "no route to host"),
+		strings.Contains(lower, "name or service not known"):
 		return http.StatusBadGateway, "migration_dest_unreachable",
 			"The source node could not reach the destination node's migration port. Check that both nodes can reach each other (ports 49152-49215) and that no firewall blocks them."
+	case strings.Contains(lower, "unsupported configuration:"):
+		return http.StatusConflict, "migration_dest_unsupported_config",
+			"The destination node's QEMU/libvirt rejected a device or configuration on this VM (such as video, graphics, sound, or controller). Check Hardware & Settings or install missing QEMU modules on the destination."
+	case strings.Contains(lower, "job 'migration") && strings.Contains(lower, "failed"),
+		strings.Contains(lower, "migration unexpectedly failed"),
+		strings.Contains(lower, "broken pipe"):
+		return http.StatusBadGateway, "migration_transfer_failed",
+			"The migration data transfer was interrupted before completion. Check network stability between the nodes and try again."
 	}
 	return http.StatusInternalServerError, "migration_failed", "The migration failed. The VM was left on the source node; see the server log for details."
 }

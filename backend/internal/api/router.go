@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -203,6 +204,15 @@ func NewRouter(
 	// scanned.
 	go h.migrateVolumeOwnership()
 	go h.migrateTeams()
+	if h.userStore != nil {
+		h.userStore.SetNodeID(localNodeName())
+	}
+	if h.teams != nil {
+		h.teams.SetNodeID(localNodeName())
+	}
+	if h.nodes != nil && h.userStore != nil {
+		go h.clusterUserSyncLoop(context.Background())
+	}
 
 	r.Get("/console/{id}", h.ConsolePage)
 	r.Mount("/static", staticRouter())
@@ -232,6 +242,8 @@ func NewRouter(
 	r.With(auth.RequireRole(modelsRoleAdmin())).Delete("/api/alerts/incidents/resolved", h.ClearResolvedIncidents)
 	r.Get("/api/tags", h.ListAllTags)
 	r.Get("/api/teams", h.ListTeams)
+	r.With(auth.RequireRole(modelsRoleAdmin())).Post("/api/teams/sync", h.SyncTeams)
+	r.With(auth.RequireRole(modelsRoleAdmin())).Post("/api/teams/sync/promote", h.PromoteTeams)
 	r.With(auth.RequireRole(modelsRoleAdmin())).Put("/api/teams/{name}", h.PutTeam)
 	r.With(auth.RequireRole(modelsRoleAdmin())).Delete("/api/teams/{name}", h.DeleteTeam)
 	r.Get("/api/events", h.EventsSSE)
@@ -293,6 +305,10 @@ func NewRouter(
 			r.Use(auth.RequireRole(modelsRoleAdmin()))
 			r.Get("/", h.ListUsers)
 			r.Post("/", h.CreateUser)
+			r.Post("/import", h.ImportUser)
+			r.Post("/sync", h.SyncUsers)
+			r.Post("/sync/now", h.SyncUsersNow)
+			r.Post("/sync/promote", h.PromoteUsers)
 			r.Put("/{username}", h.UpdateUser)
 			r.Delete("/{username}", h.DeleteUser)
 			r.Post("/{username}/revoke-sessions", h.RevokeUserSessions)

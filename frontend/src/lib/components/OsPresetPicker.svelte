@@ -1,9 +1,6 @@
 <script>
   /**
    * OsPresetPicker — one-click hardware profiles for KVM guests.
-   *
-   * Only the Windows 11 tile is offered. The parent still owns what the
-   * preset applies to the form, so more presets can be added back here.
    */
   import Icon from '$lib/components/Icon.svelte';
   import { t } from '$lib/i18n.svelte.js';
@@ -12,11 +9,32 @@
 
   const presets = $derived([
     {
+      id: 'linux',
+      icon: '/os/linux.svg',
+      alt: 'Linux',
+      label: t('vmCreate.osPresetLinux'),
+      desc: t('vmCreate.osPresetLinuxDesc'),
+    },
+    {
       id: 'win11',
       icon: '/os/windows.svg',
       alt: 'Windows 11',
       label: t('vmCreate.osPresetWin11'),
       desc: t('vmCreate.osPresetWin11Desc'),
+    },
+    {
+      id: 'bsd',
+      icon: '/os/freebsd.svg',
+      alt: 'FreeBSD',
+      label: t('vmCreate.osPresetBsd'),
+      desc: t('vmCreate.osPresetBsdDesc'),
+    },
+    {
+      id: 'legacy',
+      icon: '/os/windows-legacy.svg',
+      alt: 'Legacy',
+      label: t('vmCreate.osPresetLegacy'),
+      desc: t('vmCreate.osPresetLegacyDesc'),
     },
   ]);
 </script>
@@ -33,7 +51,7 @@
   </div>
   <div
     class="grid gap-2 {presets.length > 1
-      ? 'grid-cols-2 sm:grid-cols-5'
+      ? 'grid-cols-2 sm:grid-cols-4'
       : 'grid-cols-1 sm:max-w-xs'}"
     role="radiogroup"
     aria-label={t('vmCreate.osProfileTitle')}

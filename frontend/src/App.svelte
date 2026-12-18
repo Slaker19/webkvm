@@ -41,6 +41,10 @@
       auth.role === 'admin'
         ? import('./routes/Migration.svelte')
         : Promise.resolve({ default: AccessDenied }),
+    'cluster-move': () =>
+      auth.role === 'admin'
+        ? import('./routes/ClusterMove.svelte')
+        : Promise.resolve({ default: AccessDenied }),
     users: () => import('./routes/Users.svelte'),
     nodes: () => import('./routes/Nodes.svelte'),
     snapshots: () => import('./routes/Snapshots.svelte'),

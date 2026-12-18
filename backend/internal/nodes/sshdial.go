@@ -214,6 +214,11 @@ func (d *SSHDialer) discard(gen int) {
 // output. Commands must be short and idempotent: SSH cannot cancel a remote
 // command, so a timeout only stops waiting.
 func (d *SSHDialer) Run(ctx context.Context, cmd string, timeout time.Duration) (string, error) {
+	return d.RunWithInput(ctx, cmd, "", timeout)
+}
+
+// RunWithInput is Run with a string fed to the remote command's stdin.
+func (d *SSHDialer) RunWithInput(ctx context.Context, cmd, input string, timeout time.Duration) (string, error) {
 	client, gen, err := d.getClient(ctx)
 	if err != nil {
 		return "", err
@@ -224,6 +229,9 @@ func (d *SSHDialer) Run(ctx context.Context, cmd string, timeout time.Duration) 
 		return "", err
 	}
 	defer sess.Close()
+	if input != "" {
+		sess.Stdin = strings.NewReader(input)
+	}
 
 	type result struct {
 		out []byte
