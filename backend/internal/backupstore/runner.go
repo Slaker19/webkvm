@@ -162,8 +162,27 @@ func (r *Runner) withGuestQuiesced(vm models.VM, write func() error) (err error)
 		r.logger.Warn("backup_guest_not_quiesced", "vm", vm.ID, "err", freezeErr)
 		return write()
 	}
+	// A slow or stalled archive must never leave the guest frozen indefinitely.
+	// If the safety timer fires, the archive cannot be considered consistent.
+	thawed := make(chan error, 1)
+	thaw := func() {
+		_, e := r.guestFSFreeze(vm.ID, false)
+		if e != nil {
+			r.logger.Error("backup_guest_thaw_failed", "severity", "critical", "vm", vm.ID, "err", e)
+			if r.alertFunc != nil {
+				r.alertFunc("critical", "Guest filesystem thaw failed", fmt.Sprintf("VM %s may still be frozen. Check guest-fsfreeze-status and thaw immediately. Error: %v", vm.ID, e))
+			}
+		}
+		thawed <- e
+	}
+	timer := time.AfterFunc(30*time.Second, thaw)
 	defer func() {
-		if _, thawErr := r.guestFSFreeze(vm.ID, false); thawErr != nil {
+		if timer.Stop() {
+			thaw()
+		} else {
+			err = errors.Join(err, errors.New("guest freeze budget exceeded"))
+		}
+		if thawErr := <-thawed; thawErr != nil {
 			err = errors.Join(err, fmt.Errorf("thaw guest filesystems: %w", thawErr))
 		}
 	}()
@@ -491,9 +510,12 @@ func (r *Runner) runJob(ctx context.Context, tgt Target, job Job, scheduleID str
 	if mode == "incremental" {
 		files, totalBytes, err = r.writeIncrementalBackup(ctx, tgt, destDir, job, report)
 	} else {
-		files, totalBytes, err = r.writeBackup(tgt, destDir, job, report)
+		files, totalBytes, err = r.writeBackupContext(ctx, tgt, destDir, job, report)
 	}
-	remoteIndexed := tgt.Type == TargetSFTP || tgt.Type == TargetS3
+	remoteIndexed := tgt.Type != TargetPBS && mode == "full"
+	if err != nil && remoteIndexed {
+		err = errors.Join(err, r.store.recordRemoteRun(tgt.ID, job.RunSuffix, files, false))
+	}
 	if err == nil && remoteIndexed {
 		err = r.store.recordRemoteRun(tgt.ID, job.RunSuffix, files, false)
 	}
@@ -547,16 +569,12 @@ func (r *Runner) runJob(ctx context.Context, tgt Target, job Job, scheduleID str
 		verifyOnWrite := tgt.VerifyOnWrite || r.config().VerifyOnWrite
 		if err == nil && (tgt.Type == TargetSFTP || tgt.Type == TargetS3) &&
 			verifyOnWrite && len(files) > 0 {
-			primary := primaryOf(files)
-			if primary != "" {
-				report(94, "verifying", map[string]any{"file": primary})
-				if verr := verifyWrittenPrimary(r.store, tgt, staging, primary); verr != nil {
-					err = fmt.Errorf("post-write verification failed: %w", verr)
-					r.logger.Error("backup_verify_failed",
-						"target", tgt.ID, "file", primary, "err", verr,
-						"action", "job marked failed and corrupt remote copy purged")
-				} else {
-					r.logger.Info("backup_verify_ok", "target", tgt.ID, "file", primary)
+			err = verifyWrittenRun(r.store, tgt, staging, files, func(name string) { report(94, "verifying", map[string]any{"file": name}) })
+		}
+		if err == nil && verifyOnWrite && tgt.Type == TargetLocal {
+			for _, file := range files {
+				if err = r.store.VerifyAndRecordBackup(tgt, file.Filename); err != nil {
+					break
 				}
 			}
 		}
@@ -719,6 +737,12 @@ func (p *byteProgressWriter) Write(b []byte) (int, error) {
 // can lower the cap via `backup.max_file_size_mb` in
 // config.json (or the future Settings page).
 func (r *Runner) writeBackup(tgt Target, destDir string, job Job, onProgress ...func(int, string, map[string]any)) (_ []JobFile, _ int64, runErr error) {
+	return r.writeBackupContext(context.Background(), tgt, destDir, job, onProgress...)
+}
+func (r *Runner) writeBackupContext(parent context.Context, tgt Target, destDir string, job Job, onProgress ...func(int, string, map[string]any)) (_ []JobFile, _ int64, runErr error) {
+	if err := parent.Err(); err != nil {
+		return nil, 0, err
+	}
 	var progress func(int, string, map[string]any)
 	if len(onProgress) > 0 {
 		progress = onProgress[0]
@@ -736,7 +760,7 @@ func (r *Runner) writeBackup(tgt Target, destDir string, job Job, onProgress ...
 	case TargetNFS, TargetSMB:
 		dir, err = openNetworkBackupDir(tgt, r.dataDir)
 	default:
-		dir, err = openBackupOutputDir(destDir, r.dataDir)
+		dir, err = tgt.openOutput(destDir, r.dataDir)
 	}
 	if err != nil {
 		r.logger.Error("backup_destination_failed", "target", tgt.ID, "path", destDir, "err", err)
@@ -763,7 +787,7 @@ func (r *Runner) writeBackup(tgt Target, destDir string, job Job, onProgress ...
 	// 10 min: multi-VM runs with a large disk can take longer,
 	// and since backups now run in the background the HTTP
 	// request no longer shares this context.)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	ctx, cancel := context.WithTimeout(parent, 30*time.Minute)
 	defer cancel()
 
 	// Resolve the in-scope VMs up front. A failure aborts the
@@ -853,6 +877,44 @@ func (r *Runner) writeBackup(tgt Target, destDir string, job Job, onProgress ...
 			r.logger.Error("backup_no_export_source", "vm", vm.ID)
 			return nil, totalBytes, fmt.Errorf("container %s cannot be backed up: no LXD export source wired", vm.ID)
 		}
+		var vmBackup VMBackup
+		if vm.Hypervisor != "incus" {
+			// Fetch the VM's libvirt XML. If the source is nil
+			// (test path), use a placeholder so the archive
+			// shape stays consistent.
+			xml := "<domain type='kvm'><name>" + xmlEscape(vm.ID) + "</name></domain>"
+			if r.xmlSource != nil {
+				real, xerr := r.xmlSource(vm.ID)
+				if xerr != nil {
+					return files, totalBytes, fmt.Errorf("domain XML %s: %w", vm.ID, xerr)
+				} else {
+					xml = real
+				}
+			}
+			// Collect snapshot metadata and overlay volumes.
+			// The producer writes snapshots/<name>.xml and
+			// snapshots/<name>/<basename> entries for each.
+			var snaps []SnapshotBackup
+			if r.snapSource != nil {
+				var snapErr error
+				snaps, snapErr = r.snapSource(vm.ID)
+				if snapErr != nil {
+					return files, totalBytes, fmt.Errorf("snapshots %s: %w", vm.ID, snapErr)
+				}
+			}
+
+			// Per-VM size cap. Filter the disks down to those
+			// under r.dataDir (the producer would do this anyway
+			// via os.Stat, but excluding them here keeps the
+			// manifest clean).
+			for _, d := range vm.Disks {
+				if d.Device == "disk" && d.Source == "" {
+					return files, totalBytes, fmt.Errorf("unsupported disk %s on %s", d.Target, vm.ID)
+				}
+			}
+			disks := filterInTreeDisks(vm.Disks, r.dataDir)
+			vmBackup = VMBackup{ID: vm.ID, DomainXML: xml, Disks: disks, Snapshots: snaps}
+		}
 		filename := backupArchiveName(host, tsNano, suffix, name+ext)
 		f, err := dir.create(filename, os.O_WRONLY)
 		if err != nil {
@@ -915,39 +977,6 @@ func (r *Runner) writeBackup(tgt Target, destDir string, job Job, onProgress ...
 			continue
 		}
 
-		// Fetch the VM's libvirt XML. If the source is nil
-		// (test path), use a placeholder so the archive
-		// shape stays consistent.
-		xml := "<domain type='kvm'><name>" + xmlEscape(vm.ID) + "</name></domain>"
-		if r.xmlSource != nil {
-			real, xerr := r.xmlSource(vm.ID)
-			if xerr != nil {
-				r.logger.Warn("backup_xml_fetch_failed", "vm", vm.ID, "err", xerr)
-				// Continue with the placeholder; the user
-				// gets a config-only-ish archive for this VM
-				// (disks but no real XML).
-			} else {
-				xml = real
-			}
-		}
-		// Collect snapshot metadata and overlay volumes.
-		// The producer writes snapshots/<name>.xml and
-		// snapshots/<name>/<basename> entries for each.
-		var snaps []SnapshotBackup
-		if r.snapSource != nil {
-			var snapErr error
-			snaps, snapErr = r.snapSource(vm.ID)
-			if snapErr != nil {
-				r.logger.Warn("backup_snapshot_fetch_failed", "vm", vm.ID, "err", snapErr)
-			}
-		}
-
-		// Per-VM size cap. Filter the disks down to those
-		// under r.dataDir (the producer would do this anyway
-		// via os.Stat, but excluding them here keeps the
-		// manifest clean).
-		disks := filterInTreeDisks(vm.Disks, r.dataDir)
-		vmBackup := VMBackup{ID: vm.ID, DomainXML: xml, Disks: disks, Snapshots: snaps}
 		// Estimate the uncompressed size of this VM's disks so the
 		// progress bar moves while the archive streams out (a big
 		// VM would otherwise sit frozen at its base percentage for
@@ -1088,7 +1117,7 @@ func (r *Runner) writeIncrementalBackup(
 	}
 	maxSize := int64(maxSizeMB) * 1024 * 1024
 
-	dir, err := openBackupOutputDir(destDir, r.dataDir)
+	dir, err := tgt.openOutput(destDir, r.dataDir)
 	if err != nil {
 		r.logger.Error("backup_destination_failed", "target", tgt.ID, "path", destDir, "err", err)
 		return nil, 0, err
@@ -1620,6 +1649,17 @@ func (r *Runner) resolveScope(tgt Target) ([]models.VM, error) {
 	default:
 		return nil, fmt.Errorf("unknown vm_filter %q", filter)
 	}
+	if filter == "include" {
+		for _, vm := range out {
+			delete(included, vm.ID)
+		}
+		if len(included) > 0 {
+			return nil, fmt.Errorf("requested workloads missing from inventory")
+		}
+	}
+	if filter == "exclude" && len(out) == 0 && len(tgt.VMIDs) > 0 {
+		return nil, fmt.Errorf("empty workload inventory after exclusions")
+	}
 	return out, nil
 }
 
@@ -1909,7 +1949,7 @@ func isISOAttachment(d models.DiskInfo) bool {
 	// the legacy /pools/ISOS/ and the current /pools/webkvm-isos/ end
 	// in the same "isos/" segment, which is what is matched here.
 	lower := strings.ToLower(d.Source)
-	return strings.HasSuffix(lower, ".iso") || strings.Contains(lower, "isos/")
+	return strings.HasSuffix(lower, ".iso") || strings.Contains(lower, "/isos/") || strings.HasSuffix(strings.ToLower(filepath.Base(filepath.Dir(lower))), "-isos")
 }
 
 // isISOPoolName recognizes the per-purpose ISO pools the init-disk flow
@@ -1974,6 +2014,9 @@ func randHex(n int) string {
 // per-VM tars were on disk. The "looks empty" report is what
 // surfaced this bug.
 func ListBackupsOnTarget(tgt Target) ([]BackupFile, error) {
+	if err := tgt.checkVolume(nil); err != nil {
+		return nil, err
+	}
 	switch tgt.Type {
 	case TargetPBS:
 		return pbsList(tgt)
@@ -2090,13 +2133,23 @@ func sha256LocalFile(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// verifyWrittenPrimary re-reads the just-uploaded primary archive from
-// the REMOTE target (streamed, never in RAM or on local disk) and
-// compares its sha256 against the local staging copy. On any failure it
-// PURGES the corrupt remote file so a poisoned archive can never be
-// restored, records the outcome, and returns an error the caller turns
-// into a failed job. store may be nil (unit tests) — recording is
-// skipped then.
+func verifyWrittenRun(store *Store, tgt Target, staging string, files []JobFile, progress func(string)) error {
+	for _, file := range files {
+		if file.Filename == "" {
+			return errors.New("missing archive filename")
+		}
+		if progress != nil {
+			progress(file.Filename)
+		}
+		if err := verifyWrittenPrimary(store, tgt, staging, file.Filename); err != nil {
+			return fmt.Errorf("post-write verification failed: %w", err)
+		}
+	}
+	return nil
+}
+
+// verifyWrittenPrimary compares one remote archive with its staged copy.
+// A read error alone is insufficient evidence to delete a backup.
 func verifyWrittenPrimary(store *Store, tgt Target, staging, primary string) error {
 	localSHA, err := sha256LocalFile(filepath.Join(staging, primary))
 	if err != nil {
@@ -2104,11 +2157,10 @@ func verifyWrittenPrimary(store *Store, tgt Target, staging, primary string) err
 	}
 	b, err := VerifyBackup(tgt, primary)
 	if err != nil {
-		_ = DeleteBackupFile(tgt, primary)
 		if store != nil {
 			_ = store.RecordVerification(tgt.ID, primary, "", false, err.Error())
 		}
-		return fmt.Errorf("verify %s: %w (corrupt remote copy purged)", primary, err)
+		return fmt.Errorf("verify %s: %w", primary, err)
 	}
 	if b.Sha256 != localSHA {
 		// Checksum mismatch: the upload corrupted the archive or a
@@ -2126,7 +2178,7 @@ func verifyWrittenPrimary(store *Store, tgt Target, staging, primary string) err
 			primary, b.Sha256, localSHA)
 	}
 	if store != nil {
-		_ = store.RecordVerification(tgt.ID, primary, localSHA, true, "")
+		return store.RecordVerification(tgt.ID, primary, localSHA, true, "")
 	}
 	return nil
 }
@@ -2135,6 +2187,9 @@ func verifyWrittenPrimary(store *Store, tgt Target, staging, primary string) err
 // just a read pass). The result is returned on the BackupFile and
 // also returned to the caller for any further use.
 func VerifyBackup(tgt Target, filename string) (BackupFile, error) {
+	if err := tgt.checkVolume(nil); err != nil {
+		return BackupFile{}, err
+	}
 	switch tgt.Type {
 	case TargetPBS:
 		return BackupFile{}, errors.New("PBS verification runs on the PBS server")
@@ -2255,7 +2310,7 @@ func (s *Store) RestoreIndexedRun(ctx context.Context, tgt Target, suffix, dataD
 		return RestoreResult{}, fmt.Errorf("restore: invalid run suffix %q", suffix)
 	}
 	if tgt.Type == TargetPBS {
-		return RestoreRun(ctx, tgt, suffix, dataDir, nil, onProgress)
+		return s.RestoreFiles(ctx, tgt, suffix, dataDir, nil, onProgress)
 	}
 	index, err := s.expectedRestoreFiles(tgt, suffix)
 	if err != nil {
@@ -2277,7 +2332,7 @@ func (s *Store) RestoreIndexedRun(ctx context.Context, tgt Target, suffix, dataD
 		}
 		return RestoreResult{}, failed
 	}
-	return RestoreRun(ctx, tgt, suffix, dataDir, index.Files, onProgress)
+	return s.RestoreFiles(ctx, tgt, suffix, dataDir, index.Files, onProgress)
 }
 
 // RestoreRun extracts every archive in the named run. The
@@ -2301,6 +2356,14 @@ func (s *Store) RestoreIndexedRun(ctx context.Context, tgt Target, suffix, dataD
 // leaves a partial directory and a re-run will see a
 // different "<ts>" name (so a re-run is always fresh).
 func RestoreRun(ctx context.Context, tgt Target, runSuffix, dataDir string, filenames []string, onProgress ...func(int, string, map[string]any)) (RestoreResult, error) {
+	return (*Store)(nil).RestoreFiles(ctx, tgt, runSuffix, dataDir, filenames, onProgress...)
+}
+
+// RestoreFiles validates the actual staged files before extracting anything.
+func (s *Store) RestoreFiles(ctx context.Context, tgt Target, runSuffix, dataDir string, filenames []string, onProgress ...func(int, string, map[string]any)) (RestoreResult, error) {
+	if err := tgt.checkVolume(nil); err != nil {
+		return RestoreResult{}, err
+	}
 	if tgt.Type == TargetPBS {
 		if runSuffix == "" && len(filenames) > 0 {
 			runSuffix = runSuffixFromFilename(filenames[0])
@@ -2358,6 +2421,16 @@ func RestoreRun(ctx context.Context, tgt Target, runSuffix, dataDir string, file
 	if len(files) == 0 {
 		return RestoreResult{}, fmt.Errorf("restore: no files matched run=%q", runSuffix)
 	}
+	if s != nil {
+		for _, file := range files {
+			if err := ctx.Err(); err != nil {
+				return RestoreResult{}, err
+			}
+			if err := s.CheckRestoreChecksum(tgt.ID, file.name, filepath.Join(tgt.Path, file.name)); err != nil {
+				return RestoreResult{}, err
+			}
+		}
+	}
 	// One ts for the whole restore so the operator can
 	// find it under dataDir/restore-<ts>/.
 	ts := time.Now().UTC().Format("20060102T150405.000000000Z")
@@ -2372,7 +2445,8 @@ func RestoreRun(ctx context.Context, tgt Target, runSuffix, dataDir string, file
 	for i, f := range files {
 		subdir, kind, vmid := restoreSubdirFor(f.name)
 		subPath := filepath.Join(destination, subdir)
-		if err := os.MkdirAll(subPath, 0o700); err != nil {
+		if err := os.Mkdir(subPath, 0o700); err != nil {
+			_ = os.RemoveAll(destination)
 			return res, err
 		}
 		if progress != nil {
@@ -2559,30 +2633,14 @@ func uploadRemoteRun(localDir string, files []JobFile, put func(string, *os.File
 // the VM name). Legacy: the subdir is the filename without
 // extension.
 func restoreSubdirFor(name string) (string, string, string) {
-	// Try the Phase II pattern first: webkvm-<host>-<ts>-<rand>-<name>.tar.zst
-	// The <name> is whatever's between the last <rand>- and the .tar.zst.
-	if strings.HasSuffix(name, ".tar.zst") {
-		// last 6 chars (before .tar.zst) are the rand.
-		// The name is whatever's between the char after
-		// the last '-' before the rand and the .tar.zst.
-		base := strings.TrimSuffix(name, ".tar.zst")
-		// base ends in 6-char rand; walk back to find
-		// the '-' before it.
-		if len(base) >= 7 && base[len(base)-7] == '-' && isRandomSuffix(base[len(base)-6:]) {
-			nameStart := len(base) - 6 - 1 // position of '-'
-			// The 26-char ts precedes the rand: find
-			// the '-' before it and the part between
-			// the two separators is the <name>.
-			if nameStart >= 27 && base[nameStart-27] == '-' && isNanoTimestamp(base[nameStart-26:nameStart]) {
-				subdir := base[nameStart+1:]
-				kind := "vm"
-				vmid := subdir
-				if subdir == "config" {
-					kind = "config"
-					vmid = ""
-				}
-				return subdir, kind, vmid
+	if suffix := runSuffixFromFilename(name); suffix != "" {
+		_, tail, ok := strings.Cut(name, "-"+suffix+"-")
+		part := strings.TrimSuffix(strings.TrimSuffix(tail, ".tar.zst"), ".tar.gz")
+		if ok && filepath.IsLocal(part) && part != "." && filepath.Base(part) == part {
+			if part == "config" {
+				return part, "config", ""
 			}
+			return part, "vm", part
 		}
 	}
 	// Legacy: the subdir is the basename without extension.

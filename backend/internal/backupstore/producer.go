@@ -220,7 +220,9 @@ func ProduceVMArchive(ctx context.Context, vm VMBackup, opts ProducerOpts, w io.
 			manifest.WriteString(fmt.Sprintf("snapshot=%s\n", snap.Name))
 		}
 		if snap.VolumePath != "" {
-			if fi, err := os.Stat(snap.VolumePath); err == nil && !fi.IsDir() {
+			if fi, err := os.Stat(snap.VolumePath); err != nil || !fi.Mode().IsRegular() {
+				return res, fmt.Errorf("snapshot %s volume unavailable", snap.Name)
+			} else {
 				volArc := fmt.Sprintf("snapshots/%s/%s", snap.Name, filepath.Base(snap.VolumePath))
 				if err := writeDiskToTar(tw, snap.VolumePath, volArc); err != nil {
 					return res, fmt.Errorf("write snapshot %s volume: %w", snap.Name, err)
@@ -230,6 +232,7 @@ func ProduceVMArchive(ctx context.Context, vm VMBackup, opts ProducerOpts, w io.
 		}
 	}
 
+	seen := map[string]bool{}
 	for i, d := range vm.Disks {
 		// Honor cancellation between disks so a client
 		// disconnect doesn't keep reading the next disk.
@@ -271,6 +274,10 @@ func ProduceVMArchive(ctx context.Context, vm VMBackup, opts ProducerOpts, w io.
 		manifest.WriteString(fmt.Sprintf("disk%d=%s\n", i, d.Source))
 		base := filepath.Base(d.Source)
 		arcPath := "disks/" + base
+		if seen[arcPath] {
+			return res, fmt.Errorf("duplicate disk name %q", base)
+		}
+		seen[arcPath] = true
 		src := repackSources[d.Source]
 		switch {
 		case !opts.RepackDisks || src.Driver.Type == "raw":

@@ -89,6 +89,15 @@ func (c *Combined) route(id string) Backend {
 // secondary failure is NON-FATAL: it must never hide KVM VMs or break
 // the list if the container daemon is down mid-flight.
 func (c *Combined) ListDomains() ([]models.VM, error) {
+	return c.listDomains(false)
+}
+
+// ListBackupDomains refuses a partial inventory before backup rotation.
+func (c *Combined) ListBackupDomains() ([]models.VM, error) {
+	return c.listDomains(true)
+}
+
+func (c *Combined) listDomains(strict bool) ([]models.VM, error) {
 	primary, err := c.Backend.ListDomains()
 	if err != nil {
 		return nil, err
@@ -101,6 +110,9 @@ func (c *Combined) ListDomains() ([]models.VM, error) {
 	}
 	extra, err := c.secondary.ListDomains()
 	if err != nil {
+		if strict {
+			return nil, err
+		}
 		return primary, nil // degrade gracefully
 	}
 	for i := range extra {

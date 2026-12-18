@@ -60,6 +60,7 @@ type backupTargetCreateRequest struct {
 	// VerifyOnWrite (V13-BCK-04): verify the uploaded archive after a
 	// successful upload; the job fails and the corrupt copy is purged
 	// on a checksum mismatch.
+	VolumeUUID    *string                     `json:"volume_uuid"`
 	VerifyOnWrite bool                        `json:"verify_on_write"`
 	Retention     backupstore.RetentionPolicy `json:"retention"`
 	// Compression ("zstd"/"gzip") and ZstdLevel (1..22, 0=default)
@@ -112,10 +113,10 @@ func (h *Handler) CreateBackupTarget(w http.ResponseWriter, r *http.Request) {
 			AccessKey:     req.AccessKey,
 			SecretKey:     req.SecretKey,
 			KnownHosts:    &req.KnownHosts,
-			VerifyOnWrite: &req.VerifyOnWrite,
-			Retention:     req.Retention,
-			Compression:   req.Compression,
-			ZstdLevel:     req.ZstdLevel,
+			VolumeUUID:    req.VolumeUUID, VerifyOnWrite: &req.VerifyOnWrite,
+			Retention:   req.Retention,
+			Compression: req.Compression,
+			ZstdLevel:   req.ZstdLevel,
 		})
 	if err != nil {
 		jsonErr(w, http.StatusBadRequest, err.Error())
@@ -171,6 +172,7 @@ func (h *Handler) UpdateBackupTarget(w http.ResponseWriter, r *http.Request) {
 		AccessKey     *string                      `json:"access_key"`
 		SecretKey     *string                      `json:"secret_key"`
 		KnownHosts    *[]string                    `json:"known_hosts"`
+		VolumeUUID    *string                      `json:"volume_uuid"`
 		VerifyOnWrite *bool                        `json:"verify_on_write"`
 		ClearSecret   *bool                        `json:"clear_secret"`
 		Retention     *backupstore.RetentionPolicy `json:"retention"`
@@ -204,10 +206,10 @@ func (h *Handler) UpdateBackupTarget(w http.ResponseWriter, r *http.Request) {
 	var opts *backupstore.TargetOptions
 	if req.Host != nil || req.Port != nil || req.Username != nil || req.Password != nil || req.SSHKeyPath != nil ||
 		req.Bucket != nil || req.Region != nil || req.Endpoint != nil || req.AccessKey != nil || req.SecretKey != nil ||
-		req.KnownHosts != nil || req.VerifyOnWrite != nil || req.Retention != nil || clearSecret || req.VMTags != nil ||
+		req.VolumeUUID != nil || req.KnownHosts != nil || req.VerifyOnWrite != nil || req.Retention != nil || clearSecret || req.VMTags != nil ||
 		req.Compression != nil || req.ZstdLevel != nil || req.Repository != nil || req.Namespace != nil ||
 		req.Fingerprint != nil || req.AuthID != nil || req.BackupID != nil || req.EncryptionKey != nil {
-		o := backupstore.TargetOptions{ClearSecret: clearSecret}
+		o := backupstore.TargetOptions{VolumeUUID: req.VolumeUUID, ClearSecret: clearSecret}
 		o.Repository, o.Namespace, o.Fingerprint, o.AuthID, o.BackupID = current.Repository, current.Namespace, current.Fingerprint, current.AuthID, current.BackupID
 		if req.Repository != nil {
 			o.Repository = *req.Repository
@@ -861,13 +863,13 @@ func (h *Handler) RestoreBackup(w http.ResponseWriter, r *http.Request) {
 			// the config/ subdirectory using its basename.
 			cfgTarget := t
 			cfgTarget.Path = filepath.Join(t.Path, "config")
-			return backupstore.RestoreRun(context.Background(), cfgTarget, "", h.cfg.DataDir,
+			return h.backupStore.RestoreFiles(context.Background(), cfgTarget, "", h.cfg.DataDir,
 				[]string{"webkvm-config-latest.tar.zst"}, onProg)
 		case req.Filename != "":
-			return backupstore.RestoreRun(context.Background(), t, "", h.cfg.DataDir,
+			return h.backupStore.RestoreFiles(context.Background(), t, "", h.cfg.DataDir,
 				[]string{req.Filename}, onProg)
 		default:
-			return backupstore.RestoreRun(context.Background(), t, "", h.cfg.DataDir, req.Files, onProg)
+			return h.backupStore.RestoreFiles(context.Background(), t, "", h.cfg.DataDir, req.Files, onProg)
 		}
 	}
 

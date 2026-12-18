@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -132,11 +133,7 @@ func (c *Connector) MigrateDomainVia(ctx context.Context, dest *Connector, id st
 	if dconn == nil {
 		return errors.New("destination connection lost")
 	}
-	if live {
-		if err := c.checkLiveMigrationCPU(dconn, dom); err != nil {
-			return err
-		}
-	} else {
+	if !live {
 		state, _, err := dom.GetState()
 		if err != nil {
 			return err
@@ -144,6 +141,38 @@ func (c *Connector) MigrateDomainVia(ctx context.Context, dest *Connector, id st
 		if state != libvirt.DOMAIN_SHUTOFF {
 			return errors.New("offline migration requires a stopped VM")
 		}
+	}
+	if sharedStorage {
+		vm, err := c.GetDomain(id)
+		if err != nil {
+			return err
+		}
+		src, err := c.ListStoragePools()
+		if err != nil {
+			return err
+		}
+		dst, err := dest.ListStoragePools()
+		if err != nil {
+			return err
+		}
+		if !migrationDisksShared(vm.Disks, src, dst) {
+			return errors.New("shared migration requires all disks on matching active netfs exports")
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if live {
+		if err := c.checkLiveMigrationCPU(dconn, dom); err != nil {
+			return err
+		}
+	}
+	uuid, err := dom.GetUUIDString()
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	type result struct {
 		moved *libvirt.Domain
@@ -162,12 +191,13 @@ func (c *Connector) MigrateDomainVia(ctx context.Context, dest *Connector, id st
 		// domain handle is not freed under a running call.
 		_ = dom.AbortJob()
 		r = <-done
-		if r.err == nil {
-			r.err = ctx.Err()
+		// A successful migration wins a race with cancellation.
+		if r.err != nil {
+			r.err = errors.Join(ctx.Err(), r.err)
 		}
 	}
 	if r.err != nil {
-		return r.err
+		return &MigrationAttemptError{UUID: uuid, Cause: r.err}
 	}
 	if r.moved != nil {
 		r.moved.Free()
@@ -185,21 +215,30 @@ func (c *Connector) checkLiveMigrationCPU(dconn *libvirt.Connect, dom *libvirt.D
 	// rejects even on the same host.
 	domXML, err := dom.GetXMLDesc(libvirt.DOMAIN_XML_INACTIVE)
 	if err != nil {
-		return nil
+		return fmt.Errorf("cannot read source CPU: %w", err)
 	}
 	var caps string
 	if cpu := extractXMLTag(domXML, "cpu"); strings.Contains(cpu, "host-passthrough") ||
 		strings.Contains(cpu, "mode='maximum'") || strings.Contains(cpu, "mode=\"maximum\"") {
 		if conn := c.Get(); conn != nil {
-			caps, _ = conn.GetCapabilities()
+			caps, err = conn.GetCapabilities()
+			if err != nil {
+				return fmt.Errorf("cannot read CPU capabilities: %w", err)
+			}
 		}
 	}
 	cpuXML := migrationCPUDefinition(domXML, caps)
 	if cpuXML == "" {
+		if strings.Contains(domXML, "host-passthrough") || strings.Contains(domXML, "maximum") {
+			return errors.New("source CPU model unavailable")
+		}
 		return nil
 	}
 	res, err := dconn.CompareCPU(cpuXML, 0)
-	if err == nil && res == libvirt.CPU_COMPARE_INCOMPATIBLE {
+	if err != nil {
+		return fmt.Errorf("cannot compare destination CPU: %w", err)
+	}
+	if res == libvirt.CPU_COMPARE_INCOMPATIBLE {
 		return errors.New("guest cpu is incompatible with the destination host CPU")
 	}
 	return nil
@@ -459,4 +498,33 @@ func NewRemoteConnectorContext(ctx context.Context, uri string) (*Connector, err
 		}()
 		return nil, errors.New("remote libvirt connection timed out")
 	}
+}
+
+func migrationDisksShared(disks []models.DiskInfo, src, dst []models.StoragePool) bool {
+	count := 0
+	for _, d := range disks {
+		if d.Device == "cdrom" && d.Source == "" {
+			continue
+		}
+		if !filepath.IsAbs(d.Source) {
+			return false
+		}
+		matched := false
+		for _, p := range src {
+			if p.Type != "netfs" || p.State != "active" || p.SourceHost == "" || p.SourceDir == "" || !filepath.IsAbs(p.Path) || !strings.HasPrefix(filepath.Clean(d.Source), filepath.Clean(p.Path)+"/") {
+				continue
+			}
+			for _, q := range dst {
+				if q.Type == "netfs" && q.State == "active" && filepath.Clean(q.Path) == filepath.Clean(p.Path) && q.SourceHost == p.SourceHost && q.SourceDir == p.SourceDir {
+					matched = true
+					break
+				}
+			}
+		}
+		if !matched {
+			return false
+		}
+		count++
+	}
+	return count > 0
 }

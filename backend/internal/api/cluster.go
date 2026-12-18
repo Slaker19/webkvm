@@ -290,7 +290,13 @@ func (h *Handler) MigrateVM(w http.ResponseWriter, r *http.Request) {
 	carriedOwner := h.captureMigrationOwner(r.Context(), srcNode, id)
 	// Client-orchestrated: this process talks to both libvirtds, so any
 	// direction works (remote->local included) with no node-to-node SSH.
-	if err := h.libvirtPool.MigrateDomain(r.Context(), srcNode, dstNode, id, req.Live, req.SharedStorage); err != nil {
+	migrationErr := h.libvirtPool.MigrateDomain(r.Context(), srcNode, dstNode, id, req.Live, req.SharedStorage)
+	if err := h.reconcileMigration(r.Context(), srcNode, dstNode, req.Live, migrationErr); err != nil {
+		if errors.Is(err, libvirt.ErrMigrationUncertain) {
+			slog.Error("vm_migration_uncertain", "vm_id", id, "from", srcNode.Name, "to", dstNode.Name, "err", err)
+			jsonErrCode(w, http.StatusConflict, "migration_location_unknown", "Cannot confirm the VM location. Check both nodes before starting or retrying.")
+			return
+		}
 		var ne *libvirt.NodeError
 		if errors.As(err, &ne) {
 			writeNodeError(w, srcNode, err)
@@ -439,4 +445,23 @@ func migrateErrorResponse(err error) (int, string, string) {
 			"The migration data transfer was interrupted before completion. Check network stability between the nodes and try again."
 	}
 	return http.StatusInternalServerError, "migration_failed", "The migration failed. The VM was left on the source node; see the server log for details."
+}
+
+// Reconcile a lost migration reply without starting, deleting or moving anything.
+func (h *Handler) reconcileMigration(ctx context.Context, src, dst nodes.Node, live bool, err error) error {
+	var attempt *libvirt.MigrationAttemptError
+	if !errors.As(err, &attempt) {
+		return err
+	}
+	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+	defer cancel()
+	moved, e := h.libvirtPool.MigrationAtDestination(check, src, dst, attempt.UUID, live)
+	if e != nil {
+		return errors.Join(e, err)
+	}
+	if !moved {
+		return err
+	}
+	slog.Warn("vm_migration_reply_lost", "uuid", attempt.UUID, "destination", dst.Name, "err", err)
+	return nil
 }

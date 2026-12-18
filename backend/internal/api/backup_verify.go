@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -41,7 +42,7 @@ type verifyRecord struct {
 	StartedAt     time.Time `json:"started_at"`
 	EndedAt       time.Time `json:"ended_at"`
 	DurationMS    int64     `json:"duration_ms"`
-	Outcome       string    `json:"outcome"` // passed | partial | failed
+	Outcome       string    `json:"outcome"` // passed | partial | failed | unsupported
 	AgentAnswered bool      `json:"agent_answered"`
 	RanForSec     int       `json:"ran_for_sec"`
 	Error         string    `json:"error,omitempty"`
@@ -184,6 +185,9 @@ func (h *Handler) ensureVerifyNetwork(ctx context.Context) error {
 	if err == nil {
 		for _, n := range nets {
 			if n.Name == verifyNetworkName {
+				if n.Kind != "isolated" || n.DHCP || n.Forward != "" {
+					return fmt.Errorf("verification network is not isolated")
+				}
 				return nil
 			}
 		}
@@ -203,8 +207,8 @@ func (h *Handler) ensureVerifyNetwork(ctx context.Context) error {
 
 // runVerifyRestore performs one verification and never returns an error: the
 // outcome is recorded instead.
-func (h *Handler) runVerifyRestore(ctx context.Context, t backupstore.Target, vm, filename string) verifyRecord {
-	rec := verifyRecord{VM: vm, TargetID: t.ID, Filename: filename, StartedAt: time.Now().UTC()}
+func (h *Handler) runVerifyRestore(ctx context.Context, t backupstore.Target, vm, filename string) (rec verifyRecord) {
+	rec = verifyRecord{VM: vm, TargetID: t.ID, Filename: filename, StartedAt: time.Now().UTC()}
 	finish := func() verifyRecord {
 		rec.EndedAt = time.Now().UTC()
 		rec.DurationMS = rec.EndedAt.Sub(rec.StartedAt).Milliseconds()
@@ -266,9 +270,19 @@ func (h *Handler) runVerifyRestore(ctx context.Context, t backupstore.Target, vm
 		sourcePath, sourceFilename, fi.Size(), name, config.DiskPoolName, false, opts, vzdump.NetPlan{},
 	)
 	if err != nil {
+		if errors.Is(err, compute.ErrForbidden) {
+			rec.Outcome = "unsupported"
+			rec.Error = "Automatic verification cannot safely import a privileged archive: " + err.Error()
+			return finish()
+		}
 		return fail("restore as VM: %v", err)
 	}
-	defer h.cleanupVerifyVM(uuid, &rec)
+	defer func() {
+		h.cleanupVerifyVM(uuid, &rec)
+		if rec.CleanupError != "" {
+			rec.Outcome = "failed"
+		}
+	}()
 	if err := h.compute.StartDomain(uuid); err != nil {
 		return fail("start %s: %v", resolved, err)
 	}
@@ -319,22 +333,34 @@ func (h *Handler) cleanupVerifyVM(uuid string, rec *verifyRecord) {
 	if uuid == "" {
 		return
 	}
-	if d, err := h.compute.GetDomain(uuid); err == nil {
-		for _, disk := range d.Disks {
-			if disk.Device != "disk" || disk.Pool == "" || disk.Source == "" || disk.Type == "block" {
-				continue
-			}
-			base := filepath.Base(disk.Source)
-			if base == "/" || base == "." || base == "" {
-				continue
-			}
-			_ = h.compute.DeleteStorageVolume(disk.Pool, base)
+	d, err := h.compute.GetDomain(uuid)
+	if err != nil {
+		rec.CleanupError = "inspect verification domain: " + err.Error()
+		return
+	}
+	if d.State != models.VMStateShutoff {
+		if err := h.compute.ForceOffDomain(uuid); err != nil {
+			rec.CleanupError = "stop verification domain: " + err.Error()
+			return
 		}
 	}
-	_ = h.compute.ForceOffDomain(uuid)
 	if err := h.compute.DeleteDomain(uuid); err != nil {
 		rec.CleanupError = "delete the verification domain: " + err.Error()
+		return
 	}
+	for _, disk := range d.Disks {
+		if disk.Device != "disk" || disk.Pool == "" || disk.Source == "" || disk.Type == "block" {
+			continue
+		}
+		base := filepath.Base(disk.Source)
+		if !filepath.IsLocal(base) || base == "." {
+			continue
+		}
+		if err := h.compute.DeleteStorageVolume(disk.Pool, base); err != nil {
+			rec.CleanupError += "delete " + base + ": " + err.Error() + " "
+		}
+	}
+
 }
 
 // verifiableFiles lists the VM archives of a job that can be verified.

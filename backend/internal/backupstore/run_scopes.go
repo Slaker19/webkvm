@@ -178,7 +178,7 @@ func (s *Store) recordRemoteRun(targetID, suffix string, files []JobFile, comple
 }
 
 func (s *Store) expectedRestoreFiles(tgt Target, suffix string) (remoteRunIndex, error) {
-	if tgt.Type == TargetS3 || tgt.Type == TargetSFTP {
+	if tgt.Type != TargetPBS {
 		p, err := s.remoteRunPath(tgt.ID, suffix)
 		if err != nil {
 			return remoteRunIndex{}, err

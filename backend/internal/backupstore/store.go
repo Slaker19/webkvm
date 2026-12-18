@@ -50,6 +50,7 @@ const (
 // the Store's secrets file keyed by target ID. The API request model
 // maps onto this before calling the store.
 type TargetOptions struct {
+	VolumeUUID    *string
 	Repository    string
 	Namespace     string
 	Fingerprint   string
@@ -149,6 +150,7 @@ type TargetSecret struct {
 
 // Target describes one backup destination.
 type Target struct {
+	VolumeUUID  string     `json:"volume_uuid,omitempty"`
 	ID          string     `json:"id"`
 	Name        string     `json:"name"`
 	Type        TargetType `json:"type"`
@@ -1024,6 +1026,12 @@ func (s *Store) CreateTargetOpts(name, path string, ttype TargetType, vmFilter s
 	if opts.KnownHosts != nil {
 		t.KnownHosts = append([]string(nil), (*opts.KnownHosts)...)
 	}
+	if opts.VolumeUUID != nil {
+		t.VolumeUUID = *opts.VolumeUUID
+		if err := t.checkVolume(nil); err != nil {
+			return Target{}, err
+		}
+	}
 	if opts.VerifyOnWrite != nil {
 		t.VerifyOnWrite = *opts.VerifyOnWrite
 	}
@@ -1148,6 +1156,21 @@ func (s *Store) UpdateTarget(
 	t, ok := s.targets[id]
 	if !ok {
 		return Target{}, ErrTargetNotFound
+	}
+	candidate := *t
+	if opts != nil && opts.VolumeUUID != nil {
+		candidate.VolumeUUID = *opts.VolumeUUID
+	}
+	if path != nil {
+		candidate.Path = *path
+	}
+	if ttype != nil {
+		candidate.Type = *ttype
+	}
+	if candidate.VolumeUUID != t.VolumeUUID || path != nil || ttype != nil {
+		if err := candidate.checkVolume(nil); err != nil {
+			return Target{}, err
+		}
 	}
 	if id == "default" && path != nil && *path != t.Path {
 		return Target{}, errors.New("cannot change the path of the default target")
@@ -1289,6 +1312,7 @@ func (s *Store) UpdateTarget(
 	if enabled != nil {
 		t.Enabled = *enabled
 	}
+	t.VolumeUUID = candidate.VolumeUUID
 	t.UpdatedAt = time.Now().UTC()
 	if err := s.saveTargets(); err != nil {
 		return Target{}, err
@@ -1329,6 +1353,9 @@ func (s *Store) DeleteTarget(id string) error {
 // guard a caller could pass "../../etc/passwd" and we'd happily
 // delete whatever the backend user can reach.
 func DeleteBackupFile(tgt Target, filename string) error {
+	if err := tgt.checkVolume(nil); err != nil {
+		return err
+	}
 	if !ValidBackupFilename(filename) {
 		return fmt.Errorf("invalid filename %q: expected webkvm-<host>-<UTC>.tar.gz", filename)
 	}
@@ -1360,6 +1387,9 @@ func DeleteBackupFile(tgt Target, filename string) error {
 // (shared by every file in the run). Returns the number of files
 // removed. For SFTP targets the removal happens on the remote host.
 func DeleteBackupRun(tgt Target, runSuffix string) (int, error) {
+	if err := tgt.checkVolume(nil); err != nil {
+		return 0, err
+	}
 	if !isRunSuffix(runSuffix) {
 		return 0, fmt.Errorf("invalid run suffix %q", runSuffix)
 	}

@@ -131,8 +131,10 @@ func ApplyRetention(store *Store, tgt Target) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	present := make(map[string]bool, len(files))
 	byRun := map[string]retentionRun{}
 	for _, f := range files {
+		present[f.Filename] = true
 		suf := runSuffixFromFilename(f.Filename)
 		if suf == "" {
 			continue // legacy / foreign file: never managed
@@ -186,8 +188,30 @@ func ApplyRetention(store *Store, tgt Target) (int, error) {
 			keep[rr.Suffix] = true
 			continue
 		}
-		if latestStatus[rr.Suffix] == "error" {
+		status := latestStatus[rr.Suffix]
+		if status == "error" {
 			continue
+		}
+		if status != "" && status != "success" {
+			keep[rr.Suffix] = true
+			continue
+		}
+		if tgt.Type != TargetPBS {
+			idx, e := store.expectedRestoreFiles(tgt, rr.Suffix)
+			if e != nil {
+				return 0, e
+			}
+			complete := idx.Complete
+			for _, name := range idx.Files {
+				if !present[name] {
+					complete = false
+					break
+				}
+			}
+			if !complete {
+				keep[rr.Suffix] = true
+				continue
+			}
 		}
 		groups[scope] = append(groups[scope], rr)
 	}
