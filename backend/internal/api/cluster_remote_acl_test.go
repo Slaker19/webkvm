@@ -98,6 +98,31 @@ func TestMigrateVMRemoteInvolvementRequiresAdmin(t *testing.T) {
 	}
 }
 
+func TestPreflightVMMigrateChecksAdminAndNodes(t *testing.T) {
+	reg, _ := nodes.New(t.TempDir(), "qemu:///system")
+	reg.Create("remote-a", "qemu+ssh://u@a.example/system")
+	reg.Create("remote-b", "qemu+ssh://u@b.example/system")
+	h, _ := setupSchedHandler(t, &fakeSchedBackend{owner: "op"}, &models.UserPermissions{CanControlPower: boolPtr(true)})
+	h.nodes = reg
+	res, req := migrateRequest("vm1", "?node=remote-a", `{"node":"remote-b","live":true}`, models.RoleOperator)
+	req.Header.Set("X-User", "op")
+	h.PreflightVMMigrate(res, req)
+	if res.Code != http.StatusForbidden || !strings.Contains(res.Body.String(), "administrators") {
+		t.Errorf("operator preflight: status=%d body=%s", res.Code, res.Body.String())
+	}
+	hAdmin := &Handler{nodes: reg}
+	res, req = migrateRequest("vm1", "?node=remote-a", `{"node":"local","live":true}`, models.RoleAdmin)
+	hAdmin.PreflightVMMigrate(res, req)
+	if res.Code != http.StatusServiceUnavailable {
+		t.Errorf("admin remote->local preflight without pool: status=%d body=%s", res.Code, res.Body.String())
+	}
+	res, req = migrateRequest("vm1", "?node=remote-a", `{"node":"remote-a","live":true}`, models.RoleAdmin)
+	hAdmin.PreflightVMMigrate(res, req)
+	if res.Code != http.StatusBadRequest || !strings.Contains(res.Body.String(), "same") {
+		t.Errorf("same-node preflight: status=%d body=%s", res.Code, res.Body.String())
+	}
+}
+
 func TestLocalNodeCannotBeDisabled(t *testing.T) {
 	reg, _ := nodes.New(t.TempDir(), "qemu:///system")
 	off := false

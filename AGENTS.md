@@ -1,7 +1,7 @@
 # WebKVM — Contexto para desarrollo (AGENTS)
 
 > Documento vivo para agentes y humanos.
-> Rama `main`; release en preparación, `v0.1.23-fix01` (2026-12-18); última publicada, `v0.1.23`.
+> Rama `main`; release en preparación, `v0.1.24` (2026-12-18); última publicada, `v0.1.23-fix01`.
 
 ## 1. Qué es
 
@@ -101,6 +101,8 @@ Ficheros grandes (orientación, no editar monolitos sin descomponer):
 - Datadir `/opt/webkvm` es única fuente de estado (users, jwt.key, config, pools-meta). Backup sin qcow2/iso.
 
 ## 6. Estado actual
+
+- **Consolidación 0.1.24 (2026-12-18, en local sin publicar)**: estado de sincronización de usuarios/equipos en API/CLI/Usuarios (`GET /api/users/sync/status`, `users sync-status`), clasificación de nodos antiguos con HTTP 405 como `upgrade_required` con cambios pendientes y reintento automático, preflight de CPU (`POST /api/vms/{id}/migrate/preflight`) y aviso en el diálogo de migración, verificación de copias de contenedores Incus marcada como `unsupported`, y `govulncheck` en CI + workflow semanal Security. Incluye la base de seguridad de 0.1.23-fix01 (Go 1.26.12, x/net 0.64.0, Vite 6.4.6).
 
 - **Seguridad 0.1.23-fix01 (2026-12-18)**: parche de mantenimiento sobre v0.1.23; sube Go a 1.26.12 y los módulos `golang.org/x/*` (`x/net` 0.64.0) para corregir los HIGH de Trivy que bloquearon Docker Publish. Sin cambios de API, UI, almacenamiento ni HA.
 

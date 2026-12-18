@@ -1257,6 +1257,10 @@ Esta versión no toca rutas de HA (`git diff v0.1.22..HEAD -- backend/internal/h
 
 Este parche no toca rutas de HA (`git diff v0.1.23..v0.1.23-fix01 -- backend/internal/ha` está vacío). Es una actualización de seguridad del toolchain Go y de los módulos `golang.org/x/*`; siguen vigentes el alcance de v0.1.23 y el corte de v0.1.21 de arriba.
 
+### 10.19 Alcance de v0.1.24 (2026-12-18)
+
+Esta versión no toca rutas de HA (`git diff v0.1.23-fix01..v0.1.24 -- backend/internal/ha` está vacío). Añade estado de sincronización de cuentas/equipos y aviso de versiones mixtas, preflight de CPU en migración y aviso en el diálogo, estado `unsupported` explícito para la verificación de copias nativas de contenedores y mejoras de CI de seguridad. Siguen vigentes el alcance de v0.1.23 y el corte de v0.1.21 de arriba.
+
 ## 11. Resolución de problemas
 
 | Síntoma | Causa | Solución |

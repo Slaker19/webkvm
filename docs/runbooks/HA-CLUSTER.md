@@ -1208,6 +1208,10 @@ No HA code paths changed in this release (`git diff v0.1.22..HEAD -- backend/int
 
 No HA code paths changed in this patch (`git diff v0.1.23..v0.1.23-fix01 -- backend/internal/ha` is empty). This is a security refresh of the Go toolchain and `golang.org/x/*` modules; the v0.1.23 scope above and the v0.1.21 cut still apply.
 
+### 10.19 Scope of v0.1.24 (2026-12-18)
+
+No HA code paths changed in this release (`git diff v0.1.23-fix01..v0.1.24 -- backend/internal/ha` is empty). The release adds account/team sync status and mixed-version reporting, a migration CPU preflight endpoint and dialog warning, explicit unsupported status for native container backup verification, and security CI updates. The v0.1.23 scope above and the v0.1.21 cut still apply.
+
 ## 11. Troubleshooting
 
 | Symptom | Cause | Fix |

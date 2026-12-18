@@ -8,10 +8,14 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 ## [Unreleased]
 
+## [0.1.24] — 2026-12-18
+
 - **Cluster account sync status**: the Users page shows per-peer sync state (synced, pending, conflict or upgrade required), with `GET /api/users/sync/status` and `webkvm-cli users sync-status`. Peers returning HTTP 405 on the sync endpoint are reported as requiring an upgrade while local changes stay pending and retry automatically.
 - **Migration CPU preflight**: `POST /api/vms/{id}/migrate/preflight` and the Migrate dialog check guest CPU compatibility before live migration and explain when the VM must be shut down and migrated offline.
 - **Backup verification scope**: automatic restore verification now identifies native Incus container backups and records them as `unsupported` with a clear message instead of failing under the privileged-archive path; KVM verification is unchanged.
 - **Security CI**: `govulncheck` runs in CI and in a weekly Security workflow; Go 1.26.12 and the updated `golang.org/x/*` modules are covered.
+- **Security baseline**: includes the v0.1.23-fix01 toolchain/dependency refresh (Go 1.26.12, `golang.org/x/net` 0.64.0, Vite 6.4.6).
+- **Verification and limits**: validated with Go short tests, race tests in CI, frontend unit + DOM tests, lint, Prettier, i18n symmetry, build and `govulncheck`. Live mixed-version two-node upgrade, real S3/SFTP/PBS restore, and full browser E2E remain follow-up validation.
 
 ## [0.1.23-fix01] — 2026-12-18
 

@@ -1,7 +1,7 @@
 {
   "name": "webkvm-frontend",
   "private": true,
-  "version": "0.1.23-fix01",
+  "version": "0.1.24",
   "type": "module",
   "engines": {
     "node": ">=20"
