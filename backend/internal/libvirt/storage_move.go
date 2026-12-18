@@ -2,6 +2,7 @@ package libvirt
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"math"
@@ -10,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
+	"time"
 
 	"libvirt.org/go/libvirt"
 
@@ -270,7 +272,11 @@ func (c *Connector) MoveDomainStorage(id, destPool string, onProgress func(pct f
 		// A shared netfs pool must not depend on a local backing file that
 		// other cluster nodes cannot see.
 		if destShared && (d.format == "qcow2" || strings.EqualFold(ext, ".qcow2")) {
-			if ferr := flattenQcow2IfBacked(newPath); ferr != nil {
+			ferr := flattenQcow2IfBacked(newPath)
+			if ferr == nil {
+				_, ferr = sysutil.DefaultRunner.RunWithTimeout("qemu-img", 30*time.Minute, "compare", "-f", "qcow2", "-F", "qcow2", d.path, newPath)
+			}
+			if ferr != nil {
 				_ = os.Remove(newPath)
 				rollback()
 				return fmt.Errorf("flatten %s: %w", filepath.Base(newPath), ferr)
@@ -562,7 +568,25 @@ func (c *Connector) isNetfsPool(name string) bool {
 }
 
 func flattenQcow2IfBacked(path string) error {
-	out, err := sysutil.DefaultRunner.Run(context.Background(), "qemu-img", "rebase", "-b", "", path)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
+	info, err := sysutil.DefaultRunner.Run(ctx, "qemu-img", "info", "-f", "qcow2", "--output=json", path)
+	if err != nil {
+		return err
+	}
+	var meta struct {
+		Base string `json:"backing-filename"`
+	}
+	if err = json.Unmarshal(info, &meta); err != nil {
+		return err
+	}
+	if meta.Base == "" {
+		return nil
+	}
+	if !filepath.IsAbs(meta.Base) {
+		return fmt.Errorf("cannot safely relocate a relative backing chain")
+	}
+	out, err := sysutil.DefaultRunner.Run(ctx, "qemu-img", "rebase", "-f", "qcow2", "-b", "", path)
 	if err != nil {
 		return fmt.Errorf("qemu-img rebase: %w (%s)", err, strings.TrimSpace(string(out)))
 	}

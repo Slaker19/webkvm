@@ -675,7 +675,9 @@ func (c *Connector) ListStorageVolumes(poolName string) ([]models.StorageVolume,
 
 	// Keep libvirt's volume cache current: files created or removed by another
 	// node on a shared pool are invisible until refreshed.
-	_ = pool.Refresh(0)
+	if err := pool.Refresh(0); err != nil {
+		return nil, fmt.Errorf("refresh volume inventory: %w", err)
+	}
 	vols, err := pool.ListAllStorageVolumes(0)
 	if err != nil {
 		return nil, fmt.Errorf("list volumes: %w", err)
@@ -709,7 +711,10 @@ func (c *Connector) ListStorageVolumes(poolName string) ([]models.StorageVolume,
 		v, err := c.classifyVolume(&vols[i], poolName, vms)
 		vols[i].Free()
 		if err != nil {
-			continue
+			for j := i + 1; j < len(vols); j++ {
+				vols[j].Free()
+			}
+			return nil, fmt.Errorf("incomplete volume inventory: %w", err)
 		}
 		v.InUse = used.contains(v)
 		result = append(result, v)

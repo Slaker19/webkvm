@@ -939,6 +939,27 @@ func incusRestorePath(path string) (string, func(), error) {
 	return tmp.Name(), cleanup, nil
 }
 
+func restoreNIC(dev map[string]string, opts compute.ImportOpts) (map[string]string, bool) {
+	if dev != nil && dev["type"] != "nic" {
+		return dev, false
+	}
+	if opts.Network != "" {
+		if dev == nil {
+			dev = incusBridgedNIC("eth0", opts.Network, nil)
+		}
+		delete(dev, "network")
+		dev["nictype"] = "bridged"
+		dev["parent"] = opts.Network
+	}
+	if dev == nil {
+		return nil, false
+	}
+	if !opts.KeepMAC {
+		dev["hwaddr"] = randomMAC()
+	}
+	return dev, opts.Network != "" || !opts.KeepMAC
+}
+
 func (b *IncusBackend) ImportDomain(tarPath, newName, poolName string, opts compute.ImportOpts) (string, string, []string, error) {
 	if b.client == nil {
 		return "", "", nil, errors.New("incus client not initialized")
@@ -1006,6 +1027,7 @@ func (b *IncusBackend) ImportDomain(tarPath, newName, poolName string, opts comp
 			}
 		}
 	}
+	var warnings []string
 	if resolvedName != "" {
 		inst, curETag, gerr := b.client.GetInstance(resolvedName)
 		if gerr == nil {
@@ -1024,23 +1046,11 @@ func (b *IncusBackend) ImportDomain(tarPath, newName, poolName string, opts comp
 				}
 				changed = true
 			}
-			if !opts.KeepMAC {
-				if eth0, ok := inst.Devices["eth0"]; ok {
-					eth0["hwaddr"] = randomMAC()
-					changed = true
-				}
-			}
-			if opts.Network != "" {
+			if nic, update := restoreNIC(inst.Devices["eth0"], opts); update {
 				if inst.Devices == nil {
 					inst.Devices = map[string]map[string]string{}
 				}
-				eth0 := inst.Devices["eth0"]
-				if eth0 == nil {
-					eth0 = map[string]string{"type": "nic", "nictype": "bridged"}
-				}
-				eth0["parent"] = opts.Network
-				eth0["network"] = opts.Network
-				inst.Devices["eth0"] = eth0
+				inst.Devices["eth0"] = nic
 				changed = true
 			}
 			if changed {
@@ -1058,6 +1068,7 @@ func (b *IncusBackend) ImportDomain(tarPath, newName, poolName string, opts comp
 				}
 				put.Devices = inst.Devices
 				if uerr := b.updateInstance(resolvedName, put, curETag, waitOperation); uerr != nil {
+					warnings = append(warnings, "Could not apply restored network or autostart settings: "+uerr.Error())
 					slog.Warn("import: failed to update instance network", "name", resolvedName, "err", uerr)
 				}
 			}
@@ -1068,7 +1079,7 @@ func (b *IncusBackend) ImportDomain(tarPath, newName, poolName string, opts comp
 		opts.OnProgress(100, "done", nil)
 	}
 
-	return resolvedName, resolvedName, nil, nil
+	return resolvedName, resolvedName, warnings, nil
 }
 
 func (b *IncusBackend) ImportOVA(ovaPath, newName, poolName string, _ compute.ImportOpts) (string, string, error) {

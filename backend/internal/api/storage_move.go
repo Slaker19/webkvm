@@ -177,9 +177,11 @@ func (h *Handler) MoveVMStorage(w http.ResponseWriter, r *http.Request) {
 		if err := h.compute.MoveDomainStorage(id, destPool, progress, commit); err != nil {
 			return nil, err
 		}
-		for _, ov := range carried {
-			_ = h.volumeOwners.Set(destPool, ov.name, ov.owner)
-			_ = h.volumeOwners.Delete(ov.srcPool, ov.name)
+		if commit == nil {
+			for _, ov := range carried {
+				_ = h.volumeOwners.Set(destPool, ov.name, ov.owner)
+				_ = h.volumeOwners.Delete(ov.srcPool, ov.name)
+			}
 		}
 		return map[string]any{"vm": id, "pool": destPool}, nil
 	})

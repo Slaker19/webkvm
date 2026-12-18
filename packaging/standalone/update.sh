@@ -102,9 +102,10 @@ if [[ -e "${CLI}" ]]; then
   fi
 fi
 
-# Native packages can install in /usr/local/bin too. Check both paths even
+[[ ! "${CLI}" -ef "${BIN}" && ! "${CLI}" -ef "${UPDATER}" && "${CLI}" != "${UPDATER}" ]] || die "unexpected CLI path"
+# Native packages can install in /usr/local/bin too. Check all paths even
 # when the updater was launched from a checkout or a downloaded asset.
-for path in "${BIN}" "${UPDATER}"; do
+for path in "${BIN}" "${UPDATER}" "${CLI}"; do
   if { command -v dpkg-query >/dev/null && dpkg-query -S -- "${path}" >/dev/null 2>&1; } ||
      { command -v rpm >/dev/null && rpm -qf -- "${path}" >/dev/null 2>&1; } ||
      { command -v pacman >/dev/null && pacman -Qo -- "${path}" >/dev/null 2>&1; }; then

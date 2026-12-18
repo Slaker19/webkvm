@@ -64,7 +64,7 @@ func (h *Handler) migrateVolumeOwnership() {
 		if err != nil {
 			continue
 		}
-		if len(vols) > 0 {
+		if len(vols) > 0 || p.State == "running" || p.State == "active" {
 			poolVols[p.Name] = vols
 		}
 	}
