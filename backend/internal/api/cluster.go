@@ -294,7 +294,7 @@ func (h *Handler) MigrateVM(w http.ResponseWriter, r *http.Request) {
 	if err := h.reconcileMigration(r.Context(), srcNode, dstNode, req.Live, migrationErr); err != nil {
 		if errors.Is(err, libvirt.ErrMigrationUncertain) {
 			slog.Error("vm_migration_uncertain", "vm_id", id, "from", srcNode.Name, "to", dstNode.Name, "err", err)
-			jsonErrCode(w, http.StatusConflict, "migration_location_unknown", "Cannot confirm the VM location. Check both nodes before starting or retrying.")
+			writeMigrationConflict(w, err)
 			return
 		}
 		var ne *libvirt.NodeError
@@ -464,4 +464,13 @@ func (h *Handler) reconcileMigration(ctx context.Context, src, dst nodes.Node, l
 	}
 	slog.Warn("vm_migration_reply_lost", "uuid", attempt.UUID, "destination", dst.Name, "err", err)
 	return nil
+}
+
+func writeMigrationConflict(w http.ResponseWriter, err error) {
+	var residual *libvirt.ResidualDefinitionError
+	if errors.As(err, &residual) {
+		jsonResp(w, http.StatusConflict, map[string]string{"code": "migration_location_unknown", "warning": "residual_definition", "running_node": residual.RunningNode, "residual_node": residual.ResidualNode, "error": residual.Error() + ". Verify both nodes before cleanup or retry. No definition was removed."})
+		return
+	}
+	jsonErrCode(w, http.StatusConflict, "migration_location_unknown", "Cannot confirm the VM location. Check both nodes before starting or retrying.")
 }

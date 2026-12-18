@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"webkvm/internal/sysutil"
 
 	"github.com/klauspost/compress/zstd"
 
@@ -627,6 +628,9 @@ func streamRepackedDisk(ctx context.Context, tw *tar.Writer, input, arcName stri
 	//
 	// Converting to a temp file first costs one extra write of the
 	// compressed image but lets us declare the real size.
+	if err := checkQCOWSpace(ctx, &sysutil.OSCommandRunner{}, qemuImg, input, os.TempDir()); err != nil {
+		return err
+	}
 	tmp, err := os.CreateTemp("", "webkvm-repack-*.qcow2")
 	if err != nil {
 		return fmt.Errorf("repack temp file: %w", err)

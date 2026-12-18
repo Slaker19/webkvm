@@ -296,6 +296,15 @@ func s3StageFileForRestore(tgt Target, filename string, dataDir string) (localPa
 		return "", 0, nil, err
 	}
 	defer obj.Close()
+	info, err := obj.Stat()
+	if err == nil {
+		err = checkSpace(dir, info.Size)
+	}
+	if err != nil {
+		dst.Close()
+		os.RemoveAll(dir)
+		return "", 0, nil, err
+	}
 	n, err := io.Copy(dst, obj)
 	if cerr := dst.Close(); cerr != nil && err == nil {
 		err = cerr
@@ -350,11 +359,13 @@ func stageS3Files(tgt Target, runSuffix string, filenames []string, dataDir stri
 	if prefix != "" {
 		prefix += "/"
 	}
+	sizes := map[string]int64{}
 	var available []string
 	for obj := range cli.ListObjects(context.Background(), tgt.Bucket, minio.ListObjectsOptions{Prefix: prefix}) {
 		if obj.Err != nil {
 			return "", nil, fmt.Errorf("s3 list: %w", obj.Err)
 		}
+		sizes[strings.TrimPrefix(obj.Key, prefix)] = obj.Size
 		available = append(available, strings.TrimPrefix(obj.Key, prefix))
 	}
 	picks, err := selectRemoteRestoreFiles(runSuffix, filenames, available)
@@ -364,6 +375,10 @@ func stageS3Files(tgt Target, runSuffix string, filenames []string, dataDir stri
 
 	dir := filepath.Join(dataDir, "backup-staging", tgt.ID+"-"+randHex(4))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", nil, err
+	}
+	if err := checkSelectedSpace(dir, picks, sizes); err != nil {
+		os.RemoveAll(dir)
 		return "", nil, err
 	}
 	for _, name := range picks {

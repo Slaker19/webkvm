@@ -20,6 +20,18 @@ func (e *MigrationAttemptError) Unwrap() error { return e.Cause }
 
 var ErrMigrationUncertain = errors.New("migration location unknown")
 
+// ResidualDefinitionError describes observations only. Never undefine either domain.
+type ResidualDefinitionError struct{ RunningNode, ResidualNode string }
+
+func (e *ResidualDefinitionError) Error() string {
+	return fmt.Sprintf("migration location unknown: running on %s, shutoff definition on %s", e.RunningNode, e.ResidualNode)
+}
+func (e *ResidualDefinitionError) Unwrap() error { return ErrMigrationUncertain }
+
+type stoppedDefinition struct{ node string }
+
+func (e stoppedDefinition) Error() string { return "shutoff definition on " + e.node }
+
 // A missing definition is authoritative only on a reachable node. An incoming
 // transient domain is not evidence that the handover committed.
 func (p *Pool) migrationPresence(ctx context.Context, n nodes.Node, uuid string, live bool) (bool, error) {
@@ -47,6 +59,9 @@ func (p *Pool) migrationPresence(ctx context.Context, n nodes.Node, uuid string,
 	if err != nil {
 		return false, err
 	}
+	if persistent && live && state == libvirt.DOMAIN_SHUTOFF {
+		return false, stoppedDefinition{n.Name}
+	}
 	if !persistent || (live && state != libvirt.DOMAIN_RUNNING) || (!live && state != libvirt.DOMAIN_SHUTOFF) {
 		return false, fmt.Errorf("unstable domain on %s", n.Name)
 	}
@@ -55,10 +70,18 @@ func (p *Pool) migrationPresence(ctx context.Context, n nodes.Node, uuid string,
 
 func (p *Pool) MigrationAtDestination(ctx context.Context, src, dst nodes.Node, uuid string, live bool) (bool, error) {
 	from, e := p.migrationPresence(ctx, src, uuid, live)
-	if e != nil {
+	var stopped stoppedDefinition
+	if e != nil && !errors.As(e, &stopped) {
 		return false, errors.Join(ErrMigrationUncertain, e)
 	}
-	to, e := p.migrationPresence(ctx, dst, uuid, live)
+	to, other := p.migrationPresence(ctx, dst, uuid, live)
+	if to && errors.As(e, &stopped) {
+		return false, &ResidualDefinitionError{dst.Name, src.Name}
+	}
+	if from && errors.As(other, &stopped) {
+		return false, &ResidualDefinitionError{src.Name, dst.Name}
+	}
+	e = errors.Join(e, other)
 	if e != nil {
 		return false, errors.Join(ErrMigrationUncertain, e)
 	}

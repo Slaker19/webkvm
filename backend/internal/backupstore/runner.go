@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"os/exec"
 	"path"
@@ -28,6 +29,7 @@ import (
 	"webkvm/internal/libvirtbackup"
 	"webkvm/internal/models"
 	"webkvm/internal/safego"
+	"webkvm/internal/sysutil"
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/minio/minio-go/v7"
@@ -1427,6 +1429,13 @@ func (r *Runner) RestoreCheckpoint(
 		for i, fn := range d.files {
 			srcPath := filepath.Join(tgt.Path, fn)
 			dstPath := filepath.Join(subStaging, fn)
+			info, err := os.Stat(srcPath)
+			if err != nil {
+				return "", err
+			}
+			if err = checkSpace(subStaging, info.Size()); err != nil {
+				return "", err
+			}
 			if err := fsutil.CopyFileFast(srcPath, dstPath); err != nil {
 				return "", fmt.Errorf("copy %s to staging: %w", fn, err)
 			}
@@ -1445,6 +1454,9 @@ func (r *Runner) RestoreCheckpoint(
 
 		// Convert the tip to a flat image.
 		tipFile := stagedFiles[len(stagedFiles)-1]
+		if err := checkQCOWSpace(ctx, &sysutil.OSCommandRunner{}, "qemu-img", tipFile, subStaging); err != nil {
+			return "", err
+		}
 		flatFile := filepath.Join(subStaging, "restored-flat.qcow2")
 		cmd := exec.CommandContext(ctx, "qemu-img", "convert", "-O", "qcow2", tipFile, flatFile)
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -2680,17 +2692,16 @@ func isRunSuffix(s string) bool {
 //
 // Tar is invoked with the right decompression flag based
 // on the file extension. .tar.gz uses the built-in -z;
-// .tar.zst requires GNU tar >= 1.31 with --zstd (the
-// default in most modern distros) or piping through zstd.
-// We use --zstd when available; otherwise we pipe through
-// the zstd CLI. We pick whichever is on PATH to keep
-// the restore self-contained.
+// .tar.zst uses the zstd CLI via tar -I.
 func extractOne(ctx context.Context, tgt Target, f restoreFile, destDir string) (string, error) {
 	src := filepath.Join(tgt.Path, f.name)
 	if MaxRestoreSourceBytes > 0 && f.size > MaxRestoreSourceBytes {
 		return "", fmt.Errorf("source archive %s is %d bytes, exceeds cap of %d", f.name, f.size, MaxRestoreSourceBytes)
 	}
-	if err := validateTarMembers(src, f.name); err != nil {
+	if err := scanRestoreArchive(src, f.name, true, destDir); err != nil {
+		if errors.Is(err, ErrDiskFull) {
+			return "", err
+		}
 		return "", fmt.Errorf("archive %s failed safety check: %w", f.name, err)
 	}
 	tctx, cancel := context.WithTimeout(ctx, MaxRestoreDuration)
@@ -2785,6 +2796,10 @@ func CheckRestoreArchive(src, name string) error {
 }
 
 func readRestoreArchive(src, name string, validatePaths bool) error {
+	return scanRestoreArchive(src, name, validatePaths, "")
+}
+func scanRestoreArchive(src, name string, validatePaths bool, dest string) error {
+	var expanded int64
 	f, err := os.Open(src)
 	if err != nil {
 		return fmt.Errorf("open %s for validation: %w", name, err)
@@ -2840,11 +2855,18 @@ func readRestoreArchive(src, name string, validatePaths bool) error {
 				}
 			}
 			_, err := io.Copy(io.Discard, r)
+			if err == nil && dest != "" {
+				return checkSpace(dest, expanded)
+			}
 			return err
 		}
 		if terr != nil {
 			return fmt.Errorf("read tar entry: %w", terr)
 		}
+		if hdr.Size < 0 || expanded > math.MaxInt64-hdr.Size {
+			return ErrDiskFull
+		}
+		expanded += hdr.Size
 		if hdr.Typeflag == tar.TypeReg {
 			name := path.Clean(hdr.Name)
 			switch {
@@ -2974,75 +2996,13 @@ func validateTarMemberName(name string) error {
 	return nil
 }
 
-// buildExtractCmd assembles the right tar command for the
-// archive at src. The decision tree:
-//
-//	.tar.gz  → tar -xzf (built-in gzip)
-//	.tar.zst → if tar supports --zstd, use it directly;
-//	           otherwise pipe through `zstd -d` into `tar -x`
-//
-// We probe tar's --zstd support by trying `tar --zstd --help`
-// once and caching the result (in a process-wide variable)
-// to keep the restore path hot. A tar without --zstd is rare
-// in 2024+ but the fallback keeps us honest.
-var tarSupportsZstd *bool
-
+// Let tar manage one decompressor and its exit status without staging a second archive.
 func buildExtractCmd(ctx context.Context, src, destDir, name string) (*exec.Cmd, error) {
 	if strings.HasSuffix(name, ".tar.gz") {
 		return exec.CommandContext(ctx, "tar", "-xzf", src, "-C", destDir), nil
 	}
 	if strings.HasSuffix(name, ".tar.zst") {
-		if tarSupportsZstd == nil {
-			test := exec.Command("tar", "--zstd", "--help")
-			ok := test.Run() == nil
-			tarSupportsZstd = &ok
-		}
-		if *tarSupportsZstd {
-			return exec.CommandContext(ctx, "tar", "--zstd", "-xf", src, "-C", destDir), nil
-		}
-		// Fallback: pipe zstd -d into tar -x. This is a
-		// two-process pipeline; the timeout applies to the
-		// whole pipeline via the context.
-		zstd, err := exec.LookPath("zstd")
-		if err != nil {
-			return nil, fmt.Errorf("zstd compression detected but neither tar --zstd nor zstd CLI is available: %w", err)
-		}
-		zw := exec.CommandContext(ctx, zstd, "-d", "-c", src)
-		tw := exec.CommandContext(ctx, "tar", "-x", "-C", destDir)
-		tw.Stdin, _ = zw.StdoutPipe()
-		// CombinedOutput-style: collect stderr from both.
-		zw.Stderr = os.Stderr
-		tw.Stderr = os.Stderr
-		if err := zw.Start(); err != nil {
-			return nil, err
-		}
-		if err := tw.Start(); err != nil {
-			_ = zw.Wait()
-			return nil, err
-		}
-		// We can't return a single Cmd that runs both, so
-		// we wrap the pair in a custom type. Easier: just
-		// return the tar and let the caller wait on both.
-		// For now, fall back to: invoke zstd -d on the
-		// source into a temp file, then tar -xf that file.
-		// This is slower (one extra file write) but
-		// doesn't need a custom command type. The temp file
-		// is created next to the extraction destination (a
-		// real disk, e.g. dataDir/restore-<ts>) — never the
-		// system temp dir (/tmp is often a tiny tmpfs that
-		// overflows on multi-GB restores).
-		tmp, err := os.CreateTemp(filepath.Dir(destDir), "webkvm-restore-*.tar")
-		if err != nil {
-			return nil, err
-		}
-		tmpPath := tmp.Name()
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath) // discard; we'll re-create
-		zstdCmd := exec.CommandContext(ctx, zstd, "-dk", "-o", tmpPath, src)
-		if out, err := zstdCmd.CombinedOutput(); err != nil {
-			return nil, fmt.Errorf("zstd -d: %v: %s", err, string(out))
-		}
-		return exec.CommandContext(ctx, "tar", "-xf", tmpPath, "-C", destDir), nil
+		return exec.CommandContext(ctx, "tar", "-I", "zstd", "-xf", src, "-C", destDir), nil
 	}
 	return nil, fmt.Errorf("unsupported archive extension for %s", name)
 }

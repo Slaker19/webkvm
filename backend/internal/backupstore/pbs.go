@@ -107,6 +107,12 @@ func pbsRestoreRun(t Target, suffix, destDir string) ([]string, error) {
 			if snapshot != "" {
 				return nil, errors.New("multiple PBS snapshots match run")
 			}
+			if err := os.MkdirAll(destDir, 0700); err != nil {
+				return nil, err
+			}
+			if err := checkSpace(destDir, entry.file.Size); err != nil {
+				return nil, err
+			}
 			snapshot = entry.snapshot
 		}
 	}

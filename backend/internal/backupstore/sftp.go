@@ -325,6 +325,11 @@ func StageFileForRestore(tgt Target, filename string, dataDir string) (localPath
 		_ = os.RemoveAll(dir)
 		return "", 0, nil, err
 	}
+	if err := checkSpace(dir, info.Size()); err != nil {
+		src.Close()
+		os.RemoveAll(dir)
+		return "", 0, nil, err
+	}
 	local := filepath.Join(dir, filename)
 	dst, err := os.Create(local)
 	if err != nil {
@@ -411,9 +416,11 @@ func stageSFTPFiles(tgt Target, runSuffix string, filenames []string, dataDir st
 	if err != nil && !os.IsNotExist(err) {
 		return "", nil, err
 	}
+	sizes := map[string]int64{}
 	var available []string
 	for _, info := range infos {
 		if !info.IsDir() {
+			sizes[info.Name()] = info.Size()
 			available = append(available, info.Name())
 		}
 	}
@@ -423,6 +430,10 @@ func stageSFTPFiles(tgt Target, runSuffix string, filenames []string, dataDir st
 	}
 	staging := filepath.Join(dataDir, "backup-staging", tgt.ID+"-"+randHex(4))
 	if err := os.MkdirAll(staging, 0o755); err != nil {
+		return "", nil, err
+	}
+	if err := checkSelectedSpace(staging, picks, sizes); err != nil {
+		os.RemoveAll(staging)
 		return "", nil, err
 	}
 	for _, name := range picks {
