@@ -1,7 +1,7 @@
 # WebKVM — Contexto para desarrollo (AGENTS)
 
 > Documento vivo para agentes y humanos.
-> Rama `main`; release en preparación, `v0.1.23` (2026-12-15); última publicada, `v0.1.22`.
+> Rama `main`; release en preparación, `v0.1.23-fix01` (2026-12-18); última publicada, `v0.1.23`.
 
 ## 1. Qué es
 
@@ -18,7 +18,7 @@ Binario único Go ~14 MB, ~15 MB RAM en idle. Gestiona **QEMU/KVM + Incus/LXC** 
 
 ```
 webkvm/
-  backend/           Go (module webkvm, go 1.26.11). 433 .go, ~117k líneas (~76k sin tests)
+  backend/           Go (module webkvm, go 1.26.12). 433 .go, ~117k líneas (~76k sin tests)
     cmd/server/      main.go (1123L) + tls.go — único binario prod
     cmd/cli/         main.go (2007L) — webkvm-cli
     cmd/migrate-disk-names/  one-shot renombrado discos
@@ -102,7 +102,9 @@ Ficheros grandes (orientación, no editar monolitos sin descomponer):
 
 ## 6. Estado actual
 
-- **Estabilidad 0.1.23 (2026-12-15)**: migración en vivo abortada antes de QEMU si la CPU no es compatible (`migration_dest_cpu_incompatible`), migración en frío rechazada con VM encendida (`migration_offline_running`), refresco de volúmenes de pools compartidos, repaso periódico de propiedad de discos, recuperación ante pánicos en la sincronización de usuarios/equipos y tombstones de equipos sin registro activo. Verificado en vivo entre dos nodos con CPU distintas con CPU compatible (`qemu64`) en vivo y CPU `host-passthrough` en frío. La release `v0.1.23` sigue pendiente de publicación.
+- **Seguridad 0.1.23-fix01 (2026-12-18)**: parche de mantenimiento sobre v0.1.23; sube Go a 1.26.12 y los módulos `golang.org/x/*` (`x/net` 0.64.0) para corregir los HIGH de Trivy que bloquearon Docker Publish. Sin cambios de API, UI, almacenamiento ni HA.
+
+- **Estabilidad 0.1.23 (2026-12-15)**: migración en vivo abortada antes de QEMU si la CPU no es compatible (`migration_dest_cpu_incompatible`), migración en frío rechazada con VM encendida (`migration_offline_running`), refresco de volúmenes de pools compartidos, repaso periódico de propiedad de discos, recuperación ante pánicos en la sincronización de usuarios/equipos y tombstones de equipos sin registro activo. Verificado en vivo entre dos nodos con CPU distintas con CPU compatible (`qemu64`) en vivo y CPU `host-passthrough` en frío. La release `v0.1.23` se publicó el 2026-12-18.
 
 - **Interfaz (2026-12-12)**. Inventario compacto con métricas y acciones secundarias plegables, consola directa y barras por defecto. El detalle mantiene visibles las acciones de alimentación y eliminación. Redes y Multiconsola se adaptan al ancho disponible. Pendiente comprobar visualmente el nuevo diseño en el laboratorio.
 

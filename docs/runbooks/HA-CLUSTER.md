@@ -1204,6 +1204,10 @@ No HA code paths changed in this release (`git diff v0.1.21..HEAD -- backend/int
 
 No HA code paths changed in this release (`git diff v0.1.22..HEAD -- backend/internal/ha` is empty). The v0.1.21 cut above still applies; this release covers the cluster move page, KVM migration dialog and remote MultiView consoles, actionable migration/start errors, cluster-wide user account replication with offline merge and tombstones, migration owner/disk ownership carry, netfs qcow2 flattening, and updater CLI installation.
 
+### 10.18 Scope of v0.1.23-fix01 (2026-12-18)
+
+No HA code paths changed in this patch (`git diff v0.1.23..v0.1.23-fix01 -- backend/internal/ha` is empty). This is a security refresh of the Go toolchain and `golang.org/x/*` modules; the v0.1.23 scope above and the v0.1.21 cut still apply.
+
 ## 11. Troubleshooting
 
 | Symptom | Cause | Fix |

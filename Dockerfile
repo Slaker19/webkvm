@@ -41,7 +41,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Install Go matching host architecture (amd64 / arm64)
 RUN ARCH=$(dpkg --print-architecture) && \
-    curl -fsSL "https://go.dev/dl/go1.26.11.linux-${ARCH}.tar.gz" | tar -C /usr/local -xz
+    curl -fsSL "https://go.dev/dl/go1.26.12.linux-${ARCH}.tar.gz" | tar -C /usr/local -xz
 ENV PATH="/usr/local/go/bin:${PATH}"
 
 WORKDIR /src/backend

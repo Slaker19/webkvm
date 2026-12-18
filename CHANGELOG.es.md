@@ -8,6 +8,11 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Sin publicar]
 
+## [0.1.23-fix01] — 2026-12-18
+
+- **Actualización de seguridad**: recompilado con Go 1.26.12 y módulos `golang.org/x/*` actualizados (`x/net` 0.64.0, `x/crypto` 0.60.0, `x/sys` 0.50.0, `x/term` 0.48.0, `x/text` 0.44.0). Corrige los hallazgos HIGH corregibles que bloquearon la puerta de Docker Publish: `CVE-2026-97044`, `CVE-2026-97047`, `CVE-2026-97048`, `CVE-2026-97049` y `CVE-2026-97053` en Go stdlib 1.26.11 y `golang.org/x/net` 0.62.0.
+- **Toolchain**: CI, Release, Docker Publish y el Dockerfile usan ya Go 1.26.12. Sin cambios de API, interfaz, almacenamiento ni HA.
+
 ## [0.1.23] — 2026-12-15
 
 **Clústeres con versiones mixtas.** Actualiza todos los nodos en la misma ventana de mantenimiento. Evita operar con versiones distintas. WebKVM 0.1.22 devuelve HTTP 405 en `POST /api/users/sync` y en ese ciclo tampoco se envían los cambios de equipos. Aplica las revocaciones urgentes manualmente en cada nodo antiguo o restringe el acceso hasta completar la actualización. Verifica usuarios y equipos en cada nodo antes de reabrir el acceso.
@@ -744,6 +749,7 @@ virtualización Linux.
 
 ---
 
+[0.1.23-fix01]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.23-fix01
 [0.1.11]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.11
 [0.1.12]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.12
 [0.1.19]: https://github.com/Slaker19/webkvm/releases/tag/v0.1.19
