@@ -6127,6 +6127,8 @@ export const messages = {
           'The destination node ran out of disk space during migration. Free up space on the target storage and try again.',
         migration_transfer_failed:
           'The migration data transfer was interrupted before completion. Check network stability between the nodes and try again.',
+        migration_offline_running:
+          'Shut down the VM before migrating offline, or enable live migration while it is running.',
         migration_virgl_not_migratable:
           'The VM has 3D acceleration enabled (virtio-vga-gl / virgl), which cannot be live-migrated. Disable 3D acceleration in Hardware & Settings, or shut down the VM and migrate it offline.',
         migration_dest_video_unsupported:
@@ -13174,6 +13176,8 @@ export const messages = {
           'El nodo destino se quedó sin espacio en disco durante la migración. Libera espacio en el almacenamiento destino e inténtalo de nuevo.',
         migration_transfer_failed:
           'La transferencia de la migración se interrumpió antes de completarse. Revisa la estabilidad de la red entre los nodos e inténtalo de nuevo.',
+        migration_offline_running:
+          'Apaga la VM antes de migrar en frío o activa la migración en vivo mientras está encendida.',
         migration_virgl_not_migratable:
           'La VM tiene activada la aceleración 3D (virtio-vga-gl / virgl), que no se puede migrar en vivo. Desactívala en Hardware y Ajustes o apaga la VM y migra en frío.',
         migration_dest_video_unsupported:
@@ -20234,6 +20238,8 @@ export const messages = {
           'El node destí s’ha quedat sense espai en disc durant la migració. Allibera espai a l’emmagatzematge destí i torna-ho a provar.',
         migration_transfer_failed:
           'La transferència de la migració s’ha interromput abans de completar-se. Revisa l’estabilitat de la xarxa entre els nodes i torna-ho a provar.',
+        migration_offline_running:
+          'Atura la VM abans de migrar en fred o activa la migració en viu mentre està encesa.',
         migration_virgl_not_migratable:
           'La VM té activada l’acceleració 3D (virtio-vga-gl / virgl), que no es pot migrar en viu. Desactiva-la a Maquinari i Ajustos o apaga la VM i migra en fred.',
         migration_dest_video_unsupported:

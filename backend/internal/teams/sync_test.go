@@ -105,6 +105,24 @@ func containString(s, sub string) bool {
 	return false
 }
 
+func TestTeamTombstoneFileWithoutTeamsJSONStillRetires(t *testing.T) {
+	dir := t.TempDir()
+	raw := `[{"name":"gone","deleted":true,"revision":4,"revision_node":"node-a"}]`
+	if err := os.WriteFile(filepath.Join(dir, "teams-tombstones.json"), []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.IsRetired("gone") {
+		t.Fatal("tombstone-only store lost retired state")
+	}
+	if recs := s.SyncRecords(); len(recs) != 1 || !recs[0].Deleted || recs[0].Revision != 4 {
+		t.Fatalf("tombstone not exported: %+v", recs)
+	}
+}
+
 func TestTeamLegacyConflictsAreKeptUntilEdited(t *testing.T) {
 	dirA, dirB := t.TempDir(), t.TempDir()
 	write := func(dir, desc string) {

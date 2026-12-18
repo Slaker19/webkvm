@@ -1,6 +1,7 @@
 package libvirt
 
 import (
+	"strings"
 	"testing"
 
 	"libvirt.org/go/libvirt"
@@ -56,5 +57,23 @@ func TestMigrateFlags(t *testing.T) {
 	}
 	if off&libvirt.MIGRATE_LIVE != 0 || off&libvirt.MIGRATE_PEER2PEER != 0 {
 		t.Fatalf("offline migration must not set LIVE/PEER2PEER: got %b", off)
+	}
+}
+
+func TestMigrationCPUDefinition(t *testing.T) {
+	hostCaps := `<capabilities><host><cpu><arch>x86_64</arch><model>EPYC-Rome-v5</model></cpu></host></capabilities>`
+	custom := `<domain><cpu mode='custom' match='exact'><model>EPYC-Milan</model></cpu></domain>`
+	if got := migrationCPUDefinition(custom, hostCaps); !strings.Contains(got, "EPYC-Milan") || !strings.HasPrefix(got, "<cpu") {
+		t.Fatalf("custom CPU definition = %q", got)
+	}
+	passthrough := `<domain><cpu mode='host-passthrough' check='none'/></domain>`
+	if got := migrationCPUDefinition(passthrough, hostCaps); !strings.Contains(got, "EPYC-Rome-v5") {
+		t.Fatalf("host-passthrough CPU definition = %q", got)
+	}
+	if got := migrationCPUDefinition(`<domain><cpu mode='host-model' check='none'/></domain>`, hostCaps); got != "" {
+		t.Fatalf("unexpanded host-model must be left to libvirt, got %q", got)
+	}
+	if got := extractXMLTag(`<domain><cpu mode='custom'><model>x</model></cpu></domain>`, "cpu"); got != `<cpu mode='custom'><model>x</model></cpu>` {
+		t.Fatalf("extractXMLTag = %q", got)
 	}
 }

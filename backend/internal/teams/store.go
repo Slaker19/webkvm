@@ -109,6 +109,7 @@ func New(dataDir string) (*Store, error) {
 		}
 		team.Members = slices.Clone(team.Members)
 		s.teams[name] = team
+		delete(s.retired, name)
 	}
 	for _, name := range disk.Retired {
 		// A name that exists as a team is governed by the team.
@@ -127,7 +128,13 @@ func New(dataDir string) (*Store, error) {
 				s.retired[name] = true
 			} else {
 				delete(s.tombstones, name)
+				delete(s.retired, name)
 			}
+		}
+	}
+	for name := range s.tombstones {
+		if _, active := s.teams[name]; !active {
+			s.retired[name] = true
 		}
 	}
 	return s, nil
@@ -155,6 +162,7 @@ func (s *Store) loadTombstones() error {
 		if old, ok := s.tombstones[t.Name]; !ok || revisionNewer(t.Revision, t.RevisionNode, old.Revision, old.RevisionNode) {
 			s.tombstones[t.Name] = tombstone{Revision: t.Revision, RevisionNode: t.RevisionNode}
 		}
+		s.retired[t.Name] = true
 	}
 	return nil
 }

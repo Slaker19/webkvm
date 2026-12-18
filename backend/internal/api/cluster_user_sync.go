@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"webkvm/internal/nodes"
+	"webkvm/internal/safego"
 )
 
 type clusterUserSync struct {
@@ -55,18 +56,33 @@ func (h *Handler) clusterUserSyncLoop(ctx context.Context) {
 	defer initial.Stop()
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
+	ticks := 0
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-initial.C:
-			h.syncClusterUsersOnce(ctx)
+			h.safeSyncClusterUsersOnce(ctx)
 		case <-ticker.C:
-			h.syncClusterUsersOnce(ctx)
+			h.safeSyncClusterUsersOnce(ctx)
+			// Shared-pool changes made by other nodes (migration cleanup,
+			// remote deletes) are invisible to this node's ownership
+			// registry until a rescan reconciles it.
+			ticks++
+			if ticks%10 == 0 {
+				h.migrateVolumeOwnership()
+			}
 		case <-s.kick:
-			h.syncClusterUsersOnce(ctx)
+			h.safeSyncClusterUsersOnce(ctx)
 		}
 	}
+}
+
+// safeSyncClusterUsersOnce keeps one bad sync cycle from killing the whole
+// process (an unhandled goroutine panic terminates Go).
+func (h *Handler) safeSyncClusterUsersOnce(ctx context.Context) {
+	defer safego.Recover("cluster_user_sync")
+	h.syncClusterUsersOnce(ctx)
 }
 
 // syncClusterUsersOnce pulls each peer's account state, merges it locally and

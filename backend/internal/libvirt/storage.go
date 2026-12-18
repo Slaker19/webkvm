@@ -673,6 +673,9 @@ func (c *Connector) ListStorageVolumes(poolName string) ([]models.StorageVolume,
 	}
 	defer pool.Free()
 
+	// Keep libvirt's volume cache current: files created or removed by another
+	// node on a shared pool are invisible until refreshed.
+	_ = pool.Refresh(0)
 	vols, err := pool.ListAllStorageVolumes(0)
 	if err != nil {
 		return nil, fmt.Errorf("list volumes: %w", err)

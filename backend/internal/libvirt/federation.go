@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"time"
 
 	"libvirt.org/go/libvirt"
@@ -131,6 +132,19 @@ func (c *Connector) MigrateDomainVia(ctx context.Context, dest *Connector, id st
 	if dconn == nil {
 		return errors.New("destination connection lost")
 	}
+	if live {
+		if err := c.checkLiveMigrationCPU(dconn, dom); err != nil {
+			return err
+		}
+	} else {
+		state, _, err := dom.GetState()
+		if err != nil {
+			return err
+		}
+		if state != libvirt.DOMAIN_SHUTOFF {
+			return errors.New("offline migration requires a stopped VM")
+		}
+	}
 	type result struct {
 		moved *libvirt.Domain
 		err   error
@@ -159,6 +173,83 @@ func (c *Connector) MigrateDomainVia(ctx context.Context, dest *Connector, id st
 		r.moved.Free()
 	}
 	return nil
+}
+
+// checkLiveMigrationCPU rejects a live migration when the source guest CPU
+// cannot be reproduced on the destination host. Without this, libvirt with
+// host-passthrough across different CPU models fails inside QEMU with a
+// generic channel error that looks like a network failure.
+func (c *Connector) checkLiveMigrationCPU(dconn *libvirt.Connect, dom *libvirt.Domain) error {
+	// Inactive XML carries the configured CPU model; live XML is expanded
+	// with QEMU-added features (hypervisor, x2apic, ...) that CompareCPU
+	// rejects even on the same host.
+	domXML, err := dom.GetXMLDesc(libvirt.DOMAIN_XML_INACTIVE)
+	if err != nil {
+		return nil
+	}
+	var caps string
+	if cpu := extractXMLTag(domXML, "cpu"); strings.Contains(cpu, "host-passthrough") ||
+		strings.Contains(cpu, "mode='maximum'") || strings.Contains(cpu, "mode=\"maximum\"") {
+		if conn := c.Get(); conn != nil {
+			caps, _ = conn.GetCapabilities()
+		}
+	}
+	cpuXML := migrationCPUDefinition(domXML, caps)
+	if cpuXML == "" {
+		return nil
+	}
+	res, err := dconn.CompareCPU(cpuXML, 0)
+	if err == nil && res == libvirt.CPU_COMPARE_INCOMPATIBLE {
+		return errors.New("guest cpu is incompatible with the destination host CPU")
+	}
+	return nil
+}
+
+// migrationCPUDefinition returns the CPU XML to compare against the
+// destination host. host-passthrough has no model in the domain XML, so its
+// effective CPU is the source host's CPU description.
+func migrationCPUDefinition(domainXML, hostCaps string) string {
+	cpu := extractXMLTag(domainXML, "cpu")
+	if cpu == "" {
+		return ""
+	}
+	if strings.Contains(cpu, "host-passthrough") ||
+		strings.Contains(cpu, "mode='maximum'") || strings.Contains(cpu, "mode=\"maximum\"") {
+		cpu = extractXMLTag(extractXMLTag(hostCaps, "host"), "cpu")
+	}
+	if cpu == "" || !strings.Contains(cpu, "<model") {
+		return ""
+	}
+	return cpu
+}
+
+// extractXMLTag returns the first exact <tag>...</tag> element in doc.
+func extractXMLTag(doc, tag string) string {
+	open := "<" + tag
+	for off := 0; ; {
+		i := strings.Index(doc[off:], open)
+		if i < 0 {
+			return ""
+		}
+		i += off
+		next := i + len(open)
+		if next < len(doc) && (doc[next] == ' ' || doc[next] == '>' || doc[next] == '\t' || doc[next] == '\n') {
+			tagEnd := strings.Index(doc[i:], ">")
+			if tagEnd < 0 {
+				return ""
+			}
+			if tagEnd > 0 && doc[i+tagEnd-1] == '/' {
+				return doc[i : i+tagEnd+1]
+			}
+			closeTag := "</" + tag + ">"
+			end := strings.Index(doc[i:], closeTag)
+			if end < 0 {
+				return ""
+			}
+			return doc[i : i+end+len(closeTag)]
+		}
+		off = i + 1
+	}
 }
 
 // MigrateDomain migrates the named domain from this connector to a

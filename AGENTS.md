@@ -102,6 +102,8 @@ Ficheros grandes (orientación, no editar monolitos sin descomponer):
 
 ## 6. Estado actual
 
+- **Estabilidad 0.1.23 (2026-12-15)**: migración en vivo abortada antes de QEMU si la CPU no es compatible (`migration_dest_cpu_incompatible`), migración en frío rechazada con VM encendida (`migration_offline_running`), refresco de volúmenes de pools compartidos, repaso periódico de propiedad de discos, recuperación ante pánicos en la sincronización de usuarios/equipos y tombstones de equipos sin registro activo. Verificado en vivo entre dos nodos con CPU distintas con CPU compatible (`qemu64`) en vivo y CPU `host-passthrough` en frío. La release `v0.1.23` sigue pendiente de publicación.
+
 - **Interfaz (2026-12-12)**. Inventario compacto con métricas y acciones secundarias plegables, consola directa y barras por defecto. El detalle mantiene visibles las acciones de alimentación y eliminación. Redes y Multiconsola se adaptan al ancho disponible. Pendiente comprobar visualmente el nuevo diseño en el laboratorio.
 
 - **Cloud-init (2026-12-12)**. Si el reloj repite una marca de tiempo, el almacén de snippets busca el siguiente ID libre bajo bloqueo. Una prueba con reloj detenido cubre tres altas y el rechazo de duplicados explícitos.

@@ -368,6 +368,8 @@ func migrateErrorResponse(err error) (int, string, string) {
 	case strings.Contains(lower, "cpu is incompatible"),
 		strings.Contains(lower, "host cpu does not provide required features"),
 		strings.Contains(lower, "guest cpu is not compatible"),
+		strings.Contains(lower, "guest cpu doesn't match specification"),
+		strings.Contains(lower, "guest cpu does not match specification"),
 		strings.Contains(lower, "unknown cpu model"),
 		strings.Contains(lower, "baseline cpu"):
 		return http.StatusConflict, "migration_dest_cpu_incompatible",
@@ -394,6 +396,9 @@ func migrateErrorResponse(err error) (int, string, string) {
 		strings.Contains(lower, "permission denied") && (strings.Contains(lower, "qcow2") || strings.Contains(lower, "storage") || strings.Contains(lower, "image") || strings.Contains(lower, "blockdev")):
 		return http.StatusConflict, "migration_storage_permission",
 			"The destination node cannot open or lock the VM's disk image (permission denied or write lock held). Check shared storage permissions (libvirt-qemu:libvirt-qemu) and ensure no other VM is using the disk."
+	case strings.Contains(lower, "offline migration requires a stopped vm"):
+		return http.StatusConflict, "migration_offline_running",
+			"Shut down the VM before migrating offline, or enable live migration while it is running."
 	case strings.Contains(lower, "unsafe migration"),
 		strings.Contains(lower, "migration may lead to data corruption"):
 		return http.StatusConflict, "migration_unsafe_cache",
