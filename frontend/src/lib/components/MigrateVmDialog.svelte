@@ -24,6 +24,9 @@
   let targetSharedPool = $state('');
   let busy = $state(false);
   let error = $state('');
+  let cpuBlocked = $state(false);
+  let preflightSeq = 0;
+  let lastPreflightKey = '';
 
   const targets = $derived(kvmMigrateTargets(nodes, vm));
   const selectedNode = $derived(targets.find((n) => n.name === target) || null);
@@ -59,8 +62,15 @@
     selectedNode?.status === 'offline' || !!selectedNode?.draining
   );
   const canSubmit = $derived(
-    !!target && !offlineBlocked && !offlineNeedsStop && !targetUnavailable && !busy
+    !!target && !offlineBlocked && !offlineNeedsStop && !targetUnavailable && !cpuBlocked && !busy
   );
+  const preflightKey = $derived.by(() => {
+    if (!open || !target || !selectedNode || !live || accel3dBlocked) return '';
+    const sourceNode = isRemoteVm(vm) ? vm.node || '' : '';
+    const destArg =
+      selectedNode.type === 'local' || selectedNode.id === 'local' ? 'local' : selectedNode.name;
+    return `${vm?.id || ''}|${sourceNode}|${destArg}|${live}|${effectiveShared}`;
+  });
 
   $effect(() => {
     if (open) {
@@ -72,8 +82,34 @@
         targetSharedPool = sharedPools[0]?.name || '';
       }
       error = '';
+      cpuBlocked = false;
+      lastPreflightKey = '';
     }
   });
+
+  $effect(() => {
+    const key = preflightKey;
+    if (!key || key === lastPreflightKey) return;
+    lastPreflightKey = key;
+    void runPreflight();
+  });
+
+  async function runPreflight() {
+    const seq = ++preflightSeq;
+    cpuBlocked = false;
+    if (!selectedNode) return;
+    const sourceNode = isRemoteVm(vm) ? vm.node || '' : '';
+    const destArg =
+      selectedNode.type === 'local' || selectedNode.id === 'local' ? 'local' : selectedNode.name;
+    try {
+      await api.preflightMigrateVM(vm.id, sourceNode, destArg, live, effectiveShared);
+    } catch (e) {
+      if (seq !== preflightSeq) return;
+      if (e?.code === 'migration_dest_cpu_incompatible') {
+        cpuBlocked = true;
+      }
+    }
+  }
 
   async function submit() {
     if (!canSubmit || !selectedNode) return;
@@ -207,6 +243,11 @@
       {#if accel3dBlocked}
         <p class="text-warning" role="status" data-testid="migrate-3d-warning">
           {t('remote.migrate.live3DBlocked')}
+        </p>
+      {/if}
+      {#if cpuBlocked}
+        <p class="text-warning" role="status" data-testid="migrate-cpu-warning">
+          {t('remote.migrate.cpuIncompatible')}
         </p>
       {/if}
 

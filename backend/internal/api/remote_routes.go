@@ -65,6 +65,7 @@ func (h *Handler) mountGeneralVMRoutes(r chi.Router, mode routeMode) {
 		r.Post("/suspend", h.SuspendVM)
 		r.Post("/resume", h.ResumeVM)
 		r.Post("/migrate", h.MigrateVM)
+		r.Post("/migrate/preflight", h.PreflightVMMigrate)
 		r.Post("/move", h.MoveVM)
 		r.Put("/managed", h.SetWorkloadManaged)
 
@@ -226,6 +227,7 @@ var vmRouteClasses = map[string]routeClass{
 	"POST /suspend":                        classA,
 	"POST /resume":                         classA,
 	"POST /migrate":                        classB, // client-orchestrated (Pool.MigrateDomain)
+	"POST /migrate/preflight":              classB, // destination CPU compatibility check
 	"POST /move":                           classL, // Incus cluster members only
 	"PUT /managed":                         classA, // local state keyed by (node,hv,id)
 	"POST /disks":                          classB, // pools of the node; no local media/zvol

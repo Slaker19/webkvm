@@ -307,6 +307,7 @@ func NewRouter(
 			r.Post("/", h.CreateUser)
 			r.Post("/import", h.ImportUser)
 			r.Post("/sync", h.SyncUsers)
+			r.Get("/sync/status", h.SyncUsersStatus)
 			r.Post("/sync/now", h.SyncUsersNow)
 			r.Post("/sync/promote", h.PromoteUsers)
 			r.Put("/{username}", h.UpdateUser)

@@ -107,6 +107,31 @@ func MigrationURI(n nodes.Node) string {
 	return "tcp://" + host
 }
 
+// CheckLiveMigrationCPU verifies that the source guest CPU can be reproduced
+// on the destination host before a live migration starts. It is used by the
+// API preflight endpoint and mirrors the check inside MigrateDomainVia.
+func (c *Connector) CheckLiveMigrationCPU(dest *Connector, id string) error {
+	if dest == nil {
+		return errors.New("destination connector is required")
+	}
+	if err := c.ensureConnected(); err != nil {
+		return err
+	}
+	if err := dest.ensureConnected(); err != nil {
+		return err
+	}
+	dom, err := c.lookupDomain(id)
+	if err != nil {
+		return err
+	}
+	defer dom.Free()
+	dconn := dest.Get()
+	if dconn == nil {
+		return errors.New("destination connection lost")
+	}
+	return c.checkLiveMigrationCPU(dconn, dom)
+}
+
 // MigrateDomainVia is MigrateDomainTo with an explicit migration URI (see
 // MigrationURI; "" keeps libvirt's default) and a context: when ctx ends
 // before the migration does (client gone, timeout) the running job is

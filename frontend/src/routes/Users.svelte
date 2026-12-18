@@ -19,6 +19,8 @@
   let error = $state('');
   let search = $state('');
   let page = $state(0);
+  let syncStatus = $state(null);
+  let syncBusy = $state(false);
   const PAGE_SIZE = 10;
 
   // Dialog state. One component serves both flows: `formMode` selects
@@ -46,6 +48,14 @@
   });
 
   const usernames = $derived(users.map((u) => u.username));
+
+  const syncPeers = $derived(syncStatus?.peers || []);
+  const syncUpgradeNodes = $derived(syncStatus?.upgrade_required || []);
+  const syncErrorPeers = $derived(syncPeers.filter((p) => p.status === 'error'));
+  const syncConflictNames = $derived([
+    ...(syncStatus?.conflicts || []),
+    ...(syncStatus?.team_conflicts || []),
+  ]);
 
   const filtered = $derived.by(() => {
     const q = search.toLowerCase().trim();
@@ -77,6 +87,28 @@
       error = e.message;
     } finally {
       loading = false;
+    }
+    loadSyncStatus();
+  }
+
+  async function loadSyncStatus() {
+    try {
+      syncStatus = await api.clusterSyncStatus();
+    } catch {
+      syncStatus = null;
+    }
+  }
+
+  async function syncNow() {
+    if (syncBusy) return;
+    syncBusy = true;
+    try {
+      await api.syncUsersNow();
+      await loadSyncStatus();
+    } catch (e) {
+      toast.error(e.message);
+    } finally {
+      syncBusy = false;
     }
   }
 
@@ -249,6 +281,42 @@
 
   {#if error}
     <div class="mb-4"><Alert variant="error">{error}</Alert></div>
+  {/if}
+
+  {#if syncPeers.length > 0}
+    <div
+      class="mb-4 rounded-lg border border-border bg-card px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2"
+      data-testid="cluster-sync-status"
+    >
+      <div class="flex items-start gap-2 min-w-0">
+        <span
+          class="mt-1 w-2 h-2 rounded-full shrink-0 {syncUpgradeNodes.length ||
+          syncErrorPeers.length ||
+          syncConflictNames.length ||
+          syncStatus?.pending
+            ? 'bg-warning'
+            : 'bg-success'}"
+        ></span>
+        <span class="text-foreground">
+          {#if syncUpgradeNodes.length}
+            {t('users.sync.peerUpgradeRequired', { nodes: syncUpgradeNodes.join(', ') })}
+          {:else if syncErrorPeers.length}
+            <span title={syncErrorPeers.map((p) => `${p.node}: ${p.error || ''}`).join('\n')}>
+              {t('users.sync.error', { nodes: syncErrorPeers.map((p) => p.node).join(', ') })}
+            </span>
+          {:else if syncConflictNames.length}
+            {t('users.sync.conflicts', { names: syncConflictNames.join(', ') })}
+          {:else if syncStatus?.pending}
+            {t('users.sync.pending')}
+          {:else}
+            {t('users.sync.ok')}
+          {/if}
+        </span>
+      </div>
+      <Button variant="outline" size="sm" disabled={syncBusy} onclick={syncNow}>
+        {syncBusy ? t('users.sync.syncing') : t('users.sync.retryNow')}
+      </Button>
+    </div>
   {/if}
 
   {#if loading}

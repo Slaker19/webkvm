@@ -255,6 +255,11 @@ func (h *Handler) runVerifyRestore(ctx context.Context, t backupstore.Target, vm
 	if err := backupstore.CheckRestoreArchive(sourcePath, sourceFilename); err != nil {
 		return fail("archive: %v", err)
 	}
+	if _, combined := h.compute.(*compute.Combined); combined && compute.IsIncusBackupArchive(sourcePath) {
+		rec.Outcome = "unsupported"
+		rec.Error = "automatic restore verification supports KVM backups only; restore this container backup manually"
+		return finish()
+	}
 	if err := h.ensureVerifyNetwork(ctx); err != nil {
 		return fail("%v", err)
 	}

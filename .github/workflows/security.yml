@@ -1,0 +1,39 @@
+name: Security
+
+on:
+  schedule:
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: "1.26.12"
+
+jobs:
+  govulncheck:
+    name: Go vulnerability scan
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+          cache: true
+          cache-dependency-path: backend/go.sum
+
+      - name: Install libvirt dev headers
+        run: |
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -iname '*microsoft*' -delete || true
+          sudo sed -i '/packages\.microsoft\.com/d' /etc/apt/sources.list || true
+          sudo apt-get update
+          sudo apt-get install -y libvirt-dev pkg-config qemu-utils
+
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...

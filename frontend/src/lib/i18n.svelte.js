@@ -2918,6 +2918,17 @@ export const messages = {
       revokeSessionsShort: 'Log out',
       title: 'Users',
       subtitle: 'Manage user accounts and roles',
+      sync: {
+        ok: 'Accounts and teams are synchronized with all nodes',
+        pending: 'Some changes are pending synchronization; retrying automatically',
+        peerUpgradeRequired:
+          'Node {nodes} does not support account sync yet. Update it in the same maintenance window; changes remain pending and retry automatically.',
+        error: 'Could not synchronize with {nodes}; retrying automatically',
+        conflicts:
+          'Sync conflicts: {names}. Resolve them by editing the account or with users promote.',
+        retryNow: 'Sync now',
+        syncing: 'Syncing…',
+      },
       adminFullAccessNotice:
         'Admins have full access to every capability. Granular restrictions do not apply.',
       presets: 'Presets',
@@ -6306,6 +6317,8 @@ export const messages = {
         liveDisabled: 'Start the VM to use live migration.',
         live3DBlocked:
           '3D acceleration is enabled on this VM (virtio-vga-gl). Live migration is not supported with 3D: disable 3D in Hardware & Settings, or shut down the VM to migrate it offline.',
+        cpuIncompatible:
+          'This VM CPU cannot be reproduced on the destination host, so live migration is not possible. Shut down the VM and migrate it offline, or change its CPU mode to a compatible model (e.g. qemu64).',
         offlineNeedsStop:
           'Shut down the VM before migrating offline (uncheck live migration only after the VM is stopped).',
         sharedStorage: 'Shared storage (same disk path on both nodes)',
@@ -9915,6 +9928,17 @@ export const messages = {
       revokeSessionsShort: 'Cerrar sesión',
       title: 'Usuarios',
       subtitle: 'Gestiona cuentas de usuario y roles',
+      sync: {
+        ok: 'Las cuentas y equipos están sincronizados con todos los nodos',
+        pending: 'Hay cambios pendientes de sincronizar; reintentando automáticamente',
+        peerUpgradeRequired:
+          'El nodo {nodes} aún no soporta la sincronización de cuentas. Actualízalo en la misma ventana; los cambios quedan pendientes y se reintentan automáticamente.',
+        error: 'No se pudo sincronizar con {nodes}; reintentando automáticamente',
+        conflicts:
+          'Conflictos de sincronización: {names}. Resuélvelos editando la cuenta o con users promote.',
+        retryNow: 'Sincronizar ahora',
+        syncing: 'Sincronizando…',
+      },
       adminFullAccessNotice:
         'Los administradores tienen acceso completo a todas las capacidades. No aplican restricciones granulares.',
       presets: 'Preajustes',
@@ -13367,6 +13391,8 @@ export const messages = {
         liveDisabled: 'Arranca la VM para usar migración en vivo.',
         live3DBlocked:
           'Esta VM tiene activada la aceleración 3D (virtio-vga-gl). La migración en vivo no admite 3D: desactívala en Hardware y Ajustes o apaga la VM para migrar en frío.',
+        cpuIncompatible:
+          'La CPU de esta VM no se puede reproducir en el nodo destino, así que la migración en vivo no es posible. Apaga la VM y migra en frío, o cambia su modo de CPU a un modelo compatible (p. ej. qemu64).',
         offlineNeedsStop:
           'Apaga la VM antes de migrar en frío (desmarca la migración en vivo solo con la VM parada).',
         sharedStorage: 'Almacenamiento compartido (misma ruta de disco en ambos nodos)',
@@ -16983,6 +17009,17 @@ export const messages = {
       revokeSessionsShort: 'Tancar sessió',
       title: 'Usuaris',
       subtitle: "Gestiona comptes d'usuari i rols",
+      sync: {
+        ok: 'Els comptes i equips estan sincronitzats amb tots els nodes',
+        pending: 'Hi ha canvis pendents de sincronitzar; reintentant automàticament',
+        peerUpgradeRequired:
+          'El node {nodes} encara no admet la sincronització de comptes. Actualitza’l a la mateixa finestra; els canvis queden pendents i es reintenten automàticament.',
+        error: 'No s’ha pogut sincronitzar amb {nodes}; reintentant automàticament',
+        conflicts:
+          'Conflictes de sincronització: {names}. Resol-los editant el compte o amb users promote.',
+        retryNow: 'Sincronitza ara',
+        syncing: 'Sincronitzant…',
+      },
       adminFullAccessNotice:
         'Els administradors tenen accés complet a totes les capacitats. No apliquen restriccions granulars.',
       presets: 'Predefinits',
@@ -20436,6 +20473,8 @@ export const messages = {
         liveDisabled: 'Arrenca la VM per fer migració en viu.',
         live3DBlocked:
           'Aquesta VM té activada l’acceleració 3D (virtio-vga-gl). La migració en viu no admet 3D: desactiva-la a Maquinari i Ajustos o apaga la VM per migrar en fred.',
+        cpuIncompatible:
+          'La CPU d’aquesta VM no es pot reproduir al node destí, així que la migració en viu no és possible. Apaga la VM i migra en fred, o canvia el seu mode de CPU a un model compatible (p. ex. qemu64).',
         offlineNeedsStop:
           'Apaga la VM abans de migrar en fred (desmarca la migració en viu només amb la VM aturada).',
         sharedStorage: 'Emmagatzematge compartit (mateixa ruta de disc als dos nodes)',

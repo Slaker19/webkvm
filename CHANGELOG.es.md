@@ -8,6 +8,11 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Sin publicar]
 
+- **Estado de sincronización de cuentas**: la página de Usuarios muestra el estado por nodo (sincronizado, pendiente, conflicto o actualización requerida), con `GET /api/users/sync/status` y `webkvm-cli users sync-status`. Los nodos que responden HTTP 405 al endpoint de sincronización aparecen como pendientes de actualizar mientras los cambios locales permanecen en cola y se reintentan automáticamente.
+- **Preflight de CPU en migración**: `POST /api/vms/{id}/migrate/preflight` y el diálogo de migración comprueban la compatibilidad de CPU antes de una migración en vivo y explican cuándo hay que apagar la VM y migrar en frío.
+- **Alcance de verificación de copias**: la verificación automática de restauración identifica ahora las copias nativas de contenedores Incus y las registra como `unsupported` con un mensaje claro en vez de fallar por la ruta de archivos privilegiados; la verificación de KVM no cambia.
+- **CI de seguridad**: `govulncheck` se ejecuta en CI y en un workflow semanal de Security, cubriendo Go 1.26.12 y los módulos `golang.org/x/*` actualizados.
+
 ## [0.1.23-fix01] — 2026-12-18
 
 - **Actualización de seguridad**: recompilado con Go 1.26.12 y módulos `golang.org/x/*` actualizados (`x/net` 0.64.0, `x/crypto` 0.60.0, `x/sys` 0.50.0, `x/term` 0.48.0, `x/text` 0.44.0). Corrige los hallazgos HIGH corregibles que bloquearon la puerta de Docker Publish: `CVE-2026-97044`, `CVE-2026-97047`, `CVE-2026-97048`, `CVE-2026-97049` y `CVE-2026-97053` en Go stdlib 1.26.11 y `golang.org/x/net` 0.62.0.

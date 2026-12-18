@@ -15,17 +15,111 @@ import (
 type clusterUserSync struct {
 	mu   sync.Mutex
 	kick chan struct{}
+
+	statusMu sync.RWMutex
+	status   clusterUserSyncStatus
 }
 
 type userSyncPeerResult struct {
-	Node          string   `json:"node"`
-	Applied       int      `json:"applied"`
-	Deleted       int      `json:"deleted"`
-	Conflicts     []string `json:"conflicts,omitempty"`
-	TeamsApplied  int      `json:"teams_applied,omitempty"`
-	TeamsDeleted  int      `json:"teams_deleted,omitempty"`
-	TeamConflicts []string `json:"team_conflicts,omitempty"`
-	Error         string   `json:"error,omitempty"`
+	Node          string    `json:"node"`
+	Status        string    `json:"status,omitempty"` // ok | conflict | upgrade_required | error
+	Code          string    `json:"code,omitempty"`
+	Pending       bool      `json:"pending,omitempty"`
+	LastAttempt   time.Time `json:"last_attempt,omitempty"`
+	Applied       int       `json:"applied"`
+	Deleted       int       `json:"deleted"`
+	Conflicts     []string  `json:"conflicts,omitempty"`
+	TeamsApplied  int       `json:"teams_applied,omitempty"`
+	TeamsDeleted  int       `json:"teams_deleted,omitempty"`
+	TeamConflicts []string  `json:"team_conflicts,omitempty"`
+	Error         string    `json:"error,omitempty"`
+}
+
+type clusterUserSyncStatus struct {
+	LastRun         time.Time            `json:"last_run,omitempty"`
+	Peers           []userSyncPeerResult `json:"peers"`
+	Pending         bool                 `json:"pending"`
+	UpgradeRequired []string             `json:"upgrade_required,omitempty"`
+	Conflicts       []string             `json:"conflicts,omitempty"`
+	TeamConflicts   []string             `json:"team_conflicts,omitempty"`
+}
+
+func classifySyncError(msg string) (code, status string) {
+	lower := strings.ToLower(msg)
+	if strings.Contains(lower, "returned http 405") ||
+		strings.Contains(lower, "returned http 404") ||
+		strings.Contains(lower, "returned http 501") {
+		return "peer_upgrade_required", "upgrade_required"
+	}
+	return "sync_failed", "error"
+}
+
+func appendUniqueStrings(dst []string, items ...string) []string {
+	for _, item := range items {
+		if item == "" {
+			continue
+		}
+		found := false
+		for _, existing := range dst {
+			if existing == item {
+				found = true
+				break
+			}
+		}
+		if !found {
+			dst = append(dst, item)
+		}
+	}
+	return dst
+}
+
+func (s *clusterUserSync) recordStatus(results []userSyncPeerResult, now time.Time) []userSyncPeerResult {
+	peers := append([]userSyncPeerResult(nil), results...)
+	status := clusterUserSyncStatus{
+		LastRun: now,
+		Peers:   peers,
+	}
+	for i := range peers {
+		p := &peers[i]
+		p.LastAttempt = now
+		if p.Error == "" {
+			if len(p.Conflicts) > 0 || len(p.TeamConflicts) > 0 {
+				p.Status = "conflict"
+			} else {
+				p.Status = "ok"
+			}
+		} else if p.Status == "" {
+			p.Code, p.Status = classifySyncError(p.Error)
+		}
+		if p.Pending {
+			status.Pending = true
+		}
+		if p.Code == "peer_upgrade_required" {
+			status.UpgradeRequired = appendUniqueStrings(status.UpgradeRequired, p.Node)
+		}
+		status.Conflicts = appendUniqueStrings(status.Conflicts, p.Conflicts...)
+		status.TeamConflicts = appendUniqueStrings(status.TeamConflicts, p.TeamConflicts...)
+	}
+	status.Peers = peers
+	s.statusMu.Lock()
+	s.status = status
+	s.statusMu.Unlock()
+	return peers
+}
+
+func (h *Handler) userSyncStatusSnapshot() clusterUserSyncStatus {
+	if h == nil {
+		return clusterUserSyncStatus{Peers: []userSyncPeerResult{}}
+	}
+	s := h.ensureUserSync()
+	s.statusMu.RLock()
+	defer s.statusMu.RUnlock()
+	out := s.status
+	out.Peers = append([]userSyncPeerResult(nil), s.status.Peers...)
+	if out.Peers == nil {
+		out.Peers = []userSyncPeerResult{}
+	}
+	return out
 }
 
 func (h *Handler) ensureUserSync() *clusterUserSync {
@@ -144,34 +238,45 @@ func (h *Handler) syncClusterUsersOnce(ctx context.Context) []userSyncPeerResult
 			}
 			needTeamsPush = h.teams.HasUnpushed(snap.Teams)
 		}
-		if needUsersPush || needTeamsPush {
+		usersPending, teamsPending := needUsersPush, needTeamsPush
+		if usersPending || teamsPending {
+			recordErr := func(err error) {
+				if err != nil && res.Error == "" {
+					res.Error = err.Error()
+				}
+			}
 			auth, aerr := h.readRemoteNodeAuth(pctx, n, snap)
 			if aerr != nil {
-				res.Error = aerr.Error()
+				recordErr(aerr)
 				slog.Debug("user_sync_auth_failed", "node", n.Name, "err", aerr)
 			} else {
-				if needUsersPush {
+				if usersPending {
 					payload, merr := json.Marshal(h.userStore.SyncRecords())
 					if merr != nil {
-						res.Error = merr.Error()
+						recordErr(merr)
 					} else if _, perr := h.postRemoteNodeAPI(pctx, n, auth, "/api/users/sync", payload); perr != nil {
-						res.Error = perr.Error()
+						recordErr(perr)
 						slog.Debug("user_sync_push_failed", "node", n.Name, "err", perr)
+					} else {
+						usersPending = false
 					}
 				}
-				if needTeamsPush && res.Error == "" {
+				if teamsPending {
 					payload, merr := json.Marshal(h.teams.SyncRecords())
 					if merr != nil {
-						res.Error = merr.Error()
+						recordErr(merr)
 					} else if _, perr := h.postRemoteNodeAPI(pctx, n, auth, "/api/teams/sync", payload); perr != nil {
-						res.Error = perr.Error()
+						recordErr(perr)
 						slog.Debug("team_sync_push_failed", "node", n.Name, "err", perr)
+					} else {
+						teamsPending = false
 					}
 				}
 			}
 		}
+		res.Pending = usersPending || teamsPending
 		cancel()
 		results = append(results, res)
 	}
-	return results
+	return s.recordStatus(results, time.Now().UTC())
 }

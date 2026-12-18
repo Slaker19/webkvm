@@ -448,6 +448,20 @@ func (p *Pool) MigrateDomain(ctx context.Context, src, dst nodes.Node, id string
 	return s.MigrateDomainVia(ctx, d, id, live, sharedStorage, MigrationURI(dst))
 }
 
+// CheckLiveMigrationCPU checks guest CPU compatibility against dst without
+// moving or modifying the domain.
+func (p *Pool) CheckLiveMigrationCPU(ctx context.Context, src, dst nodes.Node, id string) error {
+	s, err := p.Connector(ctx, src)
+	if err != nil {
+		return err
+	}
+	d, err := p.Connector(ctx, dst)
+	if err != nil {
+		return err
+	}
+	return s.CheckLiveMigrationCPU(d, id)
+}
+
 var defaultPool atomic.Pointer[Pool]
 
 // SetDefaultPool registers the process-wide pool used by the URI-based

@@ -101,6 +101,13 @@ func (h *Handler) SyncUsersNow(w http.ResponseWriter, r *http.Request) {
 	jsonResp(w, http.StatusOK, map[string]any{"synced": results})
 }
 
+// SyncUsersStatus reports the outcome of the last account/team replication
+// cycle, including peers that still reject the sync endpoint (0.1.22 returns
+// HTTP 405) and local records waiting to be pushed.
+func (h *Handler) SyncUsersStatus(w http.ResponseWriter, r *http.Request) {
+	jsonResp(w, http.StatusOK, h.userSyncStatusSnapshot())
+}
+
 // ImportUser creates a missing account carried by a VM migration from
 // another node. Existing local accounts are never overwritten.
 func (h *Handler) ImportUser(w http.ResponseWriter, r *http.Request) {

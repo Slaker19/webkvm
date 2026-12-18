@@ -207,6 +207,85 @@ func (h *Handler) resolveMigrationNode(sel string) (nodes.Node, bool) {
 	return h.nodeForTarget(sel)
 }
 
+// PreflightVMMigrate checks migration prerequisites before the user confirms:
+// for live migration it compares the guest CPU against the destination host
+// and returns the same stable error code as MigrateVM when incompatible.
+func (h *Handler) PreflightVMMigrate(w http.ResponseWriter, r *http.Request) {
+	if err := h.requirePermission(r, "control_power"); err != nil {
+		jsonErr(w, http.StatusForbidden, err.Error())
+		return
+	}
+	id := chi.URLParam(r, "id")
+	if h.rejectPacemakerManagedStrict(w, r, id, ha.KindKVM) {
+		return
+	}
+	var req struct {
+		Node          string `json:"node"`
+		Live          bool   `json:"live"`
+		SharedStorage bool   `json:"shared_storage"`
+	}
+	if err := decodeBody(r, &req); err != nil {
+		jsonErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if req.Node == "" {
+		jsonErr(w, http.StatusBadRequest, "destination node is required")
+		return
+	}
+	var srcNode, dstNode nodes.Node
+	var ok bool
+	if h.isRemote() {
+		srcNode = h.remote.node
+	} else if srcNode, ok = h.resolveMigrationNode(r.URL.Query().Get("node")); !ok {
+		jsonErrCode(w, http.StatusNotFound, "node_not_found", fmt.Sprintf("source node %q not found", r.URL.Query().Get("node")))
+		return
+	}
+	sourceLocal := srcNode.IsLocal()
+	destLocal := isLocalNode(req.Node)
+	if dn, found := h.nodeForTarget(req.Node); found && dn.IsLocal() {
+		destLocal = true
+	}
+	if !sourceLocal || !destLocal {
+		if _, role, _ := audit.FromRequest(r); role != models.RoleAdmin {
+			jsonErr(w, http.StatusForbidden, "migrating to or from a remote node is restricted to administrators")
+			return
+		}
+	}
+	if dstNode, ok = h.resolveMigrationNode(req.Node); !ok || !dstNode.Enabled || dstNode.Driver() != nodes.BackendLibvirt {
+		jsonErrCode(w, http.StatusNotFound, "node_not_found", fmt.Sprintf("node %q not found", req.Node))
+		return
+	}
+	if !srcNode.Enabled || srcNode.Driver() != nodes.BackendLibvirt {
+		jsonErrCode(w, http.StatusNotFound, "node_not_found", fmt.Sprintf("source node %q not found or disabled", srcNode.Name))
+		return
+	}
+	if srcNode.ID == dstNode.ID {
+		jsonErrCode(w, http.StatusBadRequest, "same_node", "source and destination nodes are the same")
+		return
+	}
+	if dstNode.Draining {
+		jsonErrCode(w, http.StatusConflict, "target_draining", "destination node is draining")
+		return
+	}
+	if req.Live {
+		if h.libvirtPool == nil {
+			jsonErrCode(w, http.StatusServiceUnavailable, "pool_unavailable", "remote libvirt connections are not initialized")
+			return
+		}
+		if err := h.libvirtPool.CheckLiveMigrationCPU(r.Context(), srcNode, dstNode, id); err != nil {
+			var ne *libvirt.NodeError
+			if errors.As(err, &ne) {
+				writeNodeError(w, srcNode, err)
+				return
+			}
+			status, code, msg := migrateErrorResponse(err)
+			jsonErrCode(w, status, code, msg)
+			return
+		}
+	}
+	jsonResp(w, http.StatusOK, map[string]any{"ok": true, "live": req.Live})
+}
+
 // MigrateVM moves a VM to another cluster node. The destination is the
 // request body's "node"; the source is the node the VM currently lives on
 // (?node= query param, empty = local). Live migration requires the domain

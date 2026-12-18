@@ -13,6 +13,7 @@ vi.mock('$lib/stores/auth.svelte.js', () => {
   const api = {
     moveVM: ok('moveVM'),
     migrateVM: ok('migrateVM'),
+    preflightMigrateVM: vi.fn(() => Promise.resolve({ ok: true })),
     moveVMStorage: ok('moveVMStorage'),
     waitJob: ok('waitJob'),
     shutdownVM: ok('shutdownVM'),
@@ -67,6 +68,8 @@ beforeEach(() => {
   localStorage.setItem('webkvm.locale', 'en');
   fx.calls = [];
   fx.failWith = null;
+  api.preflightMigrateVM.mockReset();
+  api.preflightMigrateVM.mockResolvedValue({ ok: true });
   navigate.mockClear?.();
 });
 afterEach(() => {
@@ -440,6 +443,31 @@ describe('MigrateVmDialog', () => {
     btn(document.body, 'Migrate').click();
     await settle();
     expect(document.querySelector('[data-testid=migrate-error]').textContent).toContain('3D');
+    expect(fx.calls).toEqual([]);
+  });
+  it('blocks live migration before submit when the destination CPU is incompatible', async () => {
+    api.preflightMigrateVM.mockRejectedValue({
+      code: 'migration_dest_cpu_incompatible',
+      message: 'cpu incompatible',
+    });
+    await render(MigrateVmDialog, {
+      open: true,
+      vm: {
+        id: 'vm-cpu',
+        name: 'vm-cpu',
+        state: 'running',
+        hypervisor: 'kvm',
+        disks: [{ source: '/mnt/kvm-shared/vm-cpu.qcow2' }],
+      },
+      nodes,
+      pools: [{ name: 'kvm-shared', type: 'netfs', path: '/mnt/kvm-shared' }],
+    });
+    expect(document.querySelector('[data-testid=migrate-cpu-warning]')).not.toBeNull();
+    expect(document.querySelector('[data-testid=migrate-cpu-warning]').textContent).toContain(
+      'CPU'
+    );
+    btn(document.body, 'Migrate').click();
+    await settle();
     expect(fx.calls).toEqual([]);
   });
   it('blocks offline migration while the VM is still running', async () => {

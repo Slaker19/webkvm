@@ -272,6 +272,7 @@ User & Token Commands:
   users sync-state     Print all local account records and tombstones as JSON
   users apply          Merge a peer account snapshot from stdin (admin)
   users sync           Run one cluster user sync cycle now (admin)
+  users sync-status    Show peer sync state, pending changes and conflicts (admin)
   users promote <user...>  Make these local accounts win sync conflicts (admin)
   tokens list          List API tokens
   tokens create <name> Create new API token
@@ -1933,6 +1934,43 @@ func runUsers(c *client, cmd []string) error {
 			return printRawJSON(out)
 		}
 		fmt.Println("user sync requested")
+		return nil
+
+	case "sync-status":
+		out, err := c.get("/api/users/sync/status")
+		if err != nil {
+			return err
+		}
+		if jsonOutput {
+			return printRawJSON(out)
+		}
+		var st struct {
+			LastRun         string   `json:"last_run"`
+			Pending         bool     `json:"pending"`
+			UpgradeRequired []string `json:"upgrade_required"`
+			Conflicts       []string `json:"conflicts"`
+			TeamConflicts   []string `json:"team_conflicts"`
+			Peers           []struct {
+				Node    string `json:"node"`
+				Status  string `json:"status"`
+				Code    string `json:"code"`
+				Error   string `json:"error"`
+				Pending bool   `json:"pending"`
+			} `json:"peers"`
+		}
+		if err := json.Unmarshal(out, &st); err != nil {
+			return fmt.Errorf("parse sync status: %w", err)
+		}
+		fmt.Printf("last_run=%s pending=%t peers=%d\n", st.LastRun, st.Pending, len(st.Peers))
+		for _, p := range st.Peers {
+			fmt.Printf("  %s status=%s code=%s pending=%t error=%s\n", p.Node, p.Status, p.Code, p.Pending, p.Error)
+		}
+		if len(st.UpgradeRequired) > 0 {
+			fmt.Printf("upgrade_required=%s\n", strings.Join(st.UpgradeRequired, ","))
+		}
+		if len(st.Conflicts)+len(st.TeamConflicts) > 0 {
+			fmt.Printf("conflicts=%s team_conflicts=%s\n", strings.Join(st.Conflicts, ","), strings.Join(st.TeamConflicts, ","))
+		}
 		return nil
 
 	case "promote":

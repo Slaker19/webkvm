@@ -479,6 +479,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ node: destNode, live, shared_storage: sharedStorage }),
     }),
+  preflightMigrateVM: (id, sourceNode, destNode, live = true, sharedStorage = false) =>
+    request(`/vms/${id}/migrate/preflight${nodeQuery(sourceNode)}`, {
+      method: 'POST',
+      body: JSON.stringify({ node: destNode, live, shared_storage: sharedStorage }),
+    }),
   // Autostart toggles libvirtd's per-VM autostart flag (not the
   // host's "auto-start VMs at boot" master switch, which is
   // controlled separately by systemd/libvirtd config). The flag
@@ -875,6 +880,8 @@ export const api = {
 
   // --- users ---
   listUsers: () => request('/users'),
+  clusterSyncStatus: () => request('/users/sync/status'),
+  syncUsersNow: () => request('/users/sync/now', { method: 'POST' }),
   createUser: (data) => request('/users', { method: 'POST', body: JSON.stringify(data) }),
   updateUser: (username, data) =>
     request(`/users/${username}`, { method: 'PUT', body: JSON.stringify(data) }),

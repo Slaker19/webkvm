@@ -72,6 +72,9 @@ jobs:
         run: |
           go run github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.6 run --timeout=5m
 
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
       - name: go test (with race detector + coverage)
         run: |
           set +e

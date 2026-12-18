@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 	"webkvm/internal/backupstore"
@@ -138,8 +139,8 @@ func regressionVerify(t *testing.T, b compute.Backend) verifyRecord {
 func TestRegressionIncusVerification(t *testing.T) {
 	b := &regressionBackend{netKind: "isolated"}
 	rec := regressionVerify(t, compute.NewCombined(b, &regressionBackend{netKind: "isolated"}))
-	if rec.Outcome != "unsupported" {
-		t.Fatalf("native Incus verification: %s", rec.Error)
+	if rec.Outcome != "unsupported" || !strings.Contains(rec.Error, "container backup") {
+		t.Fatalf("native Incus verification: %s %s", rec.Outcome, rec.Error)
 	}
 }
 func TestRegressionVerificationCleanup(t *testing.T) {

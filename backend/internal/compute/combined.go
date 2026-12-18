@@ -750,6 +750,12 @@ func openArchiveLayers(tarPath string) (io.Reader, func(), error) {
 	}
 }
 
+// IsIncusBackupArchive reports whether tarPath looks like a native Incus
+// instance backup rather than a KVM archive.
+func IsIncusBackupArchive(tarPath string) bool {
+	return isIncusBackupArchive(tarPath)
+}
+
 func isIncusBackupArchive(tarPath string) bool {
 	r, cleanup, err := openArchiveLayers(tarPath)
 	if err != nil {

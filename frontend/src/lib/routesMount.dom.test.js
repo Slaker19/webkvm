@@ -200,6 +200,28 @@ describe('Frontend: all 22 routes mount without unhandled errors', () => {
     }, 30000);
   }
 
+  it('shows pending sync and old-peer warning on the Users page', async () => {
+    const auth = await import('$lib/stores/auth.svelte.js');
+    const previous = auth.api.clusterSyncStatus;
+    auth.api.clusterSyncStatus = () =>
+      Promise.resolve({
+        peers: [{ node: 'old-node', status: 'upgrade_required', code: 'peer_upgrade_required' }],
+        upgrade_required: ['old-node'],
+        pending: true,
+      });
+    try {
+      const mod = await import('../routes/Users.svelte');
+      app = mount(mod.default, { target });
+      await settle();
+      const banner = target.querySelector('[data-testid=cluster-sync-status]');
+      expect(banner).not.toBeNull();
+      expect(banner.textContent).toContain('old-node');
+      expect(banner.textContent).toContain('does not support account sync');
+    } finally {
+      auth.api.clusterSyncStatus = previous;
+    }
+  });
+
   it('shows an operational bridge uplink as up alongside the take-down action', async () => {
     localStorage.setItem('webkvm.locale', 'en');
     const mod = await import('../routes/Networks.svelte');
