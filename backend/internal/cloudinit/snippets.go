@@ -456,6 +456,15 @@ func (s *SnippetStore) Get(id string) (Snippet, bool) {
 	return sn, ok
 }
 
+func validateSnippetType(t string) error {
+	switch t {
+	case "user-data", "meta-data", "network-config":
+		return nil
+	default:
+		return fmt.Errorf("invalid snippet type %q: must be one of user-data, meta-data, network-config", t)
+	}
+}
+
 // Create registers a new custom snippet.
 func (s *SnippetStore) Create(sn Snippet) (Snippet, error) {
 	if sn.Name == "" {
@@ -466,6 +475,8 @@ func (s *SnippetStore) Create(sn Snippet) (Snippet, error) {
 	}
 	if sn.Type == "" {
 		sn.Type = "user-data"
+	} else if err := validateSnippetType(sn.Type); err != nil {
+		return Snippet{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -514,6 +525,9 @@ func (s *SnippetStore) Update(sn Snippet) (Snippet, error) {
 		existing.Content = sn.Content
 	}
 	if sn.Type != "" {
+		if err := validateSnippetType(sn.Type); err != nil {
+			return Snippet{}, err
+		}
 		existing.Type = sn.Type
 	}
 	if existing.Owner == "" && sn.Owner != "" {

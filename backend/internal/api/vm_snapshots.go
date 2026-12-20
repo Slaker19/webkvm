@@ -223,9 +223,23 @@ func (h *Handler) RevertSnapshot(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, http.StatusConflict, err.Error())
 			return
 		}
+		if isDiskOnlySnapshotRevertErr(err) {
+			jsonErr(w, http.StatusConflict, "cannot revert a disk-only snapshot directly; only full (disk+memory) snapshots can be reverted")
+			return
+		}
 		h.vmActionErr(w, err, nil)
 		return
 	}
 	h.audit.Log(auditFor(r, "vm.snapshot_revert", id, map[string]interface{}{"snap": sid}))
 	jsonResp(w, http.StatusOK, map[string]string{"status": "reverted"})
+}
+
+func isDiskOnlySnapshotRevertErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "disk-snapshot") ||
+		strings.Contains(low, "refusing snapshot reversion") ||
+		strings.Contains(low, "invalid target domain state")
 }

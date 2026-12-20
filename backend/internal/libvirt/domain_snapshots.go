@@ -442,11 +442,13 @@ func (c *Connector) CreateSnapshot(domainID string, req models.CreateSnapshotReq
 
 	c.chownDiskChain(dom)
 
+	now := time.Now().UTC()
 	snap := models.Snapshot{
-		ID:          req.Name,
-		Name:        req.Name,
-		Description: req.Description,
-		CreatedAt:   time.Now().UTC().Format(time.RFC3339),
+		ID:           req.Name,
+		Name:         req.Name,
+		Description:  req.Description,
+		CreatedAt:    now.Format(time.RFC3339),
+		CreationTime: now.Unix(),
 	}
 
 	// Best-effort: enrich the response with the data size at

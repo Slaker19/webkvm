@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/url"
 	"strings"
 	"testing"
@@ -105,5 +106,17 @@ func TestWorkloadStarterTimesOutOnHungBackend(t *testing.T) {
 	}
 	if time.Since(start) > 2*time.Second {
 		t.Fatalf("Start blocked too long: %s", time.Since(start))
+	}
+}
+
+func TestIsDiskOnlySnapshotRevertErr(t *testing.T) {
+	if isDiskOnlySnapshotRevertErr(nil) {
+		t.Fatal("nil error must not match")
+	}
+	if !isDiskOnlySnapshotRevertErr(errors.New("Invalid target domain state 'disk-snapshot'. Refusing snapshot reversion")) {
+		t.Fatal("expected disk-snapshot revert error to match")
+	}
+	if isDiskOnlySnapshotRevertErr(errors.New("permission denied")) {
+		t.Fatal("unrelated error must not match")
 	}
 }
