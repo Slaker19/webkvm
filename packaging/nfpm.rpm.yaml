@@ -77,18 +77,28 @@ depends:
   - tar
   - zstd
   - xz
-  - libvirt-daemon-kvm
+  - xorriso
+  - libvirt-daemon
+  - libvirt-daemon-driver-qemu
+  - libvirt-daemon-driver-storage
+  - libvirt-daemon-driver-network
+  - libvirt-daemon-driver-interface
+  - libvirt-daemon-driver-nodedev
+  - libvirt-daemon-driver-nwfilter
+  - libvirt-daemon-driver-secret
+  - libvirt-daemon-config-network
   - libvirt-client
-  - qemu-kvm
+  - qemu-kvm-core
   - qemu-img
   - edk2-ovmf
   - swtpm
   - swtpm-tools
   - dnsmasq
+  - dnsmasq-utils
   - bridge-utils
   - virt-install
   - nftables
-  - iptables
+  - iptables-nft
   - nfs-utils
   - cifs-utils
   - samba-client
@@ -98,6 +108,7 @@ depends:
   - xfsprogs
   - btrfs-progs
   - f2fs-tools
+  - smartmontools
 recommends:
   - incus
   - mdadm
@@ -105,4 +116,4 @@ recommends:
   - libglvnd-egl
   - libglvnd-glx
   - mesa-libgbm
-  - mesa-libGLES
+  - libglvnd-gles

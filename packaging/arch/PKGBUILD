@@ -3,7 +3,7 @@
 # endorsed or audited by WebKVM.
 # Maintainer of this reference file: WebKVM <Slaker19@users.noreply.github.com>
 # Precompiled upstream binary + systemd unit (no toolchain needed).
-# Tag stays v0.1.13; pkgver uses underscore (hyphens are illegal in pkgver).
+# Tag stays v0.1.24; pkgver uses underscore (hyphens are illegal in pkgver).
 pkgname=webkvm-bin
 _pkgver=0.1.24
 pkgver=${_pkgver}
@@ -16,7 +16,7 @@ depends=('ca-certificates' 'curl' 'openssl' 'libisoburn' 'xz' 'libvirt' 'qemu-fu
          'qemu-img' 'swtpm' 'edk2-ovmf' 'python' 'iproute2' 'procps-ng' 'util-linux'
          'tar' 'zstd' 'virt-install' 'dnsmasq' 'nftables' 'iptables'
          'nfs-utils' 'cifs-utils' 'smbclient' 'gptfdisk' 'parted' 'e2fsprogs'
-         'xfsprogs' 'btrfs-progs' 'f2fs-tools')
+         'xfsprogs' 'btrfs-progs' 'f2fs-tools' 'smartmontools')
 optdepends=('incus: LXC container backend (WEBKVM_INCUS_ENABLED=1)'
             'mdadm: Linux Software RAID management')
 provides=('webkvm')
@@ -24,17 +24,21 @@ conflicts=('webkvm')
 backup=('etc/default/webkvm')
 install=webkvm-bin.install
 source=("https://github.com/Slaker19/webkvm/releases/download/v0.1.24/webkvm-0.1.24.tar.gz")
-# SHA-256 of the published v0.1.13 tarball (from the release SHA256SUMS).
-sha256sums=('499578aefea148ad0607cad6a10f911ed74a1d6498be02d747e23c811827e1fa')
+# SHA-256 of the v0.1.24 tarball (from the release SHA256SUMS).
+sha256sums=('ca7a05f73f5120cc37b566acc0361c412f9d73beafc84748d74848c10f39f45f')
 
 package() {
   # Upstream tarball layout: backend/webkvm (+webkvm-cli), scripts, install.sh, ...
   install -Dm0755 backend/webkvm "${pkgdir}/usr/local/bin/webkvm"
   install -Dm0755 backend/webkvm-cli "${pkgdir}/usr/local/bin/webkvm-cli"
+  install -Dm0755 packaging/standalone/update.sh "${pkgdir}/usr/local/bin/webkvm-update"
   # Packaged units live in /usr/lib on Arch (not /etc like the .deb).
   install -Dm0644 scripts/webkvm.service "${pkgdir}/usr/lib/systemd/system/webkvm.service"
   install -Dm0644 packaging/nfpm/webkvm.default "${pkgdir}/etc/default/webkvm"
-  # OCF agent ocf:webkvm:incus (inert until a Pacemaker resource uses it).
+  install -Dm0755 scripts/setup-network.sh "${pkgdir}/usr/share/webkvm/setup-network.sh"
+  install -Dm0755 packaging/nfpm/postinstall.sh "${pkgdir}/usr/share/webkvm/postinstall.sh"
+  # OCF agents (inert until a Pacemaker resource uses them).
+  install -Dm755 packaging/ocf/webkvm "${pkgdir}/usr/lib/ocf/resource.d/webkvm/webkvm"
   install -Dm755 packaging/ocf/incus "${pkgdir}/usr/lib/ocf/resource.d/webkvm/incus"
   install -Dm0644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
   install -Dm0644 CHANGELOG.md "${pkgdir}/usr/share/doc/${pkgname}/CHANGELOG.md"

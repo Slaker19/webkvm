@@ -203,7 +203,7 @@ if [[ "${SOURCE_MODE}" == 1 ]]; then
     fi
     # Backend
     log "building backend..."
-    (cd backend && CGO_ENABLED=1 go build -trimpath \
+    (cd backend && CGO_ENABLED=1 go build -tags libvirt_dlopen -trimpath \
       -ldflags "-s -w -X main.Version=${VERSION} -X main.Commit=${COMMIT}" -o webkvm ./cmd/server)
     log "building CLI..."
     (cd backend && CGO_ENABLED=0 go build -trimpath \

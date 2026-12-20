@@ -56,7 +56,7 @@ COPY backend/ ./
 COPY --from=frontend-builder /src/frontend/dist ./internal/frontend/dist
 
 ARG VERSION=0.1.13
-RUN CGO_ENABLED=1 go build -ldflags="-s -w -X main.Version=${VERSION}" -o /out/webkvm ./cmd/server && \
+RUN CGO_ENABLED=1 go build -tags libvirt_dlopen -ldflags="-s -w -X main.Version=${VERSION}" -o /out/webkvm ./cmd/server && \
     CGO_ENABLED=0 go build -ldflags="-s -w -X main.Version=${VERSION}" -o /out/webkvm-cli ./cmd/cli
 
 # ==============================================================================

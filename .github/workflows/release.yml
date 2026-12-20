@@ -104,7 +104,7 @@ jobs:
           echo "embedded dist hash verified: $a"
           cd backend
           BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          CGO_ENABLED=1 go build -trimpath -buildvcs=false \
+          CGO_ENABLED=1 go build -tags libvirt_dlopen -trimpath -buildvcs=false \
             -ldflags "-s -w -X 'main.Version=$VERSION' -X 'main.BuildTime=$BUILD_TIME' -X 'main.Commit=$COMMIT'" \
             -o webkvm ./cmd/server/
           CGO_ENABLED=0 go build -trimpath -buildvcs=false \
@@ -123,6 +123,8 @@ jobs:
             packaging/standalone/uninstall.sh \
             packaging/standalone/update.sh \
             packaging/nfpm/webkvm.default \
+            packaging/nfpm/postinstall.sh \
+            packaging/ocf \
             scripts/setup-network.sh scripts/setup-bridge.sh \
             scripts/webkvm.service \
             scripts/Caddyfile scripts/generate-self-signed.sh \

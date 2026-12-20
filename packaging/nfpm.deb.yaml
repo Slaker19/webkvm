@@ -76,14 +76,17 @@ depends:
   - tar
   - zstd
   - xz-utils
+  - xorriso
   - libvirt-daemon-system
   - libvirt-clients
+  - libvirt-daemon-driver-qemu
   - qemu-system-x86
   - qemu-utils
   - ovmf
   - swtpm
   - swtpm-tools
   - dnsmasq-base
+  - dnsmasq-utils
   - bridge-utils
   - virtinst
   - nftables
@@ -97,6 +100,7 @@ depends:
   - xfsprogs
   - btrfs-progs
   - f2fs-tools
+  - smartmontools
 recommends:
   - incus
   - mdadm

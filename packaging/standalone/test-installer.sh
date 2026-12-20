@@ -110,6 +110,34 @@ grep -F 'gdisk' "${ROOT}/packaging/nfpm.rpm.yaml" >/dev/null
 grep -F 'gptfdisk' "${ROOT}/packaging/arch/PKGBUILD" >/dev/null
 grep -F 'gdisk' "${ROOT}/Dockerfile" >/dev/null
 
+# One portable server binary: libvirt is opened with dlopen so the artifact
+# does not require symbol versions newer than the distro's libvirt (Ubuntu
+# 24.04 has 10.0 while Debian 13/Fedora/Arch ship newer majors).
+for shipped_in in \
+  "${ROOT}/Makefile" \
+  "${ROOT}/.github/workflows/release.yml" \
+  "${ROOT}/Dockerfile" \
+  "${ROOT}/packaging/standalone/update.sh"; do
+  grep -F 'libvirt_dlopen' "${shipped_in}" >/dev/null
+done
+
+# The shared unit must tolerate a missing data dir on a fresh native
+# package install (Arch post-install starts it before /opt/webkvm exists).
+grep -Eq '^ReadWritePaths=-/opt/webkvm([[:space:]]|$)' "${ROOT}/scripts/webkvm.service"
+# Fedora 44 names packages differently than the old RHEL-oriented list.
+grep -F 'qemu-kvm-core' "${ROOT}/packaging/nfpm.rpm.yaml" >/dev/null
+grep -F 'iptables-nft' "${ROOT}/packaging/nfpm.rpm.yaml" >/dev/null
+grep -F 'libvirt-daemon-driver-qemu' "${ROOT}/packaging/nfpm.rpm.yaml" >/dev/null
+# The reference Arch package ships the same setup/updater/OCF assets.
+for asset in \
+  'packaging/standalone/update.sh' \
+  'scripts/setup-network.sh' \
+  'packaging/nfpm/postinstall.sh' \
+  'packaging/ocf/webkvm' \
+  'packaging/ocf/incus'; do
+  grep -F "${asset}" "${ROOT}/packaging/arch/PKGBUILD" >/dev/null
+done
+
 # update.sh must match what `make dist` actually publishes (raw binary
 # asset + SHA256SUMS with bare filenames), never a tarball as binary.
 grep -F 'webkvm-cli' "${ROOT}/packaging/standalone/update.sh" >/dev/null

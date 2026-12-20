@@ -85,7 +85,7 @@ build-backend: build-frontend
 	  rm -rf internal/frontend/dist && \
 	  mkdir -p internal/frontend/dist && \
 	  cp -r ../frontend/dist/* internal/frontend/dist/
-	cd backend && CGO_ENABLED=1 go build -trimpath -buildvcs=false -ldflags "$(LDFLAGS)" -o webkvm ./cmd/server/
+	cd backend && CGO_ENABLED=1 go build -tags libvirt_dlopen -trimpath -buildvcs=false -ldflags "$(LDFLAGS)" -o webkvm ./cmd/server/
 	@echo "Backend built -> backend/webkvm (v$(VERSION))"
 
 # cli — build the standalone REST client (webkvm-cli). It is a pure Go
@@ -132,6 +132,8 @@ dist: binary
 		packaging/standalone/uninstall.sh \
 		packaging/standalone/update.sh \
 		packaging/nfpm/webkvm.default \
+		packaging/nfpm/postinstall.sh \
+		packaging/ocf \
 		scripts/setup-network.sh scripts/setup-bridge.sh \
 		scripts/webkvm.service \
 		scripts/Caddyfile scripts/generate-self-signed.sh \
