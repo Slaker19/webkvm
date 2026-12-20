@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -11,6 +12,12 @@ import (
 	"webkvm/internal/compute"
 	"webkvm/internal/models"
 )
+
+var validSnapshotNameRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$`)
+
+func isValidSnapshotName(name string) bool {
+	return validSnapshotNameRe.MatchString(name)
+}
 
 // SnapshotWithVM is a models.Snapshot tagged with the VM it belongs
 // to, for the cross-fleet snapshots view.
@@ -126,6 +133,10 @@ func (h *Handler) CreateSnapshot(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Name == "" {
 		jsonErr(w, http.StatusBadRequest, "name is required")
+		return
+	}
+	if !isValidSnapshotName(req.Name) {
+		jsonErr(w, http.StatusBadRequest, "snapshot name must be 1-64 characters of letters, digits, '.', '_' or '-' and start with a letter, digit or '_'")
 		return
 	}
 	// A memory (RAM+disk) snapshot can take a while on a busy VM; run it

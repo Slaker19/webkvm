@@ -416,7 +416,7 @@
       const { vnc_ticket } = await api.getVNCTicket(vmId);
       const modeParam = mode === 'spice' ? '&mode=spice' : '';
       window.open(
-        `/console/${vmId}?vt=${encodeURIComponent(vnc_ticket)}${modeParam}`,
+        `/console/${encodeURIComponent(vmId)}?vt=${encodeURIComponent(vnc_ticket)}${modeParam}`,
         '_blank',
         'noopener,noreferrer'
       );

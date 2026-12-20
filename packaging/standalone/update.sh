@@ -17,6 +17,7 @@ REPO_DIR="${WEBKVM_REPO_DIR:-$(cd "${SCRIPT_DIR}/../.." && pwd)}"
 BIN="${WEBKVM_BIN:-}"
 SERVICE="webkvm.service"
 SOURCE_MODE=0
+ALLOW_DOWNGRADE=0
 
 log()  { printf '[webkvm-update] %s\n' "$*"; }
 die()  { printf '[webkvm-update] ERROR: %s\n' "$*" >&2; exit 1; }
@@ -26,6 +27,8 @@ webkvm updater — installs the latest release, or rebuilds from a checkout.
 
 Usage:
   webkvm-update            update from the latest verified GitHub release
+  webkvm-update --allow-downgrade
+                           allow installing an older GitHub release over a newer local build
   webkvm-update --source   update from the local checkout (git pull + build)
   webkvm-update --install-updater
                            install this already verified script without updating the service
@@ -40,11 +43,12 @@ USAGE
 # to a release update: a typo like --sources must not install a different
 # build than the operator asked for.
 case "${1:-}" in
-  "")         ;;
-  --source)   SOURCE_MODE=1 ;;
+  "")                ;;
+  --allow-downgrade) ALLOW_DOWNGRADE=1 ;;
+  --source)          SOURCE_MODE=1 ;;
   --install-updater) ;;
-  -h|--help)  usage; exit 0 ;;
-  *)          usage >&2; die "unknown argument: $1" ;;
+  -h|--help)         usage; exit 0 ;;
+  *)                 usage >&2; die "unknown argument: $1" ;;
 esac
 [[ $# -le 1 ]] || die "too many arguments"
 
@@ -219,6 +223,35 @@ else
     die "could not look up the latest release"
   TAG=$(sed -nE 's/.*"tag_name":[[:space:]]*"([^"]+)".*/\1/p' <<< "${RELEASE}")
   [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-fix[0-9]+)?$ ]] || die "invalid stable release tag: ${TAG}"
+  # Refuse silent downgrades (e.g. local 0.1.24 vs latest GitHub v0.1.23-fix01)
+  # unless --allow-downgrade is explicitly passed.
+  INSTALLED_SEMVER="$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+(-fix[0-9]+)?' <<< "${CURRENT_VER:-}" | head -1 || true)"
+  if [[ -n "${INSTALLED_SEMVER}" && "${ALLOW_DOWNGRADE}" != 1 ]]; then
+    TARGET_VER="${TAG#v}"
+    if command -v python3 >/dev/null 2>&1; then
+      CMP=$(python3 - "${INSTALLED_SEMVER}" "${TARGET_VER}" <<'PY'
+import re, sys
+def key(v):
+    m = re.match(r'^(\d+)\.(\d+)\.(\d+)(?:-fix(\d+))?$', v)
+    if not m:
+        return None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4) or 0))
+a, b = key(sys.argv[1]), key(sys.argv[2])
+if a is None or b is None:
+    print("unknown")
+elif a > b:
+    print("downgrade")
+elif a == b:
+    print("same")
+else:
+    print("upgrade")
+PY
+)
+      if [[ "${CMP}" == "downgrade" ]]; then
+        die "refusing to downgrade installed version ${INSTALLED_SEMVER} to ${TARGET_VER} (pass --allow-downgrade to override)"
+      fi
+    fi
+  fi
   RELEASE_URL="https://github.com/Slaker19/webkvm/releases/download/${TAG}"
   TMP="$(mktemp -d)"
   download "${RELEASE_URL}/SHA256SUMS" -o "${TMP}/SHA256SUMS" || die "could not download SHA256SUMS for ${TAG}"

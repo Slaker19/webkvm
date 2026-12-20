@@ -117,7 +117,7 @@
   function openPopout() {
     if (!vmId || remote) return;
     const modeParam = consoleMode === 'spice' ? '&mode=spice' : '';
-    const url = `/console/${vmId}?vt=${encodeURIComponent(vncTicket)}${modeParam}`;
+    const url = `/console/${encodeURIComponent(vmId)}?vt=${encodeURIComponent(vncTicket)}${modeParam}`;
     window.open(url, '_blank', 'noopener,noreferrer');
   }
 
@@ -313,7 +313,8 @@
       {:else if vncTicket}
         <iframe
           bind:this={iframeEl}
-          src="/console/{vmId}?vt={encodeURIComponent(vncTicket)}{consoleMode === 'spice'
+          src="/console/{encodeURIComponent(vmId)}?vt={encodeURIComponent(vncTicket)}{consoleMode ===
+          'spice'
             ? '&mode=spice'
             : ''}&embedded=1"
           data-vm-id={vmId}

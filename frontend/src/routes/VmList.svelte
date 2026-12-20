@@ -523,7 +523,7 @@ apt-get update -y
           // openConsole().
           const { vnc_ticket } = await api.getVNCTicket(vm.id);
           window.open(
-            `/console/${vm.id}?vt=${encodeURIComponent(vnc_ticket)}`,
+            `/console/${encodeURIComponent(vm.id)}?vt=${encodeURIComponent(vnc_ticket)}`,
             '_blank',
             'noopener,noreferrer'
           );

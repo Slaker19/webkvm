@@ -10,11 +10,30 @@ import (
 	"webkvm/internal/logging"
 )
 
-const requestIDHeader = "X-Request-ID"
+const (
+	requestIDHeader    = "X-Request-ID"
+	maxRequestIDLength = 64
+)
+
+// sanitizeRequestID accepts a client-provided X-Request-ID only when it is
+// short (1..64 bytes) printable ASCII without whitespace or control chars.
+// Anything else is replaced by a fresh server-generated request ID.
+func sanitizeRequestID(raw string) string {
+	if raw == "" || len(raw) > maxRequestIDLength {
+		return ""
+	}
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c < 0x21 || c > 0x7e {
+			return ""
+		}
+	}
+	return raw
+}
 
 // requestLogger is middleware that:
 //
-//  1. Assigns a request_id (echoing X-Request-ID from the client if present).
+//  1. Assigns a request_id (echoing a sanitized X-Request-ID from the client if valid).
 //  2. Builds a request-scoped logger with request_id, method, path, remote_ip.
 //  3. Stores the logger in the request context for handlers.
 //  4. Logs one structured line at the end with method, path, status,
@@ -23,7 +42,7 @@ const requestIDHeader = "X-Request-ID"
 func requestLogger(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		rid := r.Header.Get(requestIDHeader)
+		rid := sanitizeRequestID(r.Header.Get(requestIDHeader))
 		if rid == "" {
 			rid = newRequestID()
 		}

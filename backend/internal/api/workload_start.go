@@ -3,21 +3,25 @@ package api
 import (
 	"fmt"
 	"sync"
+	"time"
 
 	"webkvm/internal/compute"
 	"webkvm/internal/models"
 	"webkvm/internal/user"
 )
 
+const defaultWorkloadStartTimeout = 60 * time.Second
+
 // WorkloadStarter applies the local startup policy to both requests and cron.
 type WorkloadStarter struct {
-	mu    sync.Mutex
-	be    compute.Backend
-	users *user.Store
+	mu      sync.Mutex
+	be      compute.Backend
+	users   *user.Store
+	timeout time.Duration
 }
 
 func NewWorkloadStarter(be compute.Backend, users *user.Store) *WorkloadStarter {
-	return &WorkloadStarter{be: be, users: users}
+	return &WorkloadStarter{be: be, users: users, timeout: defaultWorkloadStartTimeout}
 }
 
 func (s *WorkloadStarter) Start(id string) error {
@@ -32,6 +36,29 @@ func (s *WorkloadStarter) Resume(id string) error {
 type startupPolicyError struct{ error }
 
 func (s *WorkloadStarter) activate(id string, resume bool) error {
+	timeout := s.timeout
+	if timeout <= 0 {
+		timeout = defaultWorkloadStartTimeout
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- s.activateLocked(id, resume)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+		action := "start"
+		if resume {
+			action = "resume"
+		}
+		return fmt.Errorf("timed out waiting to %s %q after %s (compute backend did not respond)", action, id, timeout)
+	}
+}
+
+func (s *WorkloadStarter) activateLocked(id string, resume bool) error {
 	// Cron may start multiple workloads at once. Hold the lock until the
 	// backend returns so the next activation sees the updated running usage.
 	s.mu.Lock()

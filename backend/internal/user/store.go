@@ -1021,6 +1021,9 @@ func validatePasswordStrength(pw string) error {
 	if err := checkDenylist(pw); err != nil {
 		return err
 	}
+	if hasLowEntropyPattern(pw) {
+		return errors.New("password must not repeat a single character or short pattern")
+	}
 	if len(pw) < 16 {
 		classes := 0
 		classes += boolToInt(strings.IndexFunc(pw, unicode.IsLower) >= 0)
@@ -1041,6 +1044,42 @@ func boolToInt(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// hasLowEntropyPattern rejects passwords made of too few distinct characters
+// or exact repeats of a short substring (e.g. "aaaaaaaaaaaaaaaa",
+// "1111111111111111", "passwordpassword", "1234123412341234"). Passphrases
+// like "correct horse battery staple" still pass.
+func hasLowEntropyPattern(pw string) bool {
+	runes := []rune(pw)
+	if len(runes) == 0 {
+		return true
+	}
+	seen := make(map[rune]struct{}, len(runes))
+	for _, r := range runes {
+		seen[r] = struct{}{}
+	}
+	if len(seen) < 4 {
+		return true
+	}
+	lower := []rune(strings.ToLower(pw))
+	n := len(lower)
+	for period := 1; period <= n/2; period++ {
+		if n%period != 0 {
+			continue
+		}
+		repeated := true
+		for i := period; i < n; i++ {
+			if lower[i] != lower[i%period] {
+				repeated = false
+				break
+			}
+		}
+		if repeated {
+			return true
+		}
+	}
+	return false
 }
 
 // commonPasswordsRaw is the compiled-in denylist (see

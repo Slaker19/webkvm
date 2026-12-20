@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -809,6 +810,7 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		req.Scope = h.mediaScope(r)
+		req.OwnerID = owner
 		vm, err := conn.CreateDomain(req)
 		if err != nil {
 			if errors.Is(err, libvirt.ErrExistingDiskInUse) {
@@ -1383,10 +1385,7 @@ func (h *Handler) DeleteVM(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer release()
-		deleteDisks := r.URL.Query().Get("disks") == "true" ||
-			r.URL.Query().Get("delete_disks") == "true" ||
-			r.URL.Query().Get("deleteDisks") == "true" ||
-			r.URL.Query().Get("disks") == "1"
+		deleteDisks := wantsDeleteDisks(r.URL.Query())
 		// Capture the disks before undefining: their pool and source are
 		// only reachable through the domain XML.
 		vm, _ := op.GetDomain(id)
@@ -1435,10 +1434,7 @@ func (h *Handler) DeleteVM(w http.ResponseWriter, r *http.Request) {
 		writeInstanceRunning(w)
 		return
 	}
-	deleteDisks := r.URL.Query().Get("disks") == "true" ||
-		r.URL.Query().Get("delete_disks") == "true" ||
-		r.URL.Query().Get("deleteDisks") == "true" ||
-		r.URL.Query().Get("disks") == "1"
+	deleteDisks := wantsDeleteDisks(r.URL.Query())
 	var snapshotVolumes []models.DiskVolumeRef
 	if deleteDisks && vm.Name != "" && vm.Hypervisor != "incus" {
 		var snapErr error
@@ -1563,15 +1559,22 @@ func diskVolumeRef(d models.DiskInfo) (models.DiskVolumeRef, bool) {
 	return models.DiskVolumeRef{Pool: d.Pool, Name: name, Source: d.Source}, true
 }
 
+func wantsDeleteDisks(q url.Values) bool {
+	for _, key := range []string{"disks", "delete_disks", "deleteDisks"} {
+		if v := q.Get(key); v == "true" || v == "1" {
+			return true
+		}
+	}
+	return false
+}
+
 // deleteRemoteVM deletes a VM of a remote libvirt node. With ?disks=true the
 // volumes are removed through libvirt on that node. Local-side cleanup
 // (firewall, scheduler, covers) does not apply: those stores belong to the
 // node that owns the VM.
 func (h *Handler) deleteRemoteVM(w http.ResponseWriter, r *http.Request, id string) {
 	vm, _ := h.compute.GetDomain(id)
-	q := r.URL.Query()
-	deleteDisks := q.Get("disks") == "true" || q.Get("delete_disks") == "true" ||
-		q.Get("deleteDisks") == "true" || q.Get("disks") == "1"
+	deleteDisks := wantsDeleteDisks(r.URL.Query())
 	if err := h.compute.DeleteDomain(id); err != nil {
 		h.vmActionErr(w, err, nil)
 		return

@@ -3,6 +3,7 @@ package auth
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -249,6 +250,11 @@ func parseTrustedCIDRs(raw string) []*net.IPNet {
 		_, n, err := net.ParseCIDR(p)
 		if err != nil {
 			continue
+		}
+		if ones, _ := n.Mask.Size(); ones == 0 {
+			slog.Warn("trusted_cidrs_wildcard_detected",
+				"cidr", p,
+				"impact", "wildcard CIDR disables login/TOTP/global rate-limit and connection-cap defenses")
 		}
 		out = append(out, n)
 	}

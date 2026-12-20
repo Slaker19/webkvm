@@ -232,8 +232,22 @@ func (h *Handler) CreateDisk(w http.ResponseWriter, r *http.Request) {
 	// Per-pool disk quota: a newly attached disk consumes space in its
 	// pool (cdrom/ISO attachments don't allocate a disk image).
 	if req.SizeGB > 0 {
-		if owner := h.ownerOf(id); owner != "" {
-			if u, gerr := h.userStore.Get(owner); gerr == nil && u.Role != models.RoleAdmin {
+		_, callerRole, _ := audit.FromRequest(r)
+		owner := h.ownerOf(id)
+		if owner == "" {
+			if callerRole != models.RoleAdmin {
+				jsonErr(w, http.StatusForbidden, "cannot verify pool ACL or quota for an unowned VM")
+				return
+			}
+		} else {
+			u, gerr := h.userStore.Get(owner)
+			if gerr != nil {
+				if callerRole != models.RoleAdmin {
+					slog.Error("disk_create_quota_check_failed", "err", gerr, "vm", id, "owner", owner)
+					jsonErr(w, http.StatusServiceUnavailable, "cannot verify quota: "+gerr.Error())
+					return
+				}
+			} else if u.Role != models.RoleAdmin {
 				pool := req.Pool
 				if pool == "" {
 					pool = h.defaultPool()
@@ -580,8 +594,22 @@ func (h *Handler) ResizeDomainDisk(w http.ResponseWriter, r *http.Request) {
 	// Quota: growing a disk counts against its owner, against both the
 	// global disk cap and this disk's pool cap. We use the resized
 	// disk's actual current size/pool (not the VM's first-disk figure).
-	if owner := h.ownerOf(id); owner != "" {
-		if u, gerr := h.userStore.Get(owner); gerr == nil && u.Role != models.RoleAdmin {
+	_, callerRole, _ := audit.FromRequest(r)
+	owner := h.ownerOf(id)
+	if owner == "" {
+		if callerRole != models.RoleAdmin {
+			jsonErr(w, http.StatusForbidden, "cannot verify quota for an unowned VM")
+			return
+		}
+	} else {
+		u, gerr := h.userStore.Get(owner)
+		if gerr != nil {
+			if callerRole != models.RoleAdmin {
+				slog.Error("disk_resize_quota_check_failed", "err", gerr, "vm", id, "owner", owner)
+				jsonErr(w, http.StatusServiceUnavailable, "cannot verify quota: "+gerr.Error())
+				return
+			}
+		} else if u.Role != models.RoleAdmin {
 			cur, err := h.compute.GetDomain(id)
 			if err != nil {
 				// M-04: fail closed on growth — a failed lookup used to

@@ -322,7 +322,7 @@
       return;
     }
     const ticket = tickets[vm.id] || '';
-    const url = `/console/${vm.id}?vt=${encodeURIComponent(ticket)}`;
+    const url = `/console/${encodeURIComponent(vm.id)}?vt=${encodeURIComponent(ticket)}`;
     window.open(url, `console_${vm.id}`, 'width=1024,height=768,menubar=no,toolbar=no,location=no');
   }
 
@@ -607,7 +607,7 @@
             </div>
           {:else}
             <iframe
-              src="/console/{focusedVm.id}?vt={encodeURIComponent(
+              src="/console/{encodeURIComponent(focusedVm.id)}?vt={encodeURIComponent(
                 tickets[focusedVm.id]
               )}&embedded=1"
               data-vm-id={focusedVm.id}
@@ -1352,7 +1352,7 @@
                   </div>
                 {:else}
                   <iframe
-                    src="/console/{vm.id}?vt={encodeURIComponent(tickets[vm.id])}&embedded=1"
+                    src="/console/{encodeURIComponent(vm.id)}?vt={encodeURIComponent(tickets[vm.id])}&embedded=1"
                     data-vm-id={vm.id}
                     title={t('multiview.consoleTitle', { name: vm.name })}
                     class="w-full h-full border-0 bg-background {viewOnlyMode
