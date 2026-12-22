@@ -1352,7 +1352,9 @@
                   </div>
                 {:else}
                   <iframe
-                    src="/console/{encodeURIComponent(vm.id)}?vt={encodeURIComponent(tickets[vm.id])}&embedded=1"
+                    src="/console/{encodeURIComponent(vm.id)}?vt={encodeURIComponent(
+                      tickets[vm.id]
+                    )}&embedded=1"
                     data-vm-id={vm.id}
                     title={t('multiview.consoleTitle', { name: vm.name })}
                     class="w-full h-full border-0 bg-background {viewOnlyMode

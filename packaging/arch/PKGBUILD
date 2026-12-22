@@ -25,7 +25,7 @@ backup=('etc/default/webkvm')
 install=webkvm-bin.install
 source=("https://github.com/Slaker19/webkvm/releases/download/v0.1.24/webkvm-0.1.24.tar.gz")
 # SHA-256 of the v0.1.24 tarball (from the release SHA256SUMS).
-sha256sums=('ca7a05f73f5120cc37b566acc0361c412f9d73beafc84748d74848c10f39f45f')
+sha256sums=('9ea767cc72bf27efcfed2c71290bc61a7cd22dade0aff5b7c58b19c187450078')
 
 package() {
   # Upstream tarball layout: backend/webkvm (+webkvm-cli), scripts, install.sh, ...

@@ -313,10 +313,9 @@
       {:else if vncTicket}
         <iframe
           bind:this={iframeEl}
-          src="/console/{encodeURIComponent(vmId)}?vt={encodeURIComponent(vncTicket)}{consoleMode ===
-          'spice'
-            ? '&mode=spice'
-            : ''}&embedded=1"
+          src="/console/{encodeURIComponent(vmId)}?vt={encodeURIComponent(
+            vncTicket
+          )}{consoleMode === 'spice' ? '&mode=spice' : ''}&embedded=1"
           data-vm-id={vmId}
           title="{vm?.name || 'VM'} Console"
           class="w-full h-full border-0 bg-black"
