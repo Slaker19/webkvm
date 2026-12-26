@@ -317,3 +317,19 @@ func containsSubstr(haystack, needle string) bool {
 			return false
 		}())
 }
+
+func TestMountedIgnoresTheTriggerOfAnAutomount(t *testing.T) {
+	r := &Resolver{MountInfoPath: writeFixture(t, "mountinfo", `94 30 0:40 / /mnt/idle rw - autofs systemd-1 rw
+95 30 0:41 / /mnt/used rw - autofs systemd-1 rw
+96 95 8:17 / /mnt/used rw - ext4 /dev/sdb1 rw
+97 30 0:50 / /mnt/with\040space rw - nfs4 10.0.0.1:/x rw
+`)}
+	for path, want := range map[string]bool{"/mnt/idle": false, "/mnt/used": true, "/mnt/with space": true, "/mnt": false} {
+		if got := r.Mounted(path); got != want {
+			t.Errorf("Mounted(%q) = %v", path, got)
+		}
+	}
+	if !(&Resolver{MountInfoPath: "/nonexistent"}).Mounted("/mnt/idle") {
+		t.Error("a mount table that cannot be read must count as mounted")
+	}
+}

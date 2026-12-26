@@ -578,3 +578,12 @@ func TestRequireVolumeAccessFollowsTeamMembership(t *testing.T) {
 		t.Fatal("a deleted team must not keep granting access")
 	}
 }
+
+func (b *volOwnerBackend) GetPoolPath(pool string) (string, error) {
+	for _, disk := range b.vm.Disks {
+		if disk.Pool == pool && filepath.IsAbs(disk.Source) {
+			return filepath.Dir(disk.Source), nil
+		}
+	}
+	return "", os.ErrNotExist
+}

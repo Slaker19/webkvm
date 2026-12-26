@@ -14,7 +14,7 @@ post_install() {
 
 post_upgrade() {
   if [ -x /usr/share/webkvm/postinstall.sh ]; then
-    bash /usr/share/webkvm/postinstall.sh || true
+    bash /usr/share/webkvm/postinstall.sh upgrade || true
   fi
 }
 

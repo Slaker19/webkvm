@@ -27,16 +27,11 @@ WebKVM supports three distinct authentication methods:
 
 ### 1. Authentication & Session
 
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:a17e11b5b29c71aa57c32cac9c633731f28a9cd3799274eadc329bd9dfda97de -->
-
 #### `POST /api/auth/login`
 Authenticates a user and establishes a session.
 
 Password login, MFA completion, and passkey completion require `Content-Type: application/json`. Browser clients use the same origin as the server or an exact HTTP(S) origin listed in `CORS_ORIGIN`; wildcard entries do not authorize login. Command-line clients can omit the `Origin` header.
 
-<!-- /coderabbit-ai-generated:v1 -->
 - **Request Body**:
   ```json
   {
@@ -125,11 +120,11 @@ Creates a new KVM VM or Incus container.
   - Moving between hypervisors (a libvirt pool ⇄ an Incus pool) is refused by design — export and re-import instead.
 
 #### Instance Metadata
-- `PUT /api/vms/{id}/meta` — Update alias, notes, cover, groups, owner, and the `template` / `shared` flags.
+- `PUT /api/vms/{id}/meta` — Update alias, notes, cover, groups, owner, and the `template` / `shared` flags. `protected` (bool) refuses deletion with `409 vm_protected`; `expires_at` (Unix seconds, `0` = never) shuts the instance down at that time.
   - `"shared": true` on a template makes it listable and instantiable by **every** user, bypassing owner/group/tag scoping. **Admin only.** Each instantiation copies the template's full disk. Clones never inherit the flag.
 
 #### Hardware & Devices
-- `GET /api/vms/{id}` — Full instance detail; `PATCH /api/vms/{id}` updates vCPU, RAM, CPU model/topology, firmware and disk tuning.
+- `GET /api/vms/{id}` — Full instance detail; `PATCH /api/vms/{id}` updates vCPU, RAM, CPU model/topology, firmware and disk tuning. `firmware` and `secure_boot` need the VM off (409 `firmware_running`), and Secure Boot needs UEFI with the Q35 chipset (400 `secure_boot_needs_uefi`).
 - `GET`/`POST /api/vms/{id}/boot` — Read or set the boot device (`disk`, `cdrom`, `network` only — any other value is rejected).
 - `GET`/`POST`/`DELETE /api/vms/{id}/networks[/{mac}]` — List, attach, edit (`PATCH`) or detach network interfaces. `GET /api/vms/{id}/vlan-support` reports whether the backing bridge accepts VLAN tags.
 - `POST /api/vms/{id}/usb` and `DELETE /api/vms/{id}/usb/{vendorId}/{productId}` — Attach/detach a host USB device. **Admin only.**
@@ -280,6 +275,7 @@ protocol that cannot lock you out.
 
 - `GET`/`POST /api/backup/targets` — List or create a backup target (local directory, NFS/SMB mount, SFTP, S3, or `pbs` for Proxmox Backup Server).
   - **`pbs` targets**: accept `repository` (`user@realm@host:datastore`), optional `namespace`, `fingerprint`, `auth_id`, and `backup_id` (defaults to `webkvm`), plus write-only `password` and `encryption_key` (never returned by `GET`). Requires `proxmox-backup-client` on the host; uploads `.pxar` archives from run staging, restores them by snapshot and removes individual snapshots with `snapshot forget` (never a group prune). Incremental mode is not supported (rejected with `400`), and verification is performed by the PBS server (`GET /api/backup/targets/{id}/verify` returns `400`).
+  - **Other targets**: a write-only `encryption_key` (12 characters or more) encrypts the archives; `clear_encryption: true` stops doing it. The answer only says `encrypted`.
 - `PUT`/`DELETE /api/backup/targets/{id}` — Update or remove a target; `DELETE /api/backup/targets/{id}/config` drops only its stored configuration archive.
 - `POST /api/backup/targets/test` — Validate connectivity and writability before saving (for `pbs`, checks repository access via `proxmox-backup-client`).
 - `POST /api/backup/targets/{id}/run` — Start a backup run; returns a job id.
@@ -289,6 +285,8 @@ protocol that cannot lock you out.
 - `POST /api/backup/targets/{id}/restore-as-vm` — Re-import an archive as a brand-new VM.
 - `DELETE /api/backup/targets/{id}/runs/{suffix}` — Delete one complete run.
 - `GET`/`POST /api/backup/schedules`, `PUT`/`DELETE /api/backup/schedules/{id}` — Cron schedules with keep-last / keep-days retention.
+- `POST /api/backup/browse` — `{target_id, filename, vm?}` opens a backup to read files from it; answers `202` with a session `id`. Poll `GET /api/backup/browse/{id}` until `state` is `ready` (or `failed`, with a `code`).
+- `GET /api/backup/browse/{id}/files?path=/etc` lists a folder and `GET …/download?path=` sends a file, or a folder as `.tar`; `DELETE /api/backup/browse/{id}` closes it. Two open backups at most, closed after 30 idle minutes.
 - `GET /api/backup/jobs` and `GET /api/vms/{id}/backup/jobs` — Run history, globally or per instance.
 - `POST /api/vms/{id}/backup` — Back up a single instance to a chosen target; `GET /api/vms/{id}/backup/targets` lists the eligible ones.
 
@@ -305,7 +303,7 @@ configuration backup.
 - `GET /api/users/{username}/usage` and `GET /api/users/me/usage` — Current consumption against the quota (VM count, vCPU, RAM, disk).
 - `PUT /api/users/me/password` — Change your own password; enforces the password policy and clears the `must_change_password` flag.
 - `GET`/`POST`/`PUT`/`DELETE /api/groups[/{name}]` — Manage groups used for ACL scoping.
-- `GET`/`POST /api/tokens` — List or issue API tokens (`wvmb_…`, returned once, stored as a SHA-256 hash, 30-day default expiry).
+- `GET`/`POST /api/tokens` — List or issue API tokens (`wvmb_…`, returned once, stored as a SHA-256 hash, 30-day default expiry). `scopes` limits the token to any of `read`, `metrics`, `power`, `vms`, `backup`; without it the token can do all its owner can. Anything outside its scopes answers `403 token_scope`.
 - `POST /api/tokens/{id}/revoke` and `DELETE /api/tokens/{id}` — Revoke immediately (persisted in `revoked.json`) or delete the record.
 
 Quotas cover vCPU/RAM on **running** instances and disk **globally** across
@@ -319,6 +317,7 @@ Administrators are exempt from quotas and pool ACLs by design.
 - `GET`/`POST /api/cloudinit/snippets` — List or create reusable user-data snippets.
 - `GET`/`PUT`/`DELETE /api/cloudinit/snippets/{id}` — Manage one snippet.
 - `POST /api/cloudinit/preview` — Render the final NoCloud user-data for a set of inputs without creating anything.
+- When creating an instance, `snippet_ids` and `custom_user_data` are combined with the document of WebKVM: lists add up and, for the rest, the last one wins. A `#cloud-config` that is not valid YAML returns `400` before creating anything.
 
 ---
 
@@ -343,7 +342,7 @@ Administrators are exempt from quotas and pool ACLs by design.
 - `GET`/`PUT /api/settings` — Read or write server configuration; `GET /api/settings/schema` describes every field, `POST /api/settings/apply-live` applies what can change without a restart, `POST /api/settings/reset` restores defaults.
 - `GET`/`PUT /api/notify/config`, `GET /api/notify/events`, `POST /api/notify/test` — Webhook/SMTP notification channels, the list of subscribable events, and a test delivery.
 - `GET`/`POST`/`PUT`/`DELETE /api/nodes[/{id}]` — Remote node registry for multi-host views.
-- `GET /api/audit` — Paginated, newest-first audit records across the active and rotated logs; `GET /api/audit/export` streams them for archival. **Admin only.**
+- `GET /api/audit` — Paginated, newest-first audit records across the active and rotated logs; `GET /api/audit/export` streams them for archival. `GET /api/audit/forward` tells how the copy to syslog (`audit.syslog_url`) is going. **Admin only.**
 - `GET /api/alerts/active`, `GET /api/tags`, `GET /api/jobs/{id}` — Active alerts, the global tag list, and generic job polling.
 
 ---

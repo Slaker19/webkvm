@@ -4,11 +4,15 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"webkvm/internal/models"
 	"webkvm/internal/volumes"
 )
+
+// volumeOwnershipScan is held by whoever goes through all the volumes.
+var volumeOwnershipScan sync.Mutex
 
 // recordVMDiskOwners sets the ownership of newly created disks. Callers
 // must exclude requests that attach an existing volume.
@@ -53,6 +57,9 @@ func (h *Handler) migrateVolumeOwnership() {
 	if h.volumeOwners == nil || h.compute == nil {
 		return
 	}
+	volumeOwnershipScan.Lock()
+	defer volumeOwnershipScan.Unlock()
+	known := h.volumeOwners.List()
 	pools, err := h.compute.ListStoragePools()
 	if err != nil {
 		slog.Warn("volume_ownership_migration_skipped", "err", err)
@@ -60,15 +67,16 @@ func (h *Handler) migrateVolumeOwnership() {
 	}
 	poolVols := make(map[string][]models.StorageVolume, len(pools))
 	for _, p := range pools {
-		vols, err := h.compute.ListStorageVolumes(p.Name)
-		if err != nil {
-			continue
-		}
-		if len(vols) > 0 || p.State == "running" || p.State == "active" {
+		if vols, err := h.compute.ListStorageVolumes(p.Name); err == nil {
+			// An empty directory can be the mount point of an offline disk.
+			// Keep its ownership records until the backing store is known.
+			if len(vols) == 0 && ((p.State != "running" && p.State != "active") || p.Type == "dir" || p.UsageUnknown) {
+				continue
+			}
 			poolVols[p.Name] = vols
 		}
 	}
-	rep, err := h.volumeOwners.Migrate(poolVols, h.compute.FindVolumeAttachments, func(id string) (volumes.VMInfo, error) {
+	rep, err := h.volumeOwners.Migrate(known, poolVols, h.compute.FindVolumeAttachments, func(id string) (volumes.VMInfo, error) {
 		vm, err := h.compute.GetDomain(id)
 		if err != nil {
 			return volumes.VMInfo{}, err

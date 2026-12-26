@@ -1,7 +1,7 @@
 # Instalador standalone
 
 Este directorio instala `webkvm` como gestor independiente en **Debian/Ubuntu (apt)**,
-**Fedora/RHEL (dnf)** y **Arch (pacman)**, sin requerir OpenMediaVault ni Cockpit.
+**Fedora/RHEL (dnf)** y **Arch (pacman)**.
 
 ## Instalación desde cero (one-liner)
 
@@ -12,11 +12,11 @@ curl -fsSL https://raw.githubusercontent.com/Slaker19/webkvm/main/scripts/instal
 El script clona el repositorio, detecta la distro, instala las dependencias **runtime**
 (libvirt, QEMU, OVMF, swtpm), despliega el **binario precompilado** (que embebe el
 frontend) e instala el servicio systemd. El servidor **nunca compila**: no necesita Go,
-Node ni toolchain. Genera un certificado TLS auto-firmado, configura las redes NAT/bridge
-y verifica el servicio.
+Node ni toolchain. Genera un certificado TLS auto-firmado y verifica el servicio. **No crea
+ninguna red** si no se pide: con `--network=`, con `NETWORK_MODE` o en el menú.
 
-Interactivo cuando se ejecuta en una terminal; usa valores por defecto cuando viene por
-pipeline. Cada valor se puede forzar con variables de entorno (ver más abajo).
+Pregunta si hay una terminal, también con el one-liner. Con `--yes`, o sin terminal, usa los
+valores por defecto. Todo se puede dar con flags (`./install.sh --help`) o con variables.
 
 ## Cómo se obtiene el binario
 
@@ -66,18 +66,20 @@ en instalación nueva, además cablea el host: habilita y arranca libvirtd
 (o virtqemud+sockets), genera un certificado autofirmado en
 `/opt/webkvm/certs/` y lo persiste en `server.tls_*` (la UI queda en
 **HTTPS** con la IP LAN detectada), e inicializa Incus si está presente
-(subuid + `admin init --auto` + nesting; nunca fatal). El mensaje final
+(subuid + `admin init` con un pool y sin red + nesting; nunca fatal). El mensaje final
 muestra el estado real (esquema, libvirt, incus, ruta del password inicial)
-y la checklist restante: red del host (`sudo
-/usr/share/webkvm/setup-network.sh`, incluido como helper — el paquete
-**nunca** lo ejecuta solo) y abrir el TCP 8080. Verificado en VM Ubuntu
+y la checklist restante: las redes (en el panel, o con `sudo
+/usr/share/webkvm/setup-network.sh --nat` o `--bridge --apply`; el paquete
+**nunca** crea ninguna) y abrir el TCP 8080. Verificado en VM Ubuntu
 26.04 virgen: install limpio, reinstall (no re-siembra ni regenera el
 cert) y UI+login operativos. En upgrade los datos se conservan siempre.
-`apt remove` conserva `/opt/webkvm`; `apt purge` lo borra (`rpm -e`
-conserva: rpm no tiene purge).
+`apt remove` y `rpm -e` conservan `/opt/webkvm`. `apt purge` borra la
+configuración, los usuarios y las claves, y conserva los discos de las VMs
+y las copias; si hay algo montado dentro, no borra nada.
 
-Arch (AUR `webkvm-bin`): `packaging/arch/PKGBUILD` empaqueta el tarball del
-release (`makepkg -si`); el unit va a `/usr/lib/systemd/system` como manda Arch.
+Arch: descarga `PKGBUILD` y `webkvm-bin.install` de la release y ejecuta
+`makepkg -si` (el `packaging/arch/PKGBUILD` del repositorio lleva un checksum de
+relleno); el unit va a `/usr/lib/systemd/system` como manda Arch.
 
 ## Modo interactivo
 
@@ -89,10 +91,24 @@ En una terminal, el instalador pregunta:
 3. **Dominio público** (opcional): si resuelve al servidor, se obtiene un certificado
    **Let's Encrypt automático** (autocert, con renovación); si no puede validarse,
    se cae al auto-firmado con ese dominio en el SAN.
-4. **Redes**: `Bridge` (recomendado) / `NAT` / `Both`. Bridge = puente Linux
-   real (`vmbr0`/`br0`) en la LAN física para que las VMs/containers tengan IP
-   propia en la red real. NAT = puente aislado (`vmbr1`, `100.0.0.1/24`) con
-   salida a Internet por el host (modelo Proxmox; sin redes virtuales libvirt).
+4. **Contraseña inicial** de `admin` (o una aleatoria) y si se instala **Incus**.
+5. **Redes**: ninguna (por defecto) / `vmbr0` / `vmbr1` / las dos. `vmbr0` es un puente en
+   la tarjeta del host: las instancias tienen IP de la LAN. `vmbr1` es una red privada
+   (`100.0.0.0/24`) con salida a Internet por el host. Una tarjeta WiFi no puede ir en un puente.
+
+Al final enseña el plan y pide confirmación.
+
+### OpenMediaVault
+
+OpenMediaVault gestiona la red de su host. El instalador lo detecta y no crea `vmbr0` ni `br0`
+aunque se pidan: usa el puente que ya haya o explica los pasos para crearlo en su web
+(Red > Interfaces). `vmbr1` sí se puede crear.
+
+### Qué cambia en el host al pedir `vmbr0`
+
+`scripts/setup-network.sh` escribe el puente en lo que configure la tarjeta: netplan,
+NetworkManager, systemd-networkd o `/etc/network/interfaces`. Las otras tarjetas, las IP extra,
+las rutas y la MAC se conservan. Si el router no responde por `vmbr0`, deja la red como estaba.
 
 ## Variables
 
@@ -104,16 +120,16 @@ En una terminal, el instalador pregunta:
 - `WEBKVM_BINARY_URL`: URL HTTPS del binario (con `WEBKVM_BINARY_SHA256` obligatorio).
 - `WEBKVM_HTTPS=yes|no`: habilita HTTPS auto-firmado.
 - `WEBKVM_TLS_DOMAIN`: dominio público opcional (Let's Encrypt automático).
-- `NETWORK_MODE=nat|bridge|both|none`: redes que se configuran.
+- `NETWORK_MODE=none|bridge|nat|both`: redes que se crean (por defecto `none`).
 - `BRIDGE_DHCP`, `BRIDGE_STATIC_IP`, `BRIDGE_STATIC_GW`, `BRIDGE_STATIC_DNS`:
-  configuración del bridge (por defecto DHCP).
+  dirección de `vmbr0` (por defecto, la que tiene ahora la tarjeta, como estática).
 - `WEBKVM_NONINTERACTIVE=1`: no pregunta, usa defaults.
 - `WEBKVM_SERVICE`: nombre del unit systemd (por defecto `webkvm.service`).
 - `WEBKVM_INSTALL_REPO` / `WEBKVM_INSTALL_BRANCH`: en `scripts/install-webkvm.sh`.
 
 ## Comportamiento
 
-- Preflight accionable: KVM (`/dev/kvm` + cómo activarlo), amd64, RAM ≥2 GiB, disco
+- Preflight accionable: KVM (`/dev/kvm` + cómo activarlo), amd64, RAM ≥2 GB, disco
   ≥5 GiB, red y systemd.
 - Instala libvirt, QEMU, OVMF y swtpm vía apt/dnf/pacman.
 - Despliega el binario precompilado (nunca compila en el servidor).
@@ -129,14 +145,18 @@ En una terminal, el instalador pregunta:
 - Datos: `/opt/webkvm`.
 - Certificado TLS: `/opt/webkvm/certs/webkvm.crt` (+ `.key`).
 - Unit: `/etc/systemd/system/webkvm.service`.
-- Logs: `/opt/webkvm/logs/backend.log` y journald.
+- Logs: `/opt/webkvm/logs/backend.log` y journald. El de la instalación: `/var/log/webkvm-install.log`.
 - Contraseña inicial: `/opt/webkvm/admin-password.initial`.
 
 ## Desinstalar
 
 ```bash
-sudo ./uninstall.sh
+sudo ./uninstall.sh                    # conserva datos y redes
+sudo PURGE_NETWORKS=1 ./uninstall.sh   # quita las redes que creó WebKVM y sus reglas de firewall
+sudo PURGE_DATA=1 ./uninstall.sh       # borra /opt/webkvm, con los discos
 ```
+
+El puente que tiene la dirección del host y los que no creó WebKVM se quedan.
 
 Conserva los datos por defecto. Para borrar todo:
 

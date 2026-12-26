@@ -72,6 +72,34 @@ func TestEvalKVMEligible(t *testing.T) {
 	}
 }
 
+func TestDRBDHosts(t *testing.T) {
+	const dump = `# resource web on ha1: not ignored, not stacked
+resource web {
+    on ha1 {
+        device           /dev/drbd9 minor 9;
+        address          ipv4 10.0.0.1:7799;
+    }
+    on "ha2.lan" {
+        address          ipv4 10.0.0.2:7799;
+    }
+    net {
+        protocol C;
+    }
+}`
+	r := &sysutil.MockCommandRunner{Handler: func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if name == "drbdadm" && strings.Join(args, " ") == "dump web" {
+			return []byte(dump), nil
+		}
+		return nil, context.DeadlineExceeded
+	}}
+	if got := strings.Join(drbdHosts(context.Background(), r, "web"), ","); got != "ha1,ha2.lan" {
+		t.Fatalf("got %q", got)
+	}
+	if got := drbdHosts(context.Background(), r, "other"); got != nil {
+		t.Fatalf("got %v for a resource that nobody knows", got)
+	}
+}
+
 func TestEvalKVMReasons(t *testing.T) {
 	r := eligRunner(drbdPlain, map[string]string{
 		"/mnt/vm":   "/mnt/vm /dev/drbd/by-res/kvm_data/0 ext4",
@@ -94,6 +122,11 @@ func TestEvalKVMReasons(t *testing.T) {
 		if r.Fix == "" || r.Detail == "" {
 			t.Errorf("reason without fix/detail: %+v", r)
 		}
+	}
+	// A CD is ejected, not moved to the replicated volume.
+	cds := KVMInputs{Name: "web", XMLPath: "/mnt/vm/web.xml", DiskPaths: []string{"/mnt/vm/a.qcow2"}, CDPaths: []string{"/mnt/vm/ok.iso", "/var/lib/seed.iso"}}
+	if e, _ := EvalKVM(context.Background(), r, cds); strings.Count(codes(e), ReasonLocalCD) != 1 || strings.Contains(codes(e), ReasonDiskNotReplicated) {
+		t.Fatalf("%s", codes(e))
 	}
 	e2, _ := EvalKVM(context.Background(), eligRunner(drbdOK, map[string]string{"/x": "/ /dev/sda1 ext4"}), KVMInputs{Name: "w", XMLPath: "/x/w.xml"})
 	if !strings.Contains(codes(e2), ReasonXMLNotReplicated) {
@@ -167,16 +200,6 @@ func TestVerifyControlPlane(t *testing.T) {
 	}
 	if f := VerifyControlPlane([]byte(strings.Replace(cib, `provider="webkvm" type="webkvm"`, `provider="x" type="y"`, 1)), "webkvm-cp"); len(f) != 1 || f[0].Code != CPAppAgentMissing {
 		t.Fatalf("%+v", f)
-	}
-}
-
-func TestControlPlaneCommands(t *testing.T) {
-	cmds, err := ControlPlaneCommands(CPSpec{DRBDResource: "webkvm_data", Device: "/dev/drbd/by-res/webkvm_data/0", DataDir: "/opt/webkvm", VIP: "192.0.2.10", VIPCIDR: 24})
-	if err != nil || len(cmds) != 7 || !strings.Contains(cmds[2], "ip=192.0.2.10 cidr_netmask=24") {
-		t.Fatalf("%v %v", cmds, err)
-	}
-	if _, err := ControlPlaneCommands(CPSpec{DRBDResource: "x", Device: "/dev/drbd1", DataDir: "/opt", VIP: "1.1.1.1; rm", VIPCIDR: 24}); err == nil {
-		t.Fatal("injection accepted")
 	}
 }
 

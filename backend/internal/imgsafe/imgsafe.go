@@ -25,10 +25,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"webkvm/internal/fsutil"
+	"webkvm/internal/netfile"
 )
 
 // Formats that may be declared for untrusted input.
@@ -244,8 +246,10 @@ func Convert(ctx context.Context, src, dst, declared string, perm os.FileMode, t
 	f.Close()
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	cctx, stop := netfile.While(cctx, src, filepath.Dir(dst))
+	defer stop()
 	if _, err := run(cctx, "convert", "-f", declared, "-O", "qcow2", "-q", "--", src, dst); err != nil {
-		_ = os.Remove(dst)
+		_ = netfile.Remove(dst)
 		return err
 	}
 	return nil
@@ -254,8 +258,9 @@ func Convert(ctx context.Context, src, dst, declared string, perm os.FileMode, t
 // CheckChainInside verifies that every file reachable through backing-file
 // references from path lives inside root (after resolving symlinks). It is
 // meant for disks restored from a backup archive, where snapshot overlays
-// legitimately have backing files, but only ones this import wrote.
-func CheckChainInside(ctx context.Context, path, declared, root string) error {
+// legitimately have backing files, but only ones this import wrote: any other
+// file of the pool is the disk of somebody else's VM.
+func CheckChainInside(ctx context.Context, path, declared, root string, written []string) error {
 	rr, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return err
@@ -273,6 +278,9 @@ func CheckChainInside(ctx context.Context, path, declared, root string) error {
 		}
 		if !fsutil.InRoots(real, []string{rr}) {
 			return fmt.Errorf("backing chain leaves the pool: %s", real)
+		}
+		if depth > 0 && !slices.ContainsFunc(written, func(p string) bool { return sameFile(p, real) }) {
+			return fmt.Errorf("the disk depends on %s, which is not in the archive", filepath.Base(real))
 		}
 		args := []string{"info", "--output=json", "-U"}
 		if declared != "" { // "" = format unknown, let qemu-img probe like QEMU would

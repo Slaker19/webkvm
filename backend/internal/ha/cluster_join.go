@@ -356,13 +356,13 @@ func JoinClusterNode(ctx context.Context, env ClusterEnv, rawReq NodeJoinRequest
 	// Auth-state check (pcsd known-hosts must contain the joiner).
 	setStep("auth_check", StepRunning, "")
 	emit(74, "auth_check", "verifying pcs host auth state for "+req.Host)
-	missing, unknown := env.hostAuth(ClusterRequest{Nodes: []ClusterNode{{Name: req.Host}}})
+	missing, unknown := env.hostAuth(ClusterRequest{Nodes: []ClusterNode{{Name: req.Host, Address: targetIP}}})
 	if unknown {
 		return failStep("auth_check", CodeHostAuthUnknown, "pcsd known-hosts could not be read: authenticate the host first", 74,
 			[]string{fmt.Sprintf("sudo pcs host auth -u hacluster %s", req.Host)})
 	}
 	if len(missing) > 0 {
-		return failStep("auth_check", CodeHostAuthMissing, "pcs host auth has not been performed for "+req.Host, 74,
+		return failStep("auth_check", CodeHostAuthMissing, "pcs host auth has not been performed for "+missing[0], 74,
 			[]string{fmt.Sprintf("sudo pcs host auth -u hacluster %s", req.Host)})
 	}
 	setStep("auth_check", StepDone, req.Host+" authenticated in pcsd known-hosts")

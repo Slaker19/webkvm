@@ -80,8 +80,8 @@ func (c pbsClient) run(timeout time.Duration, args ...string) ([]byte, error) {
 			cmd.Env = append(cmd.Env, key+"="+value)
 		}
 	}
-	var stdout pbsOutput
-	cmd.Stdout = &stdout
+	var stdout, stderr pbsOutput
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err = cmd.Run()
 	if err != nil {
 		command := "command"
@@ -93,7 +93,7 @@ func (c pbsClient) run(timeout time.Duration, args ...string) ([]byte, error) {
 		}
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
-			return nil, fmt.Errorf("pbs %s failed (exit %d)", command, exitErr.ExitCode())
+			return nil, fmt.Errorf("pbs %s failed (exit %d)%s", command, exitErr.ExitCode(), c.reason(stderr.String()))
 		}
 		return nil, fmt.Errorf("pbs %s failed to start", command)
 	}
@@ -101,4 +101,23 @@ func (c pbsClient) run(timeout time.Duration, args ...string) ([]byte, error) {
 		return nil, errors.New("pbs output exceeds limit")
 	}
 	return stdout.Bytes(), nil
+}
+
+// reason extracts from the client's messages why it failed, without secrets.
+func (c pbsClient) reason(stderr string) string {
+	lines := strings.Split(stderr, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		text, ok := strings.CutPrefix(strings.TrimSpace(lines[i]), "Error: ")
+		if !ok {
+			continue
+		}
+		if c.password != "" {
+			text = strings.ReplaceAll(text, c.password, "***")
+		}
+		if len(text) > 300 {
+			text = strings.ToValidUTF8(text[:300], "")
+		}
+		return ": " + text
+	}
+	return ""
 }

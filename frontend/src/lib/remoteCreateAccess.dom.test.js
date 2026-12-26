@@ -20,7 +20,7 @@ vi.mock('$lib/stores/auth.svelte.js', () => {
       listPools: (node) =>
         node ? fail() : Promise.resolve([{ name: 'webkvm-disks', purpose: 'disk' }]),
       listNetworks: (node) =>
-        node ? fail() : Promise.resolve({ networks: [{ name: 'default', mode: 'nat' }] }),
+        node ? fail() : Promise.resolve({ networks: [{ name: 'vmbr0', kind: 'direct' }] }),
       listISOs: (_p, node) => (node ? fail() : Promise.resolve([])),
       listNodes: () =>
         Promise.resolve({

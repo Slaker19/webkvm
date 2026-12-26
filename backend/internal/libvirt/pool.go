@@ -43,6 +43,7 @@ type poolEntry struct {
 	c        *Connector
 	uri      string // stored (plain) node URI the entry was built from
 	lastUsed time.Time
+	users    int // see hold
 }
 
 type poolFailure struct {
@@ -62,6 +63,7 @@ type poolCall struct {
 type Pool struct {
 	buildURI  func(nodes.Node) (string, error)
 	connectFn func(ctx context.Context, uri string) (*Connector, error)
+	shell     func(nodes.Node) (Shell, error)
 	aliveFn   func(*Connector) bool
 	now       func() time.Time
 
@@ -126,6 +128,7 @@ func defaultPoolConnect(_ context.Context, uri string) (*Connector, error) {
 	c := NewConnector(uri, nil)
 	c.keepAlive = true
 	if err := c.Open(); err != nil {
+		c.abandon()
 		return nil, err
 	}
 	return c, nil
@@ -150,7 +153,7 @@ func (p *Pool) evictIdle() {
 	p.mu.Lock()
 	var drop []*Connector
 	for id, e := range p.entries {
-		if p.now().Sub(e.lastUsed) >= p.idle {
+		if e.users == 0 && p.now().Sub(e.lastUsed) >= p.idle {
 			drop = append(drop, e.c)
 			delete(p.entries, id)
 		}
@@ -202,6 +205,27 @@ func (p *Pool) Connector(ctx context.Context, n nodes.Node) (*Connector, error) 
 	case <-ctx.Done():
 		return nil, ClassifyNodeError(ctx.Err())
 	}
+}
+
+// hold is Connector for work that may take hours: until release, the connection
+// is not idle.
+func (p *Pool) hold(ctx context.Context, n nodes.Node) (c *Connector, release func(), err error) {
+	if c, err = p.Connector(ctx, n); err != nil {
+		return nil, nil, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e := p.entries[n.ID]
+	if e == nil || e.c != c {
+		return c, func() {}, nil
+	}
+	e.users++
+	return c, func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		e.users--
+		e.lastUsed = p.now()
+	}, nil
 }
 
 // ObserveCall records how long a call to a node took and logs WARN
@@ -437,15 +461,36 @@ func (p *Pool) Status(nodeID string) PoolNodeStatus {
 // other's migration data port). Works in any direction, including to/from
 // the local node.
 func (p *Pool) MigrateDomain(ctx context.Context, src, dst nodes.Node, id string, live, sharedStorage bool) error {
-	s, err := p.Connector(ctx, src)
+	s, release, err := p.hold(ctx, src)
 	if err != nil {
 		return err
 	}
-	d, err := p.Connector(ctx, dst)
+	defer release()
+	d, release, err := p.hold(ctx, dst)
 	if err != nil {
 		return err
 	}
-	return s.MigrateDomainVia(ctx, d, id, live, sharedStorage, MigrationURI(dst))
+	defer release()
+	if !live && s.Get() != nil {
+		if err := s.checkStopped(id); err != nil {
+			return err
+		}
+	}
+	if err := p.checkNetworks(ctx, s, d, dst, id); err != nil {
+		return err
+	}
+	if sharedStorage {
+		if err := p.ownBases(ctx, s, d, src, id, live); err != nil {
+			return err
+		}
+	}
+	files, err := p.takeFiles(ctx, s, d, src, dst, id, live, sharedStorage)
+	if err != nil {
+		return err
+	}
+	err = s.MigrateDomainVia(ctx, d, id, live, sharedStorage, MigrationURI(dst))
+	files.finish(err == nil)
+	return err
 }
 
 // CheckLiveMigrationCPU checks guest CPU compatibility against dst without

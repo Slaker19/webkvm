@@ -58,6 +58,8 @@ func (m *moveBackend) GetDomain(id string) (models.VM, error) {
 	return vm, nil
 }
 
+func (m *moveBackend) ListSnapshots(string) ([]models.Snapshot, error) { return nil, nil }
+
 func (m *moveBackend) MoveDomainStorage(id, destPool string, _ func(float64, string), commit func([]models.VolumeRelocation) error) error {
 	m.movedDomain = append(m.movedDomain, id+"->"+destPool)
 	if m.domainErr == nil && commit != nil {

@@ -91,7 +91,8 @@ func Basic(ctx context.Context, path string) (Result, error) {
 	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	out, err := exec.CommandContext(cctx, "qemu-img", "info", "--output=json", path).Output()
+	// -U: do not lock the image. A VM may be using it, or about to start.
+	out, err := exec.CommandContext(cctx, "qemu-img", "info", "-U", "--output=json", path).Output()
 	if err != nil {
 		return res, fmt.Errorf("qemu-img info %s: %w", path, err)
 	}

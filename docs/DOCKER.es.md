@@ -132,7 +132,7 @@ docker run -d \
   -e LIBVIRT_URI=qemu:///system \
   -e BIND_ADDR=0.0.0.0 \
   -e PORT=8080 \
-  -v /opt/webkvm:/opt/webkvm \
+  -v /opt/webkvm:/opt/webkvm:rslave \
   -v /var/run/libvirt:/var/run/libvirt \
   -v /run/systemd:/run/systemd \
   -v /var/log/journal:/var/log/journal:ro \
@@ -151,7 +151,7 @@ Después se gestiona con `docker logs -f webkvm`, `docker restart webkvm`,
 
 | Ruta del host | Ruta del contenedor | Por qué |
 |---|---|---|
-| `/opt/webkvm` | `/opt/webkvm` | `DATA_DIR`: usuarios, ajustes, certificados, pools de discos e ISOs. Se monta en la **misma ruta absoluta** en ambos lados — libvirt guarda la ubicación de un pool como una ruta de directorio, así que si el contenedor la viera en una ruta distinta a la que ve el libvirtd del host, el pool apuntaría a un directorio vacío o equivocado. |
+| `/opt/webkvm` | `/opt/webkvm` | `DATA_DIR`: usuarios, ajustes, certificados, pools de discos e ISOs. Se monta en la **misma ruta absoluta** en ambos lados — libvirt guarda la ubicación de un pool como una ruta de directorio, así que si el contenedor la viera en una ruta distinta a la que ve el libvirtd del host, el pool apuntaría a un directorio vacío o equivocado. `:rslave` permite que el contenedor vea los recursos compartidos que el host monte después dentro de ella. Los pools o destinos de copia en un recurso compartido **fuera** de esta carpeta necesitan su propio volumen, también en la misma ruta y con `:rslave`. |
 | `/var/run/libvirt` | `/var/run/libvirt` | El socket de libvirt del host, para que `LIBVIRT_URI=qemu:///system` llegue al libvirtd del host — idéntico a como habla con él el binario nativo. |
 | `/run/systemd` | `/run/systemd` | Permite que el `systemctl` del contenedor actúe sobre el systemd real del host (se usa para `journalctl` y para reiniciar el servicio). |
 | `/var/log/journal` (solo lectura) | `/var/log/journal` | Para que `journalctl` pueda leer los logs reales de los servicios del host. |

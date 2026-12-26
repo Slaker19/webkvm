@@ -46,6 +46,11 @@ func TestExtractSSHFailureIP(t *testing.T) {
 			expected: "",
 		},
 		{
+			name:     "reading the host key is not an attempt",
+			line:     "Connection closed by 198.51.100.24 port 49838 [preauth]",
+			expected: "",
+		},
+		{
 			name:     "unrelated systemd line",
 			line:     "Starting OpenBSD Secure Shell server...",
 			expected: "",

@@ -156,6 +156,44 @@ func TestLocalProbeDoesNotHoldLock(t *testing.T) {
 	}
 }
 
+// A node known to be down is checked again without anyone waiting for it.
+func TestProbeAllStaleDoesNotWaitForDownNodes(t *testing.T) {
+	r := newReg(t)
+	host, port := listenTCP(t)
+	n, _ := r.Create("off", sshURI(host, port))
+	answer := make(chan struct{})
+	r.SetRemoteProber(func(uri string) (int, int64, int64, error) {
+		if uri != "qemu:///system" {
+			<-answer
+		}
+		return 1, 1, 1, nil
+	})
+	r.MarkUnreachable(n.ID, "off")
+	if x, _ := r.Get(n.ID); r.KnownDown(x) {
+		t.Fatal("without the health monitor nobody would notice that it is back")
+	}
+	r.monitored.Store(true)
+	if x, _ := r.Get(n.ID); !r.KnownDown(x) {
+		t.Fatalf("not known to be down: %+v", x)
+	}
+	start := time.Now()
+	r.ProbeAllStale(time.Second)
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("waited %v for a node that is off", d)
+	}
+	close(answer)
+	for i := 0; ; i++ {
+		x, _ := r.Get(n.ID)
+		if x.Status == "online" && !r.KnownDown(x) {
+			break
+		}
+		if i == 200 {
+			t.Fatalf("its return went unnoticed: %+v", x)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // One node whose libvirt probe hangs must not block ProbeAllStale.
 func TestProbeAllStaleDeadlineWithHangingNode(t *testing.T) {
 	r := newReg(t)

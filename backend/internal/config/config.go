@@ -169,7 +169,7 @@ func Load() (*Config, error) {
 		BuildTime:  envStrFrom("WEBKVM_BUILD_TIME", "unknown", dotenv),
 		Commit:     envStrFrom("WEBKVM_COMMIT", "", dotenv),
 		// RepoDir is where the backend looks for helper scripts
-		// (setup-bridge.sh, etc.) and the live source tree. The
+		// and the live source tree. The
 		// systemd units set REPO_DIR; WEBKVM_REPO_DIR is the
 		// fallback for dotfiles.
 		RepoDir:              envStrFrom("REPO_DIR", envStrFrom("WEBKVM_REPO_DIR", defaultDataDir(), dotenv), dotenv),

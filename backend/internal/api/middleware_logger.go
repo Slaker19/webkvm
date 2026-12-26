@@ -113,6 +113,10 @@ type statusRecorder struct {
 	wroteHeader bool
 }
 
+// Unwrap lets http.ResponseController reach the connection, which has the
+// deadlines.
+func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
 func (s *statusRecorder) WriteHeader(code int) {
 	if !s.wroteHeader {
 		s.status = code

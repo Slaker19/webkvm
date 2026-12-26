@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -25,6 +26,10 @@ var ErrNetworkInUse = errors.New("network is in use")
 // ErrNetworkNotFound is returned when the named bridge does not exist.
 // Sentinel so upper layers map it to HTTP 404 instead of 500.
 var ErrNetworkNotFound = errors.New("bridge not found")
+
+// ErrNetworkStopped is returned when a change needs the bridge and the network
+// has none now.
+var ErrNetworkStopped = errors.New("start the network first")
 
 // WebKVM uses ONE network model: real OS-level Linux bridges (vmbr0,
 // vmbr1, … — Proxmox-style). libvirt virtual networks (virbr0, etc.)
@@ -91,6 +96,9 @@ func (c *Connector) ListNetworks() ([]models.Network, error) {
 	for _, b := range bridges {
 		result = append(result, networkView(b))
 	}
+	for _, b := range stoppedBridges() {
+		result = append(result, stoppedNetwork(b))
+	}
 	return result, nil
 }
 
@@ -106,10 +114,9 @@ func networkView(name string) models.Network {
 		return models.Network{}
 	}
 	slaves := readBridgeSlaves(name)
-	dummy := dummyNameFor(name)
 	var realSlaves []string
 	for _, s := range slaves {
-		if s != dummy {
+		if !isCarrier(name, s) {
 			realSlaves = append(realSlaves, s)
 		}
 	}
@@ -163,10 +170,17 @@ func networkView(name string) models.Network {
 		Reservations: reservations,
 		VLanAware:    vlanAware,
 		Slaves:       realSlaves,
-		Active:       true,
-		Autostart:    true,
+		Active:       bridgeUp(name),
+		Autostart:    startsAtBoot(name),
 		Protected:    IsManagedBridge(name),
 	}
+}
+
+// bridgeUp reports whether a network was started: one without ports has no
+// carrier and is still up.
+func bridgeUp(name string) bool {
+	iface, err := net.InterfaceByName(name)
+	return err == nil && iface.Flags&net.FlagUp != 0
 }
 
 // gatewayFromCIDR derives a usable host gateway address from a CIDR.
@@ -220,7 +234,7 @@ func dnsmasqUnitExists(br string) bool {
 	if br == "" || strings.Contains(br, "/") || strings.Contains(br, "\\") || strings.Contains(br, "..") {
 		return false
 	}
-	_, err := os.Stat("/etc/webkvm/" + br + "-dnsmasq.conf") // lgtm[go/path-injection] - br validated, see func comment
+	_, err := os.Stat(dhcpConfPath(br)) // lgtm[go/path-injection] - br validated, see func comment
 	return err == nil
 }
 
@@ -287,24 +301,31 @@ func validIfaceName(name string) bool {
 
 // CreateNetwork creates a REAL Linux bridge at the OS level (Proxmox-
 // style). It never creates a libvirt virtual network. The bridge is
-// created live; for persistence across reboots use setup-network.sh.
+// created live and kept for the next boot (see bridge_boot.go).
 func (c *Connector) CreateNetwork(req models.CreateNetworkRequest) (models.Network, error) {
 	kind := resolveKind(req)
 	name := strings.TrimSpace(req.Name)
 	if !validBridgeName(name) {
-		return models.Network{}, fmt.Errorf("invalid bridge name %q — WebKVM only manages real Linux bridges, and virtual/NAT bridge names are not allowed", name)
+		return models.Network{}, badNetwork("invalid bridge name %q — WebKVM only manages real Linux bridges, and virtual/NAT bridge names are not allowed", name)
 	}
-	if isLinuxBridge(name) {
-		return models.Network{}, fmt.Errorf("bridge %q already exists", name)
+	if kept, _ := bridgeKept(name); kept || isLinuxBridge(name) {
+		return models.Network{}, fmt.Errorf("bridge %q %w", name, ErrNetworkExists)
 	}
 
 	switch kind {
 	case "direct":
+		if iface := strings.TrimSpace(req.Interface); omvManages(iface) {
+			return models.Network{}, fmt.Errorf("%w: %s", ErrNetworkOfOMV, iface)
+		}
+		defer reapplyFirewall(name)
 		return c.createDirectNetwork(name, req)
 	case "nat", "isolated":
+		if kind == "isolated" {
+			defer reapplyFirewall(name)
+		}
 		return c.createIsolatedOrNATNetwork(name, kind, req)
 	default:
-		return models.Network{}, fmt.Errorf("kind %q is not supported (must be nat, isolated or direct)", kind)
+		return models.Network{}, badNetwork("kind %q is not supported (must be nat, isolated or direct)", kind)
 	}
 }
 
@@ -314,31 +335,31 @@ func (c *Connector) CreateNetwork(req models.CreateNetworkRequest) (models.Netwo
 func (c *Connector) createDirectNetwork(name string, req models.CreateNetworkRequest) (models.Network, error) {
 	iface := strings.TrimSpace(req.Interface)
 	if iface == "" {
-		return models.Network{}, fmt.Errorf("kind=direct requires interface (the physical/wireless NIC to enslave)")
+		return models.Network{}, badNetwork("kind=direct requires interface (the physical/wireless NIC to enslave)")
 	}
 	if !validIfaceName(iface) || strings.Contains(iface, "/") || strings.Contains(iface, "\\") || strings.Contains(iface, "..") {
-		return models.Network{}, fmt.Errorf("invalid interface name %q", iface)
+		return models.Network{}, badNetwork("invalid interface name %q", iface)
 	}
 	if _, err := os.Stat("/sys/class/net/" + iface); err != nil { // lgtm[go/path-injection] - iface validated by validIfaceName above
-		return models.Network{}, fmt.Errorf("interface %q not found", iface)
+		return models.Network{}, badNetwork("interface %q not found", iface)
 	}
 	if isLinuxBridge(iface) {
-		return models.Network{}, fmt.Errorf("%q is itself a bridge; you can only enslave a non-bridge interface", iface)
+		return models.Network{}, badNetwork("%q is itself a bridge; you can only enslave a non-bridge interface", iface)
 	}
 	if _, err := os.Stat("/sys/class/net/" + iface + "/brport"); err == nil { // lgtm[go/path-injection] - iface validated by validIfaceName above
-		return models.Network{}, fmt.Errorf("%q is already a port of another bridge; remove it from there first", iface)
+		return models.Network{}, badNetwork("%q is already a port of another bridge; remove it from there first", iface)
 	}
 
 	cidr := strings.TrimSpace(req.CIDR)
 	if cidr != "" {
 		if ip, _, perr := net.ParseCIDR(cidr); perr != nil || ip == nil {
-			return models.Network{}, fmt.Errorf("invalid CIDR %q", cidr)
+			return models.Network{}, badNetwork("invalid CIDR %q", cidr)
 		}
 	}
 	gateway := strings.TrimSpace(req.Gateway)
 	if gateway != "" {
 		if ip := net.ParseIP(gateway); ip == nil {
-			return models.Network{}, fmt.Errorf("invalid gateway IP %q", gateway)
+			return models.Network{}, badNetwork("invalid gateway IP %q", gateway)
 		}
 	}
 	var cleanDNS []string
@@ -346,22 +367,39 @@ func (c *Connector) createDirectNetwork(name string, req models.CreateNetworkReq
 		d = strings.TrimSpace(d)
 		if d != "" {
 			if ip := net.ParseIP(d); ip == nil {
-				return models.Network{}, fmt.Errorf("invalid DNS server %q", d)
+				return models.Network{}, badNetwork("invalid DNS server %q", d)
 			}
 			cleanDNS = append(cleanDNS, d)
 		}
 	}
 
 	vlanAware := req.VLanAware != nil && *req.VLanAware
+	route, hadRoute := defaultRouteOf(iface)
+	verifyGateway := hadRoute && (gateway == "" || gateway == route.gateway) && gatewayAnswers(iface, route.gateway, bootRunner)
 	moved, err := createDirectBridge(name, iface, vlanAware)
 	if err != nil {
 		return models.Network{}, err
 	}
+	if moved != "" {
+		keepZone(iface, name)
+	}
+	out := defaultRoute{gateway, 1024}
+	if hadRoute && moved != "" {
+		// The way out of the host went with the address.
+		if gateway == "" {
+			gateway = route.gateway
+		}
+		out = defaultRoute{gateway, route.before().metric}
+	}
 
 	rollback := func(reason error) (models.Network, error) {
+		removeDnsmasqUnit(name)
 		exec.Command("ip", "link", "set", iface, "nomaster").Run()
 		if moved != "" {
 			_ = restoreIPv4FromBridge(name, iface, moved)
+		}
+		if hadRoute {
+			_ = route.add(iface)
 		}
 		exec.Command("ip", "link", "set", name, "down").Run()
 		exec.Command("ip", "link", "del", name).Run()
@@ -375,8 +413,8 @@ func (c *Connector) createDirectNetwork(name string, req models.CreateNetworkReq
 	}
 
 	if gateway != "" {
-		if out, rerr := exec.Command("ip", "route", "append", "default", "via", gateway, "dev", name, "metric", "1024").CombinedOutput(); rerr != nil {
-			return rollback(fmt.Errorf("set gateway %s for %q: %v (%s)", gateway, name, rerr, strings.TrimSpace(string(out))))
+		if err := out.add(name); err != nil {
+			return rollback(err)
 		}
 	}
 
@@ -386,6 +424,9 @@ func (c *Connector) createDirectNetwork(name string, req models.CreateNetworkReq
 		}
 	}
 
+	if verifyGateway && moved != "" && !gatewayAnswers(name, gateway, bootRunner) {
+		return rollback(fmt.Errorf("gateway %s stopped responding through %s", gateway, name))
+	}
 	// Support optional DHCP on direct bridges (e.g. host acts as DHCP server on the bridge)
 	dhcp := req.DHCP != nil && *req.DHCP
 	var dhcpStart, dhcpEnd string
@@ -395,12 +436,14 @@ func (c *Connector) createDirectNetwork(name string, req models.CreateNetworkReq
 		effectiveCIDR = moved
 	}
 	if dhcp && effectiveCIDR != "" {
-		start, end, err := resolveDHCPRange(effectiveCIDR, req.DHCPStart, req.DHCPEnd)
-		if err == nil {
-			reservations, _ = normalizeReservations(effectiveCIDR, req.Reservations)
-			if err := configureBridgeDHCP(name, effectiveCIDR, start, end, cleanDNS, reservations); err == nil {
-				dhcpStart, dhcpEnd = start, end
-			}
+		if dhcpStart, dhcpEnd, err = resolveDHCPRange(effectiveCIDR, req.DHCPStart, req.DHCPEnd); err != nil {
+			return rollback(err)
+		}
+		if reservations, err = normalizeReservations(effectiveCIDR, req.Reservations); err != nil {
+			return rollback(err)
+		}
+		if err := configureBridgeDHCP(name, effectiveCIDR, dhcpStart, dhcpEnd, cleanDNS, reservations); err != nil {
+			return rollback(err)
 		}
 	}
 
@@ -425,6 +468,7 @@ func (c *Connector) createDirectNetwork(name string, req models.CreateNetworkReq
 		}
 		_ = netStoreVar.Save(rec)
 	}
+	keepNewBridge(name, req.Autostart)
 	return networkView(name), nil
 }
 
@@ -441,11 +485,11 @@ func (c *Connector) createDirectNetwork(name string, req models.CreateNetworkReq
 // For kind="nat", it additionally sets up firewall masquerading.
 func (c *Connector) createIsolatedOrNATNetwork(name, kind string, req models.CreateNetworkRequest) (models.Network, error) {
 	if kind == "nat" && req.CIDR == "" {
-		return models.Network{}, fmt.Errorf("kind=nat requires cidr (e.g. 10.20.0.0/24)")
+		return models.Network{}, badNetwork("kind=nat requires cidr (e.g. 10.20.0.0/24)")
 	}
 	if req.CIDR != "" {
 		if ip, _, perr := net.ParseCIDR(req.CIDR); perr != nil || ip == nil {
-			return models.Network{}, fmt.Errorf("invalid CIDR %q", req.CIDR)
+			return models.Network{}, badNetwork("invalid CIDR %q", req.CIDR)
 		}
 	}
 
@@ -453,9 +497,12 @@ func (c *Connector) createIsolatedOrNATNetwork(name, kind string, req models.Cre
 		return models.Network{}, fmt.Errorf("create Linux bridge %q: %v (%s)", name, err, strings.TrimSpace(string(out)))
 	}
 
+	dummy := dummyNameFor(name)
 	teardown := func() {
+		removeDnsmasqUnit(name)
 		exec.Command("ip", "link", "set", name, "down").Run()
 		exec.Command("ip", "link", "del", name).Run()
+		exec.Command("ip", "link", "del", dummy).Run()
 	}
 
 	vlanAware := req.VLanAware != nil && *req.VLanAware
@@ -468,7 +515,6 @@ func (c *Connector) createIsolatedOrNATNetwork(name, kind string, req models.Cre
 
 	// Proxmox-style: give the bridge a dummy port for carrier so it's
 	// UP (an empty bridge stays NO-CARRIER/DOWN).
-	dummy := dummyNameFor(name)
 	_ = exec.Command("ip", "link", "add", dummy, "type", "dummy").Run()
 	_ = exec.Command("ip", "link", "set", dummy, "master", name).Run()
 	_ = exec.Command("ip", "link", "set", dummy, "up").Run()
@@ -504,11 +550,11 @@ func (c *Connector) createIsolatedOrNATNetwork(name, kind string, req models.Cre
 	var reservations []models.DHCPReservation
 	if len(req.Reservations) > 0 && !dhcp {
 		teardown()
-		return models.Network{}, fmt.Errorf("DHCP reservations require DHCP to be enabled")
+		return models.Network{}, badNetwork("DHCP reservations require DHCP to be enabled")
 	}
 	if dhcp && req.CIDR == "" {
 		teardown()
-		return models.Network{}, fmt.Errorf("DHCP requires a CIDR to be configured")
+		return models.Network{}, badNetwork("DHCP requires a CIDR to be configured")
 	}
 	if dhcp {
 		if err := validDNSList(req.DNS); err != nil {
@@ -544,7 +590,6 @@ func (c *Connector) createIsolatedOrNATNetwork(name, kind string, req models.Cre
 	if kind == "nat" {
 		if firewallReapply != nil {
 			if err := firewallReapply(); err != nil {
-				removeDnsmasqUnit(name)
 				if netStoreVar != nil {
 					_ = netStoreVar.Delete(name)
 				}
@@ -555,6 +600,7 @@ func (c *Connector) createIsolatedOrNATNetwork(name, kind string, req models.Cre
 		_ = exec.Command("sysctl", "-w", "net.ipv4.ip_forward=1").Run()
 	}
 
+	keepNewBridge(name, req.Autostart)
 	return networkView(name), nil
 }
 
@@ -567,6 +613,16 @@ var firewallReapply func() error
 // at startup.
 func SetFirewallReapply(fn func() error) { firewallReapply = fn }
 
+// reapplyFirewall is for a change of a network that does not depend on it.
+func reapplyFirewall(name string) {
+	if firewallReapply == nil {
+		return
+	}
+	if err := firewallReapply(); err != nil {
+		slog.Default().Warn("network_firewall_not_applied", "bridge", name, "err", err)
+	}
+}
+
 // removeDnsmasqUnit stops and removes the per-bridge dnsmasq DHCP unit
 // (if configureBridgeDHCP ever created one for this bridge). br is
 // always a name that already passed isLinuxBridge or validBridgeName in
@@ -577,16 +633,15 @@ func removeDnsmasqUnit(br string) {
 	if br == "" || strings.Contains(br, "/") || strings.Contains(br, "\\") || strings.Contains(br, "..") {
 		return
 	}
-	svcPath := "/etc/systemd/system/webkvm-" + br + "-dnsmasq.service" // lgtm[go/path-injection] - br validated by every caller, see func comment
+	svcPath := filepath.Join(bootUnitDir, dhcpUnitName(br)) // lgtm[go/path-injection] - br validated by every caller, see func comment
 	if _, err := os.Stat(svcPath); err != nil {
 		return
 	}
-	exec.Command("systemctl", "stop", "webkvm-"+br+"-dnsmasq.service").Run()
-	exec.Command("systemctl", "disable", "webkvm-"+br+"-dnsmasq.service").Run()
-	os.Remove(svcPath)                               // lgtm[go/path-injection] - br validated by every caller, see func comment
-	os.Remove("/etc/webkvm/" + br + "-dnsmasq.conf") // lgtm[go/path-injection] - br validated by every caller, see func comment
-	os.Remove(leaseFilePath(br))                     // lgtm[go/path-injection] - br validated by every caller, see func comment
-	exec.Command("systemctl", "daemon-reload").Run()
+	_, _ = bootRunner.RunWithTimeout("systemctl", bootTimeout, "disable", "--now", dhcpUnitName(br))
+	os.Remove(leaseFilePath(br)) // lgtm[go/path-injection] - br validated by every caller, see func comment
+	os.Remove(svcPath)           // lgtm[go/path-injection] - br validated by every caller, see func comment
+	os.Remove(dhcpConfPath(br))  // lgtm[go/path-injection] - br validated by every caller, see func comment
+	_, _ = bootRunner.RunWithTimeout("systemctl", bootTimeout, "daemon-reload")
 }
 
 // validDNSList reports whether every entry in dns is a parseable IP
@@ -596,7 +651,7 @@ func validDNSList(dns []string) error {
 	for _, d := range dns {
 		d = strings.TrimSpace(d)
 		if d == "" || net.ParseIP(d) == nil {
-			return fmt.Errorf("invalid DNS server %q", d)
+			return badNetwork("invalid DNS server %q", d)
 		}
 	}
 	return nil
@@ -611,26 +666,26 @@ func resolveDHCPRange(cidr, start, end string) (string, string, error) {
 	if start == "" && end == "" {
 		s, e := dhcpRangeFor(cidr)
 		if s == "" || e == "" {
-			return "", "", fmt.Errorf("cannot derive a DHCP range from CIDR %q", cidr)
+			return "", "", badNetwork("cannot derive a DHCP range from CIDR %q", cidr)
 		}
 		return s, e, nil
 	}
 	if start == "" || end == "" {
-		return "", "", fmt.Errorf("dhcp_start and dhcp_end must both be set, or both left empty for an automatic range")
+		return "", "", badNetwork("dhcp_start and dhcp_end must both be set, or both left empty for an automatic range")
 	}
 	sIP := net.ParseIP(start).To4()
 	eIP := net.ParseIP(end).To4()
 	if sIP == nil || eIP == nil {
-		return "", "", fmt.Errorf("dhcp_start/dhcp_end must be valid IPv4 addresses")
+		return "", "", badNetwork("dhcp_start/dhcp_end must be valid IPv4 addresses")
 	}
 	_, ipnet, err := net.ParseCIDR(cidr)
 	if err != nil || !ipnet.Contains(sIP) || !ipnet.Contains(eIP) {
-		return "", "", fmt.Errorf("dhcp range must fall inside %s", cidr)
+		return "", "", badNetwork("dhcp range must fall inside %s", cidr)
 	}
 	for i := 0; i < 4; i++ {
 		if sIP[i] != eIP[i] {
 			if sIP[i] > eIP[i] {
-				return "", "", fmt.Errorf("dhcp_start must be <= dhcp_end")
+				return "", "", badNetwork("dhcp_start must be <= dhcp_end")
 			}
 			break
 		}
@@ -647,7 +702,7 @@ func normalizeReservations(cidr string, in []models.DHCPReservation) ([]models.D
 	}
 	_, ipnet, err := net.ParseCIDR(cidr)
 	if err != nil {
-		return nil, fmt.Errorf("invalid CIDR %q", cidr)
+		return nil, badNetwork("invalid CIDR %q", cidr)
 	}
 	out := make([]models.DHCPReservation, 0, len(in))
 	seenMAC := map[string]bool{}
@@ -655,20 +710,20 @@ func normalizeReservations(cidr string, in []models.DHCPReservation) ([]models.D
 	for i, r := range in {
 		mac := strings.ToLower(strings.TrimSpace(r.MAC))
 		if _, err := net.ParseMAC(mac); err != nil {
-			return nil, fmt.Errorf("reservation %d: invalid MAC %q", i+1, r.MAC)
+			return nil, badNetwork("reservation %d: invalid MAC %q", i+1, r.MAC)
 		}
 		ip := net.ParseIP(strings.TrimSpace(r.IP)).To4()
 		if ip == nil {
-			return nil, fmt.Errorf("reservation %d: invalid IPv4 %q", i+1, r.IP)
+			return nil, badNetwork("reservation %d: invalid IPv4 %q", i+1, r.IP)
 		}
 		if !ipnet.Contains(ip) {
-			return nil, fmt.Errorf("reservation %d: %s is outside %s", i+1, r.IP, cidr)
+			return nil, badNetwork("reservation %d: %s is outside %s", i+1, r.IP, cidr)
 		}
 		if seenMAC[mac] {
-			return nil, fmt.Errorf("reservation %d: duplicate MAC %s", i+1, mac)
+			return nil, badNetwork("reservation %d: duplicate MAC %s", i+1, mac)
 		}
 		if seenIP[ip.String()] {
-			return nil, fmt.Errorf("reservation %d: duplicate IP %s", i+1, ip.String())
+			return nil, badNetwork("reservation %d: duplicate IP %s", i+1, ip.String())
 		}
 		seenMAC[mac] = true
 		seenIP[ip.String()] = true
@@ -690,10 +745,10 @@ func dhcpHostLines(reservations []models.DHCPReservation) (string, error) {
 	var b strings.Builder
 	for _, r := range reservations {
 		if _, err := net.ParseMAC(r.MAC); err != nil {
-			return "", fmt.Errorf("invalid reservation MAC %q", r.MAC)
+			return "", badNetwork("invalid reservation MAC %q", r.MAC)
 		}
 		if net.ParseIP(r.IP) == nil {
-			return "", fmt.Errorf("invalid reservation IP %q", r.IP)
+			return "", badNetwork("invalid reservation IP %q", r.IP)
 		}
 		if r.Name != "" {
 			fmt.Fprintf(&b, "dhcp-host=%s,%s,%s\n", r.MAC, r.IP, sanitizeDnsmasqName(r.Name))
@@ -730,7 +785,7 @@ func applyBridgeMTU(br string, mtu int) error {
 		return nil
 	}
 	if mtu < 576 || mtu > 9216 {
-		return fmt.Errorf("MTU %d out of range (576..9216)", mtu)
+		return badNetwork("MTU %d out of range (576..9216)", mtu)
 	}
 	if out, err := exec.Command("ip", "link", "set", "dev", br, "mtu", strconv.Itoa(mtu)).CombinedOutput(); err != nil {
 		return fmt.Errorf("set MTU %d on %s: %v (%s)", mtu, br, err, strings.TrimSpace(string(out)))
@@ -776,9 +831,8 @@ func configureBridgeDHCP(br, cidr, start, end string, dns []string, reservations
 	if err != nil {
 		return err
 	}
-	confDir := "/etc/webkvm"
-	_ = os.MkdirAll(confDir, 0755)
-	confPath := fmt.Sprintf("%s/%s-dnsmasq.conf", confDir, br) // lgtm[go/path-injection] - br validated, see func comment
+	_ = os.MkdirAll(bootDir, 0755)
+	confPath, leases := dhcpConfPath(br), leaseFilePath(br)
 	dnsmasqBin := "/usr/sbin/dnsmasq"
 	if p, err := exec.LookPath("dnsmasq"); err == nil {
 		dnsmasqBin = p
@@ -807,14 +861,18 @@ dhcp-option=option:router,%s
 dhcp-option=option:dns-server,%s
 dhcp-leasefile=%s
 user=root
-%s`, br, br, gw, start, end, netmask, gw, strings.Join(dnsList, ","), leaseFilePath(br), hostLines)
+%s`, br, br, gw, start, end, netmask, gw, strings.Join(dnsList, ","), leases, hostLines)
+	if dhcpKnowsByMAC() {
+		conf += onlyByMAC
+	}
+	before, _ := os.ReadFile(confPath)
 	if err := os.WriteFile(confPath, []byte(conf), 0644); err != nil {
 		return fmt.Errorf("write dnsmasq config for %q: %w", br, err)
 	}
-	svcPath := "/etc/systemd/system/webkvm-" + br + "-dnsmasq.service" // lgtm[go/path-injection] - br validated, see func comment
+	svcPath := filepath.Join(bootUnitDir, dhcpUnitName(br)) // lgtm[go/path-injection] - br validated, see func comment
 	unit := fmt.Sprintf(`[Unit]
 Description=webkvm dnsmasq for %s (shared bridge DHCP)
-After=network-online.target
+After=network-online.target %s
 Wants=network-online.target
 
 [Service]
@@ -825,16 +883,19 @@ RestartSec=3
 
 [Install]
 WantedBy=multi-user.target
-`, br, dnsmasqBin, confPath)
+`, br, bootUnitName(br), dnsmasqBin, confPath)
 	if err := os.WriteFile(svcPath, []byte(unit), 0644); err != nil {
 		return fmt.Errorf("write dnsmasq unit for %q: %w", br, err)
 	}
-	if out, err := exec.Command("systemctl", "daemon-reload").CombinedOutput(); err != nil {
-		return fmt.Errorf("systemctl daemon-reload: %v (%s)", err, strings.TrimSpace(string(out)))
+	if out, err := bootRunner.RunWithTimeout("systemctl", bootTimeout, "daemon-reload"); err != nil {
+		return fmt.Errorf("systemctl daemon-reload: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
-	_ = exec.Command("systemctl", "enable", "webkvm-"+br+"-dnsmasq.service").Run()
-	if out, err := exec.Command("systemctl", "restart", "webkvm-"+br+"-dnsmasq.service").CombinedOutput(); err != nil {
-		return fmt.Errorf("start dnsmasq for %q: %v (%s)", br, err, strings.TrimSpace(string(out)))
+	_, _ = bootRunner.RunWithTimeout("systemctl", bootTimeout, "enable", dhcpUnitName(br))
+	if err := startDHCP(br); err != nil {
+		if len(before) > 0 && os.WriteFile(confPath, before, 0644) == nil {
+			_ = startDHCP(br)
+		}
+		return err
 	}
 	return nil
 }
@@ -888,6 +949,15 @@ func dhcpRangeFor(cidr string) (start, end string) {
 // physical NIC it enslaved (kind=="direct") and removing its NAT rule
 // (kind=="nat"), for any of the 3 kinds through one code path.
 func (c *Connector) DeleteNetwork(id string) error {
+	if kept, _ := bridgeKept(id); kept && !isLinuxBridge(id) {
+		removeDnsmasqUnit(id)
+		forgetBridge(id)
+		if netStoreVar != nil {
+			_ = netStoreVar.Delete(id)
+		}
+		reapplyFirewall(id)
+		return nil
+	}
 	if !isLinuxBridge(id) {
 		return fmt.Errorf("bridge %q not found: %w", id, ErrNetworkNotFound)
 	}
@@ -900,11 +970,13 @@ func (c *Connector) DeleteNetwork(id string) error {
 		rec, _ = netStoreVar.Get(id)
 	}
 
+	route, hadRoute := defaultRouteOf(id)
 	dummy := dummyNameFor(id)
 	slaves := readBridgeSlaves(id)
 	var physical []string
 	for _, s := range slaves {
-		if s == dummy {
+		if isCarrier(id, s) {
+			dummy = s
 			continue
 		}
 		if isPhysicalOrBondInterface(s) {
@@ -917,14 +989,10 @@ func (c *Connector) DeleteNetwork(id string) error {
 	}
 
 	removeDnsmasqUnit(id)
+	forgetBridge(id)
 
 	if netStoreVar != nil {
 		_ = netStoreVar.Delete(id)
-	}
-	if rec.Kind == "nat" && firewallReapply != nil {
-		if err := firewallReapply(); err != nil {
-			slog.Default().Warn("network_delete_nat_reapply_failed", "bridge", id, "err", err)
-		}
 	}
 
 	exec.Command("ip", "link", "set", id, "down").Run()
@@ -935,6 +1003,11 @@ func (c *Connector) DeleteNetwork(id string) error {
 			if err := restoreIPv4FromBridge(id, s, rec.MovedIPv4); err != nil {
 				slog.Default().Warn("network_delete_restore_ip_failed", "bridge", id, "interface", s, "err", err)
 			}
+			if hadRoute {
+				if err := route.add(s); err != nil {
+					slog.Default().Warn("network_delete_restore_route_failed", "bridge", id, "interface", s, "err", err)
+				}
+			}
 		}
 	}
 	if _, err := os.Stat("/sys/class/net/" + dummy); err == nil {
@@ -944,6 +1017,9 @@ func (c *Connector) DeleteNetwork(id string) error {
 	if out, err := exec.Command("ip", "link", "del", id).CombinedOutput(); err != nil {
 		return fmt.Errorf("ip link del %s: %v: %s", id, err, strings.TrimSpace(string(out)))
 	}
+	// Re-render the firewall after the bridge is gone so its subnet is no
+	// longer trusted as a management CIDR.
+	reapplyFirewall(id)
 	return nil
 }
 
@@ -952,8 +1028,48 @@ func (c *Connector) DeleteNetwork(id string) error {
 // immutable after creation — change them by deleting and recreating.
 func (c *Connector) UpdateNetwork(name string, req models.UpdateNetworkRequest) (models.Network, error) {
 	if !isLinuxBridge(name) {
+		if kept, _ := bridgeKept(name); kept {
+			return models.Network{}, fmt.Errorf("bridge %q is stopped: %w", name, ErrNetworkStopped)
+		}
 		return models.Network{}, fmt.Errorf("bridge %q not found: %w", name, ErrNetworkNotFound)
 	}
+	for _, sl := range req.AddSlaves {
+		sl = strings.TrimSpace(sl)
+		if !validIfaceName(sl) || strings.Contains(sl, "/") || strings.Contains(sl, "..") {
+			return models.Network{}, badNetwork("invalid interface name %q", sl)
+		}
+		if _, err := os.Stat("/sys/class/net/" + sl); err != nil {
+			return models.Network{}, badNetwork("interface %q not found", sl)
+		}
+		if isLinuxBridge(sl) {
+			return models.Network{}, badNetwork("%q is itself a bridge", sl)
+		}
+		if omvManages(sl) {
+			return models.Network{}, ErrNetworkOfOMV
+		}
+		if err := checkBridgePort(sl, bootRunner); err != nil {
+			return models.Network{}, err
+		}
+	}
+	if req.Autostart != nil && *req.Autostart != startsAtBoot(name) {
+		if err := setStartsAtBoot(name, *req.Autostart); err != nil {
+			return models.Network{}, err
+		}
+	}
+	net, err := c.updateNetwork(name, req)
+	if req.DHCP != nil {
+		reapplyFirewall(name)
+	}
+	if kept, up := bridgeKept(name); kept {
+		// Also after an error: part of the change may be made.
+		if kerr := keepBridge(bootOf(name, up)); kerr != nil {
+			slog.Default().Warn("network_not_kept_for_boot", "bridge", name, "err", kerr)
+		}
+	}
+	return net, err
+}
+
+func (c *Connector) updateNetwork(name string, req models.UpdateNetworkRequest) (models.Network, error) {
 
 	// Attach requested slave interfaces (e.g. adding enx... to vmbr0)
 	var attachedSlaves []string
@@ -966,15 +1082,6 @@ func (c *Connector) UpdateNetwork(name string, req models.UpdateNetworkRequest) 
 
 	for _, sl := range req.AddSlaves {
 		sl = strings.TrimSpace(sl)
-		if !validIfaceName(sl) || strings.Contains(sl, "/") || strings.Contains(sl, "..") {
-			return models.Network{}, fmt.Errorf("invalid interface name %q", sl)
-		}
-		if _, err := os.Stat("/sys/class/net/" + sl); err != nil {
-			return models.Network{}, fmt.Errorf("interface %q not found", sl)
-		}
-		if isLinuxBridge(sl) {
-			return models.Network{}, fmt.Errorf("%q is itself a bridge", sl)
-		}
 		if isPhysicalOrBondInterface(sl) {
 			physicalCount++
 		}
@@ -983,9 +1090,6 @@ func (c *Connector) UpdateNetwork(name string, req models.UpdateNetworkRequest) 
 		if physicalCount > 1 {
 			_ = exec.Command("ip", "link", "set", name, "type", "bridge", "stp_state", "1").Run()
 		}
-
-		// Flush IP from slave interface before enslaving to prevent ARP/routing conflict
-		_ = exec.Command("ip", "addr", "flush", "dev", sl).Run()
 
 		// Bring slave up and enslave to bridge
 		_ = exec.Command("ip", "link", "set", sl, "up").Run()
@@ -1017,6 +1121,12 @@ func (c *Connector) UpdateNetwork(name string, req models.UpdateNetworkRequest) 
 		if out, err := exec.Command("ip", "link", "set", name, "type", "bridge", "vlan_filtering", val).CombinedOutput(); err != nil {
 			return models.Network{}, fmt.Errorf("set vlan_filtering: %v: %s", err, strings.TrimSpace(string(out)))
 		}
+		if netStoreVar != nil {
+			if rec, ok := netStoreVar.Get(name); ok && rec.VLanAware != *req.VLanAware {
+				rec.VLanAware = *req.VLanAware
+				_ = netStoreVar.Save(rec)
+			}
+		}
 	}
 	// Link MTU (independent of DHCP).
 	if req.MTU != nil {
@@ -1044,7 +1154,7 @@ func (c *Connector) UpdateNetwork(name string, req models.UpdateNetworkRequest) 
 			}
 			gw := strings.TrimSpace(*req.Gateway)
 			if gw != "" && net.ParseIP(gw) == nil {
-				return models.Network{}, fmt.Errorf("invalid gateway IP %q", gw)
+				return models.Network{}, badNetwork("invalid gateway IP %q", gw)
 			}
 			rec.Gateway = gw
 			_ = netStoreVar.Save(rec)
@@ -1076,7 +1186,7 @@ func (c *Connector) UpdateNetwork(name string, req models.UpdateNetworkRequest) 
 				d = strings.TrimSpace(d)
 				if d != "" {
 					if net.ParseIP(d) == nil {
-						return models.Network{}, fmt.Errorf("invalid DNS server %q", d)
+						return models.Network{}, badNetwork("invalid DNS server %q", d)
 					}
 					cleanDNS = append(cleanDNS, d)
 				}
@@ -1100,7 +1210,7 @@ func (c *Connector) UpdateNetwork(name string, req models.UpdateNetworkRequest) 
 	if turnOn || (editOnly && dhcpOn) {
 		cidr := bridgeIPv4(name)
 		if cidr == "" {
-			return models.Network{}, fmt.Errorf("bridge %q has no IP; assign one before enabling DHCP", name)
+			return models.Network{}, badNetwork("bridge %q has no IP; assign one before enabling DHCP", name)
 		}
 		dns := req.DNS
 		if dns == nil && hasCur {
@@ -1150,6 +1260,11 @@ func (c *Connector) UpdateNetwork(name string, req models.UpdateNetworkRequest) 
 
 // StartNetwork/StopNetwork bring a bridge up/down at the OS level.
 func (c *Connector) StartNetwork(name string) (models.Network, error) {
+	if kept, _ := bridgeKept(name); kept && !isLinuxBridge(name) {
+		if err := c.makeKeptBridge(name); err != nil {
+			return models.Network{}, err
+		}
+	}
 	if !isLinuxBridge(name) {
 		return models.Network{}, fmt.Errorf("bridge %q not found: %w", name, ErrNetworkNotFound)
 	}
@@ -1163,7 +1278,7 @@ func (c *Connector) StopNetwork(name string) (models.Network, error) {
 	if !isLinuxBridge(name) {
 		return models.Network{}, fmt.Errorf("bridge %q not found: %w", name, ErrNetworkNotFound)
 	}
-	if IsManagedBridge(name) {
+	if IsManagedBridge(name) || tookHostAddress(name) {
 		return models.Network{}, fmt.Errorf("bridge %q is the host's primary bridge and cannot be stopped", name)
 	}
 	if out, err := exec.Command("ip", "link", "set", name, "down").CombinedOutput(); err != nil {

@@ -22,7 +22,12 @@ SHELL := /usr/bin/env bash
 # slip through and produce mislabelled artifacts.
 VERSION_RAW ?= $(shell git describe --tags --always 2>/dev/null || echo "dev")
 override VERSION := $(patsubst v%,%,$(or $(VERSION),$(VERSION_RAW)))
-BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+# Timestamps come from the commit, not the clock, so building the same commit
+# twice with the same toolchain gives the same bytes. nfpm reads
+# SOURCE_DATE_EPOCH too.
+SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct 2>/dev/null || date +%s)
+export SOURCE_DATE_EPOCH
+BUILD_TIME ?= $(shell date -u -d @$(SOURCE_DATE_EPOCH) +%Y-%m-%dT%H:%M:%SZ)
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "")
 LDFLAGS = -s -w \
   -X 'main.Version=$(VERSION)' \
@@ -70,7 +75,7 @@ install-deps:
 		exit 1; \
 	fi; \
 	echo "Enabling libvirtd..."; \
-	sudo systemctl enable --now libvirtd; \
+	systemctl is-active --quiet virtqemud.socket || sudo systemctl enable --now libvirtd; \
 	echo "Done!"
 
 # ---- Build ----
@@ -123,24 +128,7 @@ dist: binary
 	@rm -rf dist && mkdir -p dist
 	@cp backend/webkvm dist/webkvm-$(VERSION)-linux_amd64
 	@cp backend/webkvm-cli dist/webkvm-cli-$(VERSION)-linux_amd64
-	@tar -czf dist/webkvm-$(VERSION).tar.gz \
-		backend/webkvm \
-		backend/webkvm-cli \
-		install.sh \
-		LICENSE CHANGELOG.md CHANGELOG.es.md \
-		packaging/standalone/install.sh \
-		packaging/standalone/uninstall.sh \
-		packaging/standalone/update.sh \
-		packaging/nfpm/webkvm.default \
-		packaging/nfpm/postinstall.sh \
-		packaging/ocf \
-		scripts/setup-network.sh scripts/setup-bridge.sh \
-		scripts/webkvm.service \
-		scripts/Caddyfile scripts/generate-self-signed.sh \
-		scripts/install-caddy-systemd.sh scripts/install-webkvm.sh \
-		scripts/install-ha-stack.sh \
-		scripts/smoke.sh \
-		Makefile
+	@bash scripts/make-release-tarball.sh dist/webkvm-$(VERSION).tar.gz
 	@cd dist && sha256sum webkvm-$(VERSION)-linux_amd64 webkvm-cli-$(VERSION)-linux_amd64 webkvm-$(VERSION).tar.gz > SHA256SUMS
 	@echo ""
 	@echo "Tarball:   dist/webkvm-$(VERSION).tar.gz"
@@ -153,13 +141,13 @@ dist: binary
 
 # ---- Native packages (.deb/.rpm via nfpm) ----
 # Version mapping (git tag stays v0.0.1):
-#   deb: 0.0.1, 0.1.17.fix01 (hyphens become dots, the same mapping the
+#   deb: 0.0.1, 0.1.24~rc.10, 0.1.17.fix01 (hotfixes use dots as the
 #        release workflow uses; nfpm would otherwise turn "-fix01" into
 #        "~fix01", which sorts BEFORE 0.1.18 and blocks the upgrade)
 #   rpm: 0.0.1 + release 1 (dash is illegal in rpm Version)
 NFPM ?= nfpm
 # Strip a leading "v" (git describe tags): package versions never carry it.
-DEB_VER ?= $(shell echo "$(VERSION)" | sed 's/^v//; s/-/./g')
+DEB_VER ?= $(shell echo "$(VERSION)" | sed 's/^v//; s/-fix/.fix/; s/-/~/')
 RPM_VER ?= $(shell echo "$(VERSION)" | sed 's/^v//; s/-.*//')
 RPM_REL ?= $(shell if echo "$(VERSION)" | grep -q -- '-'; then echo "$(VERSION)" | sed 's/^[^-]*-/0./'; else echo 1; fi)
 

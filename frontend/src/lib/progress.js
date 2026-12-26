@@ -10,6 +10,8 @@ export function progressLabel(stage, vars, fallback, t) {
       return t('backup.progress.preparing');
     case 'compress_vm':
       return t('backup.progress.compressVm', vars || {});
+    case 'copy_disks':
+      return t('backup.progress.copyDisks', vars || {});
     case 'config':
       return t('backup.progress.config');
     case 'config_copy':

@@ -224,8 +224,8 @@ func TestUpdateMarksCustomized(t *testing.T) {
 	}
 }
 
-func TestCredentialComposeDefaultsRefreshWithoutReplacingCustomScripts(t *testing.T) {
-	for _, id := range []string{"pihole", "openvpn-ui"} {
+func TestEmbeddedDefaultsRefreshWithoutReplacingCustomScripts(t *testing.T) {
+	for _, id := range []string{"pihole", "openvpn-ui", "vaultwarden", "gitea", "moodle", "adguard-home", "docker-ce"} {
 		t.Run(id, func(t *testing.T) {
 			const stored = "#!/bin/bash\necho stored\n"
 			for _, tc := range []struct {

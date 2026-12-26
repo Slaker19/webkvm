@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"webkvm/internal/audit"
 	"webkvm/internal/compute"
 	"webkvm/internal/config"
+	"webkvm/internal/diskstate"
 	"webkvm/internal/models"
 )
 
@@ -288,7 +290,16 @@ func (h *Handler) CreatePool(w http.ResponseWriter, r *http.Request) {
 		slog.Error("pool_create_failed",
 			"name", req.Name, "type", req.Type, "purpose", req.Purpose,
 			"path", req.Path, "err", err)
-		jsonErr(w, http.StatusInternalServerError, err.Error())
+		switch {
+		case errors.Is(err, diskstate.ErrMountExists):
+			jsonErrCode(w, http.StatusConflict, "mount_exists", err.Error())
+		case errors.Is(err, compute.ErrPoolSourceInUse):
+			jsonErrCode(w, http.StatusConflict, "pool_source_in_use", err.Error())
+		case strings.Contains(err.Error(), "already exists"):
+			jsonErr(w, http.StatusConflict, fmt.Sprintf("pool %q already exists", req.Name))
+		default:
+			jsonErr(w, http.StatusInternalServerError, err.Error())
+		}
 		return
 	}
 	h.audit.Log(auditFor(r, "storage.pool.create", pool.Name, map[string]any{
@@ -359,17 +370,20 @@ func (h *Handler) UpdatePool(w http.ResponseWriter, r *http.Request) {
 		if one == current {
 			req.Purpose = nil
 		} else {
-			if vols, verr := h.compute.ListStorageVolumes(name); verr == nil {
-				if bad := poolRetagBlockers(vols, one); len(bad) > 0 {
-					shown := bad
-					if len(shown) > 5 {
-						shown = shown[:5]
-					}
-					jsonErr(w, http.StatusConflict, fmt.Sprintf(
-						"pool %q holds %d file(s) that do not belong in a %q pool (%s) — move them first",
-						name, len(bad), one, strings.Join(shown, ", ")))
-					return
+			vols, err := h.compute.ListStorageVolumes(name)
+			if err != nil {
+				jsonErr(w, http.StatusConflict, fmt.Sprintf("cannot check what pool %q holds: %v", name, err))
+				return
+			}
+			if bad := poolRetagBlockers(vols, one); len(bad) > 0 {
+				shown := bad
+				if len(shown) > 5 {
+					shown = shown[:5]
 				}
+				jsonErr(w, http.StatusConflict, fmt.Sprintf(
+					"pool %q holds %d file(s) that do not belong in a %q pool (%s) — move them first",
+					name, len(bad), one, strings.Join(shown, ", ")))
+				return
 			}
 			req.Purpose = &one
 		}
@@ -385,7 +399,25 @@ func (h *Handler) UpdatePool(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if hasUser {
+		// The share is mounted again, and a running VM would keep the previous one.
+		atts, err := h.compute.PoolAttachments(name)
+		if err != nil && !isNotFoundError(err) {
+			jsonErr(w, http.StatusConflict, fmt.Sprintf("cannot check whether a VM uses pool %q: %v", name, err))
+			return
+		}
+		for _, a := range atts {
+			if a.State != "shutoff" {
+				jsonErr(w, http.StatusConflict, fmt.Sprintf("the VM %s is using pool %q; shut it down first", a.VMName, name))
+				return
+			}
+		}
+	}
 	pool, err := h.compute.UpdateStoragePool(r.Context(), name, req)
+	if errors.Is(err, compute.ErrShareLogin) {
+		jsonErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err != nil {
 		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -432,37 +464,29 @@ func (h *Handler) DeletePool(w http.ResponseWriter, r *http.Request) {
 			"pool %q is a built-in WebKVM pool and cannot be deleted", name))
 		return
 	}
-	vols, err := h.compute.ListStorageVolumes(name)
-	if err != nil {
-		if isNotFoundError(err) {
-			jsonErr(w, http.StatusNotFound, err.Error())
-			return
-		}
-		if !strings.Contains(err.Error(), "not active") {
-			jsonErr(w, http.StatusInternalServerError, err.Error())
-			return
-		}
+	// A pool that cannot be read, because it is stopped or its disk or its server
+	// is gone, can be deleted too: that never touches its files.
+	atts, err := h.compute.PoolAttachments(name)
+	if err != nil && !isNotFoundError(err) { // Incus looks after its own
+		jsonErr(w, http.StatusConflict, fmt.Sprintf("cannot check whether a VM uses pool %q: %v", name, err))
+		return
 	}
-	var allAtts []models.VolumeAttachment
-	for _, v := range vols {
-		atts, aerr := h.compute.FindVolumeAttachments(name, v.Name)
-		if aerr != nil {
-			continue
-		}
-		allAtts = append(allAtts, atts...)
-	}
-	if len(allAtts) > 0 {
-		names := make([]string, 0, len(allAtts))
-		for _, a := range allAtts {
-			names = append(names, fmt.Sprintf("%s (%s)", a.VMName, a.State))
+	if len(atts) > 0 {
+		users := make([]string, 0, len(atts))
+		for _, a := range atts {
+			users = append(users, fmt.Sprintf("%s (%s)", a.VMName, a.State))
 		}
 		jsonErr(w, http.StatusConflict, fmt.Sprintf(
 			"cannot delete pool %q: %d disk(s) still attached to VMs (%s) — detach them first",
-			name, len(allAtts), strings.Join(names, ", ")))
+			name, len(users), strings.Join(users, ", ")))
 		return
 	}
 	if err := h.compute.DeletePool(name); err != nil {
-		jsonErr(w, http.StatusInternalServerError, err.Error())
+		status := http.StatusInternalServerError
+		if isNotFoundError(err) {
+			status = http.StatusNotFound
+		}
+		jsonErr(w, status, err.Error())
 		return
 	}
 	jsonResp(w, http.StatusOK, map[string]string{"status": "pool deleted"})

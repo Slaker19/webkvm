@@ -99,7 +99,7 @@ func (b *IncusBackend) DeleteDomain(id string) error {
 	if err != nil {
 		return err
 	}
-	return waitOperation(op)
+	return waitOperationLong(op)
 }
 
 func (b *IncusBackend) CloneDomain(id string, req models.CloneVMRequest) (models.VM, error) {
@@ -321,17 +321,8 @@ func (b *IncusBackend) CreateDomain(req models.CreateVMRequest) (models.VM, erro
 		devices["gpu0"] = map[string]string{"type": "gpu"}
 	}
 	if req.CloudInit != nil {
-		ci := cloudinit.Config{
-			User:            req.CloudInit.User,
-			Password:        req.CloudInit.Password,
-			SudoNoPassword:  req.CloudInit.SudoNoPassword,
-			SSHKey:          req.CloudInit.SSHKey,
-			Hostname:        req.CloudInit.Hostname,
-			ProvisionScript: req.CloudInit.ProvisionScript,
-			CustomUserData:  req.CloudInit.CustomUserData,
-			SnippetID:       req.CloudInit.SnippetID,
-			SkipGuestAgent:  true,
-		}
+		ci := cloudinit.FromRequest(req.CloudInit)
+		ci.SkipGuestAgent = true
 		if err := ci.Validate(); err != nil {
 			return models.VM{}, err
 		}
@@ -383,7 +374,7 @@ func (b *IncusBackend) CreateDomain(req models.CreateVMRequest) (models.VM, erro
 	if err != nil {
 		return models.VM{}, err
 	}
-	if err := waitOperation(op); err != nil {
+	if err := waitOperationLong(op); err != nil {
 		return models.VM{}, err
 	}
 	vm, err := b.GetDomain(req.Name)

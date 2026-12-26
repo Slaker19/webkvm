@@ -135,6 +135,14 @@ func TestPreviewCloudInit(t *testing.T) {
 	if !strings.Contains(ud, "name: devops") || !strings.Contains(ud, "docker-ce") || !strings.Contains(ud, "usermod -aG docker") {
 		t.Errorf("preview user-data missing expected fields:\n%s", ud)
 	}
+
+	// A container without a user gives its password to root.
+	body, _ = json.Marshal(PreviewCloudInitRequest{SnippetID: "preset-docker", Password: "secret1"})
+	w = httptest.NewRecorder()
+	h.PreviewCloudInit(w, httptest.NewRequest(http.MethodPost, "/api/cloudinit/preview", bytes.NewReader(body)))
+	if !strings.Contains(w.Body.String(), "usermod -aG docker root") {
+		t.Errorf("the snippet has no user:\n%s", w.Body.String())
+	}
 }
 
 func TestCloudInitRejectsInvalidTemplates(t *testing.T) {
@@ -173,7 +181,7 @@ func TestCloudInitRejectsInvalidTemplates(t *testing.T) {
 		if err := h.applyCloudInit("11111111-1111-1111-1111-111111111111", req); err == nil || !strings.Contains(err.Error(), "cloud-init") {
 			t.Fatalf("expected create-time template rejection, got %v", err)
 		}
-		if path, err := h.buildCloudInitSeed("11111111-1111-1111-1111-111111111111", req, false); path != "" || err == nil || !strings.Contains(err.Error(), "cloud-init") {
+		if path, err := h.buildCloudInitSeed("11111111-1111-1111-1111-111111111111", req, false, false); path != "" || err == nil || !strings.Contains(err.Error(), "cloud-init") {
 			t.Fatalf("expected reapply template rejection, got %q, %v", path, err)
 		}
 	}
@@ -190,7 +198,7 @@ func TestPreviewCloudInitSudoPolicy(t *testing.T) {
 		{name: "explicit opt-in", req: PreviewCloudInitRequest{SudoNoPassword: true}, want: "NOPASSWD:ALL"},
 		{name: "Ansible preset", req: PreviewCloudInitRequest{SnippetID: "preset-ansible"}, want: "NOPASSWD:ALL"},
 		{name: "Ansible in selection", req: PreviewCloudInitRequest{SnippetIDs: []string{"preset-ansible"}}, want: "NOPASSWD:ALL"},
-		{name: "custom data overrides preset", req: PreviewCloudInitRequest{SnippetID: "preset-ansible", CustomUserData: "#cloud-config\n"}, want: "ALL"},
+		{name: "custom data goes with the preset", req: PreviewCloudInitRequest{SnippetID: "preset-ansible", CustomUserData: "#cloud-config\n"}, want: "NOPASSWD:ALL"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.req.User = "automation"
@@ -237,7 +245,7 @@ func TestBuildCloudInitSeedUsesFreshISOAndInstanceID(t *testing.T) {
 	req := &models.CloudInitRequest{Hostname: "vm1"}
 	var paths, metadata []string
 	for range 2 {
-		iso, err := h.buildCloudInitSeed(seedTestVMID, req, true)
+		iso, err := h.buildCloudInitSeed(seedTestVMID, req, true, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -265,12 +273,14 @@ func TestBuildCloudInitSeedUsesFreshISOAndInstanceID(t *testing.T) {
 type seedTestBackend struct {
 	compute.Backend
 	vm                                        models.VM
+	meta                                      models.VMMeta
 	attachErr                                 error
 	attached                                  models.AttachDiskRequest
 	updatedTarget, updatedSource, cleanupPath string
 }
 
-func (b *seedTestBackend) GetDomain(string) (models.VM, error) { return b.vm, nil }
+func (b *seedTestBackend) GetDomain(string) (models.VM, error)     { return b.vm, nil }
+func (b *seedTestBackend) GetVMMeta(string) (models.VMMeta, error) { return b.meta, nil }
 func (b *seedTestBackend) AttachDisk(_ string, req models.AttachDiskRequest) error {
 	b.attached = req
 	return b.attachErr
@@ -307,6 +317,35 @@ func TestReapplyCloudInitSwitchesRenamedVMFromSharedLegacySeed(t *testing.T) {
 	}
 	if got, err := os.ReadFile(b.updatedSource); err != nil || string(got) != "new seed" {
 		t.Fatalf("replacement seed missing: %q, err=%v", got, err)
+	}
+}
+
+// A new password for a VM with a fixed address must not leave it with DHCP.
+func TestReapplyCloudInitNetwork(t *testing.T) {
+	h, legacy := newSeedTestHandler(t)
+	seed := []models.DiskInfo{{Device: "cdrom", Source: legacy, Target: "sdb"}}
+	nets := []models.CloudInitNetworkConfig{{Interface: "eth0", IPv4: "192.0.2.5/24"}}
+	for name, c := range map[string]struct {
+		disks []models.DiskInfo
+		user  string
+		nets  []models.CloudInitNetworkConfig
+		want  string
+	}{
+		"with a seed":           {disks: seed, want: "config: disabled"},
+		"provisioned before":    {user: "webkvm", want: "config: disabled"},
+		"never provisioned":     {want: "dhcp4: true"},
+		"with a network of its": {disks: seed, nets: nets, want: "macaddress: '52:54:00:00:00:01'"},
+	} {
+		h.compute = &seedTestBackend{
+			vm:   models.VM{ID: seedTestVMID, Name: "vm", Disks: c.disks, Networks: []models.NetIface{{MAC: "52:54:00:00:00:01"}}},
+			meta: models.VMMeta{CiUser: c.user},
+		}
+		w := httptest.NewRecorder()
+		h.ReapplyCloudInit(w, snippetRequest(http.MethodPost, "/", "alice", models.RoleOperator, models.CloudInitRequest{Hostname: "vm", Networks: c.nets}, seedTestVMID))
+		got, err := os.ReadFile(os.Getenv("SEED_NETWORK"))
+		if w.Code != http.StatusOK || err != nil || !strings.Contains(string(got), c.want) {
+			t.Errorf("%s: %d %s, network-config %q (%v), want %q", name, w.Code, w.Body, got, err, c.want)
+		}
 	}
 }
 
@@ -351,11 +390,14 @@ func newSeedTestHandler(t *testing.T) (*Handler, string) {
 	isoWriter := `#!/bin/sh
 while [ "$1" != "-output" ] && [ "$#" -gt 0 ]; do shift; done
 printf 'new seed' > "$2"
+while [ "$#" -gt 1 ]; do shift; done
+while read -r line; do echo "$line"; done < "$1/network-config" > "$SEED_NETWORK"
 `
 	if err := os.WriteFile(filepath.Join(binDir, "xorriso"), []byte(isoWriter), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir)
+	t.Setenv("SEED_NETWORK", filepath.Join(binDir, "network-config"))
 	h := &Handler{cfg: &config.Config{DataDir: t.TempDir()}}
 	if err := os.MkdirAll(h.cloudinitDir(), 0o755); err != nil {
 		t.Fatal(err)
@@ -428,7 +470,7 @@ func TestCloudInitSeedRejectsOversizeComposition(t *testing.T) {
 	}
 	// Only the newline puts these two snippets over the cap.
 	req := &models.CloudInitRequest{User: "alice", SnippetIDs: []string{"first", "second"}}
-	iso, err := h.buildCloudInitSeed("11111111-1111-1111-1111-111111111111", req, false)
+	iso, err := h.buildCloudInitSeed("11111111-1111-1111-1111-111111111111", req, false, false)
 	if iso != "" || err == nil || !strings.Contains(err.Error(), "exceed 1048576 bytes") {
 		t.Fatalf("reapply seed: path = %q, error = %v", iso, err)
 	}
@@ -437,5 +479,42 @@ func TestCloudInitSeedRejectsOversizeComposition(t *testing.T) {
 	}
 	if _, err := os.Stat(h.cloudinitDir()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("seed directory should not have been created: %v", err)
+	}
+}
+
+// Containers get their configuration straight from the request, so the text of
+// the snippets has to be in it.
+func TestResolveUserDataFillsInSnippets(t *testing.T) {
+	h, _ := newTestHandlerWithSnippets(t)
+	req := models.CloudInitRequest{
+		User: "ana", Password: "secret1", SnippetIDs: []string{"preset-docker", "preset-ansible"},
+		CustomUserData: "#cloud-config\nruncmd:\n  - chown {{ .VM.User }} /srv\n",
+	}
+	if err := h.checkCloudInit(req); err != nil || req.SnippetData != nil {
+		t.Fatalf("check: %v, %d documents in the request", err, len(req.SnippetData))
+	}
+	if err := h.resolveUserData(&req); err != nil {
+		t.Fatal(err)
+	}
+	doc := cloudinit.BuildUserData(cloudinit.FromRequest(&req))
+	for _, want := range []string{"usermod -aG docker ana", "chown ana /srv", "python3"} {
+		if !strings.Contains(doc, want) {
+			t.Errorf("no %q in\n%s", want, doc)
+		}
+	}
+	if n := strings.Count(doc, "\nruncmd:"); n != 1 {
+		t.Errorf("%d runcmd keys\n%s", n, doc)
+	}
+
+	req = models.CloudInitRequest{User: "ana", Password: "secret1", CustomUserData: "#cloud-config\nruncmd:\n  - docker ps --format '{{.Names}}'\n"}
+	if err := h.resolveUserData(&req); err != nil || len(req.SnippetData) != 1 || !strings.Contains(req.SnippetData[0], "{{.Names}}") {
+		t.Errorf("braces that are not ours: %v, %q", err, req.SnippetData)
+	}
+	if err := h.checkCloudInit(models.CloudInitRequest{CustomUserData: "#cloud-config\nruncmd: [ls]\n"}); err != nil {
+		t.Errorf("only a document of the operator: %v", err)
+	}
+	req.CustomUserData = "#cloud-config\nruncmd: ["
+	if err := h.checkCloudInit(req); err == nil {
+		t.Error("a broken document must be refused before creating the VM")
 	}
 }

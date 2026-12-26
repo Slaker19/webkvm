@@ -1,6 +1,7 @@
 package libvirt
 
 import (
+	"encoding/xml"
 	"strings"
 	"testing"
 
@@ -302,5 +303,53 @@ func TestBuildPoolXMLCIFSNoUsernameNoAuth(t *testing.T) {
 	}
 	if strings.Contains(got, "<auth") {
 		t.Fatalf("anonymous CIFS should not have <auth>: %s", got)
+	}
+}
+
+// Without these options only root can write to the share, and QEMU is not root.
+func TestSMBPoolsAreMountedWritableForQEMU(t *testing.T) {
+	req := models.CreatePoolRequest{Name: "anon", Path: "/mnt/anon", SourceHost: "h", SourceDir: "/e", SourceFormat: "cifs"}
+	smb, err := buildPoolXML("netfs", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pool struct {
+		Type    string `xml:"type,attr"`
+		Options []struct {
+			Name string `xml:"name,attr"`
+		} `xml:"http://libvirt.org/schemas/storagepool/fs/1.0 mount_opts>option"`
+	}
+	if err := xml.Unmarshal([]byte(smb), &pool); err != nil {
+		t.Fatal(err)
+	}
+	if pool.Type != "netfs" || len(pool.Options) != 2 || pool.Options[0].Name != "file_mode=0777" || pool.Options[1].Name != "dir_mode=0777" {
+		t.Fatalf("%+v in %s", pool, smb)
+	}
+	if again := withMountOptions(smb); again != smb {
+		t.Fatalf("options repeated: %s", again)
+	}
+}
+
+// Without it mount tries for two minutes, and at boot libvirt answers nobody
+// meanwhile.
+func TestNFSPoolsAreOnlyMountedOnce(t *testing.T) {
+	nfs, err := buildPoolXML("netfs", models.CreatePoolRequest{Name: "nas", Path: "/mnt/nas", SourceHost: "h", SourceDir: "/e"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(nfs, "<fs:option name='retry=0'/>") != 1 || strings.Contains(nfs, "file_mode") {
+		t.Fatal(nfs)
+	}
+	if again := withMountOptions(nfs); again != nfs {
+		t.Fatalf("options repeated: %s", again)
+	}
+	own := strings.Replace(nfs, "retry=0", "nfsvers=3", 1)
+	if got := withMountOptions(own); got != own {
+		t.Fatalf("the options of the pool were changed: %s", got)
+	}
+	for _, desc := range []string{"<pool type='dir'><name>d</name></pool>", strings.Replace(nfs, "type='nfs'", "type='glusterfs'", 1)} {
+		if got := withMountOptions(desc); got != desc {
+			t.Fatalf("changed: %s", got)
+		}
 	}
 }

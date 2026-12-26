@@ -19,6 +19,7 @@ import (
 type kvmVMFacts struct {
 	Exists    bool
 	DiskPaths []string
+	CDPaths   []string
 	XMLPath   string
 	Running   bool
 	Bridges   []string
@@ -385,11 +386,11 @@ func (h *Handler) evaluate(ctx context.Context, key ha.WorkloadKey) (ha.Eligibil
 		}
 	}
 	elig, kf := ha.EvalKVM(ctx, sysutil.DefaultRunner, ha.KVMInputs{
-		Name: key.Name, DiskPaths: vm.DiskPaths, XMLPath: vm.XMLPath, Running: vm.Running,
+		Name: key.Name, DiskPaths: vm.DiskPaths, CDPaths: vm.CDPaths, XMLPath: vm.XMLPath, Running: vm.Running,
 		ClusterNodes: checked, Bridges: vm.Bridges, NodeBridges: bridges, Existing: existing,
 	})
 	ev.kvmSpec = ha.KVMSpec{Name: key.Name, DRBDResource: kf.DRBDResource, Device: kf.Device, MountDir: kf.MountDir,
-		ConfigPath: vm.XMLPath, FSType: kf.FSType, ClusterNodes: st.NodeNames}
+		ConfigPath: vm.XMLPath, FSType: kf.FSType, ClusterNodes: st.NodeNames, Replicas: kf.Replicas}
 	return elig, ev, nil
 }
 

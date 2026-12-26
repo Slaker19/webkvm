@@ -19,6 +19,8 @@ import (
 	"webkvm/internal/config"
 	"webkvm/internal/imgsafe"
 	"webkvm/internal/models"
+	"webkvm/internal/netfile"
+	"webkvm/internal/sysutil"
 	"webkvm/internal/volumes"
 )
 
@@ -87,9 +89,7 @@ func (h *Handler) UploadISO(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, uploadCreateStatus(err), "failed to create file: "+err.Error())
 		return
 	}
-	defer dst.Close()
-
-	written, err := io.Copy(dst, file)
+	written, err := netfile.Save(dst, file)
 	if err != nil {
 		os.Remove(destPath)
 		jsonErr(w, http.StatusInternalServerError, "failed to write file: "+err.Error())
@@ -132,7 +132,7 @@ func convertToQcow2(src, dst string, perm os.FileMode) bool {
 	if declared == "" {
 		return false
 	}
-	if err := imgsafe.Convert(context.Background(), src, dst, declared, perm, 2*time.Hour); err != nil {
+	if err := imgsafe.Convert(context.Background(), src, dst, declared, perm, sysutil.DiskTimeout); err != nil {
 		slog.Warn("qemu-img convert failed", "src", src, "dst", dst, "err", err)
 		return false
 	}
@@ -207,11 +207,9 @@ func extractAndConvertOVA(ovaPath, poolPath, originalName string) (string, strin
 			if err != nil {
 				return "", "", 0, err
 			}
-			if _, err := io.Copy(outFile, tr); err != nil {
-				outFile.Close()
+			if _, err := netfile.Save(outFile, tr); err != nil {
 				return "", "", 0, err
 			}
-			outFile.Close()
 			break
 		}
 	}
@@ -371,10 +369,7 @@ func (h *Handler) UploadDisk(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cleanupPath = destPath
-		written, err = io.Copy(dst, part)
-		if closeErr := dst.Close(); err == nil {
-			err = closeErr
-		}
+		written, err = netfile.Save(dst, part)
 		if err != nil {
 			jsonErr(w, http.StatusInternalServerError, "failed to write file: "+err.Error())
 			return
@@ -530,9 +525,7 @@ func (h *Handler) UploadISOByCURL(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, uploadCreateStatus(err), "failed to create file: "+err.Error())
 		return
 	}
-	defer dst.Close()
-
-	written, err := io.Copy(dst, r.Body)
+	written, err := netfile.Save(dst, r.Body)
 	if err != nil {
 		os.Remove(destPath)
 		jsonErr(w, http.StatusInternalServerError, "failed to write file: "+err.Error())
@@ -643,7 +636,7 @@ func (h *Handler) doDownloadISO(jobID string, name, poolName string) {
 	const maxDownloadBytes int64 = 10 << 30
 	registerDownloadControl(jobID)
 	defer dropDownloadControl(jobID)
-	if _, err := secureDownloadWithProgress(jobID, j.URL, destPath, 30*time.Minute, maxDownloadBytes); err != nil {
+	if _, err := secureDownloadWithProgress(jobID, j.URL, destPath, sysutil.DiskTimeout, maxDownloadBytes); err != nil {
 		if errors.Is(err, errDownloadCancelled) {
 			updateJobStatus(jobID, "cancelled", "Download cancelled")
 			return

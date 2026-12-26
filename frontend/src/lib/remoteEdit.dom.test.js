@@ -470,6 +470,31 @@ describe('MigrateVmDialog', () => {
     await settle();
     expect(fx.calls).toEqual([]);
   });
+  it('names the network that the destination does not have, also with the VM off', async () => {
+    api.preflightMigrateVM.mockRejectedValue({
+      code: 'migration_dest_network_missing',
+      message: 'raw',
+      data: { subject: 'dmz' },
+    });
+    await render(MigrateVmDialog, {
+      open: true,
+      vm: {
+        id: 'vm-net',
+        name: 'vm-net',
+        state: 'shutoff',
+        hypervisor: 'kvm',
+        disks: [{ source: '/mnt/kvm-shared/vm-net.qcow2' }],
+      },
+      nodes,
+      pools: [{ name: 'kvm-shared', type: 'netfs', path: '/mnt/kvm-shared' }],
+    });
+    const warning = document.querySelector('[data-testid=migrate-network-warning]');
+    expect(warning.textContent).toContain('dmz');
+    expect(btn(document.body, 'Migrate').disabled).toBe(true);
+    btn(document.body, 'Migrate').click();
+    await settle();
+    expect(fx.calls).toEqual([]);
+  });
   it('blocks offline migration while the VM is still running', async () => {
     await render(MigrateVmDialog, {
       open: true,

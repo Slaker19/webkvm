@@ -282,8 +282,8 @@ func TestRegressionMissingSnapshotBase(t *testing.T) {
 	xml := "<domain><name>snapshotvm</name><devices><disk type='file' device='disk'><source file='" + file + "'/></disk></devices></domain>"
 	r, tgt := regressionRun(t, []models.VM{{ID: "snapshotvm", Disks: []models.DiskInfo{{Device: "disk", Source: file}}}}, stubXMLSource(xml))
 	missing := filepath.Join(t.TempDir(), "removed-base.qcow2")
-	r.snapSource = func(string) ([]SnapshotBackup, error) {
-		return []SnapshotBackup{{Name: "_base", VolumePath: missing}}, nil
+	r.snapSource = func(string) (SnapshotSet, error) {
+		return SnapshotSet{Snapshots: []SnapshotBackup{{Name: "_base", VolumePath: missing}}}, nil
 	}
 	job, err := r.RunOnce(context.Background(), tgt.ID, "")
 	if err == nil && job.Status == "success" {
@@ -324,7 +324,7 @@ func TestRegressionRemotePrimary(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := Target{ID: "test", Type: TargetLocal, Path: mirror}
-	if err = verifyWrittenRun(nil, target, staging, []JobFile{{Kind: "config", Filename: cfg}, {Kind: "vm", Filename: vm}}, nil); err == nil {
+	if err = verifyWrittenRun(context.Background(), nil, target, staging, []JobFile{{Kind: "config", Filename: cfg}, {Kind: "vm", Filename: vm}}, nil); err == nil {
 		t.Fatal("run accepted a changed VM archive")
 	}
 }

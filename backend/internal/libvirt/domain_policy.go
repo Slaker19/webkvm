@@ -380,7 +380,7 @@ func validateFirmwarePath(p string) bool {
 	if p == "" {
 		return true
 	}
-	if p == ovmfCode || p == ovmfCodeSecboot || p == ovmfVarsTemplate {
+	if p == ovmfCode || p == ovmfCodeSecboot || p == ovmfVarsTemplate || p == ovmfVarsSecboot {
 		return true
 	}
 	c := filepath.Clean(p)
@@ -714,15 +714,23 @@ func SanitizeSnapshotXML(in, overlayPath string) (string, error) {
 		return "", errors.New("root element is not <domainsnapshot>")
 	}
 	allowed := map[string]bool{"name": true, "description": true, "state": true, "creationTime": true,
-		"parent": true, "memory": true, "disks": true, "domain": true, "active": true, "cookie": true}
+		"parent": true, "memory": true, "disks": true, "domain": true, "active": true, "cookie": true,
+		"inactiveDomain": true, "revertDisks": true}
 	var kept []*xnode
 	for _, k := range root.Kids {
 		if !allowed[k.Name] {
 			return "", fmt.Errorf("element <%s> is not allowed in a snapshot", k.Name)
 		}
 		switch k.Name {
-		case "domain", "cookie", "memory":
+		case "domain", "inactiveDomain", "revertDisks", "cookie":
 			continue
+		case "memory":
+			// Kept inside the disk, or none. A file is never taken.
+			if where, _ := k.attr("snapshot"); where != "internal" && where != "no" {
+				continue
+			}
+			k.Attrs = filterAttrs(k.Attrs, "snapshot")
+			k.Kids = nil
 		case "disks":
 			for _, dk := range k.Kids {
 				if dk.Name != "disk" {

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { getLocale, setLocale, t } from './i18n.svelte.js';
-import { localizedApiErrorMessage } from './apiErrors.js';
+import { importWarning, localizedApiErrorMessage } from './apiErrors.js';
 import { HA_ERROR_CODES, haErrorText } from './utils/haWorkloads.js';
 
 const originalLocale = getLocale();
@@ -27,6 +27,32 @@ describe('localizedApiErrorMessage', () => {
     expect(localizedApiErrorMessage({ code: 'constructor', error: 'safe fallback' })).toBe(
       'safe fallback'
     );
+  });
+});
+
+describe('storage that does not answer', () => {
+  it('is explained in every locale, keeping which one it is', () => {
+    const down = 'storage does not answer: pool nas (/mnt/nas): nothing is mounted there';
+    for (const loc of ['en', 'es', 'ca']) {
+      setLocale(loc);
+      for (const [key, code, error] of [
+        ['storageDown', 'storage_down', down],
+        [
+          'stopNeedsStorage',
+          'stop_needs_storage',
+          'the VM cannot be stopped now, because libvirt would wait for its storage and no other VM could be managed: ' +
+            down,
+        ],
+        [
+          'clonesUnchecked',
+          'clones_unchecked',
+          'cannot determine whether other disks, such as those of linked clones, are built on this image',
+        ],
+      ]) {
+        expect(localizedApiErrorMessage({ code, error })).toBe(t('apiErrors.' + key) + ' ' + error);
+        expect(t('apiErrors.' + key)).not.toContain('apiErrors.');
+      }
+    }
   });
 });
 
@@ -155,6 +181,51 @@ describe('RAM rule error codes', () => {
   });
 });
 
+describe('disk conflict codes', () => {
+  it.each(['en', 'es', 'ca'])('are translated in %s', (locale) => {
+    setLocale(locale);
+    for (const code of [
+      'vm_disks_busy',
+      'vm_autostarts',
+      'vm_being_created',
+      'vm_has_snapshots',
+      'vm_expired',
+      'vm_is_template',
+    ]) {
+      const msg = localizedApiErrorMessage({ code, error: 'RAW' });
+      expect(msg, code).not.toBe('RAW');
+      expect(msg).not.toContain('apiErrors.');
+    }
+    const msg = localizedApiErrorMessage({
+      code: 'vm_has_linked_clones',
+      error: 'running it would damage them; delete them first: web-01.qcow2, web-02.qcow2',
+    });
+    expect(msg).toContain('(web-01.qcow2, web-02.qcow2)');
+    const parent = localizedApiErrorMessage({
+      code: 'snapshot_parent_first',
+      error: 'made with the VM on, over one made with it off; delete that one first: base',
+    });
+    expect(parent).toMatch(/[“«]base[”»]/);
+    expect(parent).not.toContain('{name}');
+    expect(msg).not.toContain('running it would damage them; delete');
+  });
+
+  it.each(['en', 'es', 'ca'])('name the disk and the VMs that use it in %s', (locale) => {
+    setLocale(locale);
+    for (const code of ['disk_in_use', 'disk_used_by_vms', 'mount_exists', 'target_busy']) {
+      const msg = localizedApiErrorMessage({
+        code,
+        error: 'RAW',
+        path: '/dev/sdb',
+        vms: ['a', 'b'],
+      });
+      expect(msg, code).not.toMatch(/RAW|apiErrors\.|[{}]|undefined/);
+      if (code.startsWith('disk')) expect(msg).toContain('/dev/sdb');
+      if (code === 'disk_used_by_vms') expect(msg).toContain('a, b');
+    }
+  });
+});
+
 it('identifies active and residual nodes and preserves generic conflicts', () => {
   const data = { code: 'migration_location_unknown', error: 'unknown' };
   expect(localizedApiErrorMessage(data)).toBe('unknown');
@@ -166,4 +237,21 @@ it('identifies active and residual nodes and preserves generic conflicts', () =>
   });
   expect(msg).toContain('node-alpha');
   expect(msg).toContain('node-beta');
+});
+
+describe('importWarning', () => {
+  it.each(['en', 'es', 'ca'])('names what was not restored in %s', (locale) => {
+    setLocale(locale);
+    expect(importWarning('snapshots not restored: antes, dos')).toBe(
+      t('backup.snapshotsNotRestored', { snapshots: 'antes, dos' })
+    );
+    expect(importWarning('snapshots not restored: antes, dos')).toContain('antes, dos');
+    expect(importWarning('the archive lacks base.qcow2, a layer of the disk vda')).toContain(
+      'base.qcow2'
+    );
+  });
+
+  it('keeps other warnings as they are', () => {
+    expect(importWarning('something else')).toBe('something else');
+  });
 });

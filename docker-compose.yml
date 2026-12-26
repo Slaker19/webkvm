@@ -36,7 +36,7 @@ services:
       # the SAME path inside and outside the container — libvirt's pool
       # definitions store this as an absolute directory path, so the
       # container must see it exactly where the host's libvirtd sees it.
-      - /opt/webkvm:/opt/webkvm
+      - /opt/webkvm:/opt/webkvm:rslave
       # Host device nodes — enables format/mount, SMART queries, mdadm RAID,
       # and ZFS zvols/zpools created by the host to propagate into the container.
       - /dev:/dev:rslave

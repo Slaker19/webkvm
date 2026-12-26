@@ -222,6 +222,11 @@ func parsePacemakerStatusXML(data []byte) (PacemakerStatus, error) {
 				failed, _ := strconv.ParseBool(item.attr("failed"))
 				blocked, _ := strconv.ParseBool(item.attr("blocked"))
 				orphaned, _ := strconv.ParseBool(item.attr("orphaned"))
+				if orphaned && !active && !failed && !blocked {
+					// What is left of a clone after lowering clone-max. pcs does
+					// not show it either.
+					continue
+				}
 				var managed *bool
 				if rawManaged := item.attr("managed"); rawManaged != "" {
 					if m, err := strconv.ParseBool(rawManaged); err == nil {

@@ -3,6 +3,7 @@ package ha
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -209,6 +210,9 @@ func TestPlanBlockers(t *testing.T) {
 		{"softdog warning", func(_ *ClusterRequest, _ *ClusterEnv, f *fakeHost) { f.lsmod = "softdog 1 0\n" }, "", CodeSoftdogWarning},
 		{"auth missing", func(_ *ClusterRequest, e *ClusterEnv, _ *fakeHost) {
 			_ = os.WriteFile(e.PcsKnownHosts, []byte(`{"known_hosts":{"n1":{}}}`), 0o600)
+		}, CodeHostAuthMissing, ""},
+		{"auth at an old address", func(r *ClusterRequest, e *ClusterEnv, _ *fakeHost) {
+			_ = os.WriteFile(e.PcsKnownHosts, []byte(`{"known_hosts":{"n1":{},"n2":{"dest_list":[{"addr":"192.0.2.9","port":2224}]},"n3":{"dest_list":[{"addr":"`+r.Nodes[2].Address+`","port":2224}]}}}`), 0o600)
 		}, CodeHostAuthMissing, ""},
 		{"auth file absent", func(_ *ClusterRequest, e *ClusterEnv, _ *fakeHost) { e.PcsKnownHosts += ".none" }, CodeHostAuthMissing, ""},
 		{"auth unreadable", func(_ *ClusterRequest, e *ClusterEnv, _ *fakeHost) {
@@ -513,4 +517,38 @@ func TestClusterServicesRunning(t *testing.T) {
 			t.Fatalf("got (%v, %v), want (false, error)", running, err)
 		}
 	})
+}
+
+// The nodes are in corosync.conf by address, and a router may give another one.
+func TestPlanWarnsOfAddressesFromDHCP(t *testing.T) {
+	const fixed = "2: eth0    inet %s/24 brd 10.0.0.255 scope global eth0\\       valid_lft forever preferred_lft forever\n"
+	const leased = "2: eth0    inet %s/24 metric 100 brd 10.0.0.255 scope global dynamic eth0\\       valid_lft 7000sec preferred_lft 7000sec\n"
+	f := &fakeHost{}
+	env := testEnv(t, f)
+	env.LocalIPs = func() []netip.Addr { return []netip.Addr{netip.MustParseAddr("10.0.0.1")} }
+	inner := env.Runner
+	env.Runner = &sysutil.MockCommandRunner{Handler: func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == "ip" {
+			return fmt.Appendf(nil, leased, "10.0.0.1"), nil
+		}
+		return inner.Run(ctx, name, args...)
+	}}
+	env.RemoteRun = func(_ context.Context, host, _ string) (string, error) {
+		switch host {
+		case "n2":
+			// The address of the cluster is the fixed one.
+			return fmt.Sprintf(leased, "10.0.0.20") + fmt.Sprintf(fixed, "10.0.0.2"), nil
+		default:
+			return "", errors.New("not registered")
+		}
+	}
+	plan := env.Plan(context.Background(), goodReq())
+	if !has(plan.Warnings, CodeDynamicAddress) || has(plan.Blockers, CodeDynamicAddress) {
+		t.Fatalf("warnings %v, blockers %v", plan.Warnings, plan.Blockers)
+	}
+	for _, c := range plan.Checks {
+		if c.ID == CodeDynamicAddress && c.Detail != "n1 (10.0.0.1)" {
+			t.Errorf("detail = %q", c.Detail)
+		}
+	}
 }

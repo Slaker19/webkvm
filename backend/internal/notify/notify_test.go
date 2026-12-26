@@ -184,6 +184,28 @@ func contains(b []byte, s string) bool {
 	return bytes.Contains(b, []byte(s))
 }
 
+func TestConfigPersistsAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	defaults := Config{CheckIntervalSec: 60}
+	n, err := New(dir, defaults, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Config{Enabled: true, NtfyEnabled: true, NtfyServerURL: "https://ntfy.example", NtfyTopic: "lab", CheckIntervalSec: 60}
+	if err := n.Update(want, "", "", "", "", "ntfy-token", "", false); err != nil {
+		t.Fatal(err)
+	}
+	if n, err = New(dir, defaults, nil); err != nil {
+		t.Fatal(err)
+	}
+	if st := n.Status(); st.Config != want || !st.HasNtfyToken {
+		t.Fatalf("after a restart: %+v", st)
+	}
+	if fi, err := os.Stat(filepath.Join(dir, "notify-config.json")); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("config file: %v, %v", fi, err)
+	}
+}
+
 func TestEventsPersistAcrossRestart(t *testing.T) {
 	dir := t.TempDir()
 	n, err := New(dir, Config{}, nil)

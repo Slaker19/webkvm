@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  kvmMigrateTargets,
   tabSupport,
   isRemoteVm,
   vmQuery,
@@ -132,5 +133,18 @@ describe('remoteLoadUnsupported', () => {
     expect(remoteLoadUnsupported(kvm, 'snapshots')).toBe(false);
     expect(remoteLoadUnsupported({ node: 'host', hypervisor: 'kvm' }, 'metrics')).toBe(false);
     expect(remoteLoadUnsupported(null, 'metrics')).toBe(false);
+  });
+});
+
+describe('kvmMigrateTargets', () => {
+  it('does not offer the node of the panel, registered twice when the panel is in HA', () => {
+    const nodes = [
+      { id: 'local', name: 'ha2', type: 'local', backend: 'libvirt' },
+      { id: 'n_2', name: 'ha2', type: 'remote', backend: 'libvirt', is_self: true },
+      { id: 'n_3', name: 'ha3', type: 'remote', backend: 'libvirt' },
+    ];
+    const names = (vm) => kvmMigrateTargets(nodes, vm).map((n) => n.id);
+    expect(names({ id: 'a' })).toEqual(['n_3']);
+    expect(names({ id: 'b', node: 'ha3', node_id: 'n_3', remote: true })).toEqual(['local']);
   });
 });

@@ -18,10 +18,6 @@ Guía técnica completa para la herramienta de línea de comandos `webkvm-cli`, 
 
 ---
 
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:626200ccd534d3ecb50fb2089c37a5e4713a4a6d70d8c93e2deded536069e37a -->
-
 ## Opciones Globales
 
 ```text
@@ -64,7 +60,6 @@ servidor está configurado para HTTP, usa su URL `http://` en una conexión loca
 de confianza.
 
 
-<!-- /coderabbit-ai-generated:v1 -->
 Para gestionar un servidor WebKVM remoto desde tu equipo:
 
 ```bash
@@ -78,10 +73,6 @@ webkvm-cli --server https://192.168.1.10:8080 vms list
 webkvm-cli logout
 ```
 
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:e2bc4a8f9a368b268872ae0f83f469a6ebebddc00dcbabc889c3f91f88b8ca07 -->
-
 Tras actualizar, vuelve a iniciar sesión en cada servidor que uses. La CLI guarda
 cada sesión nueva en `~/.config/webkvm/tokens/` según el esquema, el host y el
 puerto del servidor. La caché anterior no registraba el servidor. `logout` elimina
@@ -92,8 +83,6 @@ necesita credenciales.
 ---
 
 ## Estado y control del servidor
-
-<!-- /coderabbit-ai-generated:v1 -->
 
 | Comando | Qué hace |
 |---------|----------|
@@ -117,10 +106,11 @@ necesita credenciales.
 | Comando | Qué hace |
 |---------|----------|
 | `webkvm-cli backup targets` | Lista los destinos de copia configurados. |
-| `webkvm-cli backup run <target>` | Lanza una copia ahora. |
+| `webkvm-cli backup run <target>` | Lanza una copia ahora y vuelve: síguela con `backup jobs`. `<target>` es el nombre o el ID, aquí y en `prune`. |
 | `webkvm-cli backup prune <target>` | Aplica la política de retención y poda copias obsoletas bajo demanda. |
 | `webkvm-cli backup jobs` | Lista los trabajos de copia con estado, inicio y tamaño. |
 | `webkvm-cli backup schedules` | Lista las copias programadas. |
+| `webkvm-cli backup decrypt <fichero> [salida]` | Descifra un archivo cifrado en este equipo, sin servidor. Pide la frase o la lee de `WEBKVM_BACKUP_PASSPHRASE`. |
 
 ---
 
@@ -178,8 +168,10 @@ webkvm-cli vms reboot <id>
 webkvm-cli vms suspend <id>
 webkvm-cli vms resume <id>
 webkvm-cli vms delete <id>
-webkvm-cli vms clone <id>
+webkvm-cli vms clone <id> [--name <new>] [--pool <pool>] [--network <net>] [--linked]   # sin --name, el nombre original más -clone
 webkvm-cli vms autostart <id> <on|off>
+webkvm-cli vms protect <id>              # impide borrarla; se quita con unprotect
+webkvm-cli vms expire <id> <30d|fecha|never>
 ```
 
 ### Snapshots
@@ -266,7 +258,8 @@ webkvm-cli host disks probe /opt/webkvm/pools/webkvm-disks/ubuntu-26.04.qcow2
 # Inspección profunda (SO/particiones, requiere libguestfs en el host; usa un job)
 webkvm-cli host disks probe /opt/webkvm/pools/webkvm-disks/ubuntu-26.04.qcow2 --deep
 
-# Desmontar un disco, partición o punto de montaje no perteneciente al sistema y limpiar unidades systemd
+# Desmontar un disco, partición o punto de montaje no perteneciente al sistema y limpiar unidades systemd.
+# Se rechaza mientras lo use una VM o cualquier otra cosa, igual que limpiarlo
 webkvm-cli host disks unmount /mnt/data
 webkvm-cli host disks unmount /dev/sdb1
 ```
@@ -345,7 +338,13 @@ webkvm-cli settings get terminal.idle_timeout_min
 # Modificar un ajuste (se aplica de inmediato si es hot-reloadable)
 webkvm-cli settings set terminal.idle_timeout_min 0
 webkvm-cli settings set logging.level debug
+
+# Las listas llevan sus valores separados por comas
+webkvm-cli settings set server.trusted_cidrs 192.168.1.0/24,10.0.0.0/8
 ```
+
+El valor debe ser del tipo del ajuste. La orden avisa si hace falta reiniciar para
+que tenga efecto.
 
 ---
 
@@ -380,4 +379,8 @@ webkvm-cli users delete operador1
 # Listar y crear tokens de API permanentes
 webkvm-cli tokens list
 webkvm-cli tokens create "token-para-ci-cd"
+
+# Limitar lo que puede hacer el token y durante cuánto (horas)
+webkvm-cli tokens create "monitorizacion" --scope metrics --ttl 8760
+webkvm-cli tokens create "nocturno" --scope power,backup
 ```

@@ -1,8 +1,11 @@
 [Unit]
 Description=WebKVM Backend (libvirt management + embedded Svelte frontend)
 Documentation=https://github.com/Slaker19/webkvm
-After=libvirtd.service virtlogd.service network-online.target local-fs.target remote-fs.target
-Wants=libvirtd.service virtlogd.service network-online.target
+After=libvirtd.service virtqemud.service virtstoraged.service virtnetworkd.service virtlogd.service network-online.target local-fs.target remote-fs.target
+# No Wants= for libvirt: libvirtd and virtqemud exclude each other, and asking for
+# the one that is not in use stopped the other at each start of WebKVM. The
+# installers enable the right one.
+Wants=network-online.target
 
 [Service]
 Type=simple

@@ -5,7 +5,6 @@ import (
 	"net/http"
 
 	"webkvm/internal/audit"
-	"webkvm/internal/cloudinit"
 	"webkvm/internal/compute"
 	"webkvm/internal/models"
 
@@ -33,6 +32,11 @@ func (h *Handler) MakeVMTemplate(w http.ResponseWriter, r *http.Request) {
 	}
 	if vm.State != models.VMStateShutoff {
 		jsonErr(w, http.StatusConflict, "a VM must be shut off before turning it into a template")
+		return
+	}
+	// The host would start it at boot and damage its linked clones.
+	if err := h.compute.SetDomainAutostart(id, false); err != nil {
+		h.vmActionErr(w, err, nil)
 		return
 	}
 	// Always (re)start unshared: Shared is admin-only and must be an
@@ -75,7 +79,7 @@ func (h *Handler) UnsetVMTemplate(w http.ResponseWriter, r *http.Request) {
 
 // ListTemplates returns the VMs flagged as templates.
 func (h *Handler) ListTemplates(w http.ResponseWriter, r *http.Request) {
-	vms, err := h.compute.ListDomains()
+	vms, err := h.listVMs()
 	if err != nil {
 		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -269,22 +273,25 @@ func (h *Handler) InstantiateTemplate(w http.ResponseWriter, r *http.Request) {
 
 	// Fail fast on invalid cloud-init payloads before cloning/creating.
 	if req.CloudInit != nil {
-		if err := (cloudinit.Config{
-			User:           req.CloudInit.User,
-			Password:       req.CloudInit.Password,
-			SSHKey:         req.CloudInit.SSHKey,
-			Hostname:       req.CloudInit.Hostname,
-			CustomUserData: req.CloudInit.CustomUserData,
-			SnippetID:      req.CloudInit.SnippetID,
-		}).Validate(); err != nil {
+		if err := h.checkCloudInit(*req.CloudInit); err != nil {
 			jsonErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
 	}
 	cloneReq := models.CloneVMRequest{Name: req.Name, Pool: req.Pool, Network: req.Network, Linked: req.Linked}
+	withoutWriteTimeout(w)
+	if req.Linked { // templates made by earlier versions may still start at boot
+		if err := h.compute.SetDomainAutostart(id, false); err != nil {
+			h.vmActionErr(w, err, nil)
+			return
+		}
+	}
+	if req.CloudInit != nil {
+		defer h.workloadStarter.Creating(req.Name)()
+	}
 	vm, err := h.compute.CloneDomain(id, cloneReq)
 	if err != nil {
-		jsonErr(w, http.StatusInternalServerError, err.Error())
+		h.vmActionErr(w, err, nil)
 		return
 	}
 	// The clone must NOT inherit the template flag, the shared flag or
@@ -296,15 +303,10 @@ func (h *Handler) InstantiateTemplate(w http.ResponseWriter, r *http.Request) {
 	noTemplate := false
 	emptyGroups := []string{}
 	emptyTags := []string{}
-	upd := models.VMMetaUpdate{
-		Template: &noTemplate,
-		Shared:   &noTemplate,
-		Groups:   &emptyGroups,
-		Tags:     &emptyTags,
-	}
-	if owner != "" {
-		upd.OwnerID = &owner
-	}
+	upd := importedMetaUpdate(owner)
+	upd.Template = &noTemplate
+	upd.Groups = &emptyGroups
+	upd.Tags = &emptyTags
 	if _, err := h.compute.UpdateVMMeta(vm.ID, upd); err != nil {
 		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return

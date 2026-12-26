@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 
+	"webkvm/internal/audit"
 	"webkvm/internal/models"
 )
 
@@ -22,6 +23,19 @@ var fieldValidators = map[string]func(Field, interface{}) string{
 	"ha.cp_group":          validateCPGroup,
 	"branding.logo":        validateMediaRef,
 	"branding.favicon":     validateMediaRef,
+	"audit.syslog_url":     validateSyslogURL,
+}
+
+// validateSyslogURL accepts a syslog collector or nothing.
+func validateSyslogURL(_ Field, v interface{}) string {
+	s, ok := v.(string)
+	if !ok || strings.TrimSpace(s) == "" {
+		return ""
+	}
+	if _, _, err := audit.ParseForwardURL(s); err != nil {
+		return err.Error()
+	}
+	return ""
 }
 
 // validateMediaRef accepts an empty string ("use the built-in default")

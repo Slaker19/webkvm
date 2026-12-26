@@ -1,6 +1,7 @@
 package libvirt
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -9,8 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	"libvirt.org/go/libvirt"
 )
 
 // validateDisksReadable walks the disk sources referenced by the domain
@@ -31,7 +30,13 @@ func (c *Connector) validateDisksReadable(xmlDesc string) error {
 	disks := c.parseDisksFiltered(xmlDesc, true)
 	for _, d := range disks {
 		if d.Source == "" {
+			if d.Device == "disk" || d.Device == "lun" {
+				return fmt.Errorf("disk %s of the VM is not a file (%s) and cannot be exported", d.Target, cmp.Or(d.BlockDev, d.Type))
+			}
 			continue
+		}
+		if err := c.filesAnswer(d.Source); err != nil {
+			return err
 		}
 		fi, err := os.Stat(d.Source)
 		if err != nil {
@@ -110,47 +115,56 @@ func (c *Connector) FixDiskPermissions() error {
 	if err := c.ensureConnected(); err != nil {
 		return err
 	}
-	pools, err := c.conn.ListAllStoragePools(libvirt.CONNECT_LIST_STORAGE_POOLS_ACTIVE)
-	if err != nil {
-		return fmt.Errorf("list pools: %w", err)
-	}
 	var failed []string
 	fixed := 0
-	for i := range pools {
-		pool := &pools[i]
-		name, _ := pool.GetName()
-		vols, verr := pool.ListAllStorageVolumes(0)
-		if verr != nil {
-			slog.Warn("fix_perms_list_volumes_failed", "pool", name, "err", verr)
-			pools[i].Free()
-			continue
+	err := c.eachDiskFile(func(path string) {
+		if err := os.Chmod(path, 0644); err != nil {
+			failed = append(failed, fmt.Sprintf("%s: %v", path, err))
+			return
 		}
-		for j := range vols {
-			vpath, _ := vols[j].GetPath()
-			vols[j].Free()
-			if vpath == "" {
-				continue
-			}
-			if !isDiskFile(vpath) {
-				continue
-			}
-			if err := os.Chmod(vpath, 0644); err != nil {
-				failed = append(failed, fmt.Sprintf("%s: %v", vpath, err))
-				continue
-			}
-			slog.Info("fix_perms_chmod", "path", vpath, "mode", "0644")
-			fixed++
-		}
-		pools[i].Free()
-	}
+		slog.Info("fix_perms_chmod", "path", path, "mode", "0644")
+		fixed++
+	})
 	if len(failed) > 0 {
-		return fmt.Errorf("fixed %d files; could not change: %s",
-			fixed, strings.Join(failed, "; "))
+		err = errors.Join(err, fmt.Errorf("fixed %d files; could not change: %s", fixed, strings.Join(failed, "; ")))
 	}
-	if fixed == 0 {
+	if fixed == 0 && err == nil {
 		slog.Info("fix_perms_noop")
 	}
-	return nil
+	return err
+}
+
+// eachDiskFile calls f with every disk image of the active pools. The error
+// tells about the pools that could not be read.
+func (c *Connector) eachDiskFile(f func(path string)) error {
+	refs, err := c.poolRefs()
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, ref := range refs {
+		if !ref.active {
+			continue
+		}
+		pool, err := c.pool(ref.name)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		vols, err := pool.ListAllStorageVolumes(0)
+		_ = pool.Free()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("list the volumes of %s: %w", ref.name, err))
+		}
+		for i := range vols {
+			path, _ := vols[i].GetPath()
+			_ = vols[i].Free()
+			if path != "" && isDiskFile(path) {
+				f(path)
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // isDiskFile returns true for file extensions we know are disk images
@@ -174,39 +188,17 @@ func (c *Connector) WarnUnreadableDisks() {
 	if err := c.ensureConnected(); err != nil {
 		return
 	}
-	pools, err := c.conn.ListAllStoragePools(libvirt.CONNECT_LIST_STORAGE_POOLS_ACTIVE)
+	err := c.eachDiskFile(func(path string) {
+		f, err := os.Open(path)
+		if err == nil {
+			_ = f.Close()
+		} else if errors.Is(err, fs.ErrPermission) {
+			slog.Warn("fix_perms_cannot_read", "path", path, "err", err)
+			slog.Warn("fix_perms_hint_chmod", "path", path)
+			slog.Warn("fix_perms_hint_repair_command")
+		}
+	})
 	if err != nil {
-		return
-	}
-	defer func() {
-		for i := range pools {
-			pools[i].Free()
-		}
-	}()
-	for i := range pools {
-		pool := &pools[i]
-		name, _ := pool.GetName()
-		vols, verr := pool.ListAllStorageVolumes(0)
-		if verr != nil {
-			continue
-		}
-		for j := range vols {
-			vpath, _ := vols[j].GetPath()
-			vols[j].Free()
-			if vpath == "" || !isDiskFile(vpath) {
-				continue
-			}
-			f, err := os.Open(vpath)
-			if err != nil {
-				if errors.Is(err, fs.ErrPermission) {
-					slog.Warn("fix_perms_cannot_read", "path", vpath, "err", err)
-					slog.Warn("fix_perms_hint_chmod", "path", vpath)
-					slog.Warn("fix_perms_hint_repair_command")
-				}
-				continue
-			}
-			f.Close()
-		}
-		_ = name
+		slog.Warn("fix_perms_unchecked", "err", err)
 	}
 }

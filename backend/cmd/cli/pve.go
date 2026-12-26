@@ -16,7 +16,6 @@ import (
 	"strings"
 	"syscall"
 	"text/tabwriter"
-	"time"
 
 	"webkvm/internal/pve"
 )
@@ -222,7 +221,7 @@ func runPvePreflight(c *client, args []string) error {
 	for _, ck := range res.Checks {
 		mark := "no"
 		if ck.OK {
-			mark = "si"
+			mark = "yes"
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\n", ck.ID, mark, ck.Detail)
 	}
@@ -230,7 +229,7 @@ func runPvePreflight(c *client, args []string) error {
 		return err
 	}
 	if !res.OK {
-		return fmt.Errorf("la comprobación previa no pasa: corrige las líneas marcadas como no")
+		return fmt.Errorf("the preflight check failed: fix the lines marked \"no\"")
 	}
 	return nil
 }
@@ -251,7 +250,7 @@ func runPveDiscover(c *client) error {
 		return err
 	}
 	if len(res.Hosts) == 0 {
-		fmt.Println("no se ha encontrado ningún Proxmox en la red del servidor")
+		fmt.Println("no Proxmox node found on the server's network")
 		return nil
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
@@ -355,11 +354,13 @@ func runPveImport(ctx context.Context, c *client, args []string, insecure bool) 
 		return printRawJSON(body)
 	}
 	var out map[string]any
-	_ = json.Unmarshal(body, &out)
+	if err := decode(body, &out); err != nil {
+		return err
+	}
 	fmt.Printf("imported id=%v name=%v format=%v\n", out["id"], out["name"], out["format"])
 	if ws, ok := out["warnings"].([]any); ok {
 		for _, w := range ws {
-			fmt.Printf("aviso: %v\n", w)
+			fmt.Printf("warning: %v\n", w)
 		}
 	}
 	return nil
@@ -367,8 +368,7 @@ func runPveImport(ctx context.Context, c *client, args []string, insecure bool) 
 
 // upload streams a file to a multipart endpoint. It is streamed through a pipe
 // so a multi-gigabyte archive is never held in memory, and it uses its own
-// client because a migration legitimately takes longer than the default
-// timeout.
+// client because it sends a file, not JSON.
 func (c *client) upload(path, field, filePath string, fields map[string]string) ([]byte, error) {
 	pr, pw := io.Pipe()
 	mw := multipart.NewWriter(pw)
@@ -408,7 +408,7 @@ func (c *client) upload(path, field, filePath string, fields map[string]string) 
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
-	hc := &http.Client{Timeout: 6 * time.Hour, Transport: c.http.Transport}
+	hc := &http.Client{Timeout: changeTimeout, Transport: c.http.Transport}
 	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, err

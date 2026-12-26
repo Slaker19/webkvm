@@ -83,3 +83,27 @@ func TestSelectPBSVMArchive(t *testing.T) {
 		t.Fatal("partial name matched")
 	}
 }
+
+// The new name must not have to match the archived one.
+func TestRestorePBSArchive(t *testing.T) {
+	suffix := "20261210T123456.123456789Z-abcdef"
+	prefix := "webkvm-host-" + suffix + "-"
+	files := []string{prefix + "config.tar.zst", prefix + "alpha.tar.zst", prefix + "beta.tar.gz"}
+	for _, tc := range []struct{ vm, name, want string }{
+		{"beta", "copy", files[2]},
+		{"", "alpha", files[1]},
+	} {
+		if got, err := restorePBSArchive(files, suffix, tc.vm, tc.name); err != nil || got != tc.want {
+			t.Errorf("%+v: %q %v", tc, got, err)
+		}
+	}
+	if got, err := restorePBSArchive(files[:2], suffix, "", "copy"); err != nil || got != files[1] {
+		t.Errorf("only VM of the run: %q %v", got, err)
+	}
+	_, err := restorePBSArchive(files, suffix, "", "copy")
+	rec := httptest.NewRecorder()
+	pbsPickErr(rec, err)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"choices":["alpha","beta"]`) || !strings.Contains(rec.Body.String(), "restore_pick_vm") {
+		t.Errorf("choices: %d %s", rec.Code, rec.Body)
+	}
+}

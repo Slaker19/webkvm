@@ -207,8 +207,7 @@ func (s *Store) load() error {
 		}
 		// Refresh cached copies of the affected defaults on upgrade.
 		// Customized entries can contain administrator-owned scripts.
-		if a.Builtin && !a.Customized && !a.BuiltinOverride &&
-			(a.ID == "pihole" || a.ID == "openvpn-ui") {
+		if _, embedded := provisionScripts[a.ID]; embedded && a.Builtin && !a.Customized && !a.BuiltinOverride {
 			a.ProvisionScript = ""
 		}
 		// Seeded Odoo entries may still contain the old unauthenticated
@@ -232,6 +231,7 @@ func (s *Store) load() error {
 					a.Format = d.Format
 					a.Category = d.Category
 					a.URL = d.URL
+					a.BaseImageID = d.BaseImageID
 					a.Compression = d.Compression
 					a.SizeBytes = d.SizeBytes
 					a.VCPUs = d.VCPUs

@@ -64,8 +64,7 @@ func (h *Handler) DeleteISO(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusForbidden, "access denied to storage pool")
 		return
 	}
-	if atts, err := h.compute.FindVolumeAttachments(pool, name); err == nil && len(atts) > 0 {
-		volumeInUse(w, fmt.Sprintf("ISO %s/%s", pool, name), atts)
+	if h.refuseIfAttached(w, fmt.Sprintf("ISO %s/%s", pool, name), pool, name) {
 		return
 	}
 	if err := h.compute.DeleteISO(name, pool); err != nil {

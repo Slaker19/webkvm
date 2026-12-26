@@ -36,6 +36,21 @@ func TestParsePacemakerStatusXML(t *testing.T) {
 	}
 }
 
+func TestStoppedOrphanIsNoFailure(t *testing.T) {
+	const doc = `<pacemaker-result><status code="0" message="OK"/><crm_mon><summary><quorum>true</quorum></summary><resources><clone id="data-clone">
+<resource id="data" resource_agent="ocf:linbit:drbd" role="Promoted" active="true" orphaned="false" blocked="false" failed="false"><node name="n1"/></resource>
+<resource id="data" resource_agent="ocf:linbit:drbd" role="Stopped" active="false" orphaned="true" blocked="false" failed="false"/>
+<resource id="old" resource_agent="ocf:heartbeat:Dummy" role="Started" active="true" orphaned="true" blocked="false" failed="false"><node name="n2"/></resource>
+</clone></resources></crm_mon></pacemaker-result>`
+	st, err := parsePacemakerStatusXML([]byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Resources) != 2 || st.Resources[0].Role != "Promoted" || st.Resources[1].ID != "old" {
+		t.Fatalf("%+v", st.Resources)
+	}
+}
+
 func TestParsePacemakerStatusXMLRejectsDisconnectedAndMalformed(t *testing.T) {
 	disconnected, err := parsePacemakerStatusXML([]byte(`<pacemaker-result><status code="102" message="Not connected"/></pacemaker-result>`))
 	if err != nil {

@@ -58,13 +58,17 @@ type Logger struct {
 	lastSeq   int64
 	lastHash  string
 	sinceSeal int
+	// For the forwarder (forward.go).
+	recent []Entry
+	wake   chan struct{}
+	fwd    forwarder
 }
 
 func New(path string) (*Logger, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
-	l := &Logger{path: path}
+	l := &Logger{path: path, wake: make(chan struct{}, 1)}
 	if err := l.openLocked(); err != nil {
 		return nil, err
 	}
@@ -214,6 +218,7 @@ func (l *Logger) Log(e Entry) {
 	}
 	l.lastSeq = e.Seq
 	l.lastHash = e.Hash
+	l.rememberLocked(e)
 	l.sinceSeal++
 	if l.sinceSeal >= 16 {
 		l.writeSealLocked()
@@ -479,6 +484,10 @@ func readEntries(path string) ([]Entry, error) {
 		return nil, err
 	}
 	defer f.Close()
+	return decodeEntries(f, path)
+}
+
+func decodeEntries(f io.Reader, path string) ([]Entry, error) {
 	var out []Entry
 	reader := bufio.NewReaderSize(f, maxRecordBytes)
 	skipping := false

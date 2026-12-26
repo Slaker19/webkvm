@@ -3,6 +3,7 @@ package libvirt
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"webkvm/internal/nodes"
@@ -14,17 +15,38 @@ var (
 	ErrDomainNotPaused             = errors.New("the VM is not paused")
 	ErrDomainAlreadyPaused         = errors.New("the VM is already paused")
 	ErrDomainAlreadyRunning        = errors.New("the VM is already running")
+	ErrStartInterrupted            = errors.New("the VM was forced off while it was starting")
+	ErrNetworkExists               = errors.New("already exists")
+	ErrBadNetwork                  = errors.New("invalid network")
 	ErrDomainMustBeStoppedToRename = errors.New("the VM must be stopped to rename it")
-	ErrSPICEUnavailable            = errors.New("SPICE is unavailable on the target host; choose VNC or no graphics")
-	ErrIOMMUDisabled               = errors.New("PCI passthrough requires IOMMU to be enabled on the host")
-	ErrExistingDiskInUse           = errors.New("the selected disk is in use by another VM")
-	ErrDomainMustBeStoppedToClone  = errors.New("the VM must be stopped to clone it (its disk cannot be safely copied while running)")
-	ErrDomainMustBeStoppedToMove   = errors.New("the VM must be stopped to move its storage (its disk cannot be safely copied while running)")
-	ErrSamePool                    = errors.New("the source and destination pools are the same")
-	ErrVolumeInUse                 = errors.New("the volume is attached to an instance; detach it or stop the instance first")
-	ErrVolumeHasDependents         = errors.New("the volume is the backing file of one or more linked clones, which would stop working")
-	ErrInsufficientSpace           = errors.New("not enough free space in the destination pool")
+	// ErrDomainMustBeStoppedForFirmware is returned for a change of firmware of
+	// a running VM.
+	ErrDomainMustBeStoppedForFirmware = errors.New("the VM must be stopped to change its firmware")
+	ErrSPICEUnavailable               = errors.New("SPICE is unavailable on the target host; choose VNC or no graphics")
+	ErrIOMMUDisabled                  = errors.New("PCI passthrough requires IOMMU to be enabled on the host")
+	ErrExistingDiskInUse              = errors.New("the selected disk is in use by another VM")
+	ErrDomainMustBeStoppedToClone     = errors.New("the VM must be stopped to clone it (its disk cannot be safely copied while running)")
+	ErrDomainMustBeStoppedToMove      = errors.New("the VM must be stopped to move its storage (its disk cannot be safely copied while running)")
+	ErrHasSnapshotsToMove             = errors.New("the VM has snapshots, which record where its disks are; delete them before moving its storage")
+	ErrSamePool                       = errors.New("the source and destination pools are the same")
+	ErrVolumeInUse                    = errors.New("the volume is attached to an instance; detach it or stop the instance first")
+	ErrVolumeHasDependents            = errors.New("the volume is the backing file of one or more linked clones, which would stop working")
+	ErrVolumesFixed                   = errors.New("the disks of this pool are made and removed on its server")
+	ErrShareLogin                     = errors.New("the share cannot be mounted with that user and password")
+	ErrPoolSourceInUse                = errors.New("another pool already uses this storage")
+	ErrInsufficientSpace              = errors.New("not enough free space in the destination pool")
 )
+
+// badNetwork is an ErrBadNetwork that says what is wrong with the request.
+func badNetwork(format string, args ...any) error {
+	return badNetworkError(fmt.Sprintf(format, args...))
+}
+
+type badNetworkError string
+
+func (e badNetworkError) Error() string { return string(e) }
+
+func (badNetworkError) Is(target error) bool { return target == ErrBadNetwork }
 
 // NodeError is a typed failure talking to a remote node. Its message is a
 // fixed, safe text: raw libvirt/ssh stderr is never carried to the client.

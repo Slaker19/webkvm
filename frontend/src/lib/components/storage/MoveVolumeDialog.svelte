@@ -8,6 +8,7 @@
   import { toast } from '$lib/components/ui/toast';
   import { api } from '$lib/stores/auth.svelte.js';
   import { t } from '$lib/i18n.svelte.js';
+  import { onOpen } from '$lib/utils/onOpen.svelte.js';
   import { movablePools } from '$lib/purpose.js';
 
   let {
@@ -27,12 +28,17 @@
 
   const options = $derived(movablePools(pools, kind, srcPool));
 
-  $effect(() => {
-    if (open) {
+  onOpen(
+    () => open,
+    () => {
       copy = false;
       progress = null;
-      destPool = options[0]?.name || '';
+      destPool = '';
     }
+  );
+
+  $effect(() => {
+    if (!options.some((p) => p.name === destPool)) destPool = options[0]?.name || '';
   });
 
   function moveStageLabel(stage) {
@@ -57,9 +63,7 @@
         copy,
       });
       await api.waitJob(res.id, {
-        title: `Mover volumen: ${name} (${srcPool} -> ${destPool})`,
         kind: 'storage',
-        timeout: 4 * 60 * 60 * 1000,
         onPoll: (job) => {
           progress = { pct: job.progress || 0, stage: job.stage || '' };
         },

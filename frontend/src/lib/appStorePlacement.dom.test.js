@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
+import { readFileSync } from 'node:fs';
 
 vi.mock('$lib/stores/auth.svelte.js', () => ({
   api: new Proxy(
@@ -52,5 +53,15 @@ describe('App Store placement notice', () => {
     expect(target.textContent).toContain('App deployments use this WebKVM host');
     expect(target.textContent).toContain('do not select a remote KVM node');
     expect(target.textContent).toContain('enable Pacemaker HA');
+  });
+
+  it('requires an explicit nesting opt-in even for administrators', () => {
+    const source = readFileSync('src/routes/AppStore.svelte', 'utf8');
+    expect(source).toContain('let deployNesting = $state(false)');
+    expect(source).toContain('deployNesting = false;');
+    expect(source).not.toContain('deployNesting = auth.isAdmin()');
+    expect(source).not.toContain('deployPassword = Math.random()');
+    expect(source).toContain('crypto.getRandomValues(new Uint8Array(16))');
+    expect(source).toContain('deployPassword = randomPassword()');
   });
 });

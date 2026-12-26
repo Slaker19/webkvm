@@ -57,7 +57,7 @@ var builtInPresets = []Snippet{
 	{
 		ID:          "preset-docker",
 		Name:        "Docker CE & Compose Ready",
-		Description: "Ubuntu only. Installs Docker Engine and the Docker Compose plugin from Docker's Ubuntu APT repository on first boot.",
+		Description: "Ubuntu and Debian. Installs Docker Engine and the Docker Compose plugin from Docker's APT repository on first boot.",
 		Category:    "containers",
 		Type:        "user-data",
 		IsPreset:    true,
@@ -73,9 +73,9 @@ packages:
 
 runcmd:
   - install -m 0755 -d /etc/apt/keyrings
-  - curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+  - curl -fsSL "https://download.docker.com/linux/$(. /etc/os-release && echo "$ID")/gpg" -o /etc/apt/keyrings/docker.asc
   - chmod a+r /etc/apt/keyrings/docker.asc
-  - echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" > /etc/apt/sources.list.d/docker.list
+  - echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/$(. /etc/os-release && echo "$ID") $(. /etc/os-release && echo "$VERSION_CODENAME") stable" > /etc/apt/sources.list.d/docker.list
   - apt-get update
   - apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
   - systemctl enable --now docker
@@ -98,9 +98,8 @@ packages:
 
 runcmd:
   - curl -sfL https://get.k3s.io | sh -s - --disable traefik --write-kubeconfig-mode 644
-  - mkdir -p /home/{{ .VM.User }}/.kube
-  - cp /etc/rancher/k3s/k3s.yaml /home/{{ .VM.User }}/.kube/config
-  - chown -R {{ .VM.User }}:{{ .VM.User }} /home/{{ .VM.User }}/.kube
+  - install -d -o {{ .VM.User }} -m 0700 ~{{ .VM.User }}/.kube
+  - install -o {{ .VM.User }} -m 0600 /etc/rancher/k3s/k3s.yaml ~{{ .VM.User }}/.kube/config
 `,
 	},
 	{
@@ -145,7 +144,7 @@ runcmd:
 	{
 		ID:          "preset-hardened",
 		Name:        "Linux Security Hardened",
-		Description: "Disables SSH password auth, sets up UFW and installs Fail2ban.",
+		Description: "Disables SSH password auth, sets up UFW and installs Fail2ban. Give an SSH key: without one, only the console is left.",
 		Category:    "security",
 		Type:        "user-data",
 		IsPreset:    true,
@@ -156,8 +155,11 @@ packages:
   - fail2ban
   - ufw
 
+ssh_pwauth: false
+
+# sshd keeps the first value that it reads, so the name has to sort first.
 write_files:
-  - path: /etc/ssh/sshd_config.d/99-hardened.conf
+  - path: /etc/ssh/sshd_config.d/00-hardened.conf
     content: |
       PasswordAuthentication no
       PermitRootLogin no
@@ -194,7 +196,7 @@ packages:
   - iptables
 
 runcmd:
-  - sysctl --system
+  - sysctl -p /etc/sysctl.d/99-tailscale.conf
   - curl -fsSL https://tailscale.com/install.sh | sh
   - systemctl enable --now tailscaled
 `,
@@ -218,10 +220,9 @@ package_update: true
 packages:
   - wireguard
   - wireguard-tools
-  - resolvconf
 
 runcmd:
-  - sysctl --system
+  - sysctl -p /etc/sysctl.d/99-wireguard.conf
 `,
 	},
 	{
@@ -237,15 +238,16 @@ package_update: true
 packages:
   - qemu-guest-agent
   - cloud-guest-utils
-  - cloud-initramfs-growpart
+  - cloud-initramfs-growroot
 
 growpart:
   mode: auto
   devices: ['/']
   ignore_growroot_disabled: false
 
+# A container has no port for the agent, which would wait 90 seconds for it.
 runcmd:
-  - systemctl enable --now qemu-guest-agent
+  - test ! -e /dev/virtio-ports/org.qemu.guest_agent.0 || systemctl enable --now qemu-guest-agent
 `,
 	},
 	{
@@ -268,7 +270,7 @@ runcmd:
 	{
 		ID:          "preset-beszel-agent",
 		Name:        "Beszel Monitoring Agent",
-		Description: "Installs Beszel Agent for lightweight system resource metrics.",
+		Description: "Downloads the installer of the Beszel agent. To finish, run: sudo install-beszel-agent -k 'KEY OF YOUR HUB'",
 		Category:    "monitoring",
 		Type:        "user-data",
 		IsPreset:    true,
@@ -279,8 +281,10 @@ packages:
   - curl
   - tar
 
+# The agent does not start without the key of the hub, which this cannot know.
 runcmd:
-  - curl -fsSL https://raw.githubusercontent.com/henrygd/beszel/main/supplemental/scripts/install-agent.sh | bash
+  - curl -fsSL --retry 5 https://raw.githubusercontent.com/henrygd/beszel/main/supplemental/scripts/install-agent.sh -o /usr/local/sbin/install-beszel-agent
+  - chmod 0755 /usr/local/sbin/install-beszel-agent
 `,
 	},
 	{

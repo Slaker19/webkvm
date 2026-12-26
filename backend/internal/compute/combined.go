@@ -11,11 +11,13 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 
 	"webkvm/internal/backupstore"
 	"webkvm/internal/models"
+	"webkvm/internal/netfile"
 )
 
 // Combined is a compute.Backend that runs a PRIMARY backend (KVM) plus
@@ -339,7 +341,7 @@ func (c *Combined) SnapshotDiskVolumes(domainID string) ([]models.DiskVolumeRef,
 func (c *Combined) RevertSnapshot(domainID, snapID string) error {
 	return c.route(domainID).RevertSnapshot(domainID, snapID)
 }
-func (c *Combined) ExportSnapshots(domainID string) ([]backupstore.SnapshotBackup, error) {
+func (c *Combined) ExportSnapshots(domainID string) (backupstore.SnapshotSet, error) {
 	return c.route(domainID).ExportSnapshots(domainID)
 }
 
@@ -631,14 +633,11 @@ func (c *Combined) DeletePool(name string) error {
 // GetPoolPath is the probe, with one caveat it must absorb: libvirt
 // returns a real "pool has no filesystem path" error for pools whose
 // XML carries no <target><path> (lvm/zfs), and that error still means
-// the pool EXISTS here. Only a genuine lookup miss counts as absent.
+// the pool EXISTS here, and so does one whose server is off or that makes the
+// disks itself. Only a genuine lookup miss counts as absent.
 func (c *Combined) poolLivesIn(b Backend, name string) bool {
-	if _, err := b.GetPoolPath(name); err == nil {
-		return true
-	} else if strings.Contains(err.Error(), "no filesystem path") {
-		return true
-	}
-	return false
+	_, err := b.GetPoolPath(name)
+	return err == nil || errors.Is(err, ErrPoolDown) || errors.Is(err, ErrVolumesFixed) || strings.Contains(err.Error(), "no filesystem path")
 }
 
 // MoveDomainStorage routes the move to whichever backend owns the
@@ -707,6 +706,9 @@ func (c *Combined) GetPoolPath(name string) (string, error) {
 }
 
 func openArchiveLayers(tarPath string) (io.Reader, func(), error) {
+	if err := netfile.Answers(tarPath, 5*time.Second); err != nil {
+		return nil, nil, err
+	}
 	f, err := os.Open(tarPath)
 	if err != nil {
 		return nil, nil, err

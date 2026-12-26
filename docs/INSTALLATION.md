@@ -26,8 +26,18 @@ Single document covering **installation** of the WebKVM manager and the
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Slaker19/webkvm/main/scripts/install-webkvm.sh | sudo bash
-# it asks: IP only (HTTP) vs With SSL — self-signed cert works for IP + domain
-# + optional domain (e.g. webkvm.example.com) + network mode (nat / bridge / both)
+```
+
+In a terminal it asks for the port, who can open the panel, HTTPS, the admin
+password, containers and networks, shows what it is going to do and waits for
+your go-ahead. Enter takes the answer in brackets.
+
+**It makes no network unless you ask for one**, in that question or with
+`--network`. To install without questions, give the flags after `-s --`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Slaker19/webkvm/main/scripts/install-webkvm.sh \
+  | sudo bash -s -- --yes --network=bridge
 ```
 
 The script downloads the repository (tarball, no `git` required) to a working
@@ -54,9 +64,9 @@ What the installer does:
 3. Deploys the **prebuilt binary** (frontend embedded). The server **never
    compiles**: no Go/Node toolchain needed.
 4. Installs `webkvm.service`, data under `/opt/webkvm`.
-5. Asks about HTTPS and networking interactively, or uses defaults when piped
-   (`curl … | sudo bash` → non-interactive: HTTPS yes, networking `both`
-   — shared-L2 bridge **and** the isolated NAT network — and Incus installed).
+5. Asks for the settings when there is a terminal, also with `curl … | sudo
+   bash`. With `--yes`, or without a terminal, it uses the flags and the
+   defaults: port 8080, HTTPS, Incus, and no network.
 6. Health-checks the service (`/api/health`) and prints the summary: URL,
    admin password, networks.
 
@@ -109,8 +119,8 @@ already-exported variable. Run `install.sh --help` for the built-in list.
 | `--prefix=/usr/local` | `WEBKVM_PREFIX` |
 | `--data-dir=/opt/webkvm` | `WEBKVM_DATA_DIR` |
 | `--admin-password=…` | `WEBKVM_ADMIN_PASSWORD` |
-| `--bridge-dhcp` | `BRIDGE_DHCP=true` |
-| `--bridge-static=10.0.0.5/24` | `BRIDGE_STATIC_IP` (implies `BRIDGE_DHCP=false`) |
+| `--bridge-dhcp` (with `--network=bridge` or `both`) | `BRIDGE_DHCP=true` |
+| `--bridge-static=10.0.0.5/24` (the same) | `BRIDGE_STATIC_IP` (implies `BRIDGE_DHCP=false`) |
 | `--gateway=10.0.0.1` | `BRIDGE_STATIC_GW` |
 | `--dns=1.1.1.1` | `BRIDGE_STATIC_DNS` |
 
@@ -125,8 +135,8 @@ already-exported variable. Run `install.sh --help` for the built-in list.
 | `WEBKVM_BINARY_SHA256` | SHA-256 checksum of that binary. |
 | `WEBKVM_HTTPS=yes\|no` | `yes` = native HTTPS with self-signed cert (SAN covers IP + hostname [+ domain]); `no` = plain HTTP. Interactive prompt default `yes`. |
 | `WEBKVM_TLS_DOMAIN` | Certificate domain (e.g. `webkvm.example.com`). Empty = IP/hostname only. When set, the SAN includes it and Let's Encrypt is attempted with automatic fallback to self-signed. |
-| `NETWORK_MODE` | `nat`, `bridge`, `both` or `none`. Interactive default **`bridge`**; unattended installs (`--yes` / `WEBKVM_NONINTERACTIVE=1`) default to **`both`**, because neither half can be added afterwards without re-running the installer. |
-| `BRIDGE_DHCP`, `BRIDGE_STATIC_IP`, `BRIDGE_STATIC_GW`, `BRIDGE_STATIC_DNS` | br0 bridge settings. Default is **static**: the installer pins the address the host currently holds. Set `BRIDGE_DHCP=true` (or pass `--bridge-dhcp`) to leave the bridge on DHCP instead. |
+| `NETWORK_MODE` | `none` (**default**), `bridge`, `nat` or `both`. See [VM networking](#6-vm-networking). |
+| `BRIDGE_DHCP`, `BRIDGE_STATIC_IP`, `BRIDGE_STATIC_GW`, `BRIDGE_STATIC_DNS` | Address of this host on `vmbr0`, with `bridge` or `both`. Without them it is the one that the host has now, as static. Set `BRIDGE_DHCP=true` (or pass `--bridge-dhcp`) to ask the router for one. |
 | `WEBKVM_NONINTERACTIVE=1` | Ask nothing; apply defaults. |
 | `WEBKVM_INSTALL_INCUS=0\|1` | **Default `1`.** Installs + enables the **Incus** daemon for containers (native `incus` package on apt/pacman/dnf, fallback `lxd`; never snap; non-fatal warning if unavailable) and sets `WEBKVM_INCUS_ENABLED=1` in the unit. Set to `0` (or pass `--incus=no`) for a KVM-only host. |
 | `WEBKVM_ADMIN_PASSWORD` | Choose the initial admin password (otherwise a random one is generated and saved). |
@@ -162,16 +172,10 @@ Browsers warn about self-signed certificates. Download yours from
 auth. In that case install with `WEBKVM_HTTPS=no` and point your vhost at
 `http://127.0.0.1:8080`.
 
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:316694b04ba743c1c2cfc85b4995f570b270f7efe419f9205b488358cdac9022 -->
-
 When the proxy serves WebKVM over HTTPS, set `WEBKVM_COOKIE_SECURE=true` in
 the service environment or the `.env` in its working directory, then restart
 WebKVM. This keeps session and CSRF cookies restricted to HTTPS even though
 the connection from the proxy to WebKVM uses HTTP.
-
-<!-- /coderabbit-ai-generated:v1 -->
 
 ### 6. VM networking
 
@@ -181,22 +185,55 @@ longer created, listed or used. KVM attaches with
 `<interface type='bridge'><source bridge='vmbrX'/>` and Incus with
 `nictype=bridged parent=vmbrX`.
 
-Chosen with `NETWORK_MODE`:
+The packages of libvirt bring a network of their own, `default`, which starts
+with the host on Ubuntu and Fedora. If the installer is what puts libvirt on the
+host, it leaves that network stopped; if it was there before, it stays as it is.
+With the `.deb` and `.rpm` packages, stop it yourself if you do not want it:
+`sudo virsh net-autostart --disable default; sudo virsh net-destroy default`.
 
-- **Shared L2 bridge (`bridge`, default, recommended)** — VMs and containers
-  land on the real LAN through a physical Linux bridge (`vmbr0`/`br0`),
-  getting their IP from the router via DHCP (or static with
-  `BRIDGE_STATIC_IP/CIDR` + gateway + DNS). Reuses an existing host bridge
-  when present; otherwise creates one (macvlan slave) without touching the
-  host's own address.
-- **Isolated NAT (`nat`, opt-in)** — an isolated bridge (`vmbr1`) anchored to
-  a kernel `dummy0` interface, static `100.0.0.1/24`, with `dnsmasq` DHCP and
-  `MASQUERADE`, so its tenants reach the internet through the host's uplink.
-- **Both (`both`, opt-in)** — both bridges available; pick per VM.
+The installer makes no network unless you ask for one, and neither do the `.deb`
+and `.rpm` packages. A bridge that the host already has (`vmbr0`, `br0`…) shows
+up in the panel by itself. Otherwise make one in the panel, under **Networks**,
+or choose it with `--network` / `NETWORK_MODE`:
 
-From the UI (**Networking**) you can create extra host bridges with an optional
-IP + DHCP, and per-VM nftables firewall rules. The installer wires this up
-through `scripts/setup-network.sh`.
+- **`bridge`** — `vmbr0` on the network card of the host: the VMs and containers
+  are in your LAN and get their address from your router, like one more computer.
+  The address of the host moves from the card to the bridge, so the connection
+  can drop for some seconds. If the router does not answer through the bridge,
+  the network goes back to how it was. The other cards, extra addresses, routes
+  and the hardware address stay. A WiFi card cannot be in a bridge: use `nat`.
+- **`nat`** — `vmbr1`, a private network inside the host: `100.0.0.1/24`, with
+  DHCP and a way out to the internet. The panel shows it as one more network.
+- **`both`** — the two of them; choose one for each VM.
+- **`none`** — the default.
+
+The same script makes them later. It does nothing without a flag, and `--bridge`
+without `--apply` only tells what it would do:
+
+```bash
+sudo scripts/setup-network.sh --bridge --apply    # packages: /usr/share/webkvm/setup-network.sh
+sudo scripts/setup-network.sh --nat
+```
+
+**OpenMediaVault.** It manages the networks of its host and writes its own
+configuration again on every change, so WebKVM never makes `vmbr0` or `br0`
+there, not even with `--network=bridge`. Make the bridge in the OpenMediaVault
+web, in *Network > Interfaces*:
+
+1. Delete the entry of the card, and do not apply the changes yet: a bridge only
+   takes a card without an entry of its own.
+2. *Create > Bridge*: choose the card, and in IPv4 give the bridge the address
+   that the host has now.
+3. Save, and apply the changes.
+
+WebKVM uses the bridge as it is, without installing again. `nat` does work there,
+because it does not touch the network card.
+
+**Firewall of the host.** WebKVM lets its networks through the usual ones: with
+Docker or ufw it adds the iptables chains `WEBKVM-INPUT` and `WEBKVM-FORWARD`,
+and with firewalld the zones `webkvm` and `webkvm-isolated`. A bridge on your
+LAN stays in the zone that the card had. A native nftables ruleset of your own
+that drops forwarded traffic has to accept these networks itself.
 
 ### 7. Containers (LXC) — hybrid KVM/LXC
 
@@ -258,6 +295,8 @@ sudo WEBKVM_PORT=8080 \
      WEBKVM_NONINTERACTIVE=1 \
      ./packaging/standalone/install.sh
 ```
+
+Without `NETWORK_MODE` no network is made.
 
 Full install output is persisted at **`/var/log/webkvm-install.log`**; on
 failure the working directory under `/var/tmp` is kept and its path printed.
@@ -360,11 +399,35 @@ sudo PURGE_DATA=1 PURGE_NETWORKS=1 ./uninstall.sh     # also removes data + netw
 ```
 
 Uninstall only removes what WebKVM itself owns: the binary, the systemd
-service, and — opt-in — its own data (`PURGE_DATA`) and the libvirt
-networks/bridges it created (`PURGE_NETWORKS`). It deliberately does **not**
+service, and — opt-in — its own data (`PURGE_DATA`) and the networks it
+created, with their firewall rules (`PURGE_NETWORKS`). The bridge that has the
+address of the host is never removed. It deliberately does **not**
 remove runtime packages (libvirt, qemu, swtpm, ovmf, dnsmasq, ...): those are
 shared system/virtualization tooling that other software on the host may also
 depend on, so uninstall never touches them.
+
+If something is mounted inside `/opt/webkvm`, such as the share of a NAS,
+`PURGE_DATA` stops and says so, because it would delete the files on the server.
+Unmount it and run it again.
+
+With the packages:
+
+| Command | What it removes |
+|---------|-----------------|
+| `apt remove webkvm`, `dnf remove webkvm`, `pacman -R webkvm-bin` | The program. `/opt/webkvm`, the VMs and the networks stay |
+| `apt purge webkvm` | Also the settings, users, keys and logs. The disks of the VMs and the backups in `/opt/webkvm` stay, and backup shares are unmounted |
+
+The VMs keep running on libvirt without WebKVM, but libvirt and QEMU came with it as
+dependencies: `apt autoremove` removes them later, and `dnf` in the same command. If
+you want to keep the VMs, keep those packages:
+
+```bash
+# Debian, Ubuntu
+sudo apt-mark manual $(apt-mark showauto | grep -E 'libvirt|qemu|ovmf|swtpm|dnsmasq|incus')
+sudo apt remove webkvm
+# Fedora
+sudo dnf remove --setopt=clean_requirements_on_remove=False webkvm
+```
 
 ### 11. Troubleshooting
 
@@ -502,7 +565,7 @@ environment variables always win.
 | `nodes.json` | libvirt nodes. |
 | `groups.json` | VM groups/tags. |
 | `audit.log` | JSONL audit log. |
-| `cifs-secrets.json` | CIFS secret UUIDs for netfs pools (0600). |
+| `cifs-secrets.json` | CIFS secret UUIDs for older netfs pools only (0600). |
 | `covers/` | VM cover images. |
 | `logs/backend.log` | Structured log (when `WEBKVM_LOG_FILE` enabled). |
 | `admin-password.initial` | Initial admin password (first boot only). |
@@ -556,12 +619,11 @@ routes are registered in `backend/internal/api/router.go`.
 
 ### 19. CIFS-authenticated netfs pools
 
-`netfs` pools with format `cifs` support authentication via **libvirt secrets**:
-username + password are sent together (400 if partial), the password is stored
-only as a libvirt secret UUID in `{DATA_DIR}/cifs-secrets.json` (0600) — never
-returned by the API. Rotate credentials with `PUT /api/storage/pools/{name}`
-(pool must be stopped). After a libvirtd reinstall (secrets wiped) recover the
-pool by sending `cifs-needs-reauth: true` plus current credentials.
+`netfs` pools with format `cifs` accept a username and a password, sent together
+(400 if partial). libvirt cannot mount such a share, so WebKVM does it with its own
+systemd unit and the credentials in `/etc/webkvm/smb-creds-<pool>` (0600); the API
+never returns them. Change them with `PUT /api/storage/pools/{name}`, with no VM of
+the pool running.
 
 ### 20. Build from source
 

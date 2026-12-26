@@ -21,6 +21,7 @@
     accessBlocksCreate,
     SETUP_PROBLEM_CODES,
   } from '$lib/utils/clusterAccess.js';
+  import { nicModels } from '$lib/utils/nicModels.js';
   import { withoutSelfDuplicates } from '$lib/utils/nodes.js';
   import RemoteListAccessAlert from '$lib/components/RemoteListAccessAlert.svelte';
   import { remoteMediaFields } from '$lib/utils/remoteMedia.js';
@@ -118,7 +119,8 @@
   function selectAppliance(app) {
     selectedApplianceId = app.id;
     touched.image = true;
-    if (!name) name = app.id;
+    // What follows a dot would be the domain of the guest, not its name.
+    if (!name) name = app.id.replaceAll('.', '-');
     if (app.vcpus) vcpus = app.vcpus;
     if (app.ram_mb) ramMB = app.ram_mb;
     if (app.disk_gb) diskSize = app.disk_gb;
@@ -239,6 +241,7 @@
     return containerPools(pools, allow);
   });
   let networks = $state([]);
+  let networksUnknown = $state(false);
   // Networks visible to the current user for the VM's NIC. Mirrors vmPools
   // exactly (empty/absent allowlist or admin = every network).
   const vmNetworks = $derived.by(() => {
@@ -657,8 +660,26 @@
   );
   const ciError = $derived(ciErrorKey ? t(ciErrorKey) : '');
 
+  // Nobody makes a network for the instances but the operator, so a new host
+  // can have none. Remote targets have their own checks.
+  const noNetworks = $derived(
+    !loadingData &&
+      !networksUnknown &&
+      !isRemoteKvmTarget &&
+      !isRemoteIncusTarget &&
+      vmNetworks.length === 0
+  );
+  const networkError = $derived(
+    noNetworks
+      ? t('vmCreate.noNetworks')
+      : !network && !networksUnknown && !isRemoteKvmTarget && !isRemoteIncusTarget
+        ? t('vmCreate.networkRequired')
+        : ''
+  );
+
   const isValid = $derived(
     !nameError &&
+      !networkError &&
       !vcpusError &&
       !ramError &&
       !diskSizeError &&
@@ -689,6 +710,7 @@
       baseImageError,
       baseImageTargetError,
       cpuTopologyError,
+      networkError,
     ].filter(Boolean)
   );
 
@@ -749,6 +771,7 @@
     if (at(STEP_NETWORK) && isRemoteKvmTarget && !loadingTargetInventory && !network) {
       return t('remote.create.remoteNetworkRequired');
     }
+    if (at(STEP_NETWORK) && networkError) return networkError;
     if (at(STEP_IMAGE) && isRemoteIncusTarget && !remoteIncusReady) {
       if (targetInventoryError) {
         return t('vmCreate.targetInventoryError', { error: targetInventoryError });
@@ -876,6 +899,7 @@
         vcpusError || ramError || diskSizeError || existingDiskError || cpuTopologyError
       );
     }
+    if (activeStepId === STEP_NETWORK) return Boolean(networkError);
     if (activeStepId === STEP_REVIEW) return !isValid;
     return false;
   });
@@ -1001,7 +1025,7 @@
       {
         key: 'ram',
         label: t('vmDetail.ramLabel'),
-        value: ramMB >= 1024 ? `${(ramMB / 1024).toFixed(0)} GB` : `${ramMB} MB`,
+        value: ramMB >= 1024 ? `${+(ramMB / 1024).toFixed(2)} GB` : `${ramMB} MB`,
       },
       {
         key: 'disk',
@@ -1020,18 +1044,16 @@
         value: baseImageName || baseImageID,
       });
     }
-    if (!isContainer) {
-      rows.push({
-        key: 'network',
-        label: t('vmDetail.networkLabel'),
-        value: networkLabelFor(network, networks),
-      });
-    }
+    rows.push({
+      key: 'network',
+      label: t('vmDetail.networkLabel'),
+      value: networkLabelFor(network, networks) || '—',
+    });
     if (ciApplicable || isCloudInit) {
       rows.push({
         key: 'cloudinit',
         label: t('vmCreate.cloudInitLabel'),
-        value: ciUser || (isContainer ? 'ubuntu' : '—'),
+        value: ciUser || (isContainer ? 'root' : '—'),
       });
     }
     return rows;
@@ -1112,13 +1134,7 @@
     { value: 'none', label: 'none' },
   ];
 
-  const networkModels = $derived([
-    { value: 'virtio', label: t('vmCreate.networkVirtioRec') },
-    { value: 'e1000e', label: 'e1000e (Intel, ideal for Windows)' },
-    { value: 'e1000', label: 'e1000 (legacy Intel)' },
-    { value: 'rtl8139', label: 'rtl8139 (Realtek, very compatible)' },
-    { value: 'pcnet', label: 'pcnet (AMD, legacy)' },
-  ]);
+  const networkModels = $derived(nicModels(t));
 
   const windowsVersions = [
     { value: 'win11', label: 'Windows 11' },
@@ -1210,7 +1226,7 @@
         snippet_id: ciSnippetId || undefined,
         snippet_ids: ciSnippetIds.length > 0 ? ciSnippetIds : undefined,
         custom_user_data: ciCustomUserData || undefined,
-        user: ciUser || (isContainer ? 'ubuntu' : 'webkvm'),
+        user: ciUser || (isContainer ? undefined : 'webkvm'),
         password: ciPassword || undefined,
         sudo_no_password: ciSudoNoPassword,
         ssh_key: ciSSHKey || undefined,
@@ -1442,6 +1458,7 @@
       if (n.status === 'fulfilled') {
         networks = Array.isArray(n.value) ? n.value : n.value?.networks || [];
       } else {
+        networksUnknown = true;
         toast.error(t('vmCreate.loadError'));
       }
       if (i.status === 'fulfilled') {
@@ -1743,7 +1760,7 @@
           ];
         }
         payload.cloud_init = {
-          user: ciUser || (isContainer ? 'ubuntu' : 'webkvm'),
+          user: ciUser || (isContainer ? undefined : 'webkvm'),
           password: ciPassword || undefined,
           sudo_no_password: ciSudoNoPassword,
           ssh_key: ciSSHKey || undefined,
@@ -1755,14 +1772,10 @@
         };
       }
       const creationTaskId = 'create:' + Date.now();
-      const entityLabel = isContainer ? 'Contenedor' : 'VM';
       upsertTask({
         id: creationTaskId,
         kind: 'general',
-        title: t('vms.creatingInstance', {
-          kind: entityLabel,
-          name: name || t('vms.newInstance'),
-        }),
+        title: t('vms.creatingInstance', { name: name || t('vms.newInstance') }),
         pct: 20,
         message: t('vms.provisioningResources'),
         status: 'running',
@@ -1879,12 +1892,12 @@
       if (result.password) {
         // LXC provisions root when no user is given (same default the
         // cloud-init preview uses), so never show an empty "User" field.
-        createdUsername = ciUser || (isContainer ? 'ubuntu' : '');
+        createdUsername = ciUser || (isContainer ? 'root' : 'webkvm');
         createdPassword = result.password;
         finishTask(creationTaskId, 'success', t('vmCreate.createdWithCredentials'), 100);
         showPasswordModal = true;
       } else {
-        finishTask(creationTaskId, 'success', `${entityLabel} creada correctamente`, 100);
+        finishTask(creationTaskId, 'success', t('vmCreate.vmCreated', { name }), 100);
         toast.success(t('vmCreate.vmCreated', { name }));
         navigate('/vms');
       }
@@ -2359,7 +2372,7 @@
                 label={t('vmCreate.lxcCredentialsLabel')}
                 helper={t('vmCreate.lxcCredentialsHelper')}
               >
-                <div class="w-full max-w-md space-y-3">
+                <div class="w-full max-w-md space-y-3 text-left">
                   <label class="flex items-center gap-2 text-sm cursor-pointer select-none">
                     <input
                       type="checkbox"
@@ -3023,6 +3036,20 @@
                 </div>
               </details>
             </div>
+          {:else if activeStepId === STEP_NETWORK && noNetworks}
+            <Alert variant="warning">
+              <p data-testid="no-networks">{t('vmCreate.noNetworksHelp')}</p>
+              {#if auth.isAdmin()}
+                <a
+                  href="#/networks"
+                  class="mt-1 inline-block font-medium underline underline-offset-2"
+                >
+                  {t('vmCreate.noNetworksOpen')}
+                </a>
+              {:else}
+                <p class="mt-1">{t('vmCreate.noNetworksAsk')}</p>
+              {/if}
+            </Alert>
           {:else if activeStepId === STEP_NETWORK}
             <!-- Primary Network (KVM) -->
             <SettingRow label={t('vmDetail.networkLabel')} helper={t('vmCreate.networkHelper')}>
@@ -3032,8 +3059,12 @@
                 class="input max-w-xs"
                 onchange={() => (customBridge = '')}
               >
-                {#if isRemoteKvmTarget && !network}
-                  <option value="">{t('vmCreate.remoteBridgeChoose')}</option>
+                {#if !network}
+                  <option value=""
+                    >{t(
+                      isRemoteKvmTarget ? 'vmCreate.remoteBridgeChoose' : 'vmCreate.networkChoose'
+                    )}</option
+                  >
                 {/if}
                 <!-- Host bridges (LAN) first, then libvirt NAT/isolated
                      networks, each saying what the VM gets (8.30). A typed

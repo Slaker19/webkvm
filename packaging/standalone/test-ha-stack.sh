@@ -48,6 +48,12 @@ install)
 		[ -e "$f" ] || continue
 		touch "$STUB_STATE/active.${f##*/postinst_startunit.}"
 	done
+	if [ -e "$STUB_STATE/postinst_cluster_files" ]; then
+		mkdir -p "$STUB_STATE/root/etc/corosync" "$STUB_STATE/root/var/lib/pacemaker/cib"
+		echo shipped >"$STUB_STATE/root/etc/corosync/corosync.conf"
+		echo shipped >"$STUB_STATE/root/var/lib/pacemaker/cib/cib.xml"
+		echo shipped >"$STUB_STATE/root/var/lib/pacemaker/cib/cib.xml.sig"
+	fi
 	[ -e "$STUB_STATE/fail_install" ] && { echo "E: Unable to locate package" >&2; exit 100; }
 	for a in "$@"; do
 		case "$a" in -*|install) ;; *) touch "$STUB_STATE/installed.$a" ;; esac
@@ -134,6 +140,7 @@ run_install() {
 	set +e
 	PATH="${BIN}:${PATH}" STUB_LOG="${LOG}" STUB_STATE="${STATE}" \
 		OS_RELEASE_FILE="${WORK}/os-release" PACMAN_SYNC_DIR="${STATE}/sync" \
+		WEBKVM_HA_ROOT="${STATE}/root" \
 		sh "${SCRIPT}" --install --yes "$@" >"${OUT}" 2>&1 </dev/null
 	RC=$?
 	set -e
@@ -195,6 +202,27 @@ run_install precluster
 called 'systemctl (disable|stop) corosync' && fail "pre-existing corosync was touched"
 [ -e "${STATE}/enabled.corosync.service" ] && [ -e "${STATE}/active.corosync.service" ] || fail "corosync state changed"
 called 'systemctl disable pacemaker.service' || fail "new pacemaker was not restored"
+
+# 2b. What the packages' first start leaves is moved aside on a fresh node, and
+#     never on one that already had a cluster configuration.
+CONF="${STATE}/root/etc/corosync/corosync.conf"
+CIB="${STATE}/root/var/lib/pacemaker/cib/cib.xml"
+reset
+touch "${STATE}/postinst_cluster_files" "${STATE}/postinst_start_corosync"
+run_install leftovers
+[ "${RC}" -eq 0 ] || fail "leftovers install exit ${RC}: $(cat "${OUT}")"
+[ ! -e "${CONF}" ] && [ ! -e "${CIB}" ] && [ ! -e "${CIB}.sig" ] || fail "package leftovers were not moved: $(cat "${OUT}")"
+[ -e "${CONF}.webkvm-backup" ] && [ -e "${CIB}.webkvm-backup" ] || fail "leftovers were not kept as backups"
+reset
+mkdir -p "$(dirname "${CONF}")"
+echo mine >"${CONF}"
+touch "${STATE}/postinst_start_corosync"
+run_install hadconf
+[ "$(cat "${CONF}")" = mine ] || fail "an existing corosync.conf was moved"
+reset
+touch "${STATE}/postinst_cluster_files" "${STATE}/enabled.pacemaker.service" "${STATE}/active.pacemaker.service"
+run_install running
+[ -e "${CIB}" ] && [ -e "${CONF}" ] || fail "files of a running Pacemaker were moved"
 
 # 3. apt failure: non-zero exit AND the cleanup ran.
 reset

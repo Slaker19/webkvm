@@ -194,6 +194,43 @@ func TestParseDRBDRejectsUnsafeNames(t *testing.T) {
 	}
 }
 
+func TestDRBD84PeerGetsItsName(t *testing.T) {
+	dump := "resource web {\n    on n1 {\n    }\n    on n3 {\n    }\n}\n"
+	runner := &sysutil.MockCommandRunner{Handler: func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if name == "drbdadm" && strings.Join(args, " ") == "dump web" && dump != "" {
+			return []byte(dump), nil
+		}
+		return nil, context.DeadlineExceeded
+	}}
+	for _, tc := range []struct{ status, local, want string }{
+		{drbd84Status, "n1", "n3"},
+		{drbd84Status, "n3.lan", "n1"},
+		{drbd84Status, "n2", "peer"}, // two candidates
+		{strings.ReplaceAll(drbd84Status, "  peer ", "  n9 "), "n1", "n9"},
+	} {
+		res := parseDRBDStatus(nameDRBDPeers(context.Background(), runner, tc.status, tc.local))
+		if len(res) != 1 || len(res[0].peers) != 1 || res[0].peers[0].name != tc.want || res[0].peers[0].disk != "UpToDate" {
+			t.Fatalf("%s: %+v", tc.local, res)
+		}
+	}
+	runner.Handler = func(_ context.Context, name string, _ ...string) ([]byte, error) {
+		if name == "drbdadm" {
+			return []byte(dump), nil
+		}
+		return []byte(strings.ReplaceAll(strings.ReplaceAll(drbd84Status, "Connected", "StandAlone"), "peer-disk:UpToDate", "peer-disk:Outdated")), nil
+	}
+	h := ProbeDRBD(context.Background(), runner, "n1")
+	if len(h.Issues) != 1 || h.Issues[0].Peer != "n3" ||
+		strings.Join(h.Issues[0].RepairCommands, "|") != "sudo drbdadm disconnect web|sudo drbdadm connect --discard-my-data web|sudo drbdadm connect web" ||
+		h.Issues[0].RepairSteps[0] != (DRBDStep{Node: "n3", Command: "sudo drbdadm disconnect web"}) {
+		t.Fatalf("%+v", h)
+	}
+	runner.Handler = func(context.Context, string, ...string) ([]byte, error) { return nil, context.DeadlineExceeded }
+	if got := nameDRBDPeers(context.Background(), runner, drbd84Status, "n1"); got != drbd84Status {
+		t.Fatalf("changed without knowing the hosts:\n%s", got)
+	}
+}
+
 func TestProbeDRBDUsesVerboseStatus(t *testing.T) {
 	var got string
 	runner := &sysutil.MockCommandRunner{Handler: func(_ context.Context, name string, args ...string) ([]byte, error) {

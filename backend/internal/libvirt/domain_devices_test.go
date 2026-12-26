@@ -42,6 +42,33 @@ func TestDiskXMLWithSourcePreservesPath(t *testing.T) {
 	}
 }
 
+// libvirt follows the recorded chain and not the one of the new image: a VM
+// moved with it never started again.
+func TestDiskXMLWithSourceForgetsTheOldChain(t *testing.T) {
+	const want = "<disk type='file' device='disk'>\n  <driver name='qemu' type='qcow2'/>" +
+		"\n  <source file='/new/vm.qcow2'/>\n  <target dev='vda' bus='virtio'/>\n</disk>"
+	for name, chain := range map[string]string{
+		"none":  "",
+		"empty": "\n  <backingStore/>",
+		"nested": `
+  <backingStore type='file' index='1'>
+    <format type='qcow2'/>
+    <source file='/old/middle.qcow2'/>
+    <backingStore type='file' index='2'>
+      <format type='qcow2'/>
+      <source file='/old/base.qcow2'/>
+      <backingStore/>
+    </backingStore>
+  </backingStore>`,
+	} {
+		input := "<disk type='file' device='disk'>\n  <driver name='qemu' type='qcow2'/>" +
+			"\n  <source file='/old/vm.qcow2'/>" + chain + "\n  <target dev='vda' bus='virtio'/>\n</disk>"
+		if got := diskXMLWithSource(input, "/new/vm.qcow2"); got != want {
+			t.Errorf("%s:\n%s", name, got)
+		}
+	}
+}
+
 func TestExtractAllMACs(t *testing.T) {
 	xml := `<domain type='kvm'>
   <devices>

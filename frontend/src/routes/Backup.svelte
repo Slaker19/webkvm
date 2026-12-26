@@ -1,5 +1,5 @@
 <script>
-  import { backupFailure } from '$lib/apiErrors.js';
+  import { backupFailure, importWarning } from '$lib/apiErrors.js';
   import { SvelteMap } from 'svelte/reactivity';
   /**
    * Backup — multi-target / per-VM / schedule / manual cleanup.
@@ -21,6 +21,7 @@
   import { Card } from '$lib/components/ui/card';
   import { Skeleton } from '$lib/components/ui/skeleton';
   import EmptyState from '$lib/components/EmptyState.svelte';
+  import BackupFileBrowser from '$lib/components/BackupFileBrowser.svelte';
   import RemoteFolderBrowser from '$lib/components/RemoteFolderBrowser.svelte';
   import * as Dialog from '$lib/components/ui/dialog';
   import Icon from '$lib/components/Icon.svelte';
@@ -66,6 +67,7 @@
   // chainsByTarget holds incremental backup chains per target.
   let chainsByTarget = $state({});
   let vms = $state([]);
+  let vmsLoaded = $state(false);
   let loading = $state(true);
   let loadError = $state('');
   let activeTab = $state('targets');
@@ -105,6 +107,9 @@
   let newTargetAuthID = $state('');
   let newTargetBackupID = $state('');
   let newTargetEncryptionKey = $state('');
+  // Archive encryption of the non-PBS targets (same encryption_key field).
+  let newTargetEncrypt = $state(false);
+  const MIN_PASSPHRASE = 12;
   // SFTP strict host-key allowlist (V13-BCK-05): one fingerprint per
   // line, e.g. "ssh-ed25519 SHA256:ABC…".
   let newTargetKnownHosts = $state('');
@@ -118,6 +123,10 @@
   let newTargetZstdLevel = $state(0);
   let newTargetVMFilter = $state('all');
   let newTargetVMIDs = $state([]);
+  // Chosen earlier, and deleted since then.
+  let goneTargetVMIDs = $derived(
+    vmsLoaded ? newTargetVMIDs.filter((id) => !vms.some((vm) => vm.id === id)) : []
+  );
   // Backup-by-group policy — VMFilter="groups" selects every VM
   // belonging to one of these groups (e.g. "any VM in group prod → S3").
   let newTargetVMGroups = $state([]);
@@ -180,6 +189,12 @@
   // activeBackup tracks the in-flight "Backup now" job per target.
   // activeRestore tracks the in-flight restore-as-VM job. Both are
   // kept in sync by polling GET /api/backup/jobs while they run.
+  function batchLabel(job) {
+    if (job.outcome === 'partial') return t('backup.batchPartial');
+    if (job.outcome === 'cancelled') return t('backup.batchCancelled');
+    return '';
+  }
+
   let activeBackup = $state(null); // { targetId, jobId, pct, message }
   let activeRestore = $state(null); // { jobId, pct, message }
   let jobsPoller = $state(null); // setInterval id
@@ -200,6 +215,15 @@
     if (activeBackup || activeRestore) return;
     clearInterval(jobsPoller);
     jobsPoller = null;
+  }
+
+  function noteText(note) {
+    const vars = { name: vmLabel(note.vm_id), snapshots: note.detail };
+    if (note.code === 'snapshots_omitted') return t('backup.snapshotsOmitted', vars);
+    if (note.code === 'snapshots_unsupported') return t('backup.snapshotsUnsupported', vars);
+    if (note.code === 'incremental_vm_off') return t('backup.incrementalVmOff', vars);
+    if (note.code === 'restore_warning') return importWarning(note.detail);
+    return '';
   }
 
   // Unconditional stop used only by onDestroy — while this component is
@@ -232,7 +256,7 @@
         if (j.status === 'success' || j.status === 'error') {
           const tgtId = activeBackup.targetId;
           const ok = j.status === 'success';
-          const errMsg = backupFailure(j.error);
+          const errMsg = [batchLabel(j), backupFailure(j.error)].filter(Boolean).join(' · ');
           finishTask('job:' + activeBackup.jobId, j.status, j.message || errMsg, j.progress ?? 100);
           activeBackup = null;
           stopJobsPoller();
@@ -241,7 +265,10 @@
             await load();
             await loadFiles(tgtId);
           } else {
-            toast.error(errMsg || t('backup.backupFailed'));
+            if (j.outcome === 'partial') {
+              toast.warning(errMsg);
+              await loadFiles(tgtId);
+            } else toast.error(errMsg || t('backup.backupFailed'));
             await load();
           }
         }
@@ -277,6 +304,10 @@
           stopJobsPoller();
           restoreForm = null;
           toast.success(t('backup.restored', { name: vmName, id: vmId.slice(0, 8) }));
+          for (const n of j.notes ?? []) {
+            if (n.code === 'restore_warning')
+              toast.warning(importWarning(n.detail), { duration: 0 });
+          }
           if (vmId) navigate('/vms/' + vmId);
         } else if (j.status === 'error') {
           const errMsg = backupFailure(j.error);
@@ -343,7 +374,10 @@
       schedules =
         schedulesRes.status === 'fulfilled' ? schedulesRes.value?.schedules || [] : schedules;
       jobs = jobsRes.status === 'fulfilled' ? jobsRes.value?.jobs || [] : jobs;
-      if (vmsRes.status === 'fulfilled') vms = vmsRes.value || [];
+      if (vmsRes.status === 'fulfilled') {
+        vms = vmsRes.value || [];
+        vmsLoaded = true;
+      }
       if (groupsRes.status === 'fulfilled') availableGroups = groupsRes.value?.groups || [];
       const coreResults = [targetsRes, schedulesRes, jobsRes, vmsRes];
       const failedCore = coreResults.filter((r) => r.status === 'rejected');
@@ -437,6 +471,13 @@
       if (newTargetPassword) body.password = newTargetPassword;
       if (newTargetEncryptionKey) body.encryption_key = newTargetEncryptionKey;
     }
+    if (newTargetType !== 'pbs') {
+      if (newTargetEncrypt && newTargetEncryptionKey.trim()) {
+        body.encryption_key = newTargetEncryptionKey.trim();
+      } else if (!newTargetEncrypt && editingTarget?.encrypted) {
+        body.clear_encryption = true;
+      }
+    }
     return body;
   }
 
@@ -467,8 +508,10 @@
     testing = true;
     testResult = null;
     try {
-      const res = await api.testBackupTarget(body);
-      testResult = res;
+      // The form does not know the stored secrets: the server fills them in.
+      testResult = await api.testBackupTarget(
+        editingTarget ? { ...body, id: editingTarget.id } : body
+      );
     } catch (err) {
       testResult = { ok: false, message: err.message };
     } finally {
@@ -513,6 +556,14 @@
     if (newTargetVMFilter === 'groups' && newTargetVMGroups.length === 0) {
       toast.error(t('backup.pickAtLeastOneGroup'));
       return;
+    }
+    if (!pbs && newTargetEncrypt) {
+      const key = newTargetEncryptionKey.trim();
+      // Blank while editing keeps the stored passphrase.
+      if (key ? key.length < MIN_PASSPHRASE : !editingTarget?.encrypted) {
+        toast.error(t('backup.encryptionPassphraseShort', { n: MIN_PASSPHRASE }));
+        return;
+      }
     }
     if (editSaving) return;
     editSaving = true;
@@ -571,6 +622,7 @@
     newTargetAuthID = target.auth_id || '';
     newTargetBackupID = target.backup_id || '';
     newTargetEncryptionKey = '';
+    newTargetEncrypt = target.type !== 'pbs' && !!target.encrypted;
     newTargetKnownHosts = Array.isArray(target.known_hosts)
       ? target.known_hosts.join('\n')
       : target.known_hosts || '';
@@ -613,6 +665,7 @@
     newTargetAuthID = '';
     newTargetBackupID = '';
     newTargetEncryptionKey = '';
+    newTargetEncrypt = false;
     newTargetKnownHosts = '';
     newTargetVerifyOnWrite = false;
     newTargetVMFilter = 'all';
@@ -1176,6 +1229,12 @@
     return known ? known.name : id;
   }
 
+  // Backup whose files are being browsed: { target, filename }.
+  let browsing = $state(null);
+  // A PBS row is a whole run; elsewhere the row must be an instance archive.
+  const canBrowse = (target, filename) => target.type === 'pbs' || !!vmNameOf(filename);
+  const vmLabel = (id) => vms.find((v) => v.id === id)?.name || id;
+
   function openRestoreDialog(target, filename) {
     // Derive a sensible default name from the VM inside the archive:
     // <vmname>-restored (e.g. "Ubuntu-restored"). Falls back to a
@@ -1192,6 +1251,8 @@
       target,
       filename,
       vm,
+      choices: [], // instances of a PBS run with more than one
+      pick: '',
       name: defaultName,
       pool: defPool?.name || 'webkvm-disks',
       network: '',
@@ -1199,6 +1260,12 @@
       ramMB: '',
       autostart: false,
     };
+  }
+
+  function pickRestoreVm(id) {
+    const last = restoreForm.pick ? `${vmLabel(restoreForm.pick)}-restored` : 'restored';
+    if (restoreForm.name === last) restoreForm.name = `${vmLabel(id)}-restored`;
+    restoreForm.pick = id;
   }
 
   function closeRestoreDialog() {
@@ -1219,6 +1286,7 @@
         name: restoreForm.name.trim(),
         pool: restoreForm.pool,
       };
+      if (restoreForm.pick) payload.vm = restoreForm.pick;
       if (restoreForm.network) payload.network = restoreForm.network;
       if (restoreForm.vcpus) payload.vcpus = Number(restoreForm.vcpus);
       if (restoreForm.ramMB) payload.ram_mb = Number(restoreForm.ramMB);
@@ -1248,6 +1316,11 @@
       ensureJobsPoller();
     } catch (err) {
       restoreLoading = false;
+      if (err.data?.code === 'restore_pick_vm' && restoreForm) {
+        restoreForm.choices = err.data.choices;
+        pickRestoreVm(err.data.choices[0]);
+        return;
+      }
       toast.error(err.message || t('backup.restoreFailed'));
     }
   }
@@ -1543,6 +1616,14 @@
                   class="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground uppercase"
                   >{target.type}</span
                 >
+                {#if target.encrypted}
+                  <span
+                    class="inline-flex items-center gap-1 text-xs px-1.5 py-0.5 rounded border border-border bg-muted text-foreground"
+                  >
+                    <Icon name="lock" size={10} />
+                    {t('backup.encryptedBadge')}
+                  </span>
+                {/if}
                 {#if !target.enabled}
                   <span class="text-[10px] px-1.5 py-0.5 rounded bg-destructive/10 text-destructive"
                     >{t('backup.disabledBadge')}</span
@@ -1555,7 +1636,7 @@
                 {:else if last && last.status === 'error'}
                   <span
                     class="text-[10px] px-1.5 py-0.5 rounded bg-destructive/10 text-destructive uppercase"
-                    >{t('backup.lastFailed')}</span
+                    >{batchLabel(last) || t('backup.lastFailed')}</span
                   >
                 {:else if last && last.status === 'running'}
                   <span
@@ -1585,7 +1666,7 @@
                     {#if pruningTargets[target.id]}
                       <Spinner size="xs" />
                     {:else}
-                      <Icon name="trash-2" size={12} class="mr-1" />
+                      <Icon name="trash" size={12} class="mr-1" />
                       {t('backup.pruneBtn')}
                     {/if}
                   </Button>
@@ -1864,6 +1945,15 @@
                             >
                               {verifying[`${target.id}/${f.filename}`] ? '…' : t('backup.verify')}
                             </Button>
+                            {#if canBrowse(target, f.filename)}
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                onclick={() => (browsing = { target, filename: f.filename })}
+                              >
+                                {t('backup.browse.action')}
+                              </Button>
+                            {/if}
                             <Button
                               size="xs"
                               variant="outline"
@@ -1918,6 +2008,15 @@
                           >
                             {verifying[`${target.id}/${f.filename}`] ? '…' : t('backup.verify')}
                           </Button>
+                          {#if canBrowse(target, f.filename)}
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              onclick={() => (browsing = { target, filename: f.filename })}
+                            >
+                              {t('backup.browse.action')}
+                            </Button>
+                          {/if}
                           <Button
                             size="xs"
                             variant="outline"
@@ -2052,7 +2151,7 @@
                       {j.checkpoint_id}
                     </span>
                   {/if}
-                  {#if j.message === 'incremental_unavailable_fallback_full'}
+                  {#if j.notes?.some((n) => n.code === 'incremental_unavailable_fallback_full')}
                     <span
                       class="inline-flex items-center text-[10px] px-1.5 py-0.5 rounded-full bg-warning/10 text-warning font-medium"
                     >
@@ -2088,6 +2187,14 @@
                       </span>
                     {/each}
                   </div>
+                {/if}
+                {#each j.notes ?? [] as note (note.code + note.vm_id + note.detail)}
+                  {#if noteText(note)}
+                    <div class="text-xs text-warning mt-1">{noteText(note)}</div>
+                  {/if}
+                {/each}
+                {#if batchLabel(j)}
+                  <div class="text-xs text-warning">{batchLabel(j)}</div>
                 {/if}
                 {#if j.error}
                   <div class="text-xs text-destructive mt-1">{backupFailure(j.error)}</div>
@@ -2468,6 +2575,28 @@
           disabled={!!(editingTarget && editingTarget.id === 'default')}
         />
       </div>
+      <div class="space-y-2" data-testid="target-encryption">
+        <label class="flex items-center gap-2 text-sm cursor-pointer">
+          <input type="checkbox" bind:checked={newTargetEncrypt} class="accent-accent" />
+          {t('backup.encryptArchives')}
+        </label>
+        {#if newTargetEncrypt}
+          <Input
+            id="add-tgt-passphrase"
+            bind:value={newTargetEncryptionKey}
+            type="password"
+            aria-label={t('backup.encryptionPassphrase')}
+            placeholder={editingTarget?.encrypted ? '••••••••' : t('backup.encryptionPassphrase')}
+            autocomplete="new-password"
+          />
+          <p class="text-xs text-warning">{t('backup.encryptionWarning')}</p>
+          {#if newTargetType === 'local'}
+            <p class="text-xs text-muted-foreground">{t('backup.encryptionNoIncremental')}</p>
+          {/if}
+        {:else if editingTarget?.encrypted}
+          <p class="text-xs text-muted-foreground">{t('backup.encryptionOffHint')}</p>
+        {/if}
+      </div>
     {/if}
     <div class="flex items-center gap-2">
       <Button size="sm" variant="outline" onclick={testTarget} disabled={testing}>
@@ -2480,7 +2609,7 @@
             : 'text-destructive'}"
         >
           <Icon name={testResult.ok ? 'check' : 'x'} size={12} />
-          <span>{testResult.message}</span>
+          <span>{testResult.ok ? t('backup.testOk') : testResult.message}</span>
         </span>
       {/if}
     </div>
@@ -2590,6 +2719,23 @@
         <div
           class="border border-border rounded-md bg-background max-h-48 overflow-y-auto p-1 space-y-0.5"
         >
+          {#each goneTargetVMIDs as id (id)}
+            <label
+              class="flex items-start gap-2 px-2 py-1.5 rounded cursor-pointer hover:bg-muted/40"
+            >
+              <input
+                type="checkbox"
+                checked
+                onchange={() => (newTargetVMIDs = newTargetVMIDs.filter((x) => x !== id))}
+                class="mt-0.5 h-4 w-4 rounded border-border bg-background text-accent focus:ring-2 focus:ring-accent/40 accent-accent"
+              />
+              <span class="flex-1 min-w-0">
+                <span class="text-sm font-medium block leading-tight truncate" title={id}>{id}</span
+                >
+                <span class="text-xs text-warning block">{t('backup.vmGone')}</span>
+              </span>
+            </label>
+          {/each}
           {#each filteredVMs as vm (vm.id)}
             <label
               class="flex items-start gap-2 px-2 py-1.5 rounded cursor-pointer hover:bg-muted/40"
@@ -2876,6 +3022,16 @@
   the archive as a new libvirt domain, and we navigate to the
   new VM's detail page on success.
 -->
+{#if browsing}
+  <BackupFileBrowser
+    targetId={browsing.target.id}
+    filename={browsing.filename}
+    label={displayVmName(browsing.filename) || browsing.filename}
+    {vmLabel}
+    onClose={() => (browsing = null)}
+  />
+{/if}
+
 <Dialog.Root open={!!restoreForm} onOpenChange={(v) => !v && closeRestoreDialog()}>
   <Dialog.Content class="sm:max-w-md [&>*]:min-w-0">
     <Dialog.Header>
@@ -2891,6 +3047,22 @@
           {/if}
           <span class="font-mono block truncate">{restoreForm.filename}</span>
         </div>
+        {#if restoreForm.choices.length > 0}
+          <div class="space-y-1.5 min-w-0" role="alert">
+            <Label for="restore-pick">{t('backup.browse.pickVm')}</Label>
+            <select
+              id="restore-pick"
+              value={restoreForm.pick}
+              onchange={(e) => pickRestoreVm(e.currentTarget.value)}
+              disabled={restoreLoading}
+              class="input w-full min-w-0 max-w-full"
+            >
+              {#each restoreForm.choices as id (id)}
+                <option value={id}>{vmLabel(id)}</option>
+              {/each}
+            </select>
+          </div>
+        {/if}
         <div class="space-y-1.5 min-w-0">
           <Label for="restore-name">{t('backup.vmNameLabel')}</Label>
           <Input

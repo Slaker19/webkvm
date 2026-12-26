@@ -65,7 +65,9 @@ if [ ! -f "${CERT_DIR}/webkvm.crt" ] || [ ! -f "${CERT_DIR}/webkvm.key" ]; then
 fi
 
 # Pre-flight host & virtualization diagnostics
-if [ ! -S "/var/run/libvirt/libvirt-sock" ]; then
+if [ -S /run/libvirt/virtqemud-sock ]; then
+  log "modular libvirt detected (virtqemud)"
+elif [ ! -S "/var/run/libvirt/libvirt-sock" ]; then
   log "WARNING: /var/run/libvirt/libvirt-sock is not a socket or is missing. Make sure libvirtd is active on the host and mounted."
 else
   log "libvirt socket detected at /var/run/libvirt/libvirt-sock"

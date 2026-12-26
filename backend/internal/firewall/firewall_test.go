@@ -140,3 +140,13 @@ func TestStoreEmptyDeletes(t *testing.T) {
 		t.Fatalf("expected empty rules after delete, got %+v", got)
 	}
 }
+
+func TestNATFollowsUplinkWithSameSubnet(t *testing.T) {
+	m := NewManager(NewStore(t.TempDir()), nil, 8080, slog.Default())
+	m.SetNATProvider(func() []NATBridge { return []NATBridge{{Name: "nat0", CIDR: "10.77.0.0/24"}} })
+	for _, name := range []string{"eth0", "vmbr0"} {
+		if !strings.Contains(m.buildForUplink(name), `ip saddr 10.77.0.0/24 oifname "`+name+`" masquerade`) {
+			t.Fatalf("missing uplink %s", name)
+		}
+	}
+}

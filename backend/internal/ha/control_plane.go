@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
-	"regexp"
 	"strings"
 	"webkvm/internal/sysutil"
 )
@@ -44,7 +43,7 @@ func VerifyControlPlane(cib []byte, cpGroup string, dataDir ...string) []Check {
 	}
 	if len(members) == 0 {
 		return []Check{{Code: CPGroupMissing, Detail: "group " + cpGroup + " does not exist or is empty",
-			Fix: "Create it (see ControlPlaneCommands) or set ha.cp_group to the existing group."}}
+			Fix: "Create it with the steps in section 8.6 of docs/runbooks/HA-CLUSTER.md, or set ha.cp_group to the existing group."}}
 	}
 	out := []Check{}
 	var hasFS, fsOK, hasVIP, hasApp bool
@@ -71,7 +70,7 @@ func VerifyControlPlane(cib []byte, cpGroup string, dataDir ...string) []Check {
 	}
 	if !hasApp {
 		out = append(out, Check{Code: CPAppAgentMissing, Detail: "no ocf:webkvm:webkvm resource in " + cpGroup,
-			Fix: "Install the webkvm OCF agent and add the resource to the group."})
+			Fix: "Add it: pcs resource create webkvm-app ocf:webkvm:webkvm --group " + cpGroup + ". Pacemaker starts WebKVM from then on, so the webkvm service stays disabled."})
 	}
 	clones := map[string]bool{}
 	var collect func(e xmlElement)
@@ -123,49 +122,6 @@ func inGroup(id, group string, members []cibPrimitive) bool {
 	}
 	return false
 }
-
-// CPSpec describes a control plane for a NEW cluster.
-type CPSpec struct {
-	Group        string
-	DRBDResource string
-	Device       string
-	DataDir      string
-	VIP          string
-	VIPCIDR      int
-	VIPNIC       string
-}
-
-// ControlPlaneCommands returns copyable pcs commands for a NEW cluster. It
-// executes nothing; existing control planes are adopted, never recreated.
-func ControlPlaneCommands(spec CPSpec) ([]string, error) {
-	spec.Group = normCPGroup(spec.Group)
-	if !WorkloadNameRE.MatchString(spec.Group) || !drbdResourceRE.MatchString(spec.DRBDResource) ||
-		!drbdDeviceRE.MatchString(spec.Device) || !absPathRE.MatchString(spec.DataDir) || strings.Contains(spec.DataDir, "..") {
-		return nil, fmt.Errorf("invalid control plane specification")
-	}
-	if !ipRE.MatchString(spec.VIP) || spec.VIPCIDR < 8 || spec.VIPCIDR > 32 {
-		return nil, fmt.Errorf("invalid virtual IP")
-	}
-	if spec.VIPNIC != "" && !WorkloadNameRE.MatchString(spec.VIPNIC) {
-		return nil, fmt.Errorf("invalid NIC name")
-	}
-	nic := ""
-	if spec.VIPNIC != "" {
-		nic = " nic=" + spec.VIPNIC
-	}
-	clone := "webkvm-data-clone"
-	return []string{
-		"pcs resource create webkvm-data ocf:linbit:drbd drbd_resource=" + spec.DRBDResource + " promotable promoted-max=1 promoted-node-max=1 clone-max=3 clone-node-max=1 notify=true",
-		"pcs resource create webkvm-fs ocf:heartbeat:Filesystem device=" + spec.Device + " directory=" + spec.DataDir + " fstype=ext4 --group " + spec.Group,
-		fmt.Sprintf("pcs resource create webkvm-vip ocf:heartbeat:IPaddr2 ip=%s cidr_netmask=%d%s --group %s", spec.VIP, spec.VIPCIDR, nic, spec.Group),
-		"pcs resource create webkvm-app ocf:webkvm:webkvm --group " + spec.Group,
-		"pcs resource meta " + spec.Group + " resource-stickiness=100",
-		"pcs constraint colocation add " + spec.Group + " with Promoted " + clone + " score=INFINITY",
-		"pcs constraint order promote " + clone + " then start " + spec.Group,
-	}, nil
-}
-
-var ipRE = regexp.MustCompile(`^[0-9a-fA-F:.]{2,45}$`)
 
 // ControlPlaneChecks reads the live CIB and verifies the control plane.
 func ControlPlaneChecks(ctx context.Context, runner sysutil.CommandRunner, cpGroup string, dataDir ...string) ([]Check, error) {

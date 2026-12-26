@@ -26,6 +26,7 @@ type removeFakeHost struct {
 	quorum         string
 	drbdOut        string
 	drbdErr        error
+	drbdDump       string
 	coroPath       string
 	coroAfterRem   string
 	removeMutates  bool
@@ -61,6 +62,11 @@ func (f *removeFakeHost) runner() *sysutil.MockCommandRunner {
 					}
 				}
 				return []byte("inactive\n"), errors.New("exit 3")
+			case "drbdadm":
+				if f.drbdDump == "" {
+					return nil, errors.New("exit 10")
+				}
+				return []byte(f.drbdDump), nil
 			case "drbdsetup":
 				if f.drbdErr != nil {
 					return []byte(f.drbdOut), f.drbdErr
@@ -219,6 +225,16 @@ func fastRemoveOpts() NodeRemoveOptions {
 	}
 }
 
+const drbd84Status = `web role:Primary suspended:no
+    write-ordering:flush
+  volume:0 minor:9 disk:UpToDate
+      size:3145596 read:1 written:1 al-writes:1 bm-writes:0 upper-pending:0
+      lower-pending:0 al-suspended:no blocked:no
+  peer connection:Connected role:Secondary congested:no
+    volume:0 replication:Established peer-disk:UpToDate
+        resync-suspended:no
+`
+
 func TestRemoveClusterNode_HappyPathAndDRBDRedundancy(t *testing.T) {
 	f := newRemoveFakeHost()
 	// 3-way DRBD with all 3 UpToDate -> 2 surviving UpToDate replicas after removing n3.
@@ -344,6 +360,37 @@ func TestRemoveClusterNode_PreflightFailures(t *testing.T) {
   n3 node-id:2 connection:Connecting role:Unknown
     volume:0 replication:Off peer-disk:DUnknown
 `
+			},
+			wantCode: CodeStorageRedundancyRisk,
+		},
+		{
+			name:    "DRBD 8.4 does not name the other node",
+			target:  "n3",
+			confirm: "n3",
+			setup: func(f *removeFakeHost, _ *ClusterEnv) {
+				f.resourcesXML = `<clone id="web-clone"><resource id="web-drbd" resource_agent="ocf:linbit:drbd" role="Unpromoted" active="true"><node name="n3"/></resource></clone>`
+				f.drbdOut = drbd84Status
+				f.drbdDump = "resource web {\n    on n1 {\n    }\n    on n3 {\n    }\n}\n"
+			},
+			wantCode: CodeStorageRedundancyRisk,
+		},
+		{
+			name:    "DRBD 8.4 and nobody knows the other node",
+			target:  "n3",
+			confirm: "n3",
+			setup: func(f *removeFakeHost, _ *ClusterEnv) {
+				f.drbdOut = drbd84Status
+			},
+			wantCode: CodeStorageRedundancyRisk,
+		},
+		{
+			name:    "a DRBD resource of the cluster is on other nodes",
+			target:  "n3",
+			confirm: "n3",
+			setup: func(f *removeFakeHost, _ *ClusterEnv) {
+				f.drbdOut = drbd84Status
+				f.drbdDump = "resource web {\n    on n1 {\n    }\n    on n2 {\n    }\n}\n"
+				f.cibXML = `<cib><configuration><crm_config><cluster_property_set><nvpair name="stonith-enabled" value="true"/><nvpair name="stonith-watchdog-timeout" value="10s"/></cluster_property_set></crm_config><nodes><node uname="n1"/><node uname="n2"/><node uname="n3"/></nodes><resources><clone id="d-clone"><primitive id="d" class="ocf" provider="linbit" type="drbd"><instance_attributes><nvpair name="drbd_resource" value="kvm_data"/></instance_attributes></primitive></clone></resources></configuration></cib>`
 			},
 			wantCode: CodeStorageRedundancyRisk,
 		},

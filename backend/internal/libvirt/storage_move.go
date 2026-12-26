@@ -1,8 +1,10 @@
 package libvirt
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -13,10 +15,12 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
 	"libvirt.org/go/libvirt"
 
-	"webkvm/internal/fsutil"
+	"webkvm/internal/backupstore"
 	"webkvm/internal/models"
+	"webkvm/internal/netfile"
 	"webkvm/internal/sysutil"
 )
 
@@ -49,6 +53,7 @@ type MoveVolumeOpts struct {
 	NewName    string
 	KeepSource bool
 	OnProgress func(pct float64, stage string)
+	Commit     func(last func() error) error
 }
 
 // movableDisk is one <disk device='disk'> of a domain. (Named apart from
@@ -126,9 +131,10 @@ func sameFilesystem(a, b string) bool {
 // occupies 1 MiB, and copying it naively writes out four gigabytes of
 // zeroes. On a pool sized for the real usage that alone fills the disk.
 // copyFile copies an image file, trying reflink CoW clone first,
-// and falling back to a sparse-aware extent copy.
+// and falling back to a sparse-aware extent copy. If it fails, it leaves
+// nothing behind, and a file that was already at dst stays as it was.
 func copyFile(src, dst string) error {
-	return fsutil.CopyFileFast(src, dst)
+	return netfile.CopyFile(src, dst)
 }
 
 // MoveDomainStorage relocates every writable disk of a VM into destPool.
@@ -145,6 +151,14 @@ func (c *Connector) MoveDomainStorage(id, destPool string, onProgress func(pct f
 	}
 	defer dom.Free()
 
+	// Until the end the VM cannot start from here: its disks would be
+	// deleted under it.
+	release, err := c.ownDisks(dom)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	// A live QEMU holds a write lock on its image; copying it would
 	// capture a torn state that boots into filesystem repair at best.
 	state, _, err := dom.GetState()
@@ -154,12 +168,23 @@ func (c *Connector) MoveDomainStorage(id, destPool string, onProgress func(pct f
 	if state == libvirt.DOMAIN_RUNNING || state == libvirt.DOMAIN_PAUSED {
 		return ErrDomainMustBeStoppedToMove
 	}
+	// Snapshots record where the disks are: after the move they could be
+	// neither restored nor deleted.
+	if n, err := dom.SnapshotNum(0); err != nil {
+		return fmt.Errorf("count snapshots: %w", err)
+	} else if n > 0 {
+		return ErrHasSnapshotsToMove
+	}
 
 	destPath, err := c.GetPoolPath(destPool)
 	if err != nil {
 		return fmt.Errorf("destination pool %q: %w", destPool, err)
 	}
-	destShared := c.isNetfsPool(destPool)
+	dest, err := c.poolNamed(destPool)
+	if err != nil {
+		return fmt.Errorf("destination pool %q: %w", destPool, err)
+	}
+	destShared := dest.isShare()
 
 	xmlDesc, err := dom.GetXMLDesc(0)
 	if err != nil {
@@ -193,9 +218,8 @@ func (c *Connector) MoveDomainStorage(id, destPool string, onProgress func(pct f
 	// The clones record an absolute path, so relocating the disk
 	// leaves every one of them unopenable, and nothing in the domain
 	// XML reveals the dependency.
-	poolDirs := c.allPoolDirs()
 	for _, d := range todo {
-		deps, derr := backingDependents(d.path, poolDirs)
+		deps, derr := c.BackingDependentsOfPath(d.path)
 		if derr != nil {
 			return derr
 		}
@@ -212,7 +236,7 @@ func (c *Connector) MoveDomainStorage(id, destPool string, onProgress func(pct f
 	selfUUID, _ := dom.GetUUIDString()
 	selfName, _ := dom.GetName()
 	for _, d := range todo {
-		atts, aerr := c.findPathAttachments(d.path)
+		atts, aerr := c.PathAttachments(d.path)
 		if aerr != nil {
 			return fmt.Errorf("check attachments of %s: %w", filepath.Base(d.path), aerr)
 		}
@@ -231,17 +255,27 @@ func (c *Connector) MoveDomainStorage(id, destPool string, onProgress func(pct f
 
 	report(5, "move_preparing")
 
-	var done []movedDisk
+	// Something outside WebKVM may still start the VM or write on its disks.
+	sources := make([]string, 0, len(todo))
+	for _, d := range todo {
+		sources = append(sources, d.path)
+	}
+	changed := backupstore.WatchDisks(sources)
+
+	var copied []movedDisk
+	repointed := 0
 	// Roll back by deleting what was written and pointing the domain
 	// back at the originals, which are still on disk at this stage.
 	rollback := func() {
-		for _, m := range done {
-			if err := c.UpdateDiskSource(id, m.target, m.from, false); err != nil {
-				slog.Error("move_rollback_repoint_failed",
-					"vm", id, "target", m.target, "path", m.from, "err", err.Error())
-				continue
+		for i, m := range copied {
+			if i < repointed {
+				if err := c.UpdateDiskSource(id, m.target, m.from, false); err != nil {
+					slog.Error("move_rollback_repoint_failed",
+						"vm", id, "target", m.target, "path", m.from, "err", err.Error())
+					continue
+				}
 			}
-			_ = os.Remove(m.to)
+			_ = netfile.Remove(m.to)
 		}
 	}
 
@@ -265,36 +299,45 @@ func (c *Connector) MoveDomainStorage(id, destPool string, onProgress func(pct f
 		// a full copy that no longer shares its base. A move is
 		// supposed to change where a disk lives, nothing else.
 		if cerr := copyFile(d.path, newPath); cerr != nil {
-			_ = os.Remove(newPath)
 			rollback()
 			return fmt.Errorf("copy %s: %w", filepath.Base(d.path), cerr)
 		}
+		copied = append(copied, movedDisk{from: d.path, to: newPath, target: d.target})
 		// A shared netfs pool must not depend on a local backing file that
 		// other cluster nodes cannot see.
 		if destShared && (d.format == "qcow2" || strings.EqualFold(ext, ".qcow2")) {
 			ferr := flattenQcow2IfBacked(newPath)
 			if ferr == nil {
-				_, ferr = sysutil.DefaultRunner.RunWithTimeout("qemu-img", 30*time.Minute, "compare", "-f", "qcow2", "-F", "qcow2", d.path, newPath)
+				ferr = sameContent(d.path, newPath)
 			}
 			if ferr != nil {
-				_ = os.Remove(newPath)
 				rollback()
 				return fmt.Errorf("flatten %s: %w", filepath.Base(newPath), ferr)
 			}
 		}
+	}
+	if err := changed(); err != nil {
+		rollback()
+		return err
+	}
 
-		// Repoint before touching the source: if this fails, the VM is
-		// still valid on its original disk.
-		if uerr := c.UpdateDiskSource(id, d.target, newPath, false); uerr != nil {
-			_ = os.Remove(newPath)
+	// Repoint before touching the source: if this fails, the VM is
+	// still valid on its original disk.
+	for _, m := range copied {
+		repointed++
+		if err := c.UpdateDiskSource(id, m.target, m.to, false); err != nil {
 			rollback()
-			return fmt.Errorf("repoint disk %s: %w", d.target, uerr)
+			return fmt.Errorf("repoint disk %s: %w", m.target, err)
 		}
-		done = append(done, movedDisk{from: d.path, to: newPath, target: d.target})
+	}
+	// A VM started a moment before runs on the originals.
+	if xmlDesc, err = dom.GetXMLDesc(0); err != nil || usesAny(xmlDesc, copied) {
+		rollback()
+		return errors.Join(backupstore.ErrDisksChanged, err)
 	}
 
 	if commit != nil {
-		keys, err := c.relocationKeys(done, destPool)
+		keys, err := c.relocationKeys(copied, destPool)
 		if err == nil {
 			err = commit(keys)
 		}
@@ -309,46 +352,43 @@ func (c *Connector) MoveDomainStorage(id, destPool string, onProgress func(pct f
 	// not correctness — hence a warning rather than a rollback that
 	// would undo a completed, working move.
 	report(85, "move_cleanup")
-	for _, m := range done {
-		if rerr := os.Remove(m.from); rerr != nil {
+	for _, m := range copied {
+		if rerr := netfile.Remove(m.from); rerr != nil {
 			slog.Warn("move_source_cleanup_failed",
 				"vm", id, "path", m.from, "err", rerr.Error())
 		}
 	}
 
-	c.refreshPoolsFor(append(collectDirs(done), destPath))
+	c.refreshPoolsFor(append(collectDirs(copied), destPath))
 	report(100, "move_done")
 	return nil
+}
+
+// usesAny reports whether the definition still names an original disk.
+func usesAny(xmlDesc string, moved []movedDisk) bool {
+	for _, d := range domainDisks(xmlDesc) {
+		for _, m := range moved {
+			if d.path == m.from {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // relocationKeys pairs the original pool with the actual destination name
 // chosen by VMDiskPath, which may differ when a name was already taken.
 func (c *Connector) relocationKeys(done []movedDisk, destPool string) ([]models.VolumeRelocation, error) {
-	// Ownership needs the full pool inventory. The display-oriented
-	// ListStoragePools can omit a pool when its usage lookup fails.
-	pools, err := c.conn.ListAllStoragePools(libvirt.CONNECT_LIST_STORAGE_POOLS_ACTIVE | libvirt.CONNECT_LIST_STORAGE_POOLS_INACTIVE)
+	pools, err := c.poolRefs()
 	if err != nil {
 		return nil, err
 	}
-	for i := range pools {
-		defer pools[i].Free()
-	}
 	byPath := make(map[string][]string)
-	for i := range pools {
-		xmlDesc, err := pools[i].GetXMLDesc(0)
-		if err != nil {
-			return nil, err
+	for _, p := range pools {
+		if p.path != "" {
+			dir := filepath.Clean(p.path)
+			byPath[dir] = append(byPath[dir], p.name)
 		}
-		path := extractPoolPath(xmlDesc)
-		if path == "" {
-			continue
-		}
-		name, err := pools[i].GetName()
-		if err != nil {
-			return nil, err
-		}
-		dir := filepath.Clean(path)
-		byPath[dir] = append(byPath[dir], name)
 	}
 	var keys []models.VolumeRelocation
 	for _, m := range done {
@@ -404,7 +444,7 @@ func collectDirs(done []movedDisk) []string {
 // refreshPoolsFor re-scans every pool backing one of the given paths, so
 // the UI's volume list matches what is on disk.
 func (c *Connector) refreshPoolsFor(paths []string) {
-	pools, err := c.ListStoragePools()
+	pools, err := c.recentPools()
 	if err != nil {
 		return
 	}
@@ -413,11 +453,11 @@ func (c *Connector) refreshPoolsFor(paths []string) {
 		want[filepath.Clean(p)] = true
 	}
 	for _, p := range pools {
-		if p.Path == "" || !want[filepath.Clean(p.Path)] {
+		if p.path == "" || !want[filepath.Clean(p.path)] {
 			continue
 		}
-		if rerr := c.RefreshPool(p.Name); rerr != nil {
-			slog.Warn("move_pool_refresh_failed", "pool", p.Name, "err", rerr.Error())
+		if rerr := c.RefreshPool(p.name); rerr != nil {
+			slog.Warn("move_pool_refresh_failed", "pool", p.name, "err", rerr.Error())
 		}
 	}
 }
@@ -492,17 +532,33 @@ func (c *Connector) MoveVolume(srcPool, volName, destPool string, opts MoveVolum
 	// inside the clone's own qcow2 header, and the disk attached to
 	// the VM is the overlay, never the image underneath. Moving the
 	// image away leaves every clone built on it unopenable.
-	if !opts.KeepSource {
-		if atts, aerr := c.findPathAttachments(srcPath); aerr == nil && len(atts) > 0 {
+	notInUse := func() error {
+		if opts.KeepSource {
+			return nil
+		}
+		atts, aerr := c.PathAttachments(srcPath)
+		if aerr != nil {
+			return fmt.Errorf("check attachments of %s: %w", volName, aerr)
+		}
+		if len(atts) > 0 {
 			return fmt.Errorf("%w (%s)", ErrVolumeInUse, atts[0].VMName)
 		}
-		deps, derr := backingDependents(srcPath, c.allPoolDirs())
+		deps, derr := c.BackingDependentsOfPath(srcPath)
 		if derr != nil {
 			return derr
 		}
 		if len(deps) > 0 {
 			return fmt.Errorf("%w: %s", ErrVolumeHasDependents, strings.Join(deps, ", "))
 		}
+		return nil
+	}
+	if err := notInUse(); err != nil {
+		return err
+	}
+	changed := backupstore.WatchDisks([]string{srcPath})
+	commit := opts.Commit
+	if commit == nil {
+		commit = func(last func() error) error { return last() }
 	}
 
 	report := func(pct float64, stage string) {
@@ -522,8 +578,8 @@ func (c *Connector) MoveVolume(srcPool, volName, destPool string, opts MoveVolum
 	// a copy has to duplicate the bytes by definition.
 	if !opts.KeepSource && sameFilesystem(srcDir, destDir) {
 		report(50, "move_copying")
-		if rerr := os.Rename(srcPath, destPath); rerr != nil {
-			return fmt.Errorf("move %q: %w", volName, rerr)
+		if err := commit(func() error { return renameNew(srcPath, destPath) }); err != nil {
+			return fmt.Errorf("move %q: %w", volName, err)
 		}
 		c.refreshPoolsFor([]string{srcDir, destDir})
 		report(100, "move_done")
@@ -532,18 +588,27 @@ func (c *Connector) MoveVolume(srcPool, volName, destPool string, opts MoveVolum
 
 	report(10, "move_copying")
 	if cerr := copyFile(srcPath, destPath); cerr != nil {
-		_ = os.Remove(destPath)
 		return fmt.Errorf("copy %q: %w", volName, cerr)
 	}
 
-	if !opts.KeepSource {
+	// The copy may have taken hours: meanwhile somebody else may have moved,
+	// attached or written to the original.
+	err = commit(func() error {
+		if err := errors.Join(changed(), notInUse()); err != nil || opts.KeepSource {
+			return err
+		}
 		report(90, "move_cleanup")
-		if rerr := os.Remove(srcPath); rerr != nil {
+		if rerr := netfile.Remove(srcPath); rerr != nil {
 			// The copy is complete and valid, so the operation
 			// succeeded; the leftover costs space, not correctness.
 			slog.Warn("move_source_cleanup_failed",
 				"pool", srcPool, "volume", volName, "err", rerr.Error())
 		}
+		return nil
+	})
+	if err != nil {
+		_ = netfile.Remove(destPath)
+		return fmt.Errorf("move %q: %w", volName, err)
 	}
 
 	c.refreshPoolsFor([]string{srcDir, destDir})
@@ -551,26 +616,55 @@ func (c *Connector) MoveVolume(srcPool, volName, destPool string, opts MoveVolum
 	return nil
 }
 
-func (c *Connector) isNetfsPool(name string) bool {
-	if err := c.ensureConnected(); err != nil {
-		return false
+// renameNew renames a file, unless there is already one with the new name.
+func renameNew(from, to string) error {
+	err := unix.Renameat2(unix.AT_FDCWD, from, unix.AT_FDCWD, to, unix.RENAME_NOREPLACE)
+	if !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOSYS) {
+		return err
 	}
-	pool, err := c.conn.LookupStoragePoolByName(name)
+	// NFS cannot do it in one step, but it has links.
+	if err := os.Link(from, to); err == nil {
+		return os.Remove(from)
+	}
+	if _, err := os.Lstat(to); !errors.Is(err, os.ErrNotExist) {
+		return cmp.Or(err, os.ErrExist)
+	}
+	return os.Rename(from, to)
+}
+
+// setBackingFile changes what a qcow2 image says that it is built on, without
+// looking at the data. An empty base means nothing.
+func setBackingFile(image, base string) error {
+	args := []string{"rebase", "-u", "-b", base}
+	if base != "" {
+		args = append(args, "-F", "qcow2")
+	}
+	out, err := sysutil.DefaultRunner.RunWithTimeout("qemu-img", time.Minute, append(args, image)...)
 	if err != nil {
-		return false
+		return fmt.Errorf("%w (%s)", err, strings.TrimSpace(string(out)))
 	}
-	defer pool.Free()
-	xmlStr, err := pool.GetXMLDesc(0)
-	if err != nil {
-		return false
-	}
-	return strings.Contains(xmlStr, "type='netfs'") || strings.Contains(xmlStr, `type="netfs"`)
+	return nil
+}
+
+// sameContent returns an error unless two qcow2 images hold the same data.
+func sameContent(a, b string) error {
+	ctx, cancel := diskWork(a, b)
+	defer cancel()
+	_, err := sysutil.DefaultRunner.Run(ctx, "qemu-img", "compare", "-f", "qcow2", "-F", "qcow2", a, b)
+	return err
+}
+
+// diskWork returns the context for a command that goes through whole disks.
+func diskWork(paths ...string) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.Background(), sysutil.DiskTimeout)
+	ctx, stop := netfile.While(ctx, paths...)
+	return ctx, func() { stop(); cancel() }
 }
 
 func flattenQcow2IfBacked(path string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	ctx, cancel := diskWork(path)
 	defer cancel()
-	info, err := sysutil.DefaultRunner.Run(ctx, "qemu-img", "info", "-f", "qcow2", "--output=json", path)
+	info, err := sysutil.Stdout(ctx, "qemu-img", "info", "-f", "qcow2", "--output=json", path)
 	if err != nil {
 		return err
 	}

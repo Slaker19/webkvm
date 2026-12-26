@@ -168,3 +168,22 @@ func TestBatchCloneRejectsTakenTargetBeforeCloning(t *testing.T) {
 		t.Fatalf("status = %d, want 409: %s", rec.Code, rec.Body.String())
 	}
 }
+
+// The job would fail a moment later, when the caller already has a 202.
+func TestCloneRefusesARunningSource(t *testing.T) {
+	h := &Handler{compute: &cloneGuardBackend{src: models.VM{Name: "source", State: models.VMStateRunning}}}
+	for body, handler := range map[string]http.HandlerFunc{`{"name":"copy"}`: h.CloneVM, `{"count":2,"prefix":"copy"}`: h.BatchCloneVM} {
+		req := httptest.NewRequest(http.MethodPost, "/api/vms/source/clone", strings.NewReader(body))
+		req.Header.Set("X-User", "admin")
+		req.Header.Set("X-Role", models.RoleAdmin)
+		ctx := chi.NewRouteContext()
+		ctx.URLParams.Add("id", "source")
+		rec := httptest.NewRecorder()
+
+		handler(rec, req.WithContext(contextWithRoute(req, ctx)))
+
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "must be stopped") {
+			t.Errorf("%s: status = %d: %s", body, rec.Code, rec.Body.String())
+		}
+	}
+}

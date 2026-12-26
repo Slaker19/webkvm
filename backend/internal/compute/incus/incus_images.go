@@ -1077,7 +1077,7 @@ func needsCloudInit(ci *models.CloudInitRequest) bool {
 		return false
 	}
 	return ci.User != "" || ci.Password != "" || ci.SSHKey != "" ||
-		ci.ProvisionScript != "" || ci.CustomUserData != "" || ci.SnippetID != ""
+		ci.ProvisionScript != "" || ci.CustomUserData != "" || ci.SnippetID != "" || len(ci.SnippetIDs) > 0 || len(ci.SnippetData) > 0
 }
 
 // cloudVariantAlias upgrades an image alias to its "/cloud" variant, the

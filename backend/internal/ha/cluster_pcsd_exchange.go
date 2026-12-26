@@ -185,11 +185,15 @@ func prepareLocalPCSD(ctx context.Context, env ClusterEnv) (localPCSD, error) {
 	if d.Addr == "" || port < 1 || port > 65535 {
 		return fail("the local pcsd destination in known-hosts is invalid")
 	}
-	l := localPCSD{hostport: net.JoinHostPort(d.Addr, strconv.Itoa(port)), fp: fp, token: entry.Token}
-	if err := verifyPCSDIdentityAt(ctx, l.hostport, fp); err != nil {
-		return fail("the local pcsd endpoint does not present this node's pcsd certificate")
+	// Loopback first: the recorded address may be one this machine had before,
+	// and may now belong to another one. The certificate decides either way.
+	for _, addr := range []string{"127.0.0.1", d.Addr} {
+		l := localPCSD{hostport: net.JoinHostPort(addr, strconv.Itoa(port)), fp: fp, token: entry.Token}
+		if verifyPCSDIdentityAt(ctx, l.hostport, fp) == nil {
+			return l, nil
+		}
 	}
-	return l, nil
+	return fail("the local pcsd endpoint does not present this node's pcsd certificate")
 }
 
 // bootstrapLocalPCSD creates this node's own known-hosts entry. pcs 0.12

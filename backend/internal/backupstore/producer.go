@@ -45,6 +45,7 @@ const (
 //   disks/<disk-basename>           (one entry per non-cdrom disk)
 //   snapshots/<snapname>.xml        (domainsnapshot XML, if any)
 //   snapshots/<snapname>/<vol-file> (snapshot overlay volume, if any)
+//   nvram.fd                        (UEFI variables, if any)
 //   manifest.txt                    (name + disk<idx>=<source> lines)
 //
 // Two callers compose the same producer today:
@@ -76,6 +77,22 @@ type SnapshotBackup struct {
 	// <pool>/<vmname>.<snapname>. May be empty if the volume
 	// no longer exists on disk.
 	VolumePath string
+	// Flatten is the format of VolumePath when it has backing files that the
+	// archive does not carry, so what goes in must be one image with all of
+	// them. Empty archives the file as it is.
+	Flatten string
+}
+
+// SnapshotSet is what a VM archive needs to know about the disk chain.
+type SnapshotSet struct {
+	Snapshots []SnapshotBackup
+	// Omitted names the snapshots the archive cannot represent.
+	Omitted []string
+	// FlattenDisks lists the sources of the disks with backing files that
+	// Snapshots does not carry.
+	FlattenDisks []string
+	// Images lists every file the disks are made of.
+	Images []string
 }
 
 // VMBackup is the producer's input. The runner and ExportDomain
@@ -104,6 +121,17 @@ type VMBackup struct {
 	// runner populates this; ExportDomain leaves it empty
 	// (the export endpoint exports only the current state).
 	Snapshots []SnapshotBackup
+	// Staged maps the path of a disk or snapshot volume to a file that is
+	// ready to archive in its place. Names in the archive do not change.
+	Staged map[string]string
+}
+
+// pathOf returns the file with the content of the volume at source.
+func (vm VMBackup) pathOf(source string) string {
+	if p := vm.Staged[source]; p != "" {
+		return p
+	}
+	return source
 }
 
 // ProducerOpts configures the compression and disk-handling
@@ -178,11 +206,12 @@ func ProduceVMArchive(ctx context.Context, vm VMBackup, opts ProducerOpts, w io.
 	}
 	tw := tar.NewWriter(cw)
 	defer func() {
-		if closeErr := tw.Close(); closeErr != nil {
-			err = errors.Join(err, fmt.Errorf("finish backup tar: %w", closeErr))
+		// After an error these only repeat it.
+		if closeErr := tw.Close(); closeErr != nil && err == nil {
+			err = fmt.Errorf("finish backup tar: %w", closeErr)
 		}
-		if closeErr := closeCompressor(); closeErr != nil {
-			err = errors.Join(err, fmt.Errorf("finish backup compression: %w", closeErr))
+		if closeErr := closeCompressor(); closeErr != nil && err == nil {
+			err = fmt.Errorf("finish backup compression: %w", closeErr)
 		}
 		res.TotalBytes = counter.n
 	}()
@@ -221,11 +250,11 @@ func ProduceVMArchive(ctx context.Context, vm VMBackup, opts ProducerOpts, w io.
 			manifest.WriteString(fmt.Sprintf("snapshot=%s\n", snap.Name))
 		}
 		if snap.VolumePath != "" {
-			if fi, err := os.Stat(snap.VolumePath); err != nil || !fi.Mode().IsRegular() {
+			if fi, err := statBackupDisk(snap.VolumePath); err != nil || !fi.Mode().IsRegular() {
 				return res, fmt.Errorf("snapshot %s volume unavailable", snap.Name)
 			} else {
 				volArc := fmt.Sprintf("snapshots/%s/%s", snap.Name, filepath.Base(snap.VolumePath))
-				if err := writeDiskToTar(tw, snap.VolumePath, volArc); err != nil {
+				if err := writeDiskToTar(tw, vm.pathOf(snap.VolumePath), volArc); err != nil {
 					return res, fmt.Errorf("write snapshot %s volume: %w", snap.Name, err)
 				}
 				res.DisksIncluded++
@@ -248,7 +277,7 @@ func ProduceVMArchive(ctx context.Context, vm VMBackup, opts ProducerOpts, w io.
 			res.SkippedDisks = append(res.SkippedDisks, fmt.Sprintf("%s (%s)", d.Source, reason))
 			fmt.Fprintf(&manifest, "disk%d=%s  SKIPPED (%s)\n", i, d.Source, reason)
 		}
-		fi, err := os.Stat(d.Source)
+		fi, err := statBackupDisk(d.Source)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				slog.Warn("backup_producer_disk_missing",
@@ -281,8 +310,8 @@ func ProduceVMArchive(ctx context.Context, vm VMBackup, opts ProducerOpts, w io.
 		seen[arcPath] = true
 		src := repackSources[d.Source]
 		switch {
-		case !opts.RepackDisks || src.Driver.Type == "raw":
-			if err := writeDiskToTar(tw, d.Source, arcPath); err != nil {
+		case !opts.RepackDisks || src.Driver.Type == "raw" || vm.Staged[d.Source] != "":
+			if err := writeDiskToTar(tw, vm.pathOf(d.Source), arcPath); err != nil {
 				return res, fmt.Errorf("write disk %s: %w", d.Source, err)
 			}
 		case src.Driver.Type == "qcow2":
@@ -297,6 +326,13 @@ func ProduceVMArchive(ctx context.Context, vm VMBackup, opts ProducerOpts, w io.
 			return res, fmt.Errorf("cannot repack disk %s with driver format %q; export without repacking", d.Source, src.Driver.Type)
 		}
 		res.DisksIncluded++
+	}
+	if vars, err := ReadNVRAM(vm.DomainXML); err != nil {
+		slog.Warn("backup_uefi_variables_skipped", "vm", vm.ID, "err", err)
+	} else if vars != nil {
+		if err := writeTarEntry(tw, NVRAMEntry, vars, 0o600); err != nil {
+			return res, fmt.Errorf("write %s: %w", NVRAMEntry, err)
+		}
 	}
 	if err := writeTarEntry(tw, "manifest.txt", []byte(manifest.String()), 0o600); err != nil {
 		return res, fmt.Errorf("write manifest.txt: %w", err)

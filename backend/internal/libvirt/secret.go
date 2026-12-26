@@ -385,7 +385,7 @@ func defineCHAPSecret(ctx context.Context, c *Connector,
 		return nil, errors.New("libvirt not connected")
 	}
 
-	_ = unsetCHAPSecret(ctx, c, poolName)
+	// Creation must never remove an existing pool’s credentials.
 
 	secret, err := conn.SecretDefineXML(buildCHAPSecretXML(poolName, targetIQN, user), 0)
 	if err != nil {

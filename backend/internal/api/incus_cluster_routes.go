@@ -122,6 +122,7 @@ func (h *Handler) MoveVM(w http.ResponseWriter, r *http.Request) {
 		jsonErrCode(w, http.StatusBadRequest, "incus_only", "only Incus instances can be moved between cluster members")
 		return
 	}
+	withoutWriteTimeout(w)
 	if err := cb.MoveInstance(r.Context(), id, req.TargetMember, req.Live); err != nil {
 		clusterErr(w, err)
 		return
@@ -158,6 +159,7 @@ func (h *Handler) EvacuateClusterMember(w http.ResponseWriter, r *http.Request) 
 		jsonErrCode(w, http.StatusConflict, "not_clustered", "Incus is not clustered")
 		return
 	}
+	withoutWriteTimeout(w)
 	if err := cb.EvacuateMember(r.Context(), name, req.Mode); err != nil {
 		clusterErr(w, err)
 		return
@@ -185,6 +187,7 @@ func (h *Handler) RestoreClusterMember(w http.ResponseWriter, r *http.Request) {
 		jsonErrCode(w, http.StatusConflict, "not_clustered", "Incus is not clustered")
 		return
 	}
+	withoutWriteTimeout(w)
 	if err := cb.RestoreMember(r.Context(), name); err != nil {
 		clusterErr(w, err)
 		return

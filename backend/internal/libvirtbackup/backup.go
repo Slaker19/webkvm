@@ -7,8 +7,8 @@
 // The flow (validated by scripts/qa/e2e-incremental.sh):
 //
 //  1. Create a <domaincheckpoint> with dirty bitmaps on the disks.
-//  2. Call dom.BackupBegin with a <domainbackup mode='push'> XML.
-//  3. Wait for the backup job to complete (domjobinfo → None).
+//  2. Live.Run starts a <domainbackup mode='push'> XML.
+//  3. It waits for the job and checks that it completed.
 //  4. Record the checkpoint in the chain store.
 package libvirtbackup
 
@@ -18,9 +18,10 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 	"time"
+
+	"webkvm/internal/sysutil"
 )
 
 // DiskTarget maps a libvirt disk device name to an output file path.
@@ -74,75 +75,14 @@ func GenerateCheckpointName() string {
 	return fmt.Sprintf("chk-%d-%s", epoch, hex.EncodeToString(buf))
 }
 
-// BeginBackup starts a push-mode backup with an optional checkpoint.
-// If checkpointName is non-empty, a <domaincheckpoint> XML is created
-// first and passed to BackupBegin. The function blocks until the
-// backup job completes or the context is cancelled.
-//
-// This is the Go equivalent of:
-//
-//	virsh backup-begin <domain> --backupxml <file> --checkpointxml <file>
-func BeginBackup(ctx context.Context, vmID, backupXML, checkpointXML string) error {
-	// Write temp XML files for virsh.
-	backupFile, err := writeTempXML(backupXML)
-	if err != nil {
-		return fmt.Errorf("write backup xml: %w", err)
-	}
-	defer func() { _ = os.Remove(backupFile) }()
-
-	checkpointFile := ""
-	if checkpointXML != "" {
-		checkpointFile, err = writeTempXML(checkpointXML)
-		if err != nil {
-			return fmt.Errorf("write checkpoint xml: %w", err)
-		}
-		defer func() { _ = os.Remove(checkpointFile) }()
-	}
-
-	args := []string{"backup-begin", vmID, "--backupxml", backupFile}
-	if checkpointFile != "" {
-		args = append(args, "--checkpointxml", checkpointFile)
-	}
-
-	cmd := exec.CommandContext(ctx, "virsh", args...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("virsh backup-begin: %w: %s", err, strings.TrimSpace(string(out)))
-	}
-
-	// Wait for the backup job to complete.
-	if err := waitBackupJob(ctx, vmID); err != nil {
-		return fmt.Errorf("backup job: %w", err)
-	}
-
-	return nil
-}
-
-// waitBackupJob polls domjobinfo until the backup job finishes.
-func waitBackupJob(ctx context.Context, vmID string) error {
-	ticker := time.NewTicker(500 * time.Millisecond)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-ticker.C:
-			out, err := exec.CommandContext(ctx, "virsh", "domjobinfo", vmID).Output()
-			if err != nil {
-				// Domain may have been destroyed; treat as done.
-				return nil
-			}
-			if strings.Contains(string(out), "Job type:         None") {
-				return nil
-			}
-		}
-	}
-}
+// virshWait is for a VM that is locked, such as one that waits for its storage.
+const virshWait = 2 * time.Minute
 
 // ListCheckpoints returns the checkpoint names for a domain.
 func ListCheckpoints(vmID string) ([]string, error) {
-	out, err := exec.Command("virsh", "checkpoint-list", vmID).Output()
+	ctx, cancel := context.WithTimeout(context.Background(), virshWait)
+	defer cancel()
+	out, err := sysutil.Stdout(ctx, "virsh", "checkpoint-list", vmID)
 	if err != nil {
 		return nil, fmt.Errorf("virsh checkpoint-list: %w", err)
 	}
@@ -160,7 +100,7 @@ func ListCheckpoints(vmID string) ([]string, error) {
 
 // DeleteCheckpoint removes a checkpoint and its bitmap.
 func DeleteCheckpoint(vmID, name string) error {
-	out, err := exec.Command("virsh", "checkpoint-delete", vmID, name).CombinedOutput()
+	out, err := sysutil.DefaultRunner.RunWithTimeout("virsh", virshWait, "checkpoint-delete", vmID, name)
 	if err != nil {
 		return fmt.Errorf("virsh checkpoint-delete: %w: %s", err, strings.TrimSpace(string(out)))
 	}

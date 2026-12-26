@@ -8,9 +8,17 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Sin publicar]
 
-## [0.1.24] — 2026-12-18
+## [0.1.24] — 2026-12-26
 
 - **Estado de sincronización de cuentas**: la página de Usuarios muestra el estado por nodo (sincronizado, pendiente, conflicto o actualización requerida), con `GET /api/users/sync/status` y `webkvm-cli users sync-status`. Los nodos que responden HTTP 405 al endpoint de sincronización aparecen como pendientes de actualizar mientras los cambios locales permanecen en cola y se reintentan automáticamente.
+- **Compatibilidad con ZimaOS y perfil opcional de Incus vía `systemd-sysext`**: el modo `WEBKVM_ZIMAOS=1` autodetecta el firmware UEFI EDK2 dividido de ZimaOS (`/usr/share/qemu/edk2-x86_64-code.fd` + `/usr/share/qemu/edk2-i386-vars.fd`), expone solo el puente protegido `virbr0`, desactiva la gestión de `nftables` del anfitrión (`fwMgr = nil`, sin `KeepNetworks`, `WatchAddresses` ni reaplicado tras arrancar VMs), convive con ZVM nativo (preserva los metadatos XML `x-casaos`) e incluye el perfil Compose CasaOS/ZimaOS v2 (`packaging/zimaos/docker-compose.yml`). Añade el instalador oficial fijado de ZimaOS 1.8.1 en la tienda (solo admin, verificación SHA-256, disco en blanco separado y aviso sobre la colisión de `192.168.122.0/24` en instalaciones anidadas). Incluye además `packaging/zimaos/build-sysext.sh` e `install-incus-sysext.sh` para ejecutar Incus 6.0.5 + LXCFS mediante `systemd-sysext` (`ID=_any`) con autorreparación de `/etc/subuid`, `/etc/subgid` y AppArmor frente a actualizaciones RAUC A/B.
+- **Correcciones en la tienda de aplicaciones (19/19 verificadas en Incus LXC)**: permisos de Docker dentro de Incus mediante `crun` donde está soportado y el `runc` predeterminado de Docker en ZimaOS 1.8.1 (cuyo kernel 6.18.9 puede bloquear `crun` en `namespace_unlock`), dependencias y configuración (`wget`, ruta de token en Gitea, puerto/configuración de AdGuard, compatibilidad de Moodle/Odoo con Ubuntu 24.04, WireGuard Easy sin NAT IPv6, permisos/URL de webhooks en n8n y su imagen oficial fijada de GHCR; Uptime Kuma y Vaultwarden usan sus espejos oficiales de GHCR; Stirling-PDF usa su imagen oficial de GHCR y exige login con una contraseña inicial generada; las contraseñas de los Compose se exportan para no quedar vacías silenciosamente) y comprobación HTTP tras instalar. Beszel instala su hub funcional; los agentes se emparejan desde **Add System** con su KEY/TOKEN real, en vez de arrancar un agente sin claves en reinicio continuo. Además se distinguen los HTTP 409 al revertir instantáneas solo de disco con la VM encendida (`shut it off first`) frente a `disk-snapshot` externas.
+- **Protección contra borrado y caducidad**: una instancia se puede proteger contra el borrado, también en los borrados en bloque y en otros nodos. También admite una fecha de caducidad: se avisa 24 horas antes, después se apaga (a la fuerza a los 5 minutos si no responde) y no puede arrancar hasta cambiar la fecha. No se borra nada. En la interfaz, la API y `webkvm-cli vms protect|unprotect|expire`.
+- **Copias cifradas**: los destinos locales, NFS/SMB, SFTP y S3 pueden cifrar los archivos con una frase (AES-256-GCM, clave derivada con scrypt). La restauración y la verificación descifran solas, las frases anteriores siguen abriendo los archivos antiguos y `webkvm-cli backup decrypt` recupera uno sin servidor. **Sin la frase, los archivos no se pueden recuperar.**
+- **Recuperar ficheros sueltos**: *Explorar ficheros* abre la copia de una instancia y descarga un fichero o una carpeta sin restaurarla. Las copias de VM necesitan `guestfish` en el servidor; los discos se leen dentro de su entorno aislado y el host nunca los monta. Los discos que el invitado no monta por sí mismo salen en su propia carpeta.
+- **Tokens de API con alcance limitado**: `read`, `metrics`, `power`, `vms` y `backup`. Un token limitado nunca llega a consolas, órdenes en el invitado, exportación de discos, restauraciones, usuarios, tokens ni ajustes, y se rechaza toda ruta que ningún alcance nombre. Las versiones anteriores a la 0.1.24 rechazan estos tokens, porque ignorarían el límite.
+- **Avisos del clúster**: caída o vuelta de un nodo, pérdida de quórum, fencing, conmutación, una carga que no arranca y problemas de DRBD llegan a los canales de notificación con el módulo Cluster/HA activo.
+- **Envío de la auditoría a syslog** (`audit.syslog_url`, RFC 5424 por UDP, TCP o TLS): las entradas guardadas durante una caída del colector se envían cuando vuelve, y con TCP y TLS se espera a que el colector las confirme. La página de Auditoría muestra el estado.
 - **Preflight de CPU en migración**: `POST /api/vms/{id}/migrate/preflight` y el diálogo de migración comprueban la compatibilidad de CPU antes de una migración en vivo y explican cuándo hay que apagar la VM y migrar en frío.
 - **Alcance de verificación de copias**: la verificación automática de restauración identifica ahora las copias nativas de contenedores Incus y las registra como `unsupported` con un mensaje claro en vez de fallar por la ruta de archivos privilegiados; la verificación de KVM no cambia.
 - **Integridad de cadenas de copia y aislamiento de restauración**: las copias KVM archivan la imagen base raíz cacheada de la cadena de *backing* (los discos independientes ya no se duplican como `_base`) y la restauración rehace las cadenas de instantáneas/base con formato de respaldo qcow2 explícito; las importaciones fallidas y la verificación automática eliminan las capas base/instantánea extraídas. Restaurar como VM y la verificación automática reescriben las NIC conectadas a puente hacia la red elegida, manteniendo la verificación en el puente aislado `webkvm-verify`.
@@ -19,13 +27,149 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
   - Rechazo de contraseñas de baja entropía o repetidas (p. ej. `aaaaaaaaaaaaaaaa`, `1111111111111111`, `passwordpassword`, `1234123412341234`) incluso con 16+ caracteres, manteniendo válidas las frases de paso variadas.
   - Comprobaciones fail-closed de cuota y ACL de pool en `CreateDisk` y `ResizeDomainDisk` para no-admin ante VMs huérfanas o errores al consultar el dueño.
   - Asignación de `OwnerID` al crear VMs en nodos libvirt remotos y unificación de aliases `disks`, `delete_disks` y `deleteDisks` para `true` y `1`.
-  - Timeout acotado (`60s`) en `WorkloadStarter` para que un backend colgado no bloquee handlers HTTP indefinidamente.
+  - Arrancar y reanudar VMs tiene un límite de `60s` y un arranque colgado ya no bloquea los demás. El error indica si la petición llegó al hipervisor, una petición dada por no enviada nunca se ejecuta después y las cuotas cuentan los arranques en curso.
+  - Las consolas, la terminal del host y el flujo de eventos se cierran en segundos al degradar, desactivar, revocar o borrar una cuenta. La interfaz adopta el nuevo rol sin recargar.
   - Aviso en log si `server.trusted_cidrs` contiene un CIDR `/0` (`0.0.0.0/0`, `::/0`).
   - Saneado de `X-Request-ID` (1–64 bytes ASCII imprimibles sin espacios ni controles), validación de nombres de snapshot (`^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$`), relleno de `creation_time` en el resultado del job de snapshot, HTTP `409` limpio en lugar de `500` crudo al revertir un snapshot de solo disco, validación de `type` en snippets cloud-init (`user-data`, `meta-data`, `network-config`) y `encodeURIComponent(vmId)` en las URLs `/console/`.
   - Protección en `webkvm-update` contra downgrades silenciosos salvo con `--allow-downgrade`.
+  - Se rechaza una VM en otro nodo que pida más RAM de la que tiene, como ya se hacía en el host local.
+  - La extensión Incus para ZimaOS exige el SHA-256 publicado antes de activarse, comprueba la copia temporal de root para cerrar la carrera copia/instalación y detiene `incusd` si el perfil AppArmor obligatorio no carga.
+  - El nesting de Incus requiere una opción explícita en cada despliegue de la tienda, las contraseñas iniciales usan `crypto.getRandomValues` y todas las apps instalan Docker desde su repositorio APT firmado en vez de ejecutar un script remoto como root con `curl | sh`.
+- **Correcciones: copias de seguridad**
+  - **Las copias programadas nunca se ejecutaban solas**, en ninguna versión anterior: la programación se guardaba y *Ejecutar ahora* funcionaba, pero al llegar la hora no pasaba nada. Ahora se ejecutan, y se avisa de la que no pueda empezar. **Empezarán a hacerse solas después de actualizar: revisa la hora, el espacio y la retención de cada programación.**
+  - **Un NAS lento paraba el panel entero** hasta varios minutos durante una copia, un movimiento de disco, una subida o una importación hacia NFS o SMB, y uno apagado lo paraba hasta que volvía. Ahora el panel sigue funcionando, y una copia hacia un NAS que deja de responder termina con un error a los pocos minutos. Los destinos NFS usan la opción de montaje `soft` desde la siguiente vez que se monten.
+  - **Las copias de VM encendidas mezclaban bloques de momentos distintos** si el invitado seguía escribiendo, y fallaban a los 30 segundos si tenía el agente. Ahora QEMU hace junto a los discos una copia de un único instante y el invitado solo se congela mientras empieza. Hace falta espacio libre donde están los discos. Las instantáneas con memoria no se pueden copiar con la VM encendida; el trabajo nombra las que deja fuera. Si una VM arranca, se para o pierde una instantánea mientras se copia, se copia de nuevo.
+  - **A las copias de una VM creada desde imagen cloud y con instantáneas les faltaba su propio disco**, igual que a las de los clones enlazados. Al restaurar uno de esos archivos se avisa de la capa que falta. **Haz una copia nueva de esas VM después de actualizar.**
+  - **Las instantáneas se perdían al restaurar**, sin avisar. Ahora vuelven, se puede revertir a ellas y el trabajo dice cuáles no se han podido recuperar.
+  - **Los trabajos largos se cortaban**: copias, restauraciones, exportaciones, descargas y migraciones a los 30 minutos, y la restauración de archivos de más de 100 GiB, o de más de 500 GiB una vez extraídos.
+  - Una copia incremental ya no se da por buena si la VM se detiene a la mitad, y las VM apagadas se copian enteras en vez de hacer fallar la ejecución.
+  - **Una copia interrumpida dejaba un archivo a medias que aparecía como copia**, y con SFTP o S3 sus ficheros temporales se quedaban en el servidor para siempre. Ahora los archivos sin terminar tienen otro nombre y se limpian.
+  - **Cambiar el servidor, la carpeta o la contraseña de un destino NFS o SMB no hacía nada**: seguía montado el recurso anterior. Ahora se monta el nuevo y, si falla, se queda el anterior.
+  - *Probar* un destino NFS o SMB solo miraba la carpeta local. Ahora monta el recurso y escribe en él. Probar un destino guardado ya no vuelve a pedir la contraseña.
+  - Un recurso sin montar aparecía como un destino sin copias, y al reconciliarlo se perdían sus registros. Ahora se vuelve a montar si se puede, o se avisa.
+  - Borrar un destino durante una copia o una restauración la estropeaba. Ahora se rechaza, y se puede borrar uno cuyo servidor ya no existe.
+  - **Una instancia que fallaba paraba la ejecución entera.** Ahora se copian las demás y la ejecución termina *con errores*, con el nombre de la que falló; lo copiado se puede restaurar.
+  - **Al borrar una instancia elegida en un destino, ese destino dejaba de copiar todas las demás.** Ahora, al borrarla en el panel sale también de sus destinos. Si desaparece por otra vía, se copian las demás y el trabajo termina *con errores* diciendo cuál falta; el editor del destino la muestra para que la quites.
+  - Una programación creada como desactivada se guardaba activada.
+  - Un segundo destino o pool SMB en la misma ruta sustituía al primero y lo desmontaba.
+  - Una copia que esperaba su turno usaba el destino como estaba antes de editarlo, y la retención usaba la regla de cuando empezó la copia.
+  - **Restaurar como VM desde Proxmox Backup Server fallaba** si el nombre nuevo no era el archivado. Cuando una ejecución tiene varias instancias, el diálogo pregunta cuál. Los errores incluyen el motivo que da su cliente.
+  - **Una copia de VM hecha en Ubuntu no se podía restaurar en Debian, Fedora ni Arch**, y una VM con UEFI de otra distribución no se podía restaurar en Fedora.
+  - Las copias y exportaciones de VM con UEFI guardan los ajustes del firmware, como qué arrancar. No llevan el contenido del TPM, y la restauración lo avisa: un disco cifrado con BitLocker pide su clave de recuperación.
+- **Correcciones: discos y almacenamiento**
+  - **Arrancar una VM mientras se movían sus discos perdía lo que escribía**, y mover el almacenamiento de una VM con instantáneas las rompía. Ahora el arranque se rechaza hasta que termina el movimiento, y una VM con instantáneas no se mueve.
+  - Algunas VM no volvían a arrancar tras mover sus discos: su definición seguía apuntando a los ficheros anteriores.
+  - **Desmontar un disco en uso respondía que sí, y al limpiarlo después se borraba con sus VM en marcha.** Se rechaza desmontar, limpiar, formatear o usar para RAID, LVM o ZFS un disco que algo esté usando, y se nombran las VM. Además, *Desmontar* no hacía nada en un disco libre.
+  - **Borrar un pool que ocupaba un disco desmontaba el disco entero**, y un pool cuya carpeta ya no existía no se podía borrar.
+  - **Las subidas de más de 60 segundos se cortaban** desde la v0.1.19.
+  - **Exportar una VM creada desde imagen cloud, o con instantáneas, descargaba un archivo sin su sistema**, y los discos en dispositivos de bloque se dejaban fuera sin avisar. El disco va ahora completo, y una exportación que falla ya no parece una descarga terminada.
+  - Se rechaza un disco importado que depende de una imagen ajena a su archivo. Podía leer el disco de otra VM del mismo pool.
+  - Los discos sin datos SMART, como los virtuales, se daban por averiados; un disco averiado enviaba dos avisos.
+- **Correcciones: almacenamiento en otras máquinas (NFS, SMB, iSCSI)**
+  - **Con el servidor de un pool o de un destino de copias apagado, el panel se quedaba bloqueado y WebKVM no volvía a arrancar.** Ahora las listas responden en segundos y marcan lo que no está disponible, y lo que necesita ese almacenamiento se rechaza explicando por qué. Si el host arranca con el servidor de un pool NFS apagado, libvirt contesta a los pocos segundos, no a los 3 minutos; si el servidor está en otra red que descarta los paquetes, sigue esperando. Las VMs que se quedaron sin arrancar arrancan cuando vuelve el servidor, también si vuelve enseguida.
+  - Forzar el apagado de una VM cuyo NAS no contestaba dejaba a libvirt esperándolo, y no se podía gestionar ninguna VM. Ahora parar, suspender o borrar esa VM se rechaza explicando por qué, y la guía de uso dice cómo hacerlo si el NAS no va a volver.
+  - Cambiar la contraseña de un pool iSCSI hacía que dejara de arrancar con el host.
+  - Los pools vuelven solos cuando vuelve su servidor, con un aviso en ambos casos. Las VMs que arrancan con el host y no pudieron por ese motivo arrancan entonces.
+  - La carpeta compartida de un destino de copias ya no retrasa el arranque del host.
+  - **Las VMs en un pool SMB sin contraseña no arrancaban nunca**: solo root podía escribir en él. Los pools existentes cambian la próxima vez que se inicien.
+  - Cambiar el usuario o la contraseña de un pool SMB fallaba siempre. Si el recurso no acepta los nuevos, se quedan los anteriores.
+  - Los pools iSCSI se podían crear, pero no usar. Ya se pueden ver sus discos, conectarlos y usarlos en una VM nueva. Se crean y se borran en su servidor; las instantáneas, los clones y las copias de estos discos no están soportados, y se avisa.
+  - Se puede borrar un pool cuyo servidor ya no existe. Borrar una VM con sus discos se rechaza mientras su almacenamiento no esté disponible, en lugar de dejar los discos sin borrar.
+  - Dos pools sobre la misma carpeta o recurso se rechazan con un mensaje claro.
+- **El instalador no crea ninguna red por su cuenta, y pregunta más**: solo con `--network=`, `NETWORK_MODE` o su menú, donde lo normal es *ninguna*. Los paquetes `.deb` y `.rpm` tampoco crean ninguna, ni la de Incus. El instalador también deja parada la red `default` (`virbr0`) que trae libvirt, salvo que ya estuviera. Pregunta el puerto, HTTPS, la primera contraseña, los contenedores y las redes, enseña lo que va a hacer y espera un sí; `--yes` instala sin preguntas. Toda la salida queda en `/var/log/webkvm-install.log`. El asistente de instancias avisa si todavía no hay ninguna red.
+- **OpenMediaVault**: el instalador y el panel lo detectan y no crean nunca `vmbr0` ni `br0` en sus tarjetas, aunque se pida. Usan el puente que haya, o dan los pasos para crearlo en su web.
+- **Correcciones: redes**
+  - **Crear `vmbr0` podía dejar el host sin red, o sin sus otras tarjetas.** Con netplan se apartaba el fichero entero, aunque tuviera otras tarjetas. En Debian con `/etc/network/interfaces`, la tarjeta tenía una segunda dirección al reiniciar. Con systemd-networkd y un fichero para todas las tarjetas, la tarjeta no entraba en el puente. En imágenes de nube con NetworkManager (Fedora), la tarjeta cambiaba de nombre al reiniciar y el puente la perdía. Ahora las otras tarjetas, las direcciones extra, las rutas, los dominios de búsqueda DNS y la dirección MAC se conservan, la tarjeta se busca por su dirección, y todo vuelve a quedar como estaba si el router no responde. Una tarjeta WiFi se rechaza. `setup-network.sh --bridge` necesita `--apply`; `--direct-bridge` y `setup-bridge.sh` desaparecen.
+  - Las instancias de `vmbr1` y de otras redes privadas no recibían dirección en hosts con SELinux, ni tenían salida en hosts con Docker, ufw o firewalld.
+  - **Las redes creadas en el panel se perdían al reiniciar el host**, y *Iniciar al arrancar* no hacía nada. Ahora vuelven, antes de que arranquen las VMs. **Las que ya se hayan perdido hay que crearlas otra vez.** Una tarjeta se encuentra aunque cambie de nombre. Una red directa que se quedó con la dirección del host no vuelve sola: iníciala desde el panel, o configura el puente en la red del host.
+  - **Una red directa sobre la única tarjeta de red dejaba el host sin Internet**, porque se perdía su ruta por defecto.
+  - **El cortafuegos podía cerrar el panel y SSH a la red local** si se aplicaba mientras el host estaba un momento sin dirección. Ahora sigue los cambios de dirección.
+  - Arrancar una VM o cambiar el cortafuegos quitaba los bloqueos de la protección de SSH.
+  - Las VMs que arrancan con el host se quedaban apagadas si usaban una red que aparece más tarde, como las de Incus o Docker.
+  - Se rechaza una etiqueta VLAN en una red que no las tiene en cuenta; la VM parecía aislada y no lo estaba.
+  - Añadir una tarjeta de red a un contenedor tardaba un minuto en redes sin DHCP.
+  - Los puentes internos de libvirt, Incus y Docker, como `virbr0`, aparecían como redes que se podían elegir.
+  - En un host sin redes, el formulario propone primero una red privada con salida, que funciona con cualquier tarjeta.
+- **Correcciones: instalación**
+  - **En Fedora, y en otras con un demonio de libvirt por controlador, cada reinicio de WebKVM cambiaba los demonios de libvirt**, también con VMs en marcha, porque el paquete activaba dos modelos incompatibles entre sí. Ahora usa el de la distribución. Si instalaste en Arch con el script, vuelve a ejecutar el instalador después de actualizar.
+  - En Fedora y Arch, las VMs se suspendían o se cortaban al apagar el host. Ahora se les pide que se apaguen, si no habías configurado `libvirt-guests` tú.
+  - **`apt purge webkvm` y `uninstall.sh` con `PURGE_DATA=1` borraban los ficheros de un NAS montado dentro de `/opt/webkvm`.** Ahora no se borra nada mientras haya algo montado ahí. Además, `apt purge` borraba los discos de las VMs y las copias locales sin avisar; ahora solo borra la configuración, los usuarios, las claves y los registros.
+  - En Fedora, una instalación nueva con `dnf` dejaba Incus sin pool de almacenamiento, porque se preparaba antes de instalarse. Si es tu caso, crea un pool para contenedores en Almacenamiento.
+  - `uninstall.sh` con `PURGE_NETWORKS=1` quitaba cualquier puente llamado `br0`, también uno que no hubiera creado WebKVM. Ahora quita las redes de WebKVM y sus reglas de firewall, y nunca el puente que tiene la dirección del host.
+  - En una máquina recién creada, el instalador fallaba porque el sistema todavía se estaba actualizando. Ahora espera.
+  - Instalar otra vez conserva el certificado, tanto el que hizo WebKVM como el tuyo.
+  - Los paquetes `.deb` y `.rpm` dejan los contenedores activados si Incus está instalado, como ya hacía el instalador.
+  - Docker: las carpetas de red de pools y destinos montadas en el host se ven dentro del contenedor (`rslave`). Usa el nuevo `docker-compose.yml`.
+- **Correcciones: máquinas virtuales**
+  - **Un clon de una VM con UEFI usaba los ajustes de firmware de su origen**, en el mismo fichero: no podían estar encendidos a la vez, y borrar uno dejaba al otro sin ellos. Los clones que ya existen reciben los suyos la próxima vez que arranquen.
+  - **Cambiar el firmware o Secure Boot de una VM respondía bien y no cambiaba nada.** Ahora funciona, con la VM apagada. Además, Secure Boot comprueba lo que arranca, porque lleva las claves de Microsoft (en Arch no, porque su firmware viene sin ellas). **Las VM que ya lo tenían activado están sin claves: desactívalo y actívalo otra vez.**
+  - **Encender una VM dañaba sus clones enlazados.** No se puede arrancar mientras existan, y una VM que arranca con el host o con el clúster no puede ser el origen de uno. **Después de actualizar, busca clones enlazados de VM que uses y haz clones completos de ellos antes de borrarlos.**
+  - **Las instantáneas automáticas nunca se borraban**, fuera cual fuera el número a conservar: se rechazaba borrar cualquiera que tuviera otras más recientes. Ahora se puede y las recientes se conservan, salvo que dependa de ella un clon enlazado u otra rama. **Tras actualizar, la siguiente instantánea automática elimina las sobrantes.**
+  - **Después de volver a una instantánea, no se podía borrar si otra VM tenía el mismo ISO en su lector.** Ahora, al volver, los lectores de CD se quedan como estaban. Las VM donde ya había pasado se arreglan al borrar la instantánea.
+  - Borrar una instantánea hecha con la VM encendida, sobre otra hecha con la VM apagada, fallaba con un error interno de libvirt. Ahora el mensaje dice cuál hay que borrar antes.
+  - Una VM cuyo QEMU deja de contestar (congelado o sin almacenamiento) ya no bloquea la lista de instancias ni las métricas de las demás.
+  - Listar instancias bloqueaba sus discos un instante, y una VM arrancada justo entonces fallaba con `Failed to get "write" lock`.
+  - El tiempo activo de una VM (página y `webkvm_vm_uptime_seconds`) era el tiempo de CPU consumido. Ahora es el tiempo desde que se arrancó; las VM de otro nodo no muestran ninguno.
+  - Crear o clonar un contenedor fallaba si su imagen tardaba más de 90 segundos.
+  - Borrar un grupo que tiene volúmenes, o darle el nombre de otro, se rechaza en lugar de dejar discos sin propietario.
+  - Varias VMs pueden usar la misma ISO, y se puede expulsar un CD en una VM de otro nodo.
+  - Cancelar una migración ya no deja el trabajo esperando, y forzar el apagado de una VM que está arrancando termina el arranque con un mensaje claro.
+  - Varias acciones sobre algo que no existe, está repetido o en otro estado respondían con un error interno; ahora dicen qué ocurre (404, 409 o 400).
+  - El clonado en lote ignoraba la opción de arrancar los clones, y ya no hace clones enlazados si no se le piden.
+  - Borrar un grupo eliminaba el propietario, las etiquetas y la marca de plantilla de sus instancias.
+  - El límite de RAM del host se aplica también al editar una VM, y el instalador acepta las máquinas que se venden como de 2 GB.
+  - La API rechaza al momento clonar una VM encendida, en vez de aceptar la tarea y fallar después.
+- **Correcciones: migración entre nodos**
+  - **Migrar copiando los discos sobrescribía un disco del destino que tuviera la misma ruta**, aunque fuera de otra VM. Ahora se rechaza y se dice cuál es.
+  - **Una VM creada desde imagen cloud en almacenamiento compartido no arrancaba en el otro nodo**, porque su disco dependía de una imagen que solo tenía el primero. Al migrarla se copia esa parte en el disco. Los discos nuevos en un NAS ya nacen completos.
+  - Si el destino no tiene la red de la VM, se avisa antes de empezar. Una VM apagada se movía igual y luego no arrancaba.
+  - El CD de cloud-init, y con la VM apagada también los ajustes de UEFI y el TPM, van con ella. Antes se quedaban en el primer nodo.
+  - Al terminar una migración que copia los discos se borran los del origen, salvo que otra VM los use. Una migración que falla ya no deja restos en el destino.
+  - Migrar como compartido un disco que no lo está responde con un mensaje claro.
+- **Correcciones: clúster y HA**
+  - **El HA de una VM no se podía activar si su volumen DRBD estaba en menos nodos que el clúster**, lo normal con tres nodos y dos copias. Ahora solo se usan los nodos con copia.
+  - **Quitar un nodo no veía que guardaba la otra copia DRBD** con la versión que traen Debian y Ubuntu (8.4). Ahora se rechaza si quedarían menos de dos. Los avisos y las órdenes de reparación también sirven para esa versión.
+  - Los agentes que usa Pacemaker solo venían en los paquetes. Ahora WebKVM los instala siempre, y la [guía de HA](docs/runbooks/HA-CLUSTER.es.md) explica cómo poner el panel en HA.
+  - Un nodo cuya dirección cambió no se podía volver a unir, y no se decía por qué. El asistente avisa de las direcciones que da el router.
+  - Un clúster sano podía aparecer como degradado después de reducir las copias de un recurso.
+  - El motivo por el que una VM no puede tener HA nombra ahora el CD y la imagen base que están en un solo nodo.
+- **Correcciones: interfaz**
+  - **Los diálogos perdían lo elegido o escrito cuando la página se refrescaba**, cada pocos segundos: crear desde plantilla, importar, mover y migrar. En *Inicializar disco*, el disco elegido podía volver a ser el primero de la lista. También se borraba el mensaje de error de una migración fallida.
+  - Al elegir un disco que ya tiene datos en *Inicializar disco*, se propone montarlo, no formatearlo.
+  - Con el panel en HA, el diálogo de migración ofrecía como destino el propio nodo.
+- **Correcciones: cloud-init y primer arranque** (probado con 16 imágenes de 9 distribuciones, con DHCP y con dirección fija)
+  - **La dirección fija elegida al crear una VM no se aplicaba** en las imágenes que no llaman `eth0` a su tarjeta. Ahora se busca por su MAC.
+  - **Las VM de Debian 12 no leían su configuración**: sin usuario, contraseña ni nombre. Su kernel no tiene controlador para el lector SATA donde iba. Ahora va en uno `virtio-scsi`, que también se puede añadir con la VM encendida.
+  - Debian 12 y Arch esperaban dos minutos a la red en cada arranque. En Fedora, dos gestores de red se pisaban y la instalación de paquetes del primer arranque fallaba.
+  - **Un clon encendido a la vez que su origen recibía la misma dirección IP.** Las redes de WebKVM distinguen ahora a cada máquina por su MAC, también las que ya existen, y las VM nuevas hacen lo mismo en otras redes si usan netplan (Ubuntu y Debian 12 o posterior).
+  - **Volver a aplicar cloud-init para cambiar la contraseña no la cambiaba**, y quitaba la dirección fija. Ahora la cambia en unos segundos, también con la VM encendida, y la red se queda como está si no se pide otra. Una red nueva se aplica al reiniciar la VM.
+  - **De varios snippets elegidos solo se aplicaba el último**, y perdía parte de lo que añade WebKVM. Con YAML propio se ignoraban todos, y en los contenedores no se aplicaba ninguno. Ahora se suman, y lo que escribes tú tiene prioridad.
+  - El YAML propio admite de verdad `{{ .VM.User }}` y `{{ .VM.Hostname }}`, y un documento que no se puede leer se rechaza antes de crear nada.
+  - **Rocky Linux 8 y AlmaLinux 8 no se podían desplegar**: la descarga se rechazaba al terminar, por un tamaño antiguo del catálogo.
+  - Snippets incluidos: *Linux Security Hardened* cierra de verdad el acceso por contraseña, los de WireGuard, QEMU Guest Agent y Beszel ya no fallan (el de Beszel deja listo su instalador, porque necesita la clave de tu hub) y el de Docker funciona también en Debian.
+  - **En un contenedor sin usuario, la contraseña se perdía**: el panel mostraba un usuario `ubuntu` que no existía. Ahora es la de `root`, y así lo dice.
+  - Alpine se quedaba sin DNS con dirección fija, en VM y en contenedores, y su usuario no podía entrar por falta de `bash` y `sudo`.
+  - En openSUSE, `sudo` pedía la contraseña de `root`, que nadie conoce.
+  - Se puede entrar por SSH con la contraseña en las imágenes que solo admitían clave.
+  - Arrancar una VM mientras todavía se estaba creando la dejaba sin configurar. Ahora se rechaza con un aviso.
+- **Correcciones: línea de comandos**
+  - Estas órdenes nunca funcionaron: `vms clone`, `vms snapshot create`, `vms autostart`, `networks create`, `settings set`, `host disks probe --deep`, y `backup targets`, `jobs`, `schedules` y `run` con el nombre de un destino.
+  - `tokens create` no mostraba el token nuevo y `tokens list` imprimía una tabla vacía.
+  - Nuevo: `storage download-iso`, y `vms create --image` para partir de una imagen que ya está en un pool.
+- **Otras correcciones**
+  - La interfaz web deja de esperar una petición que el servidor nunca contesta, y ya no da por fallidas las tareas de más de 10 minutos.
+  - **Los canales de notificación se olvidaban en cada reinicio**: los ajustes se guardan ahora en `notify-config.json` (0600). Vuelve a configurar los canales una vez después de actualizar.
+  - El jail SSH contaba como ataque la lectura de la clave de host (`ssh-keyscan`, monitorización, otro WebKVM que añade el nodo) y bloqueaba esa máquina una hora. Los accesos fallidos siguen contando.
+  - Los destinos SFTP aceptan una línea de `known_hosts` y piden al servidor el tipo de clave fijado: `ssh-ed25519 SHA256:…` fallaba con servidores que también tienen clave ECDSA.
+  - Formar un clúster en nodos Debian y Ubuntu nuevos fallaba con `cluster_exists` porque instalar Pacemaker deja un clúster vacío. El instalador y el asistente ahora lo apartan.
+  - Con un nodo apagado, la página de Nodos tardaba 6 segundos cada vez, y la lista de instancias, 3 segundos más o menos una vez por minuto. Ya no se espera a un nodo que se sabe caído; se comprueba en segundo plano.
+  - Las redes paradas aparecían como activas, y las direcciones DHCP que no caducan mostraban una fecha del año 1.
+  - Tres pestañas de Ajustes y varios títulos de tareas estaban sin traducir.
+  - Una petición con un cuerpo ignorado y `Connection: close` podía perder la respuesta.
+- **Artefactos de release reproducibles**: las fechas salen del commit etiquetado y cada release incluye un `PKGBUILD` de Arch con el checksum de su propio tarball. La copia del repositorio lleva un valor de relleno que `makepkg` rechaza.
 - **CI de seguridad**: `govulncheck` se ejecuta en CI y en un workflow semanal de Security, cubriendo Go 1.26.12 y los módulos `golang.org/x/*` actualizados.
 - **Base de seguridad**: incluye la actualización de toolchain/dependencias de v0.1.23-fix01 (Go 1.26.12, `golang.org/x/net` 0.64.0, Vite 6.4.6).
-- **Verificación y límites**: validado con tests cortos de Go, tests de carrera en CI, unitarios + DOM de frontend, lint, Prettier, simetría i18n, build y `govulncheck`; la validación en laboratorio cubrió copia KVM real y restauración en otro host con imagen base cacheada, además de verificación aislada de restauración. Quedan como validación posterior la actualización mixta real entre dos nodos, el restore real S3/SFTP/PBS y el E2E completo en navegador.
+- **Verificación y límites**: validado con tests cortos de Go, tests de carrera en CI, unitarios + DOM de frontend, lint, Prettier, simetría i18n, build y `govulncheck`; la validación en laboratorio cubrió copia KVM real y restauración en otro host con imagen base cacheada, además de verificación aislada de restauración. También cubrió un clúster Pacemaker real de tres nodos (SBD, DRBD), copias cifradas por SFTP y S3, copia y restauración con Proxmox Backup Server, programaciones de copias, instantáneas, encendido y actualizaciones ejecutadas por su horario, syslog por UDP, TCP y TLS, nodos con versiones mezcladas, actualización y vuelta atrás con datos, y la interfaz en un navegador. El botón Actualizar solo se puede probar con la versión publicada.
 
 ## [0.1.23-fix01] — 2026-12-18
 

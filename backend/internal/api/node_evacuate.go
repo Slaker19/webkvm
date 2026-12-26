@@ -12,6 +12,7 @@ import (
 
 	"webkvm/internal/audit"
 	"webkvm/internal/nodes"
+	"webkvm/internal/sysutil"
 )
 
 // Evacuation runs as a background job (submitJob) instead of blocking the
@@ -372,7 +373,7 @@ func (h *Handler) runEvacuation(em *evacuationManager, stopCtx context.Context, 
 		}
 		// Per-VM timeout on a context that outlives a cancel request:
 		// WithoutCancel drops the gate's cancellation but keeps values.
-		mctx, mcancel := context.WithTimeout(context.WithoutCancel(stopCtx), 30*time.Minute)
+		mctx, mcancel := context.WithTimeout(context.WithoutCancel(stopCtx), sysutil.DiskTimeout)
 		err := mig.MigrateDomain(mctx, src, dst, vm.ID, live, shared)
 		mcancel()
 		done++

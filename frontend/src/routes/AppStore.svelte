@@ -62,7 +62,7 @@
   let deployPool = $state('');
   let deployGPU = $state(false);
   let deployProfiles = $state([]);
-  let deployNesting = $state(auth.isAdmin());
+  let deployNesting = $state(false);
   let deployPrivileged = $state(false);
   let deployAutostart = $state(true);
   let showAdvanced = $state(false);
@@ -72,8 +72,13 @@
   let deploySuccess = $state(null);
   let deployJobId = $state('');
 
+  function randomPassword() {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
   function generateNewPassword() {
-    deployPassword = Math.random().toString(36).slice(-10) + 'A1!';
+    deployPassword = randomPassword();
   }
 
   // Script Studio (Admin Drawer) State
@@ -257,7 +262,7 @@
     deployRamMB = app.ram_mb || 2048;
     deployDiskGB = app.disk_gb || 10;
     deployUser = 'ubuntu';
-    deployPassword = Math.random().toString(36).slice(-8) + 'A1!';
+    deployPassword = randomPassword();
     // An imported script declares whether it needs hardware
     // acceleration (Jellyfin, Plex, Frigate…). Pre-ticking the box for
     // those turns a detail the operator would have to know into one the
@@ -271,7 +276,7 @@
         app.category === 'ai' ||
         /jellyfin|plex|emby|ollama|whisper|frigate/i.test(app.name || app.id || ''));
     deployProfiles = [];
-    deployNesting = auth.isAdmin();
+    deployNesting = false;
     deployPrivileged = false;
     deployAutostart = true;
     deployPool = '';
@@ -382,7 +387,7 @@
       deploying = false;
       toast.success(
         isContainer
-          ? t('appstore.deployedSuccess', { name: deployModalApp.name })
+          ? t('appstore.deployQueuedTitle', { name: deployModalApp.name })
           : t('appstore.deployQueued', {
               name: deployModalApp.name,
               job: deployJobId || t('appstore.inProgress'),

@@ -243,11 +243,62 @@ export const messages = {
       },
     },
     apiErrors: {
+      diskUsedByVms:
+        '{path} holds disks of these VMs: {vms}. Stop them or remove that disk from them, and try again.',
+      diskInUse:
+        '{path} is still in use: it has files open, or it is part of swap or of a RAID, LVM, ZFS or btrfs volume.',
+      mountExists:
+        'Something is already mounted at that path, or systemd has a unit to do it. Choose another path.',
+      targetBusy:
+        'A backup or a restore is using this target, or its folder has files open. Try again when that ends.',
+      storageDown:
+        'The storage this needs is not available. Check that its server is on and reachable.',
+      stopNeedsStorage:
+        'The VM cannot be stopped while its storage is not available: libvirt would wait for it, and no other VM could be managed. The VM goes on when the storage is back.',
+      volumesFixed:
+        'The disks of this storage are created, removed and resized on its server (iSCSI), not from WebKVM.',
+      vlanUnaware:
+        'This network ignores VLAN tags, so the tag would not set the instance apart. Turn on VLAN-aware on the network first.',
+      poolSourceInUse: 'Another storage pool already uses that folder or share.',
+      networkStopped: 'Start the network before you change it.',
+      networkNotAtBoot:
+        'This network holds the address of the host, so it is not made again at boot. After a restart, start it from here, or set the bridge up in the network configuration of the host.',
+      secureBootNeedsUefi: 'Secure Boot needs UEFI firmware and the Q35 chipset.',
+      noNetwork:
+        'No network was chosen, and this host has no bridge on its LAN to use instead. Choose a network, or make one under Networks.',
+      networkOfOmv:
+        'OpenMediaVault manages this card. Make the bridge in the OpenMediaVault web, in Network > Interfaces: delete the entry of the card, create a bridge on it with the same address, and apply both changes together. WebKVM will use it.',
+      networkOfHost:
+        'This bridge belongs to the network configuration of the host, which decides when it starts.',
+      clonesUnchecked:
+        'WebKVM cannot check now whether other disks are built on this one, so it leaves it as it is. Try again when all the storage answers.',
+      shareDown:
+        'The shared folder of this target is not available: its server does not answer or it could not be mounted. Check the server and try again.',
+      targetNotFound: 'This backup target no longer exists.',
+      snapshotHasChildren:
+        'This snapshot cannot be deleted while it has newer ones. Delete the newest ones first.',
+      snapshotParentFirst:
+        'This snapshot was made with the VM on, over “{name}”, which was made with it off. Delete “{name}” first; this one stays.',
+      vmDisksBusy:
+        'The disks of this VM are being copied, moved or merged. Try again when that ends.',
+      vmHasLinkedClones:
+        'Other disks are built on the disk of this VM ({clones}), such as those of linked clones, and running it would damage them. Delete them first. To keep a clone, make a full clone of it before.',
+      vmBeingCreated: 'This VM is still being created. Start it when its task ends.',
+      vmIsTemplate:
+        'This instance is a template: clone it to use it, or remove the template mark first.',
+      vmAutostarts:
+        'This VM starts by itself, with the host or with the cluster, which would damage its linked clones. Turn that off first, or make a full clone.',
+      vmHasSnapshots:
+        'This VM has snapshots, which record where its disks are. Delete them before moving its storage.',
+      snapshotHasDependents:
+        'A linked clone or another branch of snapshots depends on this snapshot. Delete it first.',
       residual:
         'Running on {active}. A stopped definition remains on {inactive}. Check both nodes before retrying.',
       thawFailed:
         'Critical backup failure. The guest may still be frozen. Check guest-fsfreeze-status immediately.',
       diskFull: 'Insufficient disk space. Free space on the indicated filesystem before retrying.',
+      liveCopyNoSpace:
+        'Not enough free space to copy the disks of the VM. Free some space where its disks are.',
       missingZstd: 'Install zstd on the WebKVM host before restoring.',
       invalidName: 'The node name is not valid. Use letters, digits, dots, dashes or underscores.',
       localNode: 'The local node cannot be disabled, deleted or have its address changed.',
@@ -271,6 +322,26 @@ export const messages = {
       quotaExceededAfterMaterialization:
         'The disk exceeded your quota after creation. The disk was removed.',
       systemMediaProtected: 'System media is protected and cannot be deleted.',
+      guestfsMissing:
+        'To read files from a VM backup, install guestfish on this server (package libguestfs-tools on Debian/Ubuntu, guestfs-tools on Fedora, libguestfs on Arch).',
+      noFilesystem:
+        'No readable filesystem was found in this backup. Encrypted or unformatted disks cannot be opened.',
+      browseUnsupported:
+        'This kind of backup cannot be browsed. Incremental and configuration files need a normal restore.',
+      pathNotFound: 'That file or folder is not in the backup.',
+      browseNoSpace: 'There is not enough free space on the server to open this backup.',
+      backupPassphrase: 'The passphrase saved in this target does not open the backup.',
+      backupNoKey: 'The backup is encrypted and this target has no passphrase saved.',
+      backupFileMissing: 'The backup file is no longer on the target.',
+      browseBusy: 'There are already two backups open. Close one and try again.',
+      browseClosed: 'The backup was closed after a while without use. Open it again.',
+      requestTimeout: 'The server took too long to answer. Check that it is running and try again.',
+      ramExceedsHost: 'The server that would run this instance does not have that much RAM.',
+      tokenScope: 'This API token is not allowed to do that.',
+      vmProtected: 'This instance is protected against deletion. Turn the protection off first.',
+      invalidExpiry: 'The expiry date must be in the future, at most 10 years ahead.',
+      expiryLocalOnly: 'Set the expiry from the WebKVM of the node that runs this instance.',
+      expiryHaManaged: 'An instance managed by high availability cannot have an expiry date.',
       pacemakerManaged:
         'This instance is managed by Pacemaker. Use pcs to start, stop or remove it.',
     },
@@ -445,13 +516,12 @@ export const messages = {
       gotIt: 'Got it',
     },
     passwordModal: {
-      title: 'VM Credentials',
+      title: 'Credentials',
       clipboardTemplate: 'Username: {username}\nPassword: {password}',
       description: "Save these credentials now. They won't be shown again.",
       username: 'Username',
       password: 'Password',
-      warning:
-        "This password will only be shown once. Copy it and store it securely. You'll need it to log into the VM via serial console or SSH.",
+      warning: 'You need them to log in from the console or over SSH.',
       copied: 'Copied!',
       copyCredentials: 'Copy Credentials',
       savedIt: "I've Saved It",
@@ -602,7 +672,7 @@ export const messages = {
       migrateLive: 'Live migration (keep running)',
       migrateSharedStorage: 'Both nodes can access the same disk paths',
       migrateSharedStorageDesc:
-        'Required for offline migration. That mode moves only the VM definition and does not copy disk files.',
+        'Required for offline migration, which does not copy the disks. Without it, a live migration copies them and then deletes them from the source node.',
       migrated: '{name} migrated to {node}',
       noMigrateTarget: 'No other cluster node available to migrate to',
       ipCopied: 'Copied to clipboard',
@@ -634,6 +704,8 @@ export const messages = {
       cloneFullDesc: 'Independent disk. Slower, uses full space.',
       cloneLinked: 'Linked clone',
       cloneLinkedDesc: 'Instant, near-zero space at first.',
+      cloneTpmWarning:
+        'The clone starts with an empty TPM. If the disk uses BitLocker, have the recovery key ready.',
       cloneLinkedWarning:
         "The new VM keeps reading from the template's disk. Deleting or moving the template will break it.",
       gaugeToggle: 'Switch CPU/RAM gauge style',
@@ -671,6 +743,9 @@ export const messages = {
       clone: 'Clone',
       pacemakerBadge: 'HA · Pacemaker',
       pacemakerManaged: 'Managed by Pacemaker (read-only: use pcs)',
+      bulkProtectedSkipped: 'Skipped {count} instance(s) protected against deletion.',
+      expiredBadge: 'Expired',
+      expiresSoonBadge: 'Expires soon',
       bulkActionSkipped: 'Skipped {count} Pacemaker-managed instance(s).',
       exportBackup: 'Export Backup',
       editSettings: 'Edit Settings',
@@ -822,7 +897,7 @@ export const messages = {
       installCommandsPlaceholder: '# your install commands...',
       provisioningResources: 'Provisioning resources and storage...',
       newInstance: 'new instance',
-      creatingInstance: 'Creating {kind}: {name}',
+      creatingInstance: 'Creating {name}',
       movingStorage: 'Moving storage: {name} → {pool}',
       unknownError: 'Unknown error',
       networkDisconnected: 'Network cable disconnected',
@@ -1173,8 +1248,8 @@ export const messages = {
       customImage: 'Custom / Other…',
       lxcCredentialsLabel: 'Incus / LXC Credentials',
       lxcCredentialsHelper: 'First-boot login for the container',
-      lxcUserPlaceholder: 'image default user',
-      lxcUserOptional: 'Leave blank to apply the password to the root user.',
+      lxcUserPlaceholder: 'root',
+      lxcUserOptional: 'If you leave it blank, the password is for root.',
       cloudInitSudoNoPassword: 'Allow passwordless sudo',
       cloudInitAnsibleSudo:
         'The Ansible preset lets the provisioned user run any command as root without a password.',
@@ -1184,7 +1259,7 @@ export const messages = {
       lxcRootDisk: 'Root disk size (GB)',
       lxcRootDiskHelper: 'Size of the container root filesystem',
       general: 'General',
-      nameHelper: 'Identifies this VM in lists and libvirt',
+      nameHelper: 'How it appears in the lists',
       operatingSystem: 'Operating System',
       osHelper: 'Used to pick drivers and defaults',
       isoOptional: 'ISO (optional)',
@@ -1200,7 +1275,8 @@ export const messages = {
       seabios: 'SeaBIOS',
       uefi: 'UEFI',
       secureBoot: 'Secure Boot',
-      secureBootHelper: 'Requires OVMF UEFI with Secure Boot support',
+      secureBootHelper:
+        'Only starts systems signed for it, such as Windows and most Linux distributions. Needs UEFI.',
       toggleSecureBoot: 'Toggle Secure Boot',
       tpm: 'TPM',
       tpmHelper: 'Emulated TPM (requires swtpm on the host)',
@@ -1314,6 +1390,13 @@ export const messages = {
       startAtBoot: 'Start at boot',
       startAtBootHelper: 'Start automatically when the host daemon boots',
       serialOnly: 'Serial-only (no video)',
+      noNetworks: 'This host has no network for instances yet.',
+      noNetworksHelp:
+        'WebKVM does not make networks on its own, and an instance needs one. Under Networks you can make a bridge on your LAN or a private network with NAT; then come back here.',
+      noNetworksOpen: 'Open Networks',
+      noNetworksAsk: 'Ask an administrator to make one.',
+      networkRequired: 'Choose a network.',
+      networkChoose: 'Choose a network',
       networkHelper:
         'A host bridge puts the VM on your LAN like a physical machine; a NAT network gives it a private address behind this host.',
       netGroupHost: 'Host bridges',
@@ -1338,7 +1421,7 @@ export const messages = {
       diskSizeRange: 'Must be 1-1024 GB',
       fixErrors: 'Please fix the errors above',
       errorLoadingData: 'Error loading data: {error}',
-      vmCreated: 'VM "{name}" created',
+      vmCreated: '"{name}" was created',
       configuringNetworkAndMetadata: 'Configuring networks and metadata...',
       createError: 'Creation failed',
       createdWithCredentials: 'Instance created with generated credentials',
@@ -1348,7 +1431,7 @@ export const messages = {
       cloudInitHostname: 'Hostname',
       cloudInitSSHKey: 'SSH public key',
       cloudInitUserHelper: 'User with sudo privileges. Do not use system names (root, admin...).',
-      cloudInitPasswordHelper: 'Password for console or SSH access.',
+      cloudInitPasswordHelper: 'For the console, and for SSH if you give no key.',
       cloudInitPasswordPlaceholder: '6–64 characters',
       ciPasswordRequired: 'Password is required for cloud-init provisioning',
       ciPasswordMin: 'Password must be at least 6 characters',
@@ -1425,6 +1508,10 @@ export const messages = {
       summaryTitle: 'Configuration Summary',
       cpuModeHostPassthrough: 'host-passthrough (native performance)',
       networkVirtioRec: 'virtio (recommended)',
+      networkE1000e: 'e1000e (Intel, ideal for Windows)',
+      networkE1000: 'e1000 (legacy Intel)',
+      networkRtl8139: 'rtl8139 (Realtek, very compatible)',
+      networkPcnet: 'pcnet (AMD, legacy)',
       diskBusVirtioRec: 'virtio (recommended)',
       diskFormatQcow2Rec: 'qcow2 (recommended)',
       errorUserNameNotAvailable: 'User name not available',
@@ -1473,6 +1560,21 @@ export const messages = {
       firewallHint:
         "Port forwards route a host port to this VM. The host's SSH and the web interface can never be blocked. Rules apply atomically.",
       firewallSaved: 'Firewall updated',
+      protected: 'Deletion protection',
+      protectedDesc: 'While it is on, nobody can delete this instance.',
+      protectedBadge: 'Protected',
+      protectedOn: 'Deletion protection on',
+      protectedOff: 'Deletion protection off',
+      expiryTitle: 'Expiry date',
+      expiryHint:
+        'On that date WebKVM shuts the instance down and does not let it start again until you change or remove the date. A notice goes out 24 hours before. Nothing is deleted.',
+      expiryRemove: 'Remove date',
+      expirySaved: 'Expiry date saved',
+      expiryRemoved: 'The instance no longer expires',
+      expiryPassed:
+        'This instance has expired: it cannot start until you change or remove the date.',
+      expiresBadge: 'Expires {date}',
+      expiredBadge: 'Expired {date}',
       scheduleTitle: 'Power & Snapshot schedule',
       scheduleStart: 'Start (cron)',
       scheduleStop: 'Stop (cron)',
@@ -1622,14 +1724,14 @@ export const messages = {
       ramLabel: 'RAM (MB)',
       uptime: 'Uptime',
       lineCount: '{count} lines',
-      os: 'OS:',
-      chipset: 'Chipset:',
-      secureBoot: 'Secure Boot:',
-      tpm: 'TPM:',
-      bios: 'BIOS:',
-      cpuMode: 'CPU Mode:',
-      video: 'Video:',
-      boot: 'Boot:',
+      os: 'OS',
+      chipset: 'Chipset',
+      secureBoot: 'Secure Boot',
+      tpm: 'TPM',
+      bios: 'BIOS',
+      cpuMode: 'CPU Mode',
+      video: 'Video',
+      boot: 'Boot',
       hardDisk: 'Hard Disk',
       cdrom: 'CDROM',
       network: 'Network',
@@ -1831,7 +1933,7 @@ export const messages = {
       cloneRequiresShutoff: 'The VM must be shut off to clone its disk safely.',
       linkedClone: 'Linked Clone (fast)',
       linkedCloneHelperOn:
-        'Near-instant, uses minimal extra space. The clone stays dependent on the source disk — deleting or moving it breaks the clone.',
+        'Near-instant and uses minimal extra space. The clone keeps reading from the disk of this VM, so this VM cannot be started while the clone exists.',
       linkedCloneHelperOff:
         'Full independent copy of the disk. Slower and uses full disk space, but has no dependency on the source VM.',
       cloudInitLiveHint: 'Will re-run live if possible',
@@ -2024,7 +2126,9 @@ export const messages = {
       watchdogModel: 'i6300esb (Auto-Reset)',
       biosTraditional: 'Legacy BIOS (SeaBIOS)',
       uefiRecommended: 'UEFI OVMF (Recommended)',
-      firmwareHelperDesc: 'UEFI is required for TPM and Secure Boot; SeaBIOS is classic BIOS mode.',
+      firmwareHelperDesc:
+        'UEFI is required for TPM and Secure Boot; SeaBIOS is classic BIOS mode. A change resets the boot list of the firmware.',
+      firmwareLocked: 'Turn the VM off to change its firmware.',
       containerConsoleDesc:
         'Incus containers access directly via interactive serial terminal and do not have emulated display adapters.',
     },
@@ -2198,6 +2302,8 @@ export const messages = {
       deleteVolumeTitle: 'Delete volume "{name}"?',
       deleteVolumeDesc: 'This will DELETE the disk data in pool "{pool}". Cannot be undone.',
       noVolumesInPool: 'No volumes in this pool',
+      poolDown: 'Its server does not answer or it is not mounted',
+      poolStopped: 'Stopped',
       noPoolsHint: 'Create your first pool to store virtual machine disks and ISOs.',
       usedSpace: 'used',
       resizeVolume: 'Resize Volume: {name} (current: {current} GB)',
@@ -2300,7 +2406,7 @@ export const messages = {
       raidDestroyAction: 'Destroy (Dismantle)',
       destroyRaidTitle: 'Dismantle and Destroy RAID {device}?',
       destroyRaidDesc:
-        'This will forcefully unmount the array, stop it, and erase RAID superblocks from all member disks so they become free to use. All data will be lost.',
+        'This will unmount the array, stop it, and erase RAID superblocks from all member disks so they become free to use. All data will be lost.',
       raidDestroyed: 'RAID array dismantled and member disks cleared',
       unmountDisk: 'Unmount',
       unmountDiskTitle: 'Unmount Disk {path}?',
@@ -3030,6 +3136,9 @@ export const messages = {
       section_branding: 'Branding',
       section_metrics: 'Metrics',
       section_containers: 'Containers',
+      section_high_availability: 'High availability',
+      section_cluster: 'Cluster',
+      section_modules: 'Modules',
       prometheusHelperTitle: 'Prometheus / OpenMetrics Scraper Configuration',
       prometheusHelperDesc:
         'Standard metrics export endpoint compatible with Prometheus, VictoriaMetrics, Grafana Alloy, Telegraf and Datadog.',
@@ -3659,6 +3768,7 @@ export const messages = {
         restoreDefine: 'Defining VM…',
         restoreExtract: 'Extracting {name} ({i}/{n})…',
         checkpoint: 'Creating checkpoint for {vm}…',
+        copyDisks: 'Copying the disks of {name} ({i}/{n})…',
         done: 'Completed',
         failed: 'Failed',
       },
@@ -3784,6 +3894,7 @@ export const messages = {
       searchVms: 'Search VMs…',
       noVmsMatch: 'No VMs match',
       noVmsFound: 'No VMs found',
+      vmGone: 'It no longer exists. Clear it to take it out of this target.',
       nSelected: '{n} selected',
       enabledDesc:
         'Disabled targets stay registered but no backups run against them — schedules skip them and Backup now is blocked.',
@@ -3836,9 +3947,21 @@ export const messages = {
       scheduleAdded: 'Schedule added',
       scheduleRemoved: 'Schedule removed',
       backupDone: 'Backup finished successfully',
+      batchPartial: 'Completed with errors',
+      batchCancelled: 'Backup cancelled',
       backupFailed: 'Backup failed',
+      snapshotsOmitted:
+        'Snapshots of {name} left out because it was running: {snapshots}. Shut it down before the backup to include them.',
+      snapshotsUnsupported:
+        'Snapshots of {name} left out because the archive cannot hold its disk layers: {snapshots}. The current state of its disks is complete.',
+      incrementalVmOff:
+        '{name} was off, so its whole disks were copied instead of only the changes.',
+      snapshotsNotRestored:
+        'Snapshots not restored: {snapshots}. The disks have the state of the last copy.',
+      layerMissing:
+        'The copy lacks a layer of the disk ({layer}): the VM may not start or may miss data.',
       incrementalFallbackFull:
-        'Incremental backup unavailable (remote target or libvirt not wired); degraded to full backup',
+        'Incremental backup unavailable (remote or encrypted destination, or libvirt not wired); degraded to full backup',
       loadFailed: 'Failed to load backup state: {error}',
       listFilesFailed: 'Failed to list files for target: {error}',
       verifyOk: 'OK · {name} · sha256 {hash}…',
@@ -3880,6 +4003,15 @@ export const messages = {
       pbsFingerprint: 'TLS fingerprint',
       pbsAuthId: 'Auth ID',
       pbsBackupId: 'Backup ID',
+      encryptArchives: 'Encrypt the archives',
+      encryptionPassphrase: 'Passphrase (12 characters or more)',
+      encryptionPassphraseShort: 'The encryption passphrase needs at least {n} characters.',
+      encryptionWarning:
+        'Keep this passphrase somewhere other than this server. If you lose the server and the passphrase, nobody can open these backups.',
+      encryptionNoIncremental: 'Encrypted destinations always make full backups.',
+      encryptionOffHint:
+        'New backups will not be encrypted. The existing ones can still be restored.',
+      encryptedBadge: 'Encrypted',
       pbsEncryptionKey: 'Encryption key',
       pbsHint:
         'Format: user@realm@host:datastore or token@realm!id@host:datastore. Backup ID defaults to "webkvm". Password and encryption key are write-only (leave blank when editing to keep the current value).',
@@ -3897,10 +4029,25 @@ export const messages = {
       verifyFailed: 'Verification failed: {error}',
       verifiedAt: 'Verified at',
       pathRequired: 'A path is required',
+      testOk: 'Connected: the target can be used.',
       testing: 'Testing…',
       test: 'Test connection',
       runLabel: 'Backup run · {date}',
       runFiles: '{n} file{s} · {size}',
+      browse: {
+        action: 'Browse files',
+        title: 'Files in this backup',
+        opening: 'Opening the backup. Large disks can take several minutes.',
+        path: 'Current folder',
+        download: 'Download',
+        downloadName: 'Download {name}',
+        downloadFolder: 'Download folder',
+        preparing: 'Preparing the download; it starts on its own.',
+        empty: 'This folder is empty.',
+        truncated: 'Only the first {n} items are shown.',
+        link: 'link',
+        pickVm: 'This run has several instances. Choose one:',
+      },
       restoreRun: 'Restore run',
       deleteRun: 'Delete run',
       runDeleted: '{n} file(s) deleted',
@@ -4102,6 +4249,27 @@ export const messages = {
       createToken: 'Create Token',
       revoke: 'Revoke',
       deleteToken: 'Delete',
+      tokenAccess: 'Access',
+      tokenAccessFull: 'Full: everything your account can do',
+      tokenAccessLimited: 'Limited to what you choose',
+      tokenScopeNever:
+        'A limited token never opens consoles, runs commands in guests, exports disks, restores backups or touches users, tokens or settings.',
+      tokenScopeNone: 'Choose at least one permission.',
+      tokenFullBadge: 'Full access',
+      tokenScopes: {
+        read: 'View instances, storage, networks, nodes and backups',
+        metrics: 'View host and instance metrics and alerts',
+        power: 'Start, stop and restart instances',
+        vms: 'Create, change and delete instances (includes viewing and power)',
+        backup: 'Run and verify backups; it cannot restore or delete them',
+      },
+      tokenScopeShort: {
+        read: 'View',
+        metrics: 'Metrics',
+        power: 'Power',
+        vms: 'Instances',
+        backup: 'Backups',
+      },
       noTokens: 'No API tokens',
       tokenName: 'Name',
       mustChangePassword: 'You must change your password.',
@@ -4626,6 +4794,12 @@ export const messages = {
           quorum_needs_three_nodes:
             'Quorum needs at least three nodes; two are only allowed explicitly in Advanced mode.',
           module_not_installed: 'The Cluster/HA module is not installed or enabled.',
+          self_resolution:
+            'The name of this node points to itself (127.0.0.1 or 127.0.1.1) or to nothing, not to its address on the network.',
+          peer_pcsd_port:
+            'Some node does not answer on TCP 2224. Check that it is on, that pcsd is running and that its firewall lets it through.',
+          PROXMOX_MANAGED:
+            'This is a Proxmox VE host, which has a cluster of its own. Set up the WebKVM one in VMs.',
         },
         unknownBlocker: 'Blocked: {code}',
         warnings: {
@@ -4634,6 +4808,11 @@ export const messages = {
           quorum_needs_three_nodes:
             'Two-node cluster: losing one node loses quorum. Not recommended.',
           softdog_no_hardware_protection: 'softdog gives no protection if the kernel hangs.',
+          dynamic_address:
+            'The address of some node comes from DHCP. If the router gives it another one, that node is left out of the cluster. Give each node a fixed address, or reserve it in the router.',
+          corosync_default_config:
+            'This node still has the corosync.conf of the package. Follow the manual step below.',
+          pcs_version: 'WebKVM has not been tested with the pcs version of this node.',
         },
         unknownWarning: 'Warning: {code}',
         join: {
@@ -5809,6 +5988,9 @@ export const messages = {
       heightPresetTitle: 'Set height to {height}px',
     },
     audit: {
+      forwardOk: 'Syslog: up to date',
+      forwardPending: 'Syslog: {n} waiting',
+      forwardFailing: 'Syslog: not delivering ({n} waiting)',
       actions: {
         appliance_create: 'Appliance created',
         appliance_delete: 'Appliance deleted',
@@ -5828,6 +6010,10 @@ export const messages = {
         backup_restore: 'Backup restored',
         backup_restore_failed: 'Backup restore failed',
         backup_run_delete: 'Backup run deleted',
+        backup_browse: 'Backup opened to read files',
+        backup_file_download: 'File downloaded from a backup',
+        vm_protection_set: 'Deletion protection changed',
+        vm_expiry_set: 'Expiry changed',
         backup_run_started: 'Backup started',
         backup_vm_run_started: 'VM backup started',
         backup_schedule_create: 'Backup schedule created',
@@ -6106,7 +6292,8 @@ export const messages = {
       prefixPlaceholder: 'e.g. web-worker',
       previewLabel: 'Name Preview:',
       linkedClone: 'Linked Clone (Copy-on-Write)',
-      linkedDesc: 'Instant and space-saving; shares the base disk as read-only.',
+      linkedDesc:
+        'Instant and space-saving. The clones keep reading from the disk of this VM, which cannot be started while they exist.',
       autostartLabel: 'Start clones after creation',
       autostartDesc: 'Immediately boots each virtual machine once provisioned.',
       cancel: 'Cancel',
@@ -6162,6 +6349,10 @@ export const messages = {
           'A network bridge required by the VM does not exist on the destination node. Create the matching bridge there or update the VM network interface.',
         migration_dest_firmware_missing:
           'UEFI (OVMF) or TPM (swtpm) firmware required by the VM is missing on the destination node. Install the required firmware packages on the destination.',
+        migration_not_shared:
+          'A disk or an ISO of the VM is not on storage that both nodes share. Both need the same NFS or SMB pool, with the same path. Move the disk to one, eject the ISO, or migrate live without shared storage, which copies the disks.',
+        migration_dest_disk_exists:
+          'The migration would overwrite a file that the destination node already has. Check whose disk it is and rename or delete it there, or choose shared storage if both nodes use the same disks.',
         migration_dest_storage_missing:
           'The destination node does not have the VM disk or ISO at the same path. Move the disk to shared storage or eject local ISOs first, then try again.',
         migration_storage_permission:
@@ -6841,6 +7032,7 @@ export const messages = {
       reasons: {
         disk_not_on_replicated_storage:
           'A disk is not on replicated storage, so it would be lost with its node.',
+        cd_not_on_replicated_storage: 'It has a CD in the drive that is only on this node.',
         xml_not_on_replicated_storage: 'The VM definition file is not on replicated storage.',
         drbd_not_uptodate: 'The replicated storage (DRBD) is not up to date on every node.',
         pool_not_shared: 'The storage pool is not shared between the cluster nodes.',
@@ -6858,6 +7050,8 @@ export const messages = {
       fixes: {
         disk_not_on_replicated_storage:
           'Move the disks to a replicated or shared pool (DRBD, LINSTOR or Ceph), then try again.',
+        cd_not_on_replicated_storage:
+          'Eject the CD. The cloud-init one is only needed the first time that the VM starts.',
         xml_not_on_replicated_storage:
           'Keep the VM definition on the replicated file system of the cluster.',
         drbd_not_uptodate:
@@ -6881,7 +7075,8 @@ export const messages = {
         incus_healing_enabled:
           'Incus automatic healing is on and would fight Pacemaker. Turn it off first (set it to 0).',
         incus_member_not_online: 'The Incus member that hosts this instance is not online.',
-        control_plane_unhealthy: 'The WebKVM control plane resources are not healthy.',
+        control_plane_unhealthy:
+          'The WebKVM panel itself is not in HA, or its resources are failing. See section 8.6 of the HA guide.',
         drbd_not_uptodate: 'The replicated storage (DRBD) is not up to date.',
         not_eligible: 'This workload does not meet the HA requirements (see below).',
         pacemaker_unavailable: 'Pacemaker is not answering on this node.',
@@ -7209,12 +7404,63 @@ export const messages = {
       },
     },
     apiErrors: {
+      diskUsedByVms:
+        'En {path} están los discos de estas VM: {vms}. Apágalas o quítales ese disco, y vuelve a intentarlo.',
+      diskInUse:
+        '{path} sigue en uso: tiene ficheros abiertos, o forma parte de la swap o de un volumen RAID, LVM, ZFS o btrfs.',
+      mountExists:
+        'En esa ruta ya hay algo montado, o systemd tiene una unidad para montarlo. Elige otra ruta.',
+      targetBusy:
+        'Una copia o una restauración está usando este destino, o su carpeta tiene ficheros abiertos. Vuelve a intentarlo cuando termine.',
+      storageDown:
+        'El almacenamiento que hace falta no está disponible. Comprueba que su servidor esté encendido y accesible.',
+      stopNeedsStorage:
+        'La VM no se puede parar mientras su almacenamiento no esté disponible: libvirt se quedaría esperándolo y no se podría gestionar ninguna otra VM. La VM sigue cuando vuelva el almacenamiento.',
+      volumesFixed:
+        'Los discos de este almacenamiento se crean, se borran y se redimensionan en su servidor (iSCSI), no desde WebKVM.',
+      vlanUnaware:
+        'Esta red no tiene en cuenta las etiquetas VLAN, así que la etiqueta no aislaría la instancia. Activa antes el filtrado VLAN en la red.',
+      poolSourceInUse: 'Otro grupo de almacenamiento ya usa esa carpeta o recurso compartido.',
+      networkStopped: 'Inicia la red antes de cambiarla.',
+      networkNotAtBoot:
+        'Esta red tiene la dirección del servidor, así que no se vuelve a crear al arrancar. Después de un reinicio, iníciala desde aquí o define el puente en la configuración de red del servidor.',
+      secureBootNeedsUefi: 'Secure Boot necesita firmware UEFI y el chipset Q35.',
+      noNetwork:
+        'No se ha elegido ninguna red y este servidor no tiene un bridge en su LAN que usar en su lugar. Elige una red o crea una en Redes.',
+      networkOfOmv:
+        'OpenMediaVault gestiona esta tarjeta. Crea el bridge en la web de OpenMediaVault, en Red > Interfaces: borra la entrada de la tarjeta, crea un puente sobre ella con la misma dirección y aplica los dos cambios a la vez. WebKVM lo usará.',
+      networkOfHost:
+        'Este puente es de la configuración de red del servidor, que decide cuándo arranca.',
+      clonesUnchecked:
+        'WebKVM no puede comprobar ahora si hay otros discos creados a partir de este, así que no lo toca. Inténtalo de nuevo cuando responda todo el almacenamiento.',
+      shareDown:
+        'La carpeta compartida de este destino no está disponible: su servidor no responde o no se ha podido montar. Revisa el servidor y vuelve a intentarlo.',
+      targetNotFound: 'Este destino de copia ya no existe.',
+      snapshotHasChildren:
+        'Esta instantánea no se puede borrar mientras tenga otras más recientes. Borra antes las más recientes.',
+      snapshotParentFirst:
+        'Esta instantánea se hizo con la VM encendida, sobre «{name}», que se hizo con la VM apagada. Borra antes «{name}»; esta se conserva.',
+      vmDisksBusy:
+        'Los discos de esta VM se están copiando, moviendo o fusionando. Vuelve a intentarlo cuando termine.',
+      vmHasLinkedClones:
+        'Hay otros discos que se apoyan en el de esta VM ({clones}), como los de los clones enlazados, y arrancarla los dañaría. Bórralos antes. Para conservar un clon, haz primero un clon completo de él.',
+      vmBeingCreated: 'Esta VM aún se está creando. Enciéndela cuando termine su tarea.',
+      vmIsTemplate:
+        'Esta instancia es una plantilla: clónala para usarla o quítale antes la marca de plantilla.',
+      vmAutostarts:
+        'Esta VM arranca sola, con el host o con el clúster, lo que dañaría sus clones enlazados. Desactívalo antes o haz un clon completo.',
+      vmHasSnapshots:
+        'Esta VM tiene instantáneas, que guardan dónde están sus discos. Bórralas antes de mover su almacenamiento.',
+      snapshotHasDependents:
+        'Un clon enlazado u otra rama de instantáneas depende de esta instantánea. Bórralo antes.',
       residual:
         'En ejecución en {active}. Queda una definición apagada en {inactive}. Comprueba ambos nodos antes de reintentar.',
       thawFailed:
         'Fallo crítico de copia. El invitado podría seguir congelado. Comprueba guest-fsfreeze-status de inmediato.',
       diskFull:
         'Espacio insuficiente. Libera espacio en el sistema de archivos indicado antes de reintentar.',
+      liveCopyNoSpace:
+        'No hay espacio para copiar los discos de la VM. Libera espacio donde están sus discos.',
       missingZstd: 'Instala zstd en el host WebKVM antes de restaurar.',
       invalidName:
         'El nombre del nodo no es válido. Usa letras, dígitos, puntos, guiones o guiones bajos.',
@@ -7243,6 +7489,28 @@ export const messages = {
       quotaExceededAfterMaterialization:
         'El disco superó tu cuota al crearlo. Se eliminó el disco.',
       systemMediaProtected: 'Los recursos del sistema están protegidos y no se pueden eliminar.',
+      guestfsMissing:
+        'Para leer ficheros de la copia de una máquina virtual, instala guestfish en este servidor (paquete libguestfs-tools en Debian/Ubuntu, guestfs-tools en Fedora, libguestfs en Arch).',
+      noFilesystem:
+        'No se ha encontrado ningún sistema de ficheros legible en esta copia. Los discos cifrados o sin formato no se pueden abrir.',
+      browseUnsupported:
+        'Este tipo de copia no se puede explorar. Los ficheros incrementales y de configuración necesitan una restauración normal.',
+      pathNotFound: 'Ese fichero o carpeta no está en la copia.',
+      browseNoSpace: 'No hay espacio libre suficiente en el servidor para abrir esta copia.',
+      backupPassphrase: 'La frase de cifrado guardada en este destino no abre la copia.',
+      backupNoKey:
+        'La copia está cifrada y este destino no tiene guardada ninguna frase de cifrado.',
+      backupFileMissing: 'El fichero de la copia ya no está en el destino.',
+      browseBusy: 'Ya hay dos copias abiertas. Cierra una y vuelve a intentarlo.',
+      browseClosed: 'La copia se cerró tras un rato sin uso. Ábrela otra vez.',
+      requestTimeout:
+        'El servidor ha tardado demasiado en responder. Comprueba que está en marcha y vuelve a intentarlo.',
+      ramExceedsHost: 'El servidor donde se ejecutaría esta instancia no tiene tanta RAM.',
+      tokenScope: 'Este token de API no tiene permiso para hacer eso.',
+      vmProtected: 'Esta instancia está protegida contra el borrado. Quita antes la protección.',
+      invalidExpiry: 'La fecha de caducidad debe ser futura y como mucho a 10 años.',
+      expiryLocalOnly: 'Pon la caducidad desde el WebKVM del nodo que ejecuta esta instancia.',
+      expiryHaManaged: 'Una instancia gestionada por alta disponibilidad no puede tener caducidad.',
       pacemakerManaged:
         'Esta instancia la gestiona Pacemaker. Usa pcs para arrancarla, pararla o eliminarla.',
     },
@@ -7418,13 +7686,12 @@ export const messages = {
       gotIt: 'Entendido',
     },
     passwordModal: {
-      title: 'Credenciales de la VM',
+      title: 'Credenciales',
       clipboardTemplate: 'Usuario: {username}\nContraseña: {password}',
       description: 'Guarda estas credenciales ahora. No se volverán a mostrar.',
       username: 'Usuario',
       password: 'Contraseña',
-      warning:
-        'Esta contraseña solo se mostrará una vez. Cópiala y guárdala de forma segura. La necesitarás para iniciar sesión en la VM por consola serie o SSH.',
+      warning: 'Las necesitas para entrar por la consola o por SSH.',
       copied: '¡Copiado!',
       copyCredentials: 'Copiar credenciales',
       savedIt: 'Ya la he guardado',
@@ -7574,7 +7841,7 @@ export const messages = {
       migrateLive: 'Migración en vivo (mantener en ejecución)',
       migrateSharedStorage: 'Ambos nodos acceden a las mismas rutas de disco',
       migrateSharedStorageDesc:
-        'Es obligatorio para migrar apagada. En ese modo solo se mueve la definición de la VM, no los discos.',
+        'Es obligatorio para migrar apagada, porque no se copian los discos. Sin él, la migración en vivo los copia y después los borra del nodo de origen.',
       migrated: '{name} migrada a {node}',
       noMigrateTarget: 'No hay otro nodo del cluster disponible para migrar',
       ipCopied: 'Copiado al portapapeles',
@@ -7606,6 +7873,8 @@ export const messages = {
       cloneFullDesc: 'Disco independiente. Más lento, ocupa todo el espacio.',
       cloneLinked: 'Clon enlazado',
       cloneLinkedDesc: 'Instantáneo, casi sin ocupar espacio al principio.',
+      cloneTpmWarning:
+        'El clon arranca con el TPM vacío. Si el disco usa BitLocker, ten a mano la clave de recuperación.',
       cloneLinkedWarning:
         'La nueva VM sigue leyendo del disco de la plantilla. Si borras o mueves la plantilla, dejará de funcionar.',
       gaugeToggle: 'Cambiar estilo de medidores CPU/RAM',
@@ -7643,6 +7912,9 @@ export const messages = {
       clone: 'Clonar',
       pacemakerBadge: 'HA · Pacemaker',
       pacemakerManaged: 'Gestionada por Pacemaker (solo lectura: usa pcs)',
+      bulkProtectedSkipped: 'Se omitieron {count} instancia(s) protegida(s) contra el borrado.',
+      expiredBadge: 'Caducada',
+      expiresSoonBadge: 'Caduca pronto',
       bulkActionSkipped: 'Se omitieron {count} instancia(s) gestionada(s) por Pacemaker.',
       exportBackup: 'Exportar copia',
       editSettings: 'Editar ajustes',
@@ -7794,7 +8066,7 @@ export const messages = {
       installCommandsPlaceholder: '# tus comandos de instalación...',
       provisioningResources: 'Aprovisionando recursos y almacenamiento...',
       newInstance: 'nueva instancia',
-      creatingInstance: 'Creando {kind}: {name}',
+      creatingInstance: 'Creando {name}',
       movingStorage: 'Moviendo almacenamiento: {name} → {pool}',
       unknownError: 'Error desconocido',
       networkDisconnected: 'Cable de red desconectado',
@@ -8151,8 +8423,8 @@ export const messages = {
       customImage: 'Personalizada / Otra…',
       lxcCredentialsLabel: 'Credenciales Incus / LXC',
       lxcCredentialsHelper: 'Acceso de primer arranque del contenedor',
-      lxcUserPlaceholder: 'usuario por defecto de la imagen',
-      lxcUserOptional: 'Deja el campo vacío para aplicar la contraseña al usuario root.',
+      lxcUserPlaceholder: 'root',
+      lxcUserOptional: 'Si lo dejas vacío, la contraseña es la de root.',
       cloudInitSudoNoPassword: 'Permitir sudo sin contraseña',
       cloudInitAnsibleSudo:
         'El preset de Ansible permite que el usuario creado ejecute cualquier comando como root sin contraseña.',
@@ -8162,7 +8434,7 @@ export const messages = {
       lxcRootDisk: 'Tamaño del disco raíz (GB)',
       lxcRootDiskHelper: 'Tamaño del sistema de archivos raíz del contenedor',
       general: 'General',
-      nameHelper: 'Identifica esta VM en las listas y en libvirt',
+      nameHelper: 'Así aparece en las listas',
       operatingSystem: 'Sistema operativo',
       osHelper: 'Usado para elegir controladores y valores por defecto',
       isoOptional: 'ISO (opcional)',
@@ -8178,7 +8450,8 @@ export const messages = {
       seabios: 'SeaBIOS',
       uefi: 'UEFI',
       secureBoot: 'Arranque seguro',
-      secureBootHelper: 'Requiere OVMF UEFI con soporte de arranque seguro',
+      secureBootHelper:
+        'Solo arranca sistemas firmados, como Windows y la mayoría de distribuciones Linux. Requiere UEFI.',
       toggleSecureBoot: 'Alternar arranque seguro',
       tpm: 'TPM',
       tpmHelper: 'TPM emulado (requiere swtpm en el host)',
@@ -8297,6 +8570,13 @@ export const messages = {
       startAtBoot: 'Arrancar al iniciar',
       startAtBootHelper: 'Arranca automáticamente cuando el demonio del host se inicia',
       serialOnly: 'Solo serial (sin vídeo)',
+      noNetworks: 'Este servidor aún no tiene ninguna red para las instancias.',
+      noNetworksHelp:
+        'WebKVM no crea redes por su cuenta y una instancia necesita una. En Redes puedes crear un bridge en tu LAN o una red privada con NAT; después vuelve aquí.',
+      noNetworksOpen: 'Abrir Redes',
+      noNetworksAsk: 'Pide a un administrador que cree una.',
+      networkRequired: 'Elige una red.',
+      networkChoose: 'Elige una red',
       networkHelper:
         'Un bridge del host pone la VM en tu LAN como una máquina física; una red NAT le da una dirección privada detrás de este host.',
       netGroupHost: 'Bridges del host',
@@ -8321,7 +8601,7 @@ export const messages = {
       diskSizeRange: 'Debe ser 1-1024 GB',
       fixErrors: 'Corrige los errores de arriba',
       errorLoadingData: 'Error al cargar los datos: {error}',
-      vmCreated: 'VM "{name}" creada',
+      vmCreated: 'Se ha creado "{name}"',
       configuringNetworkAndMetadata: 'Configurando redes y metadatos...',
       createError: 'Error al crear',
       createdWithCredentials: 'Instancia creada con credenciales generadas',
@@ -8332,7 +8612,7 @@ export const messages = {
       cloudInitSSHKey: 'Clave pública SSH',
       cloudInitUserHelper:
         'Usuario con permisos sudo. No usar nombres de sistema (root, admin...).',
-      cloudInitPasswordHelper: 'Contraseña para acceso por consola o SSH.',
+      cloudInitPasswordHelper: 'Para la consola, y para SSH si no pones una clave.',
       cloudInitPasswordPlaceholder: '6–64 caracteres',
       ciPasswordRequired: 'La contraseña es obligatoria para el aprovisionamiento de cloud-init',
       ciPasswordMin: 'La contraseña debe tener al menos 6 caracteres',
@@ -8410,6 +8690,10 @@ export const messages = {
       summaryTitle: 'Resumen de Configuración',
       cpuModeHostPassthrough: 'host-passthrough (rendimiento nativo)',
       networkVirtioRec: 'virtio (recomendado)',
+      networkE1000e: 'e1000e (Intel, ideal para Windows)',
+      networkE1000: 'e1000 (Intel antigua)',
+      networkRtl8139: 'rtl8139 (Realtek, muy compatible)',
+      networkPcnet: 'pcnet (AMD antigua)',
       diskBusVirtioRec: 'virtio (recomendado)',
       diskFormatQcow2Rec: 'qcow2 (recomendado)',
       errorUserNameNotAvailable: 'Nombre de usuario no disponible',
@@ -8460,6 +8744,21 @@ export const messages = {
       firewallHint:
         'Las redirecciones enrutan un puerto del host a esta VM. El SSH del host y la interfaz web nunca se pueden bloquear. Las reglas se aplican de forma atómica.',
       firewallSaved: 'Firewall actualizado',
+      protected: 'Protección contra borrado',
+      protectedDesc: 'Mientras esté activa, nadie puede borrar esta instancia.',
+      protectedBadge: 'Protegida',
+      protectedOn: 'Protección contra borrado activada',
+      protectedOff: 'Protección contra borrado desactivada',
+      expiryTitle: 'Fecha de caducidad',
+      expiryHint:
+        'En esa fecha WebKVM apaga la instancia y no la deja arrancar hasta que cambies o quites la fecha. Avisa 24 horas antes. No se borra nada.',
+      expiryRemove: 'Quitar fecha',
+      expirySaved: 'Fecha de caducidad guardada',
+      expiryRemoved: 'La instancia ya no caduca',
+      expiryPassed:
+        'Esta instancia ha caducado: no puede arrancar hasta que cambies o quites la fecha.',
+      expiresBadge: 'Caduca el {date}',
+      expiredBadge: 'Caducó el {date}',
       scheduleTitle: 'Programación de encendido e instantáneas',
       scheduleStart: 'Arrancar (cron)',
       scheduleStop: 'Apagar (cron)',
@@ -8614,14 +8913,14 @@ export const messages = {
       ramLabel: 'RAM (MB)',
       uptime: 'Tiempo activo',
       lineCount: '{count} líneas',
-      os: 'SO:',
-      chipset: 'Chipset:',
-      secureBoot: 'Arranque seguro:',
-      tpm: 'TPM:',
-      bios: 'BIOS:',
-      cpuMode: 'Modo CPU:',
-      video: 'Vídeo:',
-      boot: 'Arranque:',
+      os: 'SO',
+      chipset: 'Chipset',
+      secureBoot: 'Arranque seguro',
+      tpm: 'TPM',
+      bios: 'BIOS',
+      cpuMode: 'Modo CPU',
+      video: 'Vídeo',
+      boot: 'Arranque',
       hardDisk: 'Disco duro',
       cdrom: 'CDROM',
       network: 'Red',
@@ -8824,9 +9123,9 @@ export const messages = {
       cloneDesc:
         'Crea una nueva VM con la misma configuración y una copia completa de su(s) disco(s).',
       cloneRequiresShutoff: 'La VM debe estar apagada para clonar su disco de forma segura.',
-      linkedClone: 'Clon Vinculado (rápido)',
+      linkedClone: 'Clon enlazado (rápido)',
       linkedCloneHelperOn:
-        'Casi instantáneo, usa espacio mínimo adicional. El clon queda dependiente del disco origen — borrarlo o moverlo rompe el clon.',
+        'Casi instantáneo y apenas ocupa espacio. El clon sigue leyendo del disco de esta VM, así que esta VM no se puede arrancar mientras exista el clon.',
       linkedCloneHelperOff:
         'Copia completa e independiente del disco. Más lento y usa el espacio íntegro, pero sin dependencia de la VM origen.',
       cloudInitLiveHint: 'Se re-ejecutará en caliente si es posible',
@@ -9023,7 +9322,8 @@ export const messages = {
       biosTraditional: 'BIOS Tradicional (SeaBIOS)',
       uefiRecommended: 'UEFI OVMF (Recomendado)',
       firmwareHelperDesc:
-        'UEFI es requerido para TPM y Secure Boot; SeaBIOS es el modo BIOS clásico.',
+        'UEFI es requerido para TPM y Secure Boot; SeaBIOS es el modo BIOS clásico. Un cambio borra la lista de arranque del firmware.',
+      firmwareLocked: 'Apaga la VM para cambiar su firmware.',
       containerConsoleDesc:
         'Los contenedores Incus acceden directamente por terminal interactivo serial y no disponen de adaptadores de vídeo emulados.',
     },
@@ -9200,6 +9500,8 @@ export const messages = {
       deleteVolumeDesc:
         'Esto BORRARÁ los datos del disco en el grupo de almacenamiento "{pool}". No se puede deshacer.',
       noVolumesInPool: 'No hay volúmenes en este grupo de almacenamiento',
+      poolDown: 'Su servidor no responde o no está montado',
+      poolStopped: 'Parado',
       noPoolsHint:
         'Crea tu primer grupo de almacenamiento para guardar discos de máquinas virtuales e ISOs.',
       usedSpace: 'usados',
@@ -9304,7 +9606,7 @@ export const messages = {
       raidDestroyAction: 'Deshacer (Destruir)',
       destroyRaidTitle: '¿Deshacer y destruir RAID {device}?',
       destroyRaidDesc:
-        'Desmontará el arreglo forzosamente, lo detendrá y borrará los superbloques RAID de todos los discos miembros para liberarlos. Todos los datos se perderán.',
+        'Desmontará el arreglo, lo detendrá y borrará los superbloques RAID de todos los discos miembros para liberarlos. Todos los datos se perderán.',
       raidDestroyed: 'Arreglo RAID deshecho y discos miembros liberados',
       unmountDisk: 'Desmontar',
       unmountDiskTitle: '¿Desmontar disco {path}?',
@@ -10041,6 +10343,9 @@ export const messages = {
       section_branding: 'Marca',
       section_metrics: 'Métricas',
       section_containers: 'Contenedores',
+      section_high_availability: 'Alta disponibilidad',
+      section_cluster: 'Clúster',
+      section_modules: 'Módulos',
       prometheusHelperTitle: 'Configuración de Scraping para Prometheus / OpenMetrics',
       prometheusHelperDesc:
         'Punto de recolección de métricas estándar compatible con Prometheus, VictoriaMetrics, Grafana Alloy, Telegraf y Datadog.',
@@ -10685,6 +10990,7 @@ export const messages = {
         restoreDefine: 'Definiendo VM…',
         restoreExtract: 'Extrayendo {name} ({i}/{n})…',
         checkpoint: 'Creando checkpoint para {vm}…',
+        copyDisks: 'Copiando los discos de {name} ({i}/{n})…',
         done: 'Completado',
         failed: 'Falló',
       },
@@ -10809,6 +11115,7 @@ export const messages = {
       searchVms: 'Buscar VMs…',
       noVmsMatch: 'Ninguna VM coincide',
       noVmsFound: 'No se encontraron VMs',
+      vmGone: 'Ya no existe. Desmárcala para quitarla de este destino.',
       nSelected: '{n} seleccionadas',
       enabledDesc:
         'Los destinos desactivados siguen registrados pero no se les ejecuta ninguna copia: las programaciones los omiten y "Respaldar ahora" está bloqueado.',
@@ -10861,9 +11168,21 @@ export const messages = {
       scheduleAdded: 'Programación añadida',
       scheduleRemoved: 'Programación eliminada',
       backupDone: 'Copia completada con éxito',
+      batchPartial: 'Completada con errores',
+      batchCancelled: 'Copia cancelada',
       backupFailed: 'La copia falló',
+      snapshotsOmitted:
+        'Instantáneas de {name} no incluidas porque estaba encendida: {snapshots}. Apágala antes de la copia para incluirlas.',
+      snapshotsUnsupported:
+        'Instantáneas de {name} no incluidas porque el archivo no admite sus capas de disco: {snapshots}. El estado actual de los discos está completo.',
+      incrementalVmOff:
+        '{name} estaba apagada, así que se copiaron sus discos enteros y no solo los cambios.',
+      snapshotsNotRestored:
+        'Instantáneas no restauradas: {snapshots}. Los discos tienen el estado de la última copia.',
+      layerMissing:
+        'A la copia le falta una capa del disco ({layer}): la VM puede no arrancar o perder datos.',
       incrementalFallbackFull:
-        'Copia incremental no disponible (destino remoto o libvirt no conectado); degradada a copia completa',
+        'Copia incremental no disponible (destino remoto o cifrado, o libvirt no conectado); degradada a copia completa',
       loadFailed: 'No se pudo cargar el estado de copia: {error}',
       listFilesFailed: 'No se pudieron listar los archivos del destino: {error}',
       verifyOk: 'OK · {name} · sha256 {hash}…',
@@ -10905,6 +11224,15 @@ export const messages = {
       pbsFingerprint: 'Huella TLS',
       pbsAuthId: 'Auth ID',
       pbsBackupId: 'Backup ID',
+      encryptArchives: 'Cifrar las copias',
+      encryptionPassphrase: 'Contraseña de cifrado (12 caracteres o más)',
+      encryptionPassphraseShort: 'La contraseña de cifrado necesita al menos {n} caracteres.',
+      encryptionWarning:
+        'Guarda esta contraseña fuera de este servidor. Si pierdes el servidor y la contraseña, nadie podrá abrir estas copias.',
+      encryptionNoIncremental: 'Los destinos cifrados hacen siempre copias completas.',
+      encryptionOffHint:
+        'Las copias nuevas no irán cifradas. Las que ya existen se podrán seguir restaurando.',
+      encryptedBadge: 'Cifrado',
       pbsEncryptionKey: 'Clave de cifrado',
       pbsHint:
         'Formato: usuario@realm@host:datastore o token@realm!id@host:datastore. El Backup ID por defecto es "webkvm". La contraseña y la clave de cifrado son de solo escritura (déjalas vacías al editar para conservar el valor actual).',
@@ -10922,10 +11250,25 @@ export const messages = {
       verifyFailed: 'Verificación fallida: {error}',
       verifiedAt: 'Verificada en',
       pathRequired: 'Se requiere una ruta',
+      testOk: 'Conexión correcta: el destino se puede usar.',
       testing: 'Comprobando…',
       test: 'Probar conexión',
       runLabel: 'Ejecución de copia · {date}',
       runFiles: '{n} archivo{s} · {size}',
+      browse: {
+        action: 'Explorar ficheros',
+        title: 'Ficheros de esta copia',
+        opening: 'Abriendo la copia. Con discos grandes puede tardar varios minutos.',
+        path: 'Carpeta actual',
+        download: 'Descargar',
+        downloadName: 'Descargar {name}',
+        downloadFolder: 'Descargar carpeta',
+        preparing: 'Preparando la descarga; empieza sola.',
+        empty: 'Esta carpeta está vacía.',
+        truncated: 'Solo se muestran los primeros {n} elementos.',
+        link: 'enlace',
+        pickVm: 'Esta ejecución tiene varias instancias. Elige una:',
+      },
       restoreRun: 'Restaurar ejecución',
       deleteRun: 'Borrar ejecución',
       runDeleted: '{n} archivo(s) borrados',
@@ -11129,6 +11472,27 @@ export const messages = {
       createToken: 'Crear token',
       revoke: 'Revocar',
       deleteToken: 'Borrar',
+      tokenAccess: 'Acceso',
+      tokenAccessFull: 'Completo: todo lo que puede tu cuenta',
+      tokenAccessLimited: 'Limitado a lo que elijas',
+      tokenScopeNever:
+        'Un token limitado nunca abre consolas, ni ejecuta órdenes en las máquinas, ni exporta discos, ni restaura copias, ni toca usuarios, tokens o ajustes.',
+      tokenScopeNone: 'Elige al menos un permiso.',
+      tokenFullBadge: 'Acceso completo',
+      tokenScopes: {
+        read: 'Ver instancias, almacenamiento, redes, nodos y copias',
+        metrics: 'Ver métricas y alertas del host y de las instancias',
+        power: 'Arrancar, parar y reiniciar instancias',
+        vms: 'Crear, cambiar y borrar instancias (incluye ver y encender)',
+        backup: 'Lanzar y verificar copias; no puede restaurarlas ni borrarlas',
+      },
+      tokenScopeShort: {
+        read: 'Ver',
+        metrics: 'Métricas',
+        power: 'Encendido',
+        vms: 'Instancias',
+        backup: 'Copias',
+      },
       noTokens: 'No hay tokens de API',
       tokenName: 'Nombre',
       mustChangePassword: 'Debes cambiar tu contraseña.',
@@ -11664,6 +12028,12 @@ export const messages = {
           quorum_needs_three_nodes:
             'El quórum necesita al menos tres nodos; dos solo se permiten explícitamente en modo Avanzado.',
           module_not_installed: 'El módulo Cluster/HA no está instalado o activado.',
+          self_resolution:
+            'El nombre de este nodo apunta a sí mismo (127.0.0.1 o 127.0.1.1) o a nada, no a su dirección en la red.',
+          peer_pcsd_port:
+            'Algún nodo no contesta en TCP 2224. Comprueba que esté encendido, que pcsd esté en marcha y que su cortafuegos lo permita.',
+          PROXMOX_MANAGED:
+            'Este host es un Proxmox VE, que tiene su propio clúster. Monta el de WebKVM en VMs.',
         },
         unknownBlocker: 'Bloqueado: {code}',
         warnings: {
@@ -11672,6 +12042,11 @@ export const messages = {
           quorum_needs_three_nodes:
             'Clúster de dos nodos: perder uno pierde el quórum. No recomendado.',
           softdog_no_hardware_protection: 'softdog no protege si el kernel se bloquea.',
+          dynamic_address:
+            'La dirección de algún nodo viene de DHCP. Si el router le da otra, ese nodo se queda fuera del clúster. Pon una dirección fija a cada nodo o resérvala en el router.',
+          corosync_default_config:
+            'Este nodo tiene todavía el corosync.conf del paquete. Sigue el paso manual de abajo.',
+          pcs_version: 'WebKVM no se ha probado con la versión de pcs de este nodo.',
         },
         unknownWarning: 'Aviso: {code}',
         join: {
@@ -12876,6 +13251,9 @@ export const messages = {
       heightPresetTitle: 'Fijar altura en {height}px',
     },
     audit: {
+      forwardOk: 'Syslog: al día',
+      forwardPending: 'Syslog: {n} en espera',
+      forwardFailing: 'Syslog: sin entregar ({n} en espera)',
       actions: {
         appliance_create: 'Appliance creado',
         appliance_delete: 'Appliance eliminado',
@@ -12895,6 +13273,10 @@ export const messages = {
         backup_restore: 'Copia restaurada',
         backup_restore_failed: 'Fallo al restaurar copia',
         backup_run_delete: 'Ejecución de copia eliminada',
+        backup_browse: 'Copia abierta para leer ficheros',
+        backup_file_download: 'Fichero descargado de una copia',
+        vm_protection_set: 'Protección contra borrado cambiada',
+        vm_expiry_set: 'Caducidad cambiada',
         backup_run_started: 'Copia iniciada',
         backup_vm_run_started: 'Copia de VM iniciada',
         backup_schedule_create: 'Programación de copia creada',
@@ -13176,8 +13558,9 @@ export const messages = {
       prefixLabel: 'Prefijo de Nombre',
       prefixPlaceholder: 'ej. web-worker',
       previewLabel: 'Vista Previa de Nombres:',
-      linkedClone: 'Linked Clone (Copy-on-Write)',
-      linkedDesc: 'Instantáneo y ahorra espacio; comparte el disco base como solo lectura.',
+      linkedClone: 'Clon enlazado (copia al escribir)',
+      linkedDesc:
+        'Instantáneo y ahorra espacio. Los clones siguen leyendo del disco de esta VM, que no se puede arrancar mientras existan.',
       autostartLabel: 'Arrancar clones tras crearlos',
       autostartDesc: 'Inicia de inmediato cada máquina virtual una vez aprovisionada.',
       cancel: 'Cancelar',
@@ -13233,6 +13616,10 @@ export const messages = {
           'Falta un puente de red (bridge) en el nodo destino requerido por esta VM. Crea ese bridge en el destino o cambia la interfaz de red de la VM.',
         migration_dest_firmware_missing:
           'Falta el firmware UEFI (OVMF) o TPM (swtpm) en el nodo destino. Instala los paquetes de firmware necesarios en el destino.',
+        migration_not_shared:
+          'Un disco o una ISO de la VM no está en un almacenamiento que compartan los dos nodos. Los dos necesitan el mismo pool NFS o SMB, con la misma ruta. Mueve el disco a uno, expulsa la ISO o migra en vivo sin almacenamiento compartido, que copia los discos.',
+        migration_dest_disk_exists:
+          'La migración sobrescribiría un archivo que el nodo de destino ya tiene. Comprueba de quién es ese disco y renómbralo o bórralo allí, o elige almacenamiento compartido si los dos nodos usan los mismos discos.',
         migration_dest_storage_missing:
           'El nodo destino no encuentra el disco o la ISO de la VM en la misma ruta. Mueve el disco a almacenamiento compartido o expulsa las ISOs locales antes de migrar.',
         migration_storage_permission:
@@ -13918,6 +14305,7 @@ export const messages = {
       reasons: {
         disk_not_on_replicated_storage:
           'Un disco no está en almacenamiento replicado, así que se perdería con su nodo.',
+        cd_not_on_replicated_storage: 'Tiene en la unidad un CD que solo está en este nodo.',
         xml_not_on_replicated_storage:
           'El fichero de definición de la VM no está en almacenamiento replicado.',
         drbd_not_uptodate: 'El almacenamiento replicado (DRBD) no está al día en todos los nodos.',
@@ -13936,6 +14324,8 @@ export const messages = {
       fixes: {
         disk_not_on_replicated_storage:
           'Mueve los discos a un pool replicado o compartido (DRBD, LINSTOR o Ceph) y vuelve a intentarlo.',
+        cd_not_on_replicated_storage:
+          'Expulsa el CD. El de cloud-init solo hace falta la primera vez que arranca la VM.',
         xml_not_on_replicated_storage:
           'Mantén la definición de la VM en el sistema de ficheros replicado del clúster.',
         drbd_not_uptodate:
@@ -13959,7 +14349,8 @@ export const messages = {
         incus_healing_enabled:
           'La sanación automática de Incus está activa y chocaría con Pacemaker. Desactívala antes (ponla a 0).',
         incus_member_not_online: 'El miembro de Incus que aloja esta instancia no está en línea.',
-        control_plane_unhealthy: 'Los recursos del plano de control de WebKVM no están sanos.',
+        control_plane_unhealthy:
+          'El propio panel de WebKVM no está en HA, o sus recursos fallan. Consulta la sección 8.6 de la guía de HA.',
         drbd_not_uptodate: 'El almacenamiento replicado (DRBD) no está al día.',
         not_eligible: 'Esta carga no cumple los requisitos de HA (mira abajo).',
         pacemaker_unavailable: 'Pacemaker no responde en este nodo.',
@@ -14290,12 +14681,64 @@ export const messages = {
       },
     },
     apiErrors: {
+      diskUsedByVms:
+        "A {path} hi ha els discs d'aquestes VM: {vms}. Apaga-les o treu-los aquest disc, i torna-ho a provar.",
+      diskInUse:
+        "{path} encara està en ús: té fitxers oberts, o forma part de la swap o d'un volum RAID, LVM, ZFS o btrfs.",
+      mountExists:
+        'En aquesta ruta ja hi ha alguna cosa muntada, o systemd té una unitat per muntar-la. Tria una altra ruta.',
+      targetBusy:
+        'Una còpia o una restauració està fent servir aquesta destinació, o la seva carpeta té fitxers oberts. Torna-ho a provar quan acabi.',
+      storageDown:
+        "L'emmagatzematge que cal no està disponible. Comprova que el seu servidor estigui encès i accessible.",
+      stopNeedsStorage:
+        "La VM no es pot aturar mentre el seu emmagatzematge no estigui disponible: libvirt es quedaria esperant-lo i no es podria gestionar cap altra VM. La VM continua quan torni l'emmagatzematge.",
+      volumesFixed:
+        "Els discos d'aquest emmagatzematge es creen, s'esborren i es redimensionen al seu servidor (iSCSI), no des de WebKVM.",
+      vlanUnaware:
+        "Aquesta xarxa no té en compte les etiquetes VLAN, així que l'etiqueta no aïllaria la instància. Activa abans el filtratge VLAN a la xarxa.",
+      poolSourceInUse:
+        "Un altre grup d'emmagatzematge ja fa servir aquesta carpeta o recurs compartit.",
+      networkStopped: 'Inicia la xarxa abans de canviar-la.',
+      networkNotAtBoot:
+        "Aquesta xarxa té l'adreça del servidor, així que no es torna a crear en arrencar. Després d'un reinici, inicia-la des d'aquí o defineix el pont a la configuració de xarxa del servidor.",
+      secureBootNeedsUefi: 'Secure Boot necessita firmware UEFI i el xipset Q35.',
+      noNetwork:
+        "No s'ha triat cap xarxa i aquest servidor no té cap bridge a la seva LAN per fer-lo servir. Tria una xarxa o crea'n una a Xarxes.",
+      networkOfOmv:
+        "OpenMediaVault gestiona aquesta targeta. Crea el bridge al web d'OpenMediaVault, a Xarxa > Interfícies: esborra l'entrada de la targeta, crea un pont a sobre amb la mateixa adreça i aplica els dos canvis alhora. WebKVM el farà servir.",
+      networkOfHost:
+        'Aquest pont és de la configuració de xarxa del servidor, que decideix quan arrenca.',
+      clonesUnchecked:
+        "WebKVM no pot comprovar ara si hi ha altres discos creats a partir d'aquest, així que no el toca. Torna-ho a provar quan respongui tot l'emmagatzematge.",
+      shareDown:
+        "La carpeta compartida d'aquesta destinació no està disponible: el seu servidor no respon o no s'ha pogut muntar. Revisa el servidor i torna-ho a provar.",
+      targetNotFound: 'Aquesta destinació de còpia ja no existeix.',
+      snapshotHasChildren:
+        'Aquesta instantània no es pot esborrar mentre en tingui de més recents. Esborra abans les més recents.',
+      snapshotParentFirst:
+        'Aquesta instantània es va fer amb la VM engegada, sobre «{name}», que es va fer amb la VM aturada. Esborra abans «{name}»; aquesta es conserva.',
+      vmDisksBusy:
+        "Els discs d'aquesta VM s'estan copiant, movent o fusionant. Torna-ho a provar quan acabi.",
+      vmHasLinkedClones:
+        "Hi ha altres discs que es basen en el d'aquesta VM ({clones}), com els dels clons enllaçats, i engegar-la els faria malbé. Esborra'ls abans. Per conservar un clon, fes-ne primer un clon complet.",
+      vmBeingCreated: 'Aquesta VM encara s’està creant. Engega-la quan acabi la seva tasca.',
+      vmIsTemplate:
+        'Aquesta instància és una plantilla: clona-la per fer-la servir o treu-li abans la marca de plantilla.',
+      vmAutostarts:
+        "Aquesta VM arrenca sola, amb l'amfitrió o amb el clúster, cosa que faria malbé els seus clons enllaçats. Desactiva-ho abans o fes un clon complet.",
+      vmHasSnapshots:
+        "Aquesta VM té instantànies, que guarden on són els seus discs. Esborra-les abans de moure'n l'emmagatzematge.",
+      snapshotHasDependents:
+        "Un clon enllaçat o una altra branca d'instantànies depèn d'aquesta instantània. Esborra'l abans.",
       residual:
         'En execució a {active}. Queda una definició apagada a {inactive}. Comprova els dos nodes abans de tornar-ho a provar.',
       thawFailed:
         'Error crític de còpia. El convidat podria continuar congelat. Comprova guest-fsfreeze-status immediatament.',
       diskFull:
         'Espai insuficient. Allibera espai al sistema de fitxers indicat abans de tornar-ho a provar.',
+      liveCopyNoSpace:
+        'No hi ha espai per copiar els discos de la VM. Allibera espai on té els discos.',
       missingZstd: 'Instal·la zstd al host WebKVM abans de restaurar.',
       invalidName:
         'El nom del node no és vàlid. Usa lletres, dígits, punts, guions o guions baixos.',
@@ -14323,6 +14766,28 @@ export const messages = {
       quotaExceededAfterMaterialization:
         'El disc ha superat la quota en crear-se. S’ha eliminat el disc.',
       systemMediaProtected: 'Els recursos del sistema estan protegits i no es poden eliminar.',
+      guestfsMissing:
+        "Per llegir fitxers de la còpia d'una màquina virtual, instal·la guestfish en aquest servidor (paquet libguestfs-tools a Debian/Ubuntu, guestfs-tools a Fedora, libguestfs a Arch).",
+      noFilesystem:
+        "No s'ha trobat cap sistema de fitxers llegible en aquesta còpia. Els discos xifrats o sense format no es poden obrir.",
+      browseUnsupported:
+        'Aquest tipus de còpia no es pot explorar. Els fitxers incrementals i de configuració necessiten una restauració normal.',
+      pathNotFound: 'Aquest fitxer o carpeta no és a la còpia.',
+      browseNoSpace: 'No hi ha prou espai lliure al servidor per obrir aquesta còpia.',
+      backupPassphrase: 'La frase de xifratge desada en aquesta destinació no obre la còpia.',
+      backupNoKey: 'La còpia està xifrada i aquesta destinació no té desada cap frase de xifratge.',
+      backupFileMissing: 'El fitxer de la còpia ja no és a la destinació.',
+      browseBusy: "Ja hi ha dues còpies obertes. Tanca'n una i torna-ho a provar.",
+      browseClosed: "La còpia es va tancar després d'una estona sense ús. Torna-la a obrir.",
+      requestTimeout:
+        'El servidor ha trigat massa a respondre. Comprova que està en marxa i torna-ho a provar.',
+      ramExceedsHost: "El servidor on s'executaria aquesta instància no té tanta RAM.",
+      tokenScope: "Aquest token d'API no té permís per fer això.",
+      vmProtected:
+        'Aquesta instància està protegida contra l’esborrat. Treu-ne abans la protecció.',
+      invalidExpiry: 'La data de caducitat ha de ser futura i com a molt a 10 anys.',
+      expiryLocalOnly: 'Posa la caducitat des del WebKVM del node que executa aquesta instància.',
+      expiryHaManaged: 'Una instància gestionada per alta disponibilitat no pot tenir caducitat.',
       pacemakerManaged:
         'Aquesta instància la gestiona Pacemaker. Fes servir pcs per arrencar-la, aturar-la o eliminar-la.',
     },
@@ -14498,13 +14963,12 @@ export const messages = {
       gotIt: 'Entesos',
     },
     passwordModal: {
-      title: 'Credencials de la VM',
+      title: 'Credencials',
       clipboardTemplate: 'Usuari: {username}\nContrasenya: {password}',
       description: 'Desa aquestes credencials ara. No es tornaran a mostrar.',
       username: 'Usuari',
       password: 'Contrasenya',
-      warning:
-        'Aquesta contrasenya només es mostrarà una vegada. Copia-la i desa-la de forma segura. La necessitaràs per iniciar sessió a la VM per consola sèrie o SSH.',
+      warning: 'Les necessites per entrar per la consola o per SSH.',
       copied: 'Copiat!',
       copyCredentials: 'Copia les credencials',
       savedIt: 'Ja les he desat',
@@ -14654,7 +15118,7 @@ export const messages = {
       migrateLive: 'Migració en viu (mantenir en execució)',
       migrateSharedStorage: 'Tots dos nodes accedeixen a les mateixes rutes de disc',
       migrateSharedStorageDesc:
-        'És obligatori per migrar apagada. En aquest mode només es mou la definició de la VM, no els discos.',
+        'És obligatori per migrar apagada, perquè no es copien els discos. Sense això, la migració en viu els copia i després els esborra del node d’origen.',
       migrated: '{name} migrada a {node}',
       noMigrateTarget: 'No hi ha cap altre node del clúster disponible per migrar',
       ipCopied: 'Copiat al porta-retalls',
@@ -14686,6 +15150,8 @@ export const messages = {
       cloneFullDesc: "Disc independent. Més lent, ocupa tot l'espai.",
       cloneLinked: 'Clon enllaçat',
       cloneLinkedDesc: 'Instantani, gairebé sense ocupar espai al principi.',
+      cloneTpmWarning:
+        'El clon arrenca amb el TPM buit. Si el disc utilitza BitLocker, tingues a mà la clau de recuperació.',
       cloneLinkedWarning:
         'La nova VM continua llegint del disc de la plantilla. Si esborres o mous la plantilla, deixarà de funcionar.',
       gaugeToggle: "Canvia l'estil dels mesuradors CPU/RAM",
@@ -14723,6 +15189,9 @@ export const messages = {
       clone: 'Clona',
       pacemakerBadge: 'HA · Pacemaker',
       pacemakerManaged: 'Gestionada per Pacemaker (només lectura: fes servir pcs)',
+      bulkProtectedSkipped: 'S’han omès {count} instància(es) protegida(es) contra l’esborrat.',
+      expiredBadge: 'Caducada',
+      expiresSoonBadge: 'Caduca aviat',
       bulkActionSkipped: 'S’han omès {count} instància(es) gestionada(es) per Pacemaker.',
       exportBackup: 'Exporta la còpia',
       editSettings: 'Edita la configuració',
@@ -14874,7 +15343,7 @@ export const messages = {
       installCommandsPlaceholder: "# les teves ordres d'instal·lació...",
       provisioningResources: 'Aprovisionant recursos i emmagatzematge...',
       newInstance: 'nova instància',
-      creatingInstance: 'Creant {kind}: {name}',
+      creatingInstance: 'Creant {name}',
       movingStorage: "Movent l'emmagatzematge: {name} → {pool}",
       unknownError: 'Error desconegut',
       networkDisconnected: 'Cable de xarxa desconnectat',
@@ -15231,8 +15700,8 @@ export const messages = {
       customImage: 'Personalitzada / Altres…',
       lxcCredentialsLabel: 'Credencials Incus / LXC',
       lxcCredentialsHelper: 'Accés de primer arrencada del contenidor',
-      lxcUserPlaceholder: 'usuari per defecte de la imatge',
-      lxcUserOptional: 'Deixa el camp buit per aplicar la contrasenya a l’usuari root.',
+      lxcUserPlaceholder: 'root',
+      lxcUserOptional: 'Si el deixes buit, la contrasenya és la de root.',
       cloudInitSudoNoPassword: 'Permet sudo sense contrasenya',
       cloudInitAnsibleSudo:
         'El preajust d’Ansible permet que l’usuari creat executi qualsevol ordre com a root sense contrasenya.',
@@ -15242,7 +15711,7 @@ export const messages = {
       lxcRootDisk: 'Mida del disc arrel (GB)',
       lxcRootDiskHelper: 'Mida del sistema de fitxers arrel del contenidor',
       general: 'General',
-      nameHelper: 'Identifica aquesta VM a les llistes i a libvirt',
+      nameHelper: 'Així apareix a les llistes',
       operatingSystem: 'Sistema operatiu',
       osHelper: 'Fet servir per triar controladors i valors per defecte',
       isoOptional: 'ISO (opcional)',
@@ -15258,7 +15727,8 @@ export const messages = {
       seabios: 'SeaBIOS',
       uefi: 'UEFI',
       secureBoot: 'Arrencada segura',
-      secureBootHelper: "Requereix OVMF UEFI amb suport d'arrencada segura",
+      secureBootHelper:
+        'Només arrenca sistemes signats, com Windows i la majoria de distribucions Linux. Requereix UEFI.',
       toggleSecureBoot: "Alterna l'arrencada segura",
       tpm: 'TPM',
       tpmHelper: "TPM emulat (requereix swtpm a l'host)",
@@ -15377,6 +15847,13 @@ export const messages = {
       startAtBoot: 'Arrencar en iniciar',
       startAtBootHelper: "Arrenca automàticament quan el dimoni de l'amfitrió s'inicia",
       serialOnly: 'Només serial (sense vídeo)',
+      noNetworks: 'Aquest servidor encara no té cap xarxa per a les instàncies.',
+      noNetworksHelp:
+        'WebKVM no crea xarxes pel seu compte i una instància en necessita una. A Xarxes pots crear un bridge a la teva LAN o una xarxa privada amb NAT; després torna aquí.',
+      noNetworksOpen: 'Obre Xarxes',
+      noNetworksAsk: 'Demana a un administrador que en creï una.',
+      networkRequired: 'Tria una xarxa.',
+      networkChoose: 'Tria una xarxa',
       networkHelper:
         "Un bridge de l'amfitrió posa la VM a la teva LAN com una màquina física; una xarxa NAT li dona una adreça privada darrere d'aquest amfitrió.",
       netGroupHost: "Bridges de l'amfitrió",
@@ -15401,7 +15878,7 @@ export const messages = {
       diskSizeRange: 'Ha de ser 1-1024 GB',
       fixErrors: 'Corregeix els errors de dalt',
       errorLoadingData: 'Error en carregar les dades: {error}',
-      vmCreated: 'VM "{name}" creada',
+      vmCreated: 'S’ha creat "{name}"',
       configuringNetworkAndMetadata: 'Configurant xarxes i metadades...',
       createError: 'Error en crear',
       createdWithCredentials: 'Instància creada amb credencials generades',
@@ -15412,7 +15889,7 @@ export const messages = {
       cloudInitSSHKey: 'Clau pública SSH',
       cloudInitUserHelper:
         'Usuari amb permisos sudo. No utilitzar noms de sistema (root, admin...).',
-      cloudInitPasswordHelper: 'Contrasenya per a accés per consola o SSH.',
+      cloudInitPasswordHelper: 'Per a la consola, i per a SSH si no poses una clau.',
       cloudInitPasswordPlaceholder: '6–64 caràcters',
       ciPasswordRequired: 'La contrasenya és obligatòria per a l’aprovisionament de cloud-init',
       ciPasswordMin: 'La contrasenya ha de tenir com a mínim 6 caràcters',
@@ -15489,6 +15966,10 @@ export const messages = {
       summaryTitle: 'Resum de Configuració',
       cpuModeHostPassthrough: 'host-passthrough (rendiment natiu)',
       networkVirtioRec: 'virtio (recomanat)',
+      networkE1000e: 'e1000e (Intel, ideal per a Windows)',
+      networkE1000: 'e1000 (Intel antiga)',
+      networkRtl8139: 'rtl8139 (Realtek, molt compatible)',
+      networkPcnet: 'pcnet (AMD antiga)',
       diskBusVirtioRec: 'virtio (recomanat)',
       diskFormatQcow2Rec: 'qcow2 (recomanat)',
       errorUserNameNotAvailable: 'Nom d’usuari no disponible',
@@ -15539,6 +16020,21 @@ export const messages = {
       firewallHint:
         "Les redireccions enruten un port de l'host a aquesta VM. L'SSH de l'host i la interfície web mai no es poden bloquejar. Les regles s'apliquen de forma atòmica.",
       firewallSaved: 'Firewall actualitzat',
+      protected: 'Protecció contra l’esborrat',
+      protectedDesc: 'Mentre estigui activa, ningú no pot esborrar aquesta instància.',
+      protectedBadge: 'Protegida',
+      protectedOn: 'Protecció contra l’esborrat activada',
+      protectedOff: 'Protecció contra l’esborrat desactivada',
+      expiryTitle: 'Data de caducitat',
+      expiryHint:
+        'En aquesta data WebKVM apaga la instància i no la deixa engegar fins que canviïs o treguis la data. Avisa 24 hores abans. No s’esborra res.',
+      expiryRemove: 'Treu la data',
+      expirySaved: 'Data de caducitat desada',
+      expiryRemoved: 'La instància ja no caduca',
+      expiryPassed:
+        'Aquesta instància ha caducat: no pot engegar fins que canviïs o treguis la data.',
+      expiresBadge: 'Caduca el {date}',
+      expiredBadge: 'Va caducar el {date}',
       scheduleTitle: "Programació d'engegada i instantànies",
       scheduleStart: 'Encendre (cron)',
       scheduleStop: 'Apagar (cron)',
@@ -15693,14 +16189,14 @@ export const messages = {
       ramLabel: 'RAM (MB)',
       uptime: 'Temps actiu',
       lineCount: '{count} línies',
-      os: 'SO:',
-      chipset: 'Chipset:',
-      secureBoot: 'Arrencada segura:',
-      tpm: 'TPM:',
-      bios: 'BIOS:',
-      cpuMode: 'Mode CPU:',
-      video: 'Vídeo:',
-      boot: 'Arrencada:',
+      os: 'SO',
+      chipset: 'Chipset',
+      secureBoot: 'Arrencada segura',
+      tpm: 'TPM',
+      bios: 'BIOS',
+      cpuMode: 'Mode CPU',
+      video: 'Vídeo',
+      boot: 'Arrencada',
       hardDisk: 'Disc dur',
       cdrom: 'CDROM',
       network: 'Xarxa',
@@ -15904,9 +16400,9 @@ export const messages = {
       cloneDesc:
         'Crea una nova VM amb la mateixa configuració i una còpia completa del(s) disc(s).',
       cloneRequiresShutoff: "La VM ha d'estar apagada per clonar el seu disc de forma segura.",
-      linkedClone: 'Clon Vinculat (ràpid)',
+      linkedClone: 'Clon enllaçat (ràpid)',
       linkedCloneHelperOn:
-        "Gairebé instantani, utilitza espai mínim addicional. El clon queda dependent del disc origen — esborrar-lo o moure'l trenca el clon.",
+        "Gairebé instantani i amb prou feines ocupa espai. El clon continua llegint del disc d'aquesta VM, de manera que aquesta VM no es pot engegar mentre existeixi el clon.",
       linkedCloneHelperOff:
         "Còpia completa i independent del disc. Més lent i utilitza l'espai íntegre, però sense dependència de la VM origen.",
       cloudInitLiveHint: 'Es tornarà a executar en calent si és possible',
@@ -16102,7 +16598,8 @@ export const messages = {
       biosTraditional: 'BIOS Tradicional (SeaBIOS)',
       uefiRecommended: 'UEFI OVMF (Recomanat)',
       firmwareHelperDesc:
-        'UEFI és requerit per a TPM i Secure Boot; SeaBIOS és el mode BIOS clàssic.',
+        "UEFI és requerit per a TPM i Secure Boot; SeaBIOS és el mode BIOS clàssic. Un canvi esborra la llista d'arrencada del firmware.",
+      firmwareLocked: 'Apaga la VM per canviar-ne el firmware.',
       containerConsoleDesc:
         "Els contenidors Incus accedeixen directament per terminal interactiu sèrie i no disposen d'adaptadors de vídeo emulats.",
     },
@@ -16281,6 +16778,8 @@ export const messages = {
       deleteVolumeDesc:
         'Això BORRARÀ les dades del disc al grup d\'emmagatzematge "{pool}". No es pot desfer.',
       noVolumesInPool: "No hi ha volums en aquest grup d'emmagatzematge",
+      poolDown: 'El seu servidor no respon o no està muntat',
+      poolStopped: 'Aturat',
       noPoolsHint:
         "Crea el teu primer grup d'emmagatzematge per guardar discs de màquines virtuals i ISOs.",
       usedSpace: 'usats',
@@ -16386,7 +16885,7 @@ export const messages = {
       raidDestroyAction: 'Desfer (Destruir)',
       destroyRaidTitle: '¿Desfer i destruir RAID {device}?',
       destroyRaidDesc:
-        "Desmuntarà l'arranjament forçosament, l'aturarà i esborrarà els superblocs RAID de tots els discs membres per alliberar-los. Totes les dades es perdran.",
+        "Desmuntarà l'arranjament, l'aturarà i esborrarà els superblocs RAID de tots els discs membres per alliberar-los. Totes les dades es perdran.",
       raidDestroyed: 'Arranjament RAID desfet i discs membres alliberats',
       unmountDisk: 'Desmuntar',
       unmountDiskTitle: '¿Desmuntar disc {path}?',
@@ -17122,6 +17621,9 @@ export const messages = {
       section_branding: 'Marca',
       section_metrics: 'Mètriques',
       section_containers: 'Contenidors',
+      section_high_availability: 'Alta disponibilitat',
+      section_cluster: 'Clúster',
+      section_modules: 'Mòduls',
       prometheusHelperTitle: 'Configuració de Scraping per a Prometheus / OpenMetrics',
       prometheusHelperDesc:
         'Punt de recol·lecció de mètriques estàndard compatible amb Prometheus, VictoriaMetrics, Grafana Alloy, Telegraf i Datadog.',
@@ -17764,6 +18266,7 @@ export const messages = {
         restoreDefine: 'Definint la VM…',
         restoreExtract: 'Extraient {name} ({i}/{n})…',
         checkpoint: 'Creant checkpoint per a {vm}…',
+        copyDisks: 'Copiant els discos de {name} ({i}/{n})…',
         done: 'Completat',
         failed: 'Ha fallat',
       },
@@ -17892,6 +18395,7 @@ export const messages = {
       searchVms: 'Cerca VMs…',
       noVmsMatch: 'Cap VM no coincideix',
       noVmsFound: "No s'han trobat VMs",
+      vmGone: "Ja no existeix. Desmarca-la per treure-la d'aquesta destinació.",
       nSelected: '{n} seleccionades',
       enabledDesc:
         'Els destins desactivats continuen registrats però no se\'ls executa cap còpia: les programacions els ometen i "Fes còpia ara" està bloquejat.',
@@ -17944,9 +18448,21 @@ export const messages = {
       scheduleAdded: 'Programació afegida',
       scheduleRemoved: 'Programació eliminada',
       backupDone: 'Còpia completada correctament',
+      batchPartial: 'Completada amb errors',
+      batchCancelled: 'Còpia cancel·lada',
       backupFailed: 'La còpia ha fallat',
+      snapshotsOmitted:
+        'Instantànies de {name} no incloses perquè estava engegada: {snapshots}. Atura-la abans de la còpia per incloure-les.',
+      snapshotsUnsupported:
+        "Instantànies de {name} no incloses perquè l'arxiu no admet les seves capes de disc: {snapshots}. L'estat actual dels discos és complet.",
+      incrementalVmOff:
+        '{name} estava aturada, així que es van copiar els seus discos sencers i no només els canvis.',
+      snapshotsNotRestored:
+        "Instantànies no restaurades: {snapshots}. Els discos tenen l'estat de l'última còpia.",
+      layerMissing:
+        'A la còpia li falta una capa del disc ({layer}): la VM pot no arrencar o perdre dades.',
       incrementalFallbackFull:
-        'Còpia incremental no disponible (destí remot o libvirt no connectat); degradada a còpia completa',
+        'Còpia incremental no disponible (destí remot o xifrat, o libvirt no connectat); degradada a còpia completa',
       loadFailed: "No s'ha pogut carregar l'estat de còpia: {error}",
       listFilesFailed: "No s'han pogut llistar els fitxers del destí: {error}",
       verifyOk: 'OK · {name} · sha256 {hash}…',
@@ -17989,6 +18505,15 @@ export const messages = {
       pbsFingerprint: 'Empremta TLS',
       pbsAuthId: 'Auth ID',
       pbsBackupId: 'Backup ID',
+      encryptArchives: 'Xifra les còpies',
+      encryptionPassphrase: 'Contrasenya de xifratge (12 caràcters o més)',
+      encryptionPassphraseShort: 'La contrasenya de xifratge necessita almenys {n} caràcters.',
+      encryptionWarning:
+        'Desa aquesta contrasenya fora d’aquest servidor. Si perds el servidor i la contrasenya, ningú no podrà obrir aquestes còpies.',
+      encryptionNoIncremental: 'Les destinacions xifrades fan sempre còpies completes.',
+      encryptionOffHint:
+        'Les còpies noves no aniran xifrades. Les que ja existeixen es podran continuar restaurant.',
+      encryptedBadge: 'Xifrat',
       pbsEncryptionKey: 'Clau de xifratge',
       pbsHint:
         'Format: usuari@realm@host:datastore o token@realm!id@host:datastore. El Backup ID per defecte és "webkvm". La contrasenya i la clau de xifratge són de només escriptura (deixa-les buides en editar per conservar el valor actual).',
@@ -18007,10 +18532,25 @@ export const messages = {
       verifyFailed: 'Verificació fallida: {error}',
       verifiedAt: 'Verificada en',
       pathRequired: 'Es requereix una ruta',
+      testOk: 'Connexió correcta: la destinació es pot fer servir.',
       testing: 'Comprovant…',
       test: 'Prova la connexió',
       runLabel: 'Execució de còpia · {date}',
       runFiles: '{n} fitxer{s} · {size}',
+      browse: {
+        action: 'Explora fitxers',
+        title: "Fitxers d'aquesta còpia",
+        opening: 'Obrint la còpia. Amb discos grans pot trigar uns quants minuts.',
+        path: 'Carpeta actual',
+        download: 'Baixa',
+        downloadName: 'Baixa {name}',
+        downloadFolder: 'Baixa la carpeta',
+        preparing: 'Preparant la baixada; comença sola.',
+        empty: 'Aquesta carpeta és buida.',
+        truncated: 'Només es mostren els primers {n} elements.',
+        link: 'enllaç',
+        pickVm: 'Aquesta execució té diverses instàncies. Tria-ne una:',
+      },
       restoreRun: 'Restaura execució',
       deleteRun: 'Esborra execució',
       runDeleted: '{n} fitxer(s) esborrats',
@@ -18214,6 +18754,27 @@ export const messages = {
       createToken: 'Crea token',
       revoke: 'Revoca',
       deleteToken: 'Esborra',
+      tokenAccess: 'Accés',
+      tokenAccessFull: 'Complet: tot el que pot el teu compte',
+      tokenAccessLimited: 'Limitat al que triïs',
+      tokenScopeNever:
+        'Un token limitat mai no obre consoles, ni executa ordres a les màquines, ni exporta discos, ni restaura còpies, ni toca usuaris, tokens o ajustos.',
+      tokenScopeNone: 'Tria almenys un permís.',
+      tokenFullBadge: 'Accés complet',
+      tokenScopes: {
+        read: 'Veure instàncies, emmagatzematge, xarxes, nodes i còpies',
+        metrics: "Veure mètriques i alertes de l'amfitrió i de les instàncies",
+        power: 'Arrencar, aturar i reiniciar instàncies',
+        vms: 'Crear, canviar i esborrar instàncies (inclou veure i engegar)',
+        backup: 'Llançar i verificar còpies; no pot restaurar-les ni esborrar-les',
+      },
+      tokenScopeShort: {
+        read: 'Veure',
+        metrics: 'Mètriques',
+        power: 'Engegada',
+        vms: 'Instàncies',
+        backup: 'Còpies',
+      },
       noTokens: "No hi ha tokens d'API",
       tokenName: 'Nom',
       mustChangePassword: 'Has de canviar la contrasenya.',
@@ -18752,6 +19313,12 @@ export const messages = {
           quorum_needs_three_nodes:
             'El quòrum necessita almenys tres nodes; dos només es permeten explícitament en mode Avançat.',
           module_not_installed: 'El mòdul Cluster/HA no està instal·lat o activat.',
+          self_resolution:
+            'El nom d’aquest node apunta a si mateix (127.0.0.1 o 127.0.1.1) o a res, no a la seva adreça a la xarxa.',
+          peer_pcsd_port:
+            'Algun node no contesta a TCP 2224. Comprova que estigui encès, que pcsd estigui en marxa i que el seu tallafoc ho permeti.',
+          PROXMOX_MANAGED:
+            'Aquest host és un Proxmox VE, que té el seu propi clúster. Munta el de WebKVM en VMs.',
         },
         unknownBlocker: 'Bloquejat: {code}',
         warnings: {
@@ -18760,6 +19327,11 @@ export const messages = {
           quorum_needs_three_nodes:
             'Clúster de dos nodes: perdre’n un perd el quòrum. No recomanat.',
           softdog_no_hardware_protection: 'softdog no protegeix si el nucli es bloqueja.',
+          dynamic_address:
+            'L’adreça d’algun node ve de DHCP. Si el router n’hi dona una altra, aquell node queda fora del clúster. Posa una adreça fixa a cada node o reserva-la al router.',
+          corosync_default_config:
+            'Aquest node encara té el corosync.conf del paquet. Segueix el pas manual de sota.',
+          pcs_version: 'WebKVM no s’ha provat amb la versió de pcs d’aquest node.',
         },
         unknownWarning: 'Avís: {code}',
         join: {
@@ -19961,6 +20533,9 @@ export const messages = {
       heightPresetTitle: 'Fixar alçada a {height}px',
     },
     audit: {
+      forwardOk: 'Syslog: al dia',
+      forwardPending: 'Syslog: {n} en espera',
+      forwardFailing: 'Syslog: sense lliurar ({n} en espera)',
       actions: {
         appliance_create: 'Appliance creat',
         appliance_delete: 'Appliance eliminat',
@@ -19980,6 +20555,10 @@ export const messages = {
         backup_restore: 'Còpia restaurada',
         backup_restore_failed: 'Error en restaurar la còpia',
         backup_run_delete: 'Execució de còpia eliminada',
+        backup_browse: 'Còpia oberta per llegir fitxers',
+        backup_file_download: "Fitxer baixat d'una còpia",
+        vm_protection_set: "Protecció contra l'esborrat canviada",
+        vm_expiry_set: 'Caducitat canviada',
         backup_run_started: 'Còpia iniciada',
         backup_vm_run_started: 'Còpia de VM iniciada',
         backup_schedule_create: 'Programació de còpia creada',
@@ -20260,8 +20839,9 @@ export const messages = {
       prefixLabel: 'Prefix de Nom',
       prefixPlaceholder: 'ex. web-worker',
       previewLabel: 'Vista Prèvia de Noms:',
-      linkedClone: 'Linked Clone (Copy-on-Write)',
-      linkedDesc: 'Instantani i estalvia espai; comparteix el disc base com a només lectura.',
+      linkedClone: 'Clon enllaçat (còpia en escriure)',
+      linkedDesc:
+        "Instantani i estalvia espai. Els clons continuen llegint del disc d'aquesta VM, que no es pot engegar mentre existeixin.",
       autostartLabel: 'Engegar clons després de crear-los',
       autostartDesc: 'Inicia immediatament cada màquina virtual un cop aprovisionada.',
       cancel: 'Cancel·lar',
@@ -20317,6 +20897,10 @@ export const messages = {
           'Falta un pont de xarxa (bridge) al node destí requerit per aquesta VM. Crea aquest bridge al destí o canvia la interfície de xarxa de la VM.',
         migration_dest_firmware_missing:
           'Falta el firmware UEFI (OVMF) o TPM (swtpm) al node destí. Instal·la els paquets de firmware necessaris al destí.',
+        migration_not_shared:
+          'Un disc o una ISO de la VM no és en un emmagatzematge que comparteixin els dos nodes. Tots dos necessiten el mateix pool NFS o SMB, amb el mateix camí. Mou el disc a un, expulsa la ISO o migra en viu sense emmagatzematge compartit, que copia els discos.',
+        migration_dest_disk_exists:
+          'La migració sobreescriuria un fitxer que el node de destinació ja té. Comprova de qui és aquest disc i reanomena’l o esborra’l allà, o tria emmagatzematge compartit si els dos nodes fan servir els mateixos discos.',
         migration_dest_storage_missing:
           'El node destí no troba el disc o la ISO de la VM a la mateixa ruta. Mou el disc a emmagatzematge compartit o expulsa les ISOs locals abans de migrar.',
         migration_storage_permission:
@@ -21004,6 +21588,7 @@ export const messages = {
       reasons: {
         disk_not_on_replicated_storage:
           'Un disc no és en emmagatzematge replicat, així que es perdria amb el seu node.',
+        cd_not_on_replicated_storage: 'Té a la unitat un CD que només és en aquest node.',
         xml_not_on_replicated_storage:
           'El fitxer de definició de la VM no és en emmagatzematge replicat.',
         drbd_not_uptodate: 'L’emmagatzematge replicat (DRBD) no està al dia a tots els nodes.',
@@ -21022,6 +21607,8 @@ export const messages = {
       fixes: {
         disk_not_on_replicated_storage:
           'Mou els discos a un pool replicat o compartit (DRBD, LINSTOR o Ceph) i torna-ho a provar.',
+        cd_not_on_replicated_storage:
+          'Expulsa el CD. El de cloud-init només cal la primera vegada que arrenca la VM.',
         xml_not_on_replicated_storage:
           'Mantén la definició de la VM al sistema de fitxers replicat del clúster.',
         drbd_not_uptodate:
@@ -21045,7 +21632,8 @@ export const messages = {
         incus_healing_enabled:
           'La sanació automàtica d’Incus és activa i xocaria amb Pacemaker. Desactiva-la abans (posa-la a 0).',
         incus_member_not_online: 'El membre d’Incus que allotja aquesta instància no és en línia.',
-        control_plane_unhealthy: 'Els recursos del pla de control de WebKVM no estan sans.',
+        control_plane_unhealthy:
+          'El mateix panell de WebKVM no està en HA, o els seus recursos fallen. Consulta la secció 8.6 de la guia de HA.',
         drbd_not_uptodate: 'L’emmagatzematge replicat (DRBD) no està al dia.',
         not_eligible: 'Aquesta càrrega no compleix els requisits d’HA (mira a sota).',
         pacemaker_unavailable: 'Pacemaker no respon en aquest node.',

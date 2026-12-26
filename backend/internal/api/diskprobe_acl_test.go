@@ -199,3 +199,12 @@ func TestProbeDisk_IgnoraSourceAjeno(t *testing.T) {
 		t.Fatalf("ProbeDisk con dev inexistente no debe usar ?source= ajeno; got status %d (body: %s)", rec.Code, rec.Body.String())
 	}
 }
+
+func (b *probeMockBackend) PathAttachments(path string) ([]models.VolumeAttachment, error) {
+	for _, pool := range b.pools {
+		if filepath.Dir(path) == pool.Path {
+			return b.FindVolumeAttachments(pool.Name, filepath.Base(path))
+		}
+	}
+	return nil, nil
+}

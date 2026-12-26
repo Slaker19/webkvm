@@ -4,11 +4,11 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"webkvm/internal/compute"
 	"webkvm/internal/config"
 	"webkvm/internal/models"
+	"webkvm/internal/sysutil"
 )
 
 // quotaUsage is the current resource consumption of one owner.
@@ -378,7 +378,7 @@ func (h *Handler) reserveDiskQuotaDelta(username string, byPool, delta map[strin
 	// reopen the race this method closes.
 	id, err := h.reservations.Reserve(username, byPool, func(existing map[string]int64) error {
 		return h.checkDiskQuotaExtra(username, delta, existing)
-	}, 30*time.Minute)
+	}, sysutil.DiskTimeout)
 	if err != nil {
 		return func() {}, err
 	}

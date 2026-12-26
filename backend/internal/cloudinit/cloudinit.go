@@ -20,11 +20,16 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/tredoe/osutil/user/crypt/sha512_crypt"
+
+	"webkvm/internal/models"
+	"webkvm/internal/sysutil"
 )
 
 // NetworkConfig specifies static IP assignment, default gateways and DNS servers for a NIC.
@@ -54,6 +59,8 @@ type Config struct {
 	SnippetID string `json:"snippet_id,omitempty"`
 	// SnippetIDs allows selecting multiple reusable snippets to compose together.
 	SnippetIDs []string `json:"snippet_ids,omitempty"`
+	// SnippetData has the text of those snippets.
+	SnippetData []string `json:"-"`
 	// ProvisionScript is an optional bash script injected into the seed
 	// and executed on first boot (as root). Used by appliance "apps" to
 	// install software on a base cloud image.
@@ -70,6 +77,64 @@ type Config struct {
 	// when reapplying cloud-init to a VM that already booted once with
 	// the same hostname/instance-id.
 	InstanceIDSuffix string `json:"-"`
+	// MACs are the addresses of the network cards of the VM, in order. Only
+	// they say which card is eth0: the guest can call it enp1s0.
+	MACs []string `json:"-"`
+	// KeepNetwork leaves the network of the guest as it is.
+	KeepNetwork bool `json:"-"`
+}
+
+// FromRequest is the configuration that a request of the API asks for.
+func FromRequest(req *models.CloudInitRequest) Config {
+	cfg := Config{
+		User:            req.User,
+		Password:        req.Password,
+		SudoNoPassword:  req.SudoNoPassword,
+		SSHKey:          req.SSHKey,
+		Hostname:        req.Hostname,
+		CustomUserData:  req.CustomUserData,
+		SnippetID:       req.SnippetID,
+		SnippetIDs:      req.SnippetIDs,
+		SnippetData:     req.SnippetData,
+		ProvisionScript: req.ProvisionScript,
+	}
+	for _, n := range req.Networks {
+		cfg.Networks = append(cfg.Networks, NetworkConfig(n))
+	}
+	return cfg
+}
+
+// static tells whether a card gets a fixed address.
+func (c Config) static() bool {
+	for _, n := range c.Networks {
+		if n.IPv4 != "" || n.IPv6 != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// nameservers returns the DNS servers of all the cards.
+func (c Config) nameservers() []string {
+	var out []string
+	for _, n := range c.Networks {
+		for _, d := range n.DNS {
+			// Only an address may reach the shell of the guest.
+			if ip := net.ParseIP(strings.TrimSpace(d)); ip != nil && !slices.Contains(out, ip.String()) {
+				out = append(out, ip.String())
+			}
+		}
+	}
+	return out
+}
+
+// macOf returns the address of the card that the operator calls eth0, eth1...
+func (c Config) macOf(iface string) string {
+	i, err := strconv.Atoi(strings.TrimPrefix(iface, "eth"))
+	if err != nil || !strings.HasPrefix(iface, "eth") || i < 0 || i >= len(c.MACs) {
+		return ""
+	}
+	return c.MACs[i]
 }
 
 var (
@@ -90,7 +155,7 @@ var (
 // Validate checks the config fields. An all-empty config is an error
 // (there is nothing to provision).
 func (c Config) Validate() error {
-	if c.User == "" && c.SSHKey == "" && c.Hostname == "" && c.Password == "" && c.CustomUserData == "" && c.SnippetID == "" && len(c.SnippetIDs) == 0 && len(c.Networks) == 0 {
+	if c.User == "" && c.SSHKey == "" && c.Hostname == "" && c.Password == "" && c.CustomUserData == "" && c.SnippetID == "" && len(c.SnippetIDs) == 0 && len(c.SnippetData) == 0 && len(c.Networks) == 0 {
 		return errors.New("cloud-init needs at least a user, a password, an SSH key, a hostname, network configuration, or custom user-data")
 	}
 	if c.User != "" && !userRe.MatchString(c.User) {
@@ -155,7 +220,7 @@ func (c Config) Validate() error {
 			}
 		}
 	}
-	return nil
+	return c.CheckUserData()
 }
 
 // yamlSingleQuote escapes a value for single-quoted YAML.
@@ -164,25 +229,47 @@ func yamlSingleQuote(s string) string {
 }
 
 func buildNetworkConfig(cfg Config) string {
+	if cfg.KeepNetwork {
+		return "config: disabled\n"
+	}
 	if len(cfg.Networks) == 0 {
+		// The guests with netplan look at the match. The others take the key as
+		// the name of the card, and Alpine has nothing else to configure it.
+		//
+		// The first card is eth0 or enp1s0, and it is not optional: when all of
+		// them are, systemd-networkd-wait-online has none to wait for and spends
+		// two minutes of each boot until it gives up. The key of the rest sorts
+		// after it, because networkd takes the first file that matches. It is not
+		// called enp1s0: ifupdown, in Debian 11, would wait for DHCPv6 there.
+		//
+		// The default identifier comes from the machine-id, which a clone shares:
+		// the DHCP server would give the same address to both.
 		return "version: 2\n" +
 			"ethernets:\n" +
-			"  all-en:\n" +
-			"    match:\n" +
-			"      name: 'en*'\n" +
-			"    dhcp4: true\n" +
-			"    dhcp6: true\n" +
-			"    optional: true\n" +
-			"  all-eth:\n" +
+			"  eth0:\n" +
 			"    match:\n" +
 			"      name: 'eth*'\n" +
 			"    dhcp4: true\n" +
+			"    dhcp-identifier: mac\n" +
+			"    dhcp6: true\n" +
+			"  first-en:\n" +
+			"    match:\n" +
+			"      name: 'enp1s0'\n" +
+			"    dhcp4: true\n" +
+			"    dhcp-identifier: mac\n" +
+			"    dhcp6: true\n" +
+			"  other-en:\n" +
+			"    match:\n" +
+			"      name: 'en*'\n" +
+			"    dhcp4: true\n" +
+			"    dhcp-identifier: mac\n" +
 			"    dhcp6: true\n" +
 			"    optional: true\n" +
-			"  all-vi:\n" +
+			"  other-vi:\n" +
 			"    match:\n" +
 			"      name: 'vi*'\n" +
 			"    dhcp4: true\n" +
+			"    dhcp-identifier: mac\n" +
 			"    dhcp6: true\n" +
 			"    optional: true\n"
 	}
@@ -195,7 +282,11 @@ func buildNetworkConfig(cfg Config) string {
 			iface = fmt.Sprintf("eth%d", i)
 		}
 		sb.WriteString(fmt.Sprintf("  %s:\n", iface))
-		sb.WriteString(fmt.Sprintf("    match:\n      name: %s\n", yamlSingleQuote(iface)))
+		if mac := cfg.macOf(iface); mac != "" {
+			sb.WriteString(fmt.Sprintf("    match:\n      macaddress: %s\n    set-name: %s\n", yamlSingleQuote(mac), iface))
+		} else {
+			sb.WriteString(fmt.Sprintf("    match:\n      name: %s\n", yamlSingleQuote(iface)))
+		}
 		if n.IPv4 == "" && n.IPv6 == "" {
 			sb.WriteString("    dhcp4: true\n    dhcp6: true\n")
 		} else {
@@ -234,7 +325,6 @@ func buildNetworkConfig(cfg Config) string {
 				}
 			}
 		}
-		sb.WriteString("    optional: true\n")
 	}
 	return sb.String()
 }
@@ -287,11 +377,10 @@ func BuildNoCloudISO(isoPath string, cfg Config) (string, error) {
 	if _, err := exec.LookPath("xorriso"); err != nil {
 		return "", errors.New("xorriso is required to generate cloud-init seeds (install xorriso)")
 	}
-	cmd := exec.Command("xorriso", "-as", "mkisofs",
+	if out, err := sysutil.DefaultRunner.RunWithTimeout("xorriso", time.Minute, "-as", "mkisofs",
 		"-quiet", "-output", isoPath,
 		"-volid", "cidata", "-joliet", "-rock",
-		work)
-	if out, err := cmd.CombinedOutput(); err != nil {
+		work); err != nil {
 		_ = os.Remove(isoPath)
 		return "", fmt.Errorf("xorriso failed: %v: %s", err, strings.TrimSpace(string(out)))
 	}
@@ -309,18 +398,34 @@ func BuildUserData(cfg Config) string {
 	return buildUserData(cfg)
 }
 
+// extraUserData returns the documents that go after the one of WebKVM.
+func (c Config) extraUserData() []string {
+	docs := slices.Clone(c.SnippetData)
+	if strings.TrimSpace(c.CustomUserData) != "" {
+		docs = append(docs, c.CustomUserData)
+	}
+	return docs
+}
+
+// CheckUserData tells whether the snippets and the custom text can be used.
+func (c Config) CheckUserData() error {
+	_, err := mergeUserData(c.extraUserData()...)
+	return err
+}
+
 // buildUserData renders the #cloud-config user-data document. It creates
 // the provisioned user, installs and starts the QEMU guest agent, and —
 // when a ProvisionScript is supplied — writes it to disk (base64-encoded
 // to avoid YAML quoting issues) and runs it on first boot.
 func buildUserData(cfg Config) string {
-	// If the user provided a full custom user-data document and no basic user overrides:
-	if cfg.CustomUserData != "" && cfg.User == "" && cfg.Password == "" && cfg.SSHKey == "" && cfg.ProvisionScript == "" {
-		if strings.HasPrefix(strings.TrimSpace(cfg.CustomUserData), "#cloud-config") {
-			return strings.TrimSpace(cfg.CustomUserData) + "\n"
+	extra := cfg.extraUserData()
+	// Without a user nor a script of WebKVM, what the operator gives is all.
+	if len(extra) > 0 && cfg.User == "" && cfg.Password == "" && cfg.SSHKey == "" && cfg.ProvisionScript == "" {
+		if doc := strings.TrimSpace(extra[0]); len(extra) == 1 && strings.HasPrefix(doc, cloudConfigHeader) {
+			return doc + "\n"
 		}
-		// If custom script (e.g. bash):
-		return fmt.Sprintf("#cloud-config\nruncmd:\n  - |\n    %s\n", strings.ReplaceAll(cfg.CustomUserData, "\n", "\n    "))
+		merged, _ := mergeUserData(extra...) // Validate refuses what cannot be read
+		return merged
 	}
 
 	var ud strings.Builder
@@ -330,7 +435,9 @@ func buildUserData(cfg Config) string {
 		if cfg.Password != "" {
 			hash := cryptSHA512(cfg.Password, "")
 			if hash != "" {
-				fmt.Fprintf(&ud, "    passwd: %s\n", hash)
+				// passwd is only for new users: applying cloud-init again would
+				// keep the old password.
+				fmt.Fprintf(&ud, "    hashed_passwd: %s\n", hash)
 				// cloud-init locks the account unless explicitly told not to;
 				// without this the password hash is stored with a leading '!'
 				// in /etc/shadow and login is impossible.
@@ -358,7 +465,7 @@ func buildUserData(cfg Config) string {
 		ud.WriteString("  - name: root\n")
 		hash := cryptSHA512(cfg.Password, "")
 		if hash != "" {
-			fmt.Fprintf(&ud, "    passwd: %s\n", hash)
+			fmt.Fprintf(&ud, "    hashed_passwd: %s\n", hash) // root always exists
 			ud.WriteString("    lock_passwd: false\n")
 		}
 		if cfg.SSHKey != "" {
@@ -371,6 +478,11 @@ func buildUserData(cfg Config) string {
 		ud.WriteString("ssh_authorized_keys:\n")
 		fmt.Fprintf(&ud, "  - %s\n", yamlSingleQuote(cfg.SSHKey))
 	}
+	// The cloud images only take keys over SSH. Without one, the password is the
+	// only way in.
+	if cfg.User != "" && cfg.Password != "" && cfg.SSHKey == "" {
+		ud.WriteString("ssh_pwauth: true\n")
+	}
 	// Install and start the QEMU guest agent so WebKVM can change the
 	// VM password (virDomainSetUserPassword) without SSH and display IP
 	// in real time. This guarantees a working password-reset and IP path
@@ -379,32 +491,18 @@ func buildUserData(cfg Config) string {
 		ud.WriteString("packages:\n  - qemu-guest-agent\n")
 	}
 
-	// F12-06: boot deadlock on systemd-networkd distros that ship the
-	// unit already active by preset (confirmed live: Arch Linux's
-	// official cloud image). The DHCP fallback used to be applied only
-	// from `runcmd`, which cloud-init does not execute until the
-	// `cloud-final` stage (via the scripts_user module) — but
-	// `cloud-final.service` has `After=time-sync.target`, and
-	// `systemd-time-wait-sync.service` blocks that target FOREVER
-	// (TimeoutStartSec=infinity) waiting for an NTP sync that itself
-	// requires working network. With no network yet (networkd already
-	// running but never restarted to pick up our config),
-	// `cloud-final` therefore never starts, the `runcmd` that would
-	// fix the network never runs, and the VM hangs indefinitely —
-	// confirmed live: `systemctl status systemd-time-wait-sync`
-	// stayed "activating" for 15+ minutes, `cloud-init status` stayed
-	// "running" forever, until a *manual* `systemctl restart
-	// systemd-networkd` from outside the guest broke the cycle and
-	// cloud-final completed within seconds. Fix: apply the exact same
-	// DHCP fallback file + restart from `bootcmd`, which runs in the
-	// pre-network local stage (`cloud-init-local.service`, ordered
-	// `Before=network-pre.target`) — far earlier than any time-sync or
-	// network-online gating, so the interface has a lease long before
-	// anything can block on it. Written as a single-line command (no
-	// embedded newlines) specifically to avoid the YAML-folding trap
-	// from F12-01.
-	ud.WriteString("bootcmd:\n")
-	ud.WriteString("  - [sh, -c, 'if command -v systemctl >/dev/null 2>&1; then mkdir -p /etc/systemd/network 2>/dev/null; printf \"%s\\n\" \"[Match]\" \"Name=en* eth* vi*\" \"\" \"[Network]\" \"DHCP=yes\" > /etc/systemd/network/20-webkvm-dhcp.network 2>/dev/null; systemctl enable --now systemd-networkd 2>/dev/null || true; systemctl restart systemd-networkd 2>/dev/null || true; systemctl enable --now systemd-resolved 2>/dev/null || true; systemctl enable --now NetworkManager 2>/dev/null || true; fi']\n")
+	var bootcmd strings.Builder
+	if servers := cfg.nameservers(); cfg.static() && !cfg.KeepNetwork && len(servers) > 0 {
+		// Alpine ignores the name servers of its interfaces file.
+		bootcmd.WriteString("  - [cloud-init-per, instance, webkvm-dns, sh, -c, 'if [ -f /etc/alpine-release ]; then printf \"nameserver %s\\n\" " + strings.Join(servers, " ") + " > /etc/resolv.conf; fi']\n")
+	}
+	if cfg.User != "" {
+		// openSUSE makes sudo ask for the password of root, who has none.
+		fmt.Fprintf(&bootcmd, "  - [cloud-init-per, instance, webkvm-sudo, sh, -c, \"if grep -Eqs '^Defaults[[:space:]]+targetpw' /etc/sudoers /usr/etc/sudoers; then umask 337; echo 'Defaults:%s !targetpw' > /etc/sudoers.d/91-webkvm; fi\"]\n", cfg.User)
+	}
+	if bootcmd.Len() > 0 {
+		ud.WriteString("bootcmd:\n" + bootcmd.String())
+	}
 	// If an app provisioning script was supplied, write it to disk plus a
 	// small runner that logs execution to /var/log/webkvm-provision.log and
 	// records the outcome in /run/webkvm-provision.status (running | ok |
@@ -437,21 +535,6 @@ func buildUserData(cfg Config) string {
 		ud.WriteString("      exit 0\n")
 		ud.WriteString("    permissions: '0755'\n")
 	}
-	// Network fallback for systemd-networkd distributions (Arch, Alpine, minimal Linux):
-	// automatically enable DHCP on all physical/virtual ethernet interfaces.
-	const networkdConfig = `[Match]
-Name=en* eth* vi*
-
-[Network]
-DHCP=yes
-`
-	ud.WriteString("  - path: /etc/systemd/network/20-webkvm-dhcp.network\n")
-	ud.WriteString("    content: |\n")
-	for _, line := range strings.Split(strings.TrimRight(networkdConfig, "\n"), "\n") {
-		ud.WriteString("      " + line + "\n")
-	}
-	ud.WriteString("    permissions: '0644'\n")
-
 	// Serial-console usability: cloud images boot getty on ttyS0 with
 	// TERM unset/linux and a 0x0 winsize, so modern TUIs (btop/htop/mc)
 	// draw garbage and exit. Ship a tiny profile hook that pins a
@@ -520,22 +603,11 @@ fi
 	// apply the hook to the ROOT console too (root logins skip profile.d on some images),
 	// and run the app provisioning runner if a script was supplied.
 	ud.WriteString("runcmd:\n")
-	// Universal network activation for systemd-based distros (Arch, Debian, Ubuntu, Fedora, etc.)
-	//
-	// F12-05: `systemctl enable --now X` is a no-op on the "start" half
-	// when X is already active — and cloud images that ship
-	// systemd-networkd pre-enabled by preset (confirmed live: Arch
-	// Linux's official cloud image) boot with it already running
-	// BEFORE this runcmd executes, so `enable --now` never restarts
-	// it. The 20-webkvm-dhcp.network file written above by write_files
-	// then sits on disk unread, and the interface never gets a DHCP
-	// lease — the VM is silently left with no usable network. Fixed
-	// by pairing `enable --now` (handles "not running yet") with
-	// `try-restart` (handles "already running": restarts it so the
-	// new .network file is actually picked up; a no-op if the unit
-	// isn't running, since `enable --now` already started it fresh).
-	ud.WriteString("  - [sh, -c, \"if command -v systemctl >/dev/null 2>&1; then systemctl enable --now systemd-networkd 2>/dev/null || true; systemctl try-restart systemd-networkd 2>/dev/null || true; systemctl enable --now systemd-resolved 2>/dev/null || true; systemctl enable --now NetworkManager 2>/dev/null || true; fi\"]\n")
-
+	if cfg.User != "" {
+		// Alpine has neither the shell of the user nor sudo. Without its shell the
+		// user cannot log in.
+		ud.WriteString("  - [sh, -c, \"if command -v apk >/dev/null 2>&1; then apk add -U bash sudo >/dev/null 2>&1; fi; [ -x /bin/bash ] || sed -i 's#:/bin/bash$#:/bin/sh#' /etc/passwd\"]\n")
+	}
 	if !cfg.SkipGuestAgent {
 		ud.WriteString("  - [sh, /usr/local/bin/webkvm-qga-installer.sh]\n")
 	}
@@ -549,12 +621,10 @@ fi
 		// module — including app provisioning — has finished.
 		ud.WriteString("final_message: \"WEBKVM provisioning finished after $UPTIME seconds\"\n")
 	}
-	if cfg.CustomUserData != "" {
-		cleaned := strings.TrimSpace(cfg.CustomUserData)
-		cleaned = strings.TrimPrefix(cleaned, "#cloud-config")
-		ud.WriteString("\n# --- Custom Snippet / User Data ---\n")
-		ud.WriteString(cleaned)
-		ud.WriteString("\n")
+	if len(extra) > 0 {
+		if merged, err := mergeUserData(append([]string{ud.String()}, extra...)...); err == nil {
+			return merged
+		}
 	}
 	return ud.String()
 }

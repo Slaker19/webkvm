@@ -73,6 +73,7 @@ func (h *Handler) forBackend(be compute.Backend, lv *libvirt.Connector, node nod
 	c := *h
 	c.compute = be
 	c.lv = lv
+	c.vmList = nil
 	c.remote = &remoteTarget{node: node}
 	return &c
 }

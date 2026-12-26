@@ -246,6 +246,24 @@ func TestHostAuthUnverifiedLocalPcsdStopsBeforePassword(t *testing.T) {
 	}
 }
 
+// The machine changed address: its own entry in known-hosts still has the old
+// one, which must not stop it from reaching its own pcsd.
+func TestHostAuthWorksAfterTheLocalAddressChanged(t *testing.T) {
+	genuine := newLabCert(t, "n3")
+	secret := "Lab-Moved-Secret-12"
+	remote := newLabPCSD(t, genuine, "hacluster", secret, "remote-token-0123456789abcdef", "")
+	l := newExchangeLab(t, remote.port())
+	raw, _ := os.ReadFile(l.env.PcsKnownHosts)
+	_ = os.WriteFile(l.env.PcsKnownHosts, []byte(strings.Replace(string(raw), "127.0.0.1", "192.0.2.1", 1)), 0o600)
+
+	if _, err := HostAuth(context.Background(), l.env, HostAuthRequest{Host: "n3", Password: secret, PCSDFingerprint: genuine.fp}); err != nil {
+		t.Fatalf("HostAuth: %v", err)
+	}
+	if len(l.local.knownHostsChanges()) != 1 {
+		t.Fatal("the token was not registered on the local pcsd")
+	}
+}
+
 func TestHostAuthWithoutLocalTokenStopsBeforePassword(t *testing.T) {
 	genuine := newLabCert(t, "n3")
 	secret := "Lab-NoLocal-Secret-10"

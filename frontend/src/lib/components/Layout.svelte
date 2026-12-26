@@ -256,7 +256,7 @@
           {:else}
             <Icon name="moon" size={15} />
           {/if}
-          <span class="hidden xl:inline text-xs capitalize">{theme.mode}</span>
+          <span class="hidden xl:inline text-xs whitespace-nowrap">{t(`theme.${theme.mode}`)}</span>
         </button>
 
         <button

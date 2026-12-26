@@ -21,6 +21,46 @@ const API_ERROR_KEYS = {
   ram_below_minimum: 'apiErrors.ramBelowMinimum',
   ram_below_floor: 'apiErrors.ramBelowFloor',
   min_ram_above_ram: 'apiErrors.minRamAboveRam',
+  ram_exceeds_host: 'apiErrors.ramExceedsHost',
+  token_scope: 'apiErrors.tokenScope',
+  vm_disks_busy: 'apiErrors.vmDisksBusy',
+  disk_used_by_vms: 'apiErrors.diskUsedByVms',
+  disk_in_use: 'apiErrors.diskInUse',
+  mount_exists: 'apiErrors.mountExists',
+  target_busy: 'apiErrors.targetBusy',
+  share_down: 'apiErrors.shareDown',
+  volumes_fixed: 'apiErrors.volumesFixed',
+  vlan_unaware: 'apiErrors.vlanUnaware',
+  pool_source_in_use: 'apiErrors.poolSourceInUse',
+  network_stopped: 'apiErrors.networkStopped',
+  network_not_at_boot: 'apiErrors.networkNotAtBoot',
+  network_of_host: 'apiErrors.networkOfHost',
+  network_of_omv: 'apiErrors.networkOfOmv',
+  no_network: 'apiErrors.noNetwork',
+  firmware_running: 'vmDetail.firmwareLocked',
+  secure_boot_needs_uefi: 'apiErrors.secureBootNeedsUefi',
+  target_not_found: 'apiErrors.targetNotFound',
+  vm_autostarts: 'apiErrors.vmAutostarts',
+  vm_expired: 'vmDetail.expiryPassed',
+  vm_is_template: 'apiErrors.vmIsTemplate',
+  vm_being_created: 'apiErrors.vmBeingCreated',
+  vm_has_snapshots: 'apiErrors.vmHasSnapshots',
+  snapshot_has_children: 'apiErrors.snapshotHasChildren',
+  snapshot_has_dependents: 'apiErrors.snapshotHasDependents',
+  vm_protected: 'apiErrors.vmProtected',
+  invalid_expiry: 'apiErrors.invalidExpiry',
+  expiry_local_only: 'apiErrors.expiryLocalOnly',
+  expiry_ha_managed: 'apiErrors.expiryHaManaged',
+  guestfs_missing: 'apiErrors.guestfsMissing',
+  no_filesystem: 'apiErrors.noFilesystem',
+  browse_unsupported: 'apiErrors.browseUnsupported',
+  path_not_found: 'apiErrors.pathNotFound',
+  browse_no_space: 'apiErrors.browseNoSpace',
+  backup_passphrase: 'apiErrors.backupPassphrase',
+  backup_no_key: 'apiErrors.backupNoKey',
+  backup_file_missing: 'apiErrors.backupFileMissing',
+  browse_busy: 'apiErrors.browseBusy',
+  browse_closed: 'apiErrors.browseClosed',
   existing_disk_in_use: 'vmCreate.existingDiskInUse',
   spice_unavailable: 'vmCreate.spiceUnavailable',
 };
@@ -68,12 +108,29 @@ export function backupFailure(message) {
   if (!message) return message;
   const key = message.includes('thaw guest filesystems:')
     ? 'thawFailed'
-    : message.includes('not enough free space on target')
-      ? 'diskFull'
-      : message.includes('restore requires zstd')
-        ? 'missingZstd'
-        : null;
+    : message.includes('not enough free space to copy the disks')
+      ? 'liveCopyNoSpace'
+      : message.includes('not enough free space on target')
+        ? 'diskFull'
+        : message.includes('restore requires zstd')
+          ? 'missingZstd'
+          : message.includes('libvirt would wait for its storage')
+            ? 'stopNeedsStorage'
+            : message.includes('storage does not answer')
+              ? 'storageDown'
+              : message.includes('cannot determine whether other disks')
+                ? 'clonesUnchecked'
+                : null;
   return key ? t('apiErrors.' + key) + ' ' + message : message;
+}
+
+// importWarning translates what the server says it could not restore.
+export function importWarning(message) {
+  const snapshots = /^snapshots not restored: (.+)$/.exec(message);
+  if (snapshots) return t('backup.snapshotsNotRestored', { snapshots: snapshots[1] });
+  const layer = /^the archive lacks (.+), a layer of the disk/.exec(message);
+  if (layer) return t('backup.layerMissing', { layer: layer[1] });
+  return message;
 }
 
 export function localizedApiErrorMessage(data, fallback = 'Request failed') {
@@ -84,6 +141,10 @@ export function localizedApiErrorMessage(data, fallback = 'Request failed') {
     data.residual_node
   )
     return t('apiErrors.residual', { active: data.running_node, inactive: data.residual_node });
+  if (data?.code === 'vm_has_linked_clones')
+    return t('apiErrors.vmHasLinkedClones', { clones: data.error.split(': ').pop() });
+  if (data?.code === 'snapshot_parent_first')
+    return t('apiErrors.snapshotParentFirst', { name: data.error.split(': ').pop() });
   if (typeof data?.error === 'string' && backupFailure(data.error) !== data.error)
     return backupFailure(data.error);
   if (REMOTE_CODES.has(data?.code)) {
@@ -92,5 +153,5 @@ export function localizedApiErrorMessage(data, fallback = 'Request failed') {
     if (out !== key) return out;
   }
   const key = Object.hasOwn(API_ERROR_KEYS, data?.code) ? API_ERROR_KEYS[data.code] : null;
-  return key ? t(key) : data?.error || fallback;
+  return key ? t(key, { path: data.path, vms: data.vms?.join?.(', ') }) : data?.error || fallback;
 }

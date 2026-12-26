@@ -1,14 +1,101 @@
 package appliances
 
-// provisionScripts holds the embedded bash provisioning scripts that run
-// on first boot (via cloud-init) to install an application on top of a
-// base cloud image. These are embedded at build time, never exposed over
-// the API and never user-editable — this keeps the installation steps
-// coherent and prevents an admin from injecting arbitrary commands.
-//
-// Each script runs as root on a fresh cloud-init provisioned VM. It
-// assumes the base image already has cloud-init and a working network.
-var provisionScripts = map[string]string{
+import (
+	"fmt"
+	"strings"
+)
+
+// Install Docker from its signed APT repository, never by piping a remote
+// shell script into root. Shared by every app that needs the daemon.
+const installDockerCE = `
+if ! command -v docker &>/dev/null; then
+  apt-get update -y
+  apt-get install -y ca-certificates curl gnupg
+  ARCH=$(dpkg --print-architecture)
+  . /etc/os-release
+  install -m 0755 -d /etc/apt/keyrings
+  if [ ! -s /etc/apt/keyrings/docker.asc ]; then
+    curl -fsSL --proto '=https' --tlsv1.2 \
+      "https://download.docker.com/linux/${ID}/gpg" -o /etc/apt/keyrings/docker.asc
+  fi
+  key_fpr="$(gpg --show-keys --with-colons /etc/apt/keyrings/docker.asc | awk -F: '$1 == "fpr" { print $10; exit }')"
+  if [ "$key_fpr" != 9DC858229FC7DD38854AE2D88D81803C0EBFCD88 ]; then
+    rm -f /etc/apt/keyrings/docker.asc
+    echo "unexpected Docker APT key fingerprint" >&2
+    exit 1
+  fi
+  chmod a+r /etc/apt/keyrings/docker.asc
+  printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/%s %s stable\n' \
+    "$ARCH" "$ID" "$VERSION_CODENAME" > /etc/apt/sources.list.d/docker.list
+  apt-get update -y
+  apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+  systemctl enable --now docker
+fi
+`
+
+// Inside Incus, some host AppArmor profiles block runc's network sysctl
+// setup. Use the distribution's crun on new Docker installations only.
+// Never replace an existing daemon configuration or relax LXC isolation.
+const nestedDockerRuntime = `
+if [ "$(systemd-detect-virt --container || true)" = lxc ] && [ ! -e /etc/docker/daemon.json ]; then
+  apt-get install -y crun
+  install -d /etc/docker
+  echo '{"default-runtime":"crun","runtimes":{"crun":{"path":"/usr/bin/crun"}}}' > /etc/docker/daemon.json
+  systemctl restart docker
+fi
+`
+
+// ZimaOS 1.8.1's 6.18.9 kernel can deadlock in namespace_unlock when crun
+// exits. Docker's default runc works there; other hosts keep the crun workaround.
+func ProvisionForHost(script string, zimaHost bool) string {
+	if zimaHost {
+		return strings.ReplaceAll(script, nestedDockerRuntime, "")
+	}
+	return script
+}
+
+// Keep the cloud-init runner in "running" until the built-in service answers.
+// Only compiled catalog values are interpolated, never custom scripts or URLs.
+func checkedScripts(scripts map[string]string) map[string]string {
+	for _, app := range Defaults {
+		script, ok := scripts[app.ID]
+		if !ok || !app.IsHelperScript || app.Port == 0 {
+			continue
+		}
+		if app.ID == "docker-ce" {
+			scripts[app.ID] = script + "\ndocker info >/dev/null\n"
+			continue
+		}
+		if app.ID == "n8n" {
+			scripts[app.ID] = script + `
+ready=0
+for i in $(seq 1 100); do
+  if curl --noproxy '*' --silent --show-error --fail --output /dev/null --max-time 5 'http://127.0.0.1:5678/healthz'; then
+    ready=1
+    break
+  fi
+  sleep 3
+done
+[ "$ready" -eq 1 ]
+`
+			continue
+		}
+		scheme := "http"
+		flags := ""
+		if app.ID == "portainer-ce" {
+			scheme, flags = "https", "--insecure" // self-signed, loopback only
+		}
+		scripts[app.ID] = script + fmt.Sprintf(`
+# Probe locally without sending credentials or following external redirects.
+curl --noproxy '*' %s --silent --show-error --fail --output /dev/null \
+  --retry 40 --retry-all-errors --retry-delay 3 --retry-max-time 120 --max-time 5 \
+  '%s://127.0.0.1:%d%s'
+`, flags, scheme, app.Port, app.WebPath)
+	}
+	return scripts
+}
+
+var provisionScripts = checkedScripts(map[string]string{
 	"wordpress": `#!/bin/bash
 set -e
 export DEBIAN_FRONTEND=noninteractive
@@ -274,7 +361,8 @@ systemctl enable apache2 >/dev/null 2>&1
 systemctl restart apache2
 systemctl enable --now mariadb
 # Moodle requirements: max_input_vars>=5000 y límites razonables.
-cat > /etc/php/8.3/apache2/conf.d/99-moodle.ini <<INI
+php_version=$(php -r 'echo PHP_MAJOR_VERSION, ".", PHP_MINOR_VERSION;')
+cat > "/etc/php/$php_version/apache2/conf.d/99-moodle.ini" <<INI
 memory_limit = 256M
 max_input_vars = 5000
 post_max_size = 100M
@@ -312,12 +400,7 @@ UHOME=$(getent passwd 1000 | cut -d: -f6)
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 # Install Docker
-if ! command -v docker &>/dev/null; then
-  apt-get update -y
-  apt-get install -y ca-certificates curl gnupg
-  curl -fsSL https://get.docker.com | sh
-  systemctl enable --now docker
-fi
+` + installDockerCE + `
 # WireGuard module (built-in on kernel 5.6+, safety net)
 modprobe wireguard 2>/dev/null || true
 # IP forwarding
@@ -326,8 +409,16 @@ net.ipv4.ip_forward=1
 net.ipv4.conf.all.src_valid_mark=1
 EOF
 sysctl -p /etc/sysctl.d/90-wireguard.conf
-WG_PASS="$(openssl rand -base64 12 | tr -d '\n' | cut -c1-16)"
+export WG_PASS="$(openssl rand -base64 12 | tr -d '\n' | cut -c1-16)"
+# wg-quick rolls back the entire interface if legacy ip6tables NAT is
+# unavailable. Nested containers cannot load that module on the host.
+WG_DISABLE_IPV6=false
+if [ "$(systemd-detect-virt --container || true)" = lxc ] && ! grep -qsx nat /proc/net/ip6_tables_names; then
+  WG_DISABLE_IPV6=true
+  echo "IPv6 NAT unavailable in LXC. Starting WireGuard with IPv4 only."
+fi
 mkdir -p /opt/wg-easy
+install -m 600 /dev/null /opt/wg-easy/docker-compose.yml
 cat > /opt/wg-easy/docker-compose.yml <<COMPOSE
 services:
   wg-easy:
@@ -340,13 +431,21 @@ services:
       - NET_ADMIN
     environment:
       - INSECURE=true
+      - DISABLE_IPV6=${WG_DISABLE_IPV6}
       - INIT_ENABLED=true
       - INIT_USERNAME=admin
       - INIT_PASSWORD=${WG_PASS}
       - INIT_PORT=51820
     restart: unless-stopped
 COMPOSE
-cd /opt/wg-easy && docker compose up -d
+cd /opt/wg-easy
+docker compose up -d
+# The UI can redirect before wg-quick finishes or rolls back wg0.
+for i in $(seq 1 60); do
+  if docker exec wg-easy wg show wg0 listen-port 2>/dev/null | grep -qx 51820; then break; fi
+  sleep 2
+done
+docker exec wg-easy wg show wg0 listen-port | grep -qx 51820
 VMIP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}')
 [ -z "$VMIP" ] && VMIP=$(hostname -I | awk '{print $1}')
 install -m 600 /dev/null /etc/webkvm-app.txt
@@ -370,14 +469,9 @@ echo "WireGuard Easy provisioned."
 	"openvpn-ui": `#!/bin/bash
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
-if ! command -v docker &>/dev/null; then
-  apt-get update -y
-  apt-get install -y ca-certificates curl gnupg
-  curl -fsSL https://get.docker.com | sh
-  systemctl enable --now docker
-fi
+` + installDockerCE + `
 mkdir -p /dev/net && mknod /dev/net/tun c 10 200 2>/dev/null || true
-OVPN_PASS="$(openssl rand -base64 12 | tr -d '\n' | cut -c1-16)"
+export OVPN_PASS="$(openssl rand -base64 12 | tr -d '\n' | cut -c1-16)"
 install -d -m 700 /opt/openvpn-ui
 mkdir -p /opt/openvpn-ui/{openvpn/conf,openvpn/db}
 install -m 600 /dev/null /opt/openvpn-ui/docker-compose.yml
@@ -430,13 +524,8 @@ echo "OpenVPN UI provisioned."
 	"portainer-ce": `#!/bin/bash
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
-if ! command -v docker &>/dev/null; then
-  apt-get update -y
-  apt-get install -y ca-certificates curl gnupg
-  curl -fsSL https://get.docker.com | sh
-  systemctl enable --now docker
-fi
-docker volume create portainer_data 2>/dev/null || true
+` + installDockerCE + `
+` + nestedDockerRuntime + `docker volume create portainer_data 2>/dev/null || true
 docker run -d --name portainer --restart=always \
   -p 9443:9443 \
   -v /var/run/docker.sock:/var/run/docker.sock \
@@ -464,7 +553,7 @@ echo "Portainer CE provisioned."
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
-apt-get install -y git sqlite3
+apt-get install -y git sqlite3 wget ca-certificates
 GITEA_VERSION="1.22.6"
 adduser --system --shell /bin/bash --gecos 'Git Version Control' --group --disabled-password --home /home/git git 2>/dev/null || true
 wget -q -O /usr/local/bin/gitea "https://dl.gitea.com/gitea/${GITEA_VERSION}/gitea-${GITEA_VERSION}-linux-amd64"
@@ -474,16 +563,17 @@ chown -R git:git /var/lib/gitea
 chmod -R 750 /var/lib/gitea
 chown root:git /etc/gitea
 chmod 770 /etc/gitea
-cat > /etc/gitea/app.ini <<'INI'
+VMIP=$(ip -4 route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}')
+cat > /etc/gitea/app.ini <<INI
 [database]
 DB_TYPE = sqlite3
 PATH = /var/lib/gitea/data/gitea.db
 [repository]
 ROOT = /var/lib/gitea/data/gitea-repositories
 [server]
-DOMAIN = localhost
+DOMAIN = $VMIP
 HTTP_PORT = 3001
-ROOT_URL = http://localhost:3001/
+ROOT_URL = http://$VMIP:3001/
 DISABLE_SSH = false
 SSH_PORT = 22
 [service]
@@ -499,7 +589,7 @@ ROOT_PATH = /var/lib/gitea/log
 ENABLE_OPENID_SIGNIN = false
 ENABLE_OPENID_SIGNUP = false
 INI
-chown root:git /etc/gitea/app.ini
+chown git:git /etc/gitea/app.ini
 chmod 640 /etc/gitea/app.ini
 cat > /etc/systemd/system/gitea.service <<'UNIT'
 [Unit]
@@ -518,8 +608,6 @@ WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
 systemctl enable --now gitea
-VMIP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}')
-[ -z "$VMIP" ] && VMIP=$(hostname -I | awk '{print $1}')
 install -m 600 /dev/null /etc/webkvm-app.txt
 cat > /etc/webkvm-app.txt <<EOF
 ==========================================
@@ -542,20 +630,15 @@ echo "Gitea provisioned."
 	"vaultwarden": `#!/bin/bash
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
-if ! command -v docker &>/dev/null; then
-  apt-get update -y
-  apt-get install -y ca-certificates curl gnupg
-  curl -fsSL https://get.docker.com | sh
-  systemctl enable --now docker
-fi
-VW_TOKEN="$(openssl rand -base64 48)"
+` + installDockerCE + `
+` + nestedDockerRuntime + `VW_TOKEN="$(openssl rand -base64 48)"
 mkdir -p /opt/vaultwarden
 docker run -d --name vaultwarden --restart unless-stopped \
   -v /opt/vaultwarden:/data \
   -e ADMIN_TOKEN="${VW_TOKEN}" \
   -e SIGNUPS_ALLOWED=true \
   -p 8080:80 \
-  vaultwarden/server:latest
+  ghcr.io/dani-garcia/vaultwarden:latest
 VMIP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}')
 [ -z "$VMIP" ] && VMIP=$(hostname -I | awk '{print $1}')
 install -m 600 /dev/null /etc/webkvm-app.txt
@@ -635,13 +718,8 @@ echo "MinIO provisioned."
 	"nginx-proxy-manager": `#!/bin/bash
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
-if ! command -v docker &>/dev/null; then
-  apt-get update -y
-  apt-get install -y ca-certificates curl gnupg
-  curl -fsSL https://get.docker.com | sh
-  systemctl enable --now docker
-fi
-mkdir -p /opt/npm/{data,letsencrypt}
+` + installDockerCE + `
+` + nestedDockerRuntime + `mkdir -p /opt/npm/{data,letsencrypt}
 cat > /opt/npm/docker-compose.yml <<'COMPOSE'
 services:
   app:
@@ -680,12 +758,7 @@ echo "Nginx Proxy Manager provisioned."
 	"homer": `#!/bin/bash
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
-if ! command -v docker &>/dev/null; then
-  apt-get update -y
-  apt-get install -y ca-certificates curl gnupg
-  curl -fsSL https://get.docker.com | sh
-  systemctl enable --now docker
-fi
+` + installDockerCE + `
 mkdir -p /opt/homer/assets
 cat > /opt/homer/docker-compose.yml <<'COMPOSE'
 services:
@@ -722,13 +795,8 @@ echo "Homer provisioned."
 	"pihole": `#!/bin/bash
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
-if ! command -v docker &>/dev/null; then
-  apt-get update -y
-  apt-get install -y ca-certificates curl gnupg
-  curl -fsSL https://get.docker.com | sh
-  systemctl enable --now docker
-fi
-# Free port 53 from systemd-resolved
+` + installDockerCE + `
+` + nestedDockerRuntime + `# Free port 53 from systemd-resolved
 mkdir -p /etc/systemd/resolved.conf.d
 cat > /etc/systemd/resolved.conf.d/no-stub.conf <<'EOF'
 [Resolve]
@@ -738,7 +806,7 @@ rm -f /etc/resolv.conf
 ln -s /run/systemd/resolve/resolv.conf /etc/resolv.conf
 systemctl restart systemd-resolved
 for i in $(seq 1 10); do ss -lntp | grep -q ':53 ' || break; sleep 2; done
-PIHOLE_PASS="$(openssl rand -base64 12 | tr -d '\n' | cut -c1-16)"
+export PIHOLE_PASS="$(openssl rand -base64 12 | tr -d '\n' | cut -c1-16)"
 install -d -m 700 /opt/pihole
 mkdir -p /opt/pihole/etc-pihole
 install -m 600 /dev/null /opt/pihole/docker-compose.yml
@@ -785,6 +853,8 @@ echo "Pi-hole provisioned."
 	"adguard-home": `#!/bin/bash
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
+apt-get update -y
+apt-get install -y wget ca-certificates apache2-utils
 # Free port 53
 systemctl disable --now systemd-resolved 2>/dev/null || true
 systemctl mask systemd-resolved 2>/dev/null || true
@@ -794,7 +864,7 @@ wget -q -O /tmp/adguard.tar.gz "https://github.com/AdguardTeam/AdGuardHome/relea
 tar -xzf /tmp/adguard.tar.gz -C /opt/
 rm /tmp/adguard.tar.gz
 ADMIN_PASS="$(openssl rand -base64 12 | tr -d '\n' | cut -c1-16)"
-apt-get update -y && apt-get install -y apache2-utils >/dev/null 2>&1
+
 HASH="$(htpasswd -bnBC 10 "" "${ADMIN_PASS}" | cut -d: -f2)"
 cat > /opt/AdGuardHome/AdGuardHome.yaml <<YAML
 http:
@@ -828,9 +898,11 @@ filters:
     url: https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt
     name: AdGuard DNS filter
     id: 1
-schema_version: 29
+schema_version: 28
 YAML
-cd /opt/AdGuardHome && ./AdGuardHome -s install
+cd /opt/AdGuardHome
+./AdGuardHome --check-config
+./AdGuardHome -s install
 VMIP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}')
 [ -z "$VMIP" ] && VMIP=$(hostname -I | awk '{print $1}')
 install -m 600 /dev/null /etc/webkvm-app.txt
@@ -854,13 +926,8 @@ echo "AdGuard Home provisioned."
 	"beszel": `#!/bin/bash
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
-if ! command -v docker &>/dev/null; then
-  apt-get update -y
-  apt-get install -y ca-certificates curl gnupg
-  curl -fsSL https://get.docker.com | sh
-  systemctl enable --now docker
-fi
-mkdir -p /opt/beszel
+` + installDockerCE + `
+` + nestedDockerRuntime + `mkdir -p /opt/beszel
 cat > /opt/beszel/docker-compose.yml <<'COMPOSE'
 services:
   beszel:
@@ -871,14 +938,6 @@ services:
       - "8090:8090"
     volumes:
       - ./beszel_data:/beszel_data
-  beszel-agent:
-    image: henrygd/beszel-agent:latest
-    container_name: beszel-agent
-    restart: unless-stopped
-    network_mode: host
-    volumes:
-      - ./beszel-agent_data:/beszel_data
-      - /var/run/docker.sock:/var/run/docker.sock:ro
 COMPOSE
 cd /opt/beszel && docker compose up -d
 VMIP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}')
@@ -889,7 +948,7 @@ cat > /etc/webkvm-app.txt <<EOF
  WebKVM App : Beszel
  Hub        : http://$VMIP:8090
  Admin      : crea tu cuenta en la primera visita
- Agent      : beszel-agent en el mismo host
+ Agent      : anadir desde Add System con su KEY y TOKEN
  Log        : /var/log/webkvm-provision.log
 ==========================================
 EOF
@@ -903,17 +962,12 @@ echo "Beszel provisioned."
 	"uptime-kuma": `#!/bin/bash
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
-if ! command -v docker &>/dev/null; then
-  apt-get update -y
-  apt-get install -y ca-certificates curl gnupg
-  curl -fsSL https://get.docker.com | sh
-  systemctl enable --now docker
-fi
-mkdir -p /opt/uptime-kuma
+` + installDockerCE + `
+` + nestedDockerRuntime + `mkdir -p /opt/uptime-kuma
 cat > /opt/uptime-kuma/docker-compose.yml <<'COMPOSE'
 services:
   uptime-kuma:
-    image: louislam/uptime-kuma:2
+    image: ghcr.io/louislam/uptime-kuma:2
     container_name: uptime-kuma
     restart: unless-stopped
     ports:
@@ -942,23 +996,7 @@ echo "Uptime Kuma provisioned."
 	"docker-ce": `#!/bin/bash
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
-# Official Docker CE via the docker apt repo. NO curl|sh:
-# a pinned, signed apt source is auditable, upgradeable with the distro
-# and gives docker compose v2 as a first-class plugin.
-ARCH=$(dpkg --print-architecture)
-. /etc/os-release
-install -m 0755 -d /etc/apt/keyrings
-if [ ! -s /etc/apt/keyrings/docker.asc ]; then
-  curl -fsSL --proto '=https' --tlsv1.2 \
-    "https://download.docker.com/linux/${ID}/gpg" -o /etc/apt/keyrings/docker.asc
-  chmod a+r /etc/apt/keyrings/docker.asc
-fi
-printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/%s %s stable\n' \
-  "$ARCH" "$ID" "$VERSION_CODENAME" > /etc/apt/sources.list.d/docker.list
-apt-get update -y
-apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-systemctl enable --now docker
-# sanity: the compose plugin must be wired so "docker compose" works
+` + installDockerCE + nestedDockerRuntime + `# sanity: the compose plugin must be wired so "docker compose" works
 docker compose version
 `,
 	"home-assistant": `#!/bin/bash
@@ -966,10 +1004,7 @@ set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
 apt-get install -y ca-certificates curl gnupg
-if ! command -v docker &>/dev/null; then
-  curl -fsSL https://get.docker.com | sh
-  systemctl enable --now docker
-fi
+` + installDockerCE + `
 mkdir -p /opt/homeassistant
 cat > /opt/homeassistant/docker-compose.yml <<'COMPOSE'
 services:
@@ -1002,15 +1037,15 @@ set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
 apt-get install -y ca-certificates curl gnupg
-if ! command -v docker &>/dev/null; then
-  curl -fsSL https://get.docker.com | sh
-  systemctl enable --now docker
-fi
-mkdir -p /opt/n8n/data
-cat > /opt/n8n/docker-compose.yml <<'COMPOSE'
+` + installDockerCE + `
+` + nestedDockerRuntime + `# The official image runs as node (UID/GID 1000) and writes its config here.
+install -d -m 700 -o 1000 -g 1000 /opt/n8n/data
+VMIP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}')
+[ -z "$VMIP" ] && VMIP=$(hostname -I | awk '{print $1}')
+cat > /opt/n8n/docker-compose.yml <<COMPOSE
 services:
   n8n:
-    image: docker.n8n.io/n8nio/n8n
+    image: ghcr.io/n8n-io/n8n:2.50.6
     container_name: n8n
     restart: unless-stopped
     ports:
@@ -1020,14 +1055,12 @@ services:
       - N8N_PORT=5678
       - N8N_PROTOCOL=http
       - NODE_ENV=production
-      - WEBHOOK_URL=http://localhost:5678/
+      - N8N_WEBHOOK_URL=http://$VMIP:5678/
       - GENERIC_TIMEZONE=UTC
     volumes:
       - /opt/n8n/data:/home/node/.n8n
 COMPOSE
 cd /opt/n8n && docker compose up -d
-VMIP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}')
-[ -z "$VMIP" ] && VMIP=$(hostname -I | awk '{print $1}')
 install -m 600 /dev/null /etc/webkvm-app.txt
 cat > /etc/webkvm-app.txt <<EOF
 ==========================================
@@ -1044,15 +1077,13 @@ set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
 apt-get install -y ca-certificates curl gnupg
-if ! command -v docker &>/dev/null; then
-  curl -fsSL https://get.docker.com | sh
-  systemctl enable --now docker
-fi
+` + installDockerCE + `
+` + nestedDockerRuntime + `export STIRLING_PASS="$(openssl rand -base64 24 | tr -d '\n' | tr '/+' 'AB' | cut -c1-24)"
 mkdir -p /opt/stirling-pdf
 cat > /opt/stirling-pdf/docker-compose.yml <<'COMPOSE'
 services:
   stirling-pdf:
-    image: frooodle/s-pdf:latest
+    image: ghcr.io/stirling-tools/stirling-pdf:latest
     container_name: stirling-pdf
     ports:
       - "8080:8080"
@@ -1061,7 +1092,9 @@ services:
       - /opt/stirling-pdf/extraConfigs:/configs
       - /opt/stirling-pdf/logs:/logs
     environment:
-      - DOCKER_ENABLE_SECURITY=false
+      - SECURITY_ENABLELOGIN=true
+      - SECURITY_INITIALLOGIN_USERNAME=admin
+      - SECURITY_INITIALLOGIN_PASSWORD=${STIRLING_PASS}
     restart: unless-stopped
 COMPOSE
 cd /opt/stirling-pdf && docker compose up -d
@@ -1072,7 +1105,7 @@ cat > /etc/webkvm-app.txt <<EOF
 ==========================================
  WebKVM App : Stirling-PDF Toolbox
  URL        : http://$VMIP:8080
- Admin      : sin autenticacion requerida (ajustar en configs)
+ Admin      : admin / ${STIRLING_PASS} (cambio obligatorio al entrar)
  Log        : /var/log/webkvm-provision.log
 ==========================================
 EOF
@@ -1083,10 +1116,7 @@ set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
 apt-get install -y ca-certificates curl gnupg
-if ! command -v docker &>/dev/null; then
-  curl -fsSL https://get.docker.com | sh
-  systemctl enable --now docker
-fi
+` + installDockerCE + `
 mkdir -p /opt/jellyfin/config /opt/jellyfin/cache /opt/jellyfin/media
 cat > /opt/jellyfin/docker-compose.yml <<'COMPOSE'
 services:
@@ -1140,4 +1170,4 @@ cat > /etc/webkvm-app.txt <<EOF
 EOF
 echo "Grafana provisioned."
 `,
-}
+})

@@ -59,7 +59,7 @@ func ValidateSourceURL(u string) error {
 		// Home Assistant operating-system repo.
 		if host == "github.com" {
 			// Release channels of projects that only publish via GitHub.
-			if strings.HasPrefix(parsed.Path, "/home-assistant/operating-system/") ||
+			if u == ZimaURL || strings.HasPrefix(parsed.Path, "/home-assistant/operating-system/") ||
 				strings.HasPrefix(parsed.Path, "/vyos/vyos-nightly-build/") {
 				return nil
 			}

@@ -7,12 +7,14 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"time"
 
 	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
 
 	"webkvm/internal/compute"
 	"webkvm/internal/models"
+	"webkvm/internal/safego"
 )
 
 // --- Disks / Devices / USB / PCI / Shared Folders ---
@@ -192,9 +194,22 @@ func (b *IncusBackend) AttachNetworkIface(id string, req models.AttachNetRequest
 	}, etag, waitOperation); err != nil {
 		return err
 	}
-	b.afterAttachConfigureGuestNetwork(id, nicName)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer safego.Recover("incus_attach_guest_network")
+		b.afterAttachConfigureGuestNetwork(id, nicName)
+	}()
+	select {
+	case <-done:
+	case <-time.After(guestNetworkWait):
+	}
 	return nil
 }
+
+// guestNetworkWait is how long attaching a card waits for the container to get
+// its address: a network without DHCP keeps it asking for a minute.
+const guestNetworkWait = 6 * time.Second
 
 func (b *IncusBackend) afterAttachConfigureGuestNetwork(id, nicName string) {
 	state, _, err := b.client.GetInstanceState(id)

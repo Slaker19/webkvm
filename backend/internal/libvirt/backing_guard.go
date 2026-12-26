@@ -1,15 +1,23 @@
 package libvirt
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"time"
+
+	"libvirt.org/go/libvirt"
+
+	"webkvm/internal/netfile"
+	"webkvm/internal/sysutil"
 )
 
 // A linked clone is a qcow2 overlay whose backing file is another
@@ -26,10 +34,11 @@ import (
 // first.
 
 // ErrBackingCheckUnavailable is returned when the dependency question
-// could not be answered at all. It is deliberately not "no dependants":
-// the guard exists to prevent silent data loss, so a check that cannot
-// run must block the destructive path rather than wave it through.
-var ErrBackingCheckUnavailable = errors.New("cannot determine whether this image is a backing file: qemu-img is not available")
+// could not be answered, because a pool cannot be looked into or qemu-img
+// is missing. It is deliberately not "no dependants": the guard exists to
+// prevent silent data loss, so a check that cannot run must block the
+// destructive path rather than wave it through.
+var ErrBackingCheckUnavailable = errors.New("cannot determine whether other disks, such as those of linked clones, are built on this image")
 
 // backingDependents returns the images across dirs whose backing file
 // is target, as display names.
@@ -40,12 +49,24 @@ var ErrBackingCheckUnavailable = errors.New("cannot determine whether this image
 // than treated as a dependant — a corrupt unrelated image must not make
 // an unrelated delete impossible.
 func backingDependents(target string, dirs []string) ([]string, error) {
-	if _, err := exec.LookPath("qemu-img"); err != nil {
-		return nil, ErrBackingCheckUnavailable
+	paths, err := backingDependentPaths(dirs, target)
+	for i := range paths {
+		paths[i] = filepath.Base(paths[i])
 	}
-	targetAbs, err := filepath.Abs(target)
-	if err != nil {
-		targetAbs = target
+	sort.Strings(paths)
+	return paths, err
+}
+
+func backingDependentPaths(dirs []string, targets ...string) ([]string, error) {
+	if _, err := exec.LookPath("qemu-img"); err != nil {
+		return nil, fmt.Errorf("%w: qemu-img is not available", ErrBackingCheckUnavailable)
+	}
+	wanted := map[string]bool{}
+	for _, target := range targets {
+		if abs, err := filepath.Abs(target); err == nil {
+			target = abs
+		}
+		wanted[target] = true
 	}
 
 	// Gather the candidates first, then probe them concurrently: each
@@ -53,9 +74,13 @@ func backingDependents(target string, dirs []string) ([]string, error) {
 	// images. Done in series this turns a delete into a visible stall.
 	seen := map[string]bool{}
 	var cands []string
+	var unread error
 	for _, dir := range dirs {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
+			if !netfile.Answered(err) {
+				unread = fmt.Errorf("%w: %w", ErrBackingCheckUnavailable, err)
+			}
 			continue
 		}
 		for _, e := range entries {
@@ -63,7 +88,7 @@ func backingDependents(target string, dirs []string) ([]string, error) {
 				continue
 			}
 			cand := filepath.Join(dir, e.Name())
-			if cand == targetAbs || seen[cand] {
+			if wanted[cand] || seen[cand] {
 				continue
 			}
 			// Only a qcow2 can carry a backing file, and the magic
@@ -79,6 +104,7 @@ func backingDependents(target string, dirs []string) ([]string, error) {
 	}
 
 	found := make([]string, len(cands))
+	errs := make([]error, len(cands))
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 8)
 	for i, cand := range cands {
@@ -87,8 +113,9 @@ func backingDependents(target string, dirs []string) ([]string, error) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			if backingFileOf(cand) == targetAbs {
-				found[i] = filepath.Base(cand)
+			backing, err := backingFileOf(cand)
+			if errs[i] = err; wanted[backing] {
+				found[i] = cand
 			}
 		}(i, cand)
 	}
@@ -101,7 +128,10 @@ func backingDependents(target string, dirs []string) ([]string, error) {
 		}
 	}
 	sort.Strings(out)
-	return out, nil
+	if err := errors.Join(errs...); err != nil {
+		unread = fmt.Errorf("%w: %w", ErrBackingCheckUnavailable, err)
+	}
+	return out, unread
 }
 
 // isQcow2 reports whether the file starts with the qcow2 magic number.
@@ -121,50 +151,38 @@ func isQcow2(path string) bool {
 }
 
 // backingFileOf returns the absolute backing file path recorded in an
-// image's header, or "" when it has none or cannot be read.
-func backingFileOf(path string) string {
+// image's header, or "" when it has none or the image is not valid. It is
+// an error if the image cannot be read now.
+func backingFileOf(path string) (string, error) {
 	// qemu-img can block on a network-backed pool, and this runs in a
 	// loop over a whole directory, so it gets a deadline.
-	cmd := exec.Command("qemu-img", "info", "--output=json", "--force-share", path)
-	done := make(chan struct{})
-	var out []byte
-	var err error
-	go func() {
-		out, err = cmd.Output()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		_ = cmd.Process.Kill()
-		<-done
-		return ""
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := sysutil.Stdout(ctx, "qemu-img", "info", "--output=json", "--force-share", path)
+	if ctx.Err() != nil {
+		return "", poolDown(path, nil)
 	}
 	if err != nil {
-		return ""
+		return "", nil
 	}
 	var info struct {
 		BackingFilename string `json:"backing-filename"`
 		FullBacking     string `json:"full-backing-filename"`
 	}
 	if json.Unmarshal(out, &info) != nil {
-		return ""
+		return "", nil
 	}
 	b := info.FullBacking
 	if b == "" {
 		b = info.BackingFilename
 	}
 	if b == "" {
-		return ""
+		return "", nil
 	}
 	if !filepath.IsAbs(b) {
 		b = filepath.Join(filepath.Dir(path), b)
 	}
-	abs, err := filepath.Abs(b)
-	if err != nil {
-		return b
-	}
-	return abs
+	return filepath.Clean(b), nil
 }
 
 // BackingDependents reports which images are layered on top of the
@@ -191,25 +209,48 @@ func (c *Connector) BackingDependentsOfPath(path string) ([]string, error) {
 	if path == "" {
 		return nil, nil
 	}
-	return backingDependents(path, c.allPoolDirs())
+	paths, err := c.builtOn(path)
+	for i := range paths {
+		paths[i] = filepath.Base(paths[i])
+	}
+	return paths, err
 }
 
-// allPoolDirs lists the filesystem directory of every storage pool, so
-// a dependency search covers clones that live in a different pool from
-// the image they are backed by — which is the normal arrangement when
-// an operator keeps templates on one disk and instances on another.
-func (c *Connector) allPoolDirs() []string {
-	pools, err := c.ListStoragePools()
+// builtOn returns the images of every storage pool whose backing file is one
+// of these, so clones that live in a different pool from the image they are
+// backed by are found — which is the normal arrangement when an operator
+// keeps templates on one disk and instances on another. If a pool cannot be
+// looked into it is an error, with what the others have.
+func (c *Connector) builtOn(images ...string) ([]string, error) {
+	dirs, down := c.poolDirs()
+	found, err := backingDependentPaths(dirs, images...)
+	if err == nil && down != nil {
+		err = fmt.Errorf("%w: %w", ErrBackingCheckUnavailable, down)
+	}
+	return c.notRaw(found), err
+}
+
+// notRaw removes the images that a VM has as raw. What they hold belongs to its
+// guest, which could write there that they are built on the disk of another VM.
+func (c *Connector) notRaw(images []string) []string {
+	conn := c.Get()
+	if len(images) == 0 || conn == nil {
+		return images
+	}
+	domains, err := conn.ListAllDomains(0)
 	if err != nil {
-		return nil
+		return images
 	}
-	var dirs []string
-	for _, p := range pools {
-		dir, derr := c.GetPoolPath(p.Name)
-		if derr != nil || dir == "" {
-			continue
+	raw := map[string]bool{}
+	for i := range domains {
+		if desc, err := domains[i].GetXMLDesc(libvirt.DOMAIN_XML_INACTIVE); err == nil {
+			for _, d := range domainDisks(desc) {
+				if d.format == "raw" {
+					raw[filepath.Clean(d.path)] = true
+				}
+			}
 		}
-		dirs = append(dirs, dir)
+		_ = domains[i].Free()
 	}
-	return dirs
+	return slices.DeleteFunc(images, func(image string) bool { return raw[filepath.Clean(image)] })
 }

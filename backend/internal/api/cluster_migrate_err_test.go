@@ -1,10 +1,15 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"webkvm/internal/libvirt"
 )
 
 func TestMigrateErrorResponseIsCleanAndCoded(t *testing.T) {
@@ -50,6 +55,24 @@ func TestMigrateErrorResponseIsCleanAndCoded(t *testing.T) {
 		}
 		if msg == "" {
 			t.Errorf("%s: empty message", c.name)
+		}
+	}
+}
+
+func TestMigrateErrorNamesTheSubject(t *testing.T) {
+	for want, cause := range map[string]error{
+		"migration_dest_disk_exists":     libvirt.ErrMigrationDiskExists,
+		"migration_not_shared":           libvirt.ErrMigrationNotShared,
+		"migration_dest_network_missing": libvirt.ErrMigrationNoNetwork,
+	} {
+		rec := httptest.NewRecorder()
+		writeMigrateError(rec, fmt.Errorf("copy: %w: /pool/web.qcow2", cause))
+		var body map[string]string
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Code != http.StatusConflict || body["code"] != want || body["subject"] != "/pool/web.qcow2" || !strings.Contains(body["error"], "/pool/web.qcow2") {
+			t.Errorf("got %d %v, want %s", rec.Code, body, want)
 		}
 	}
 }

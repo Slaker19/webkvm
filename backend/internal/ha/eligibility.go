@@ -2,6 +2,7 @@ package ha
 
 import (
 	"context"
+	"log/slog"
 	"path"
 	"regexp"
 	"sort"
@@ -15,6 +16,7 @@ import (
 const (
 	ReasonDiskNotReplicated = "disk_not_on_replicated_storage"
 	ReasonXMLNotReplicated  = "xml_not_on_replicated_storage"
+	ReasonLocalCD           = "cd_not_on_replicated_storage"
 	ReasonDRBDNotUpToDate   = "drbd_not_uptodate"
 	ReasonPoolNotShared     = "pool_not_shared"
 	ReasonLocalDevices      = "local_devices"
@@ -43,6 +45,7 @@ func (e *Eligibility) add(code, detail, fix string) {
 type KVMInputs struct {
 	Name         string
 	DiskPaths    []string
+	CDPaths      []string
 	XMLPath      string
 	Running      bool
 	ClusterNodes []string
@@ -61,6 +64,8 @@ type KVMFacts struct {
 	Device       string `json:"device"`
 	MountDir     string `json:"mount_dir"`
 	FSType       string `json:"fstype"`
+	// Replicas are the hosts that have a copy of the volume, empty if unknown.
+	Replicas []string `json:"replicas,omitempty"`
 }
 
 // DRBDVolume is one volume of `drbdsetup status`.
@@ -128,6 +133,24 @@ func ParseDRBDStatus(out string) map[string]*DRBDVolume {
 		}
 	}
 	return vols
+}
+
+var drbdHostRE = regexp.MustCompile(`(?m)^\s*on\s+"?([^\s"{]+)"?\s*\{`)
+
+// drbdHosts returns the hosts in the configuration of a DRBD resource.
+func drbdHosts(ctx context.Context, runner sysutil.CommandRunner, res string) []string {
+	c, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	out, err := runner.Run(c, "drbdadm", "dump", res)
+	if err != nil {
+		slog.Warn("ha_drbd_hosts_unknown", "resource", res, "err", err)
+		return nil
+	}
+	var hosts []string
+	for _, m := range drbdHostRE.FindAllStringSubmatch(string(out), -1) {
+		hosts = append(hosts, m[1])
+	}
+	return hosts
 }
 
 type mountInfo struct{ Target, Source, FSType string }
@@ -214,6 +237,7 @@ func EvalKVM(ctx context.Context, runner sysutil.CommandRunner, in KVMInputs) (E
 		e.add(ReasonXMLNotReplicated, "the VM XML path is unknown", "Define the VM from a persistent XML file on the DRBD volume.")
 	} else if r, ok := check(in.XMLPath, ReasonXMLNotReplicated, "XML"); ok {
 		xmlRes = r
+		facts.Replicas = drbdHosts(ctx, runner, r)
 	}
 	resources := map[string]bool{}
 	if xmlRes != "" {
@@ -233,6 +257,14 @@ func EvalKVM(ctx context.Context, runner sysutil.CommandRunner, in KVMInputs) (E
 			e.add(ReasonDiskNotReplicated, "disk "+d+" is on DRBD resource "+r+" but the XML is on "+xmlRes,
 				"Keep XML and all disks on the same DRBD resource.")
 		}
+	}
+	for _, cd := range in.CDPaths {
+		m, _ := findMount(ctx, runner, cd)
+		if r, ok := drbdResourceOf(m.Source, status); ok && (xmlRes == "" || r == xmlRes) {
+			resources[r] = true
+			continue
+		}
+		e.add(ReasonLocalCD, "the CD "+cd+" is only on this node", "Eject it. A cloud-init CD is only needed the first time that the VM starts.")
 	}
 	for r := range resources {
 		v, ok := status[r]

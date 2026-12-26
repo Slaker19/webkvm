@@ -106,14 +106,40 @@ func isNotFoundError(err error) bool {
 	return false
 }
 
+// diskConflictCode names the conflicts over a VM, most of them over its disks,
+// which the web explains in the language of the user.
+func diskConflictCode(err error) string {
+	switch {
+	case errors.Is(err, compute.ErrDisksBusy):
+		return "vm_disks_busy"
+	case errors.Is(err, compute.ErrHasLinkedClones):
+		return "vm_has_linked_clones"
+	case errors.Is(err, compute.ErrSourceAutostarts):
+		return "vm_autostarts"
+	case errors.Is(err, compute.ErrHasSnapshotsToMove):
+		return "vm_has_snapshots"
+	case errors.Is(err, errVMBeingCreated):
+		return "vm_being_created"
+	case errors.Is(err, errVMExpired):
+		return "vm_expired"
+	case errors.Is(err, errVMIsTemplate):
+		return "vm_is_template"
+	}
+	return ""
+}
+
 func (h *Handler) vmActionErr(w http.ResponseWriter, err error, humanize func(error) string) {
+	if errors.Is(err, compute.ErrNotImplemented) {
+		jsonErr(w, http.StatusNotImplemented, err.Error())
+		return
+	}
+	if code := diskConflictCode(err); code != "" {
+		jsonErrCode(w, http.StatusConflict, code, err.Error())
+		return
+	}
 	var policyErr *startupPolicyError
 	if errors.As(err, &policyErr) {
 		jsonErr(w, http.StatusConflict, policyErr.Error())
-		return
-	}
-	if errors.Is(err, compute.ErrNotImplemented) {
-		jsonErr(w, http.StatusNotImplemented, err.Error())
 		return
 	}
 	if isNotFoundError(err) {
@@ -125,6 +151,7 @@ func (h *Handler) vmActionErr(w http.ResponseWriter, err error, humanize func(er
 	if errors.Is(err, compute.ErrDomainNotRunning) ||
 		errors.Is(err, compute.ErrDomainNotPaused) ||
 		errors.Is(err, compute.ErrDomainAlreadyPaused) ||
+		errors.Is(err, compute.ErrStartInterrupted) ||
 		errors.Is(err, compute.ErrDomainAlreadyRunning) {
 		jsonErr(w, http.StatusConflict, err.Error())
 		return
@@ -453,7 +480,7 @@ func (h *Handler) SetAutostart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.compute.SetDomainAutostart(id, req.Enabled); err != nil {
-		jsonErr(w, http.StatusInternalServerError, err.Error())
+		h.vmActionErr(w, err, nil)
 		return
 	}
 	h.audit.Log(auditFor(r, "vm.autostart_set", id, map[string]interface{}{"enabled": req.Enabled}))

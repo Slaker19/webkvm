@@ -68,6 +68,10 @@ devices along with it.
   then spawn new VMs from it.
 - **cloud-init (NoCloud)**: when instantiating a template you can provision a
   user, password, SSH key and hostname automatically.
+  You can pick several **snippets** and add YAML of your own: they add up with
+  what WebKVM generates, and your YAML has priority. A text that starts with `#!`
+  runs as a script on the first boot. `{{ .VM.User }}` and `{{ .VM.Hostname }}` are
+  replaced. The preview shows the document that the instance will get.
 - **Clone**: duplicates an existing VM (disks included) in one click.
 
 #### Sharing a template with every user (admin only)
@@ -190,11 +194,41 @@ To mount an SMB3 share with credentials (e.g. for backups):
 
 1. **Storage → New Pool**, type `netfs`, format `cifs`, filling `source_host`,
    `source_dir`, `source_username` and `source_password`.
-2. The password is stored as a **libvirt secret** (never returned by the API;
-   only its UUID is kept on disk).
-3. Rotate credentials by updating the pool (it must be stopped).
-4. If libvirtd is reinstalled, recover the pool sending `cifs-needs-reauth:
-   true` plus the current credentials.
+2. The password is kept in `/etc/webkvm/smb-creds-<pool>`, which only root can
+   read. The API never returns it.
+3. To change it, send the new ones to the API with no VM of the pool running:
+   `PUT /api/storage/pools/<pool>` with `source_username` and `source_password`.
+   If the share does not accept them, the previous ones stay.
+
+A share without a password works too: leave both empty.
+
+### When the server of a pool is off
+
+- The panel marks the pool as not available and refuses what needs it, such as
+  starting a VM or deleting its disks.
+- WebKVM looks every 4 seconds and brings the pool back by itself, with a notice.
+  The VMs that start with the host and could not because of it start then.
+- A running VM with disks on that server cannot be turned off, not even by force:
+  libvirt would wait for the server, and no other VM could be managed. The VM goes on
+  where it was when the server is back.
+- If the server is not coming back, unmount its folder and restart WebKVM; then force
+  the VM off from the panel. The path of the folder is on the page of the pool. The
+  other VMs keep running:
+
+  ```bash
+  sudo umount -l /mnt/nas
+  sudo systemctl restart webkvm
+  ```
+
+- If the host starts with the server of an NFS pool switched off, libvirt takes a few
+  more seconds to answer. If the server is on another network that drops the packets,
+  it can be several minutes.
+
+### iSCSI pools
+
+The disks of an iSCSI pool are the LUNs of its server: WebKVM lists them, attaches
+them and creates VMs on them, but they are created, resized and deleted on the
+server. Snapshots, clones and backups of these disks are not supported.
 
 ## 5. Networking and firewall
 
@@ -203,7 +237,7 @@ To mount an SMB3 share with credentials (e.g. for backups):
 WebKVM uses **real OS-level Linux bridges** (Proxmox-style); libvirt virtual
 networks (`default`, `virbr0`, …) are gone.
 
-- **Shared L2 `vmbr0`/`br0`** (default, recommended): VMs and containers land
+- **Shared L2 `vmbr0`/`br0`** (recommended): VMs and containers land
   on the real LAN and get their IP from the router (DHCP or static).
 - **Pure Layer 2 Switches (no host IP)**: Unmanaged Linux bridges without CIDR or dnsmasq, ideal for virtual routers/firewalls (pfSense, OPNsense, VyOS), isolated test pods, and zero-trust internal fabrics.
 - **Universal 802.1Q VLAN-Aware Trunking**: Enable `vlan_filtering 1` on any bridge to transport multiple tagged VLANs across KVM guests and Incus containers without creating additional host bridges.
@@ -212,6 +246,11 @@ networks (`default`, `virbr0`, …) are gone.
 - Extra **host bridges** with an optional IP + custom DHCP range
   (start/end, gateway, DNS) can be created from the **Networking** page, and
   autostart toggled per bridge. Interactive topology maps show attached physical uplinks and guest ports.
+- **After a restart of the host**, the networks with *Start on boot* come back before
+  the VMs start. A direct network that took the address of the host does not: start it
+  from the panel, or set the bridge up in the network configuration of the host.
+- A **VLAN tag** on a network card needs *VLAN-aware* on its network. Without it the tag
+  is refused, because it would not set the VM apart.
 
 ### Per-VM firewall
 
@@ -234,6 +273,41 @@ Rules apply atomically with safeguards that prevent locking yourself out of SSH.
 5. Secrets (webhooks, SMTP, SFTP, CIFS) are never included in config backups.
 
 Progress shows live in the notification center and under **Backup → Jobs**.
+
+### Encrypted backups
+
+Tick **Encrypt the archives** in a local, NFS/SMB, SFTP or S3 target and set a
+passphrase of at least 12 characters. Everything written from then on is
+encrypted before it leaves the server; restore and verification decrypt it on
+their own.
+
+- **Keep the passphrase somewhere outside WebKVM.** The server stores it with
+  its other secrets, which are not part of the configuration backup. Without it
+  nobody can recover the archives.
+- Changing the passphrase, or turning encryption off, does not touch existing
+  archives: the earlier passphrases are kept to open them.
+- Incremental schedules make full backups on an encrypted target.
+- To recover an archive on a machine without WebKVM:
+  `webkvm-cli backup decrypt vm.tar.zst`.
+- PBS targets use the encryption of the Proxmox client instead.
+
+### Recover single files
+
+**Backup → Files → Browse files** opens the backup of an instance, walks its
+folders and downloads a file, or a folder as `.tar`, without restoring
+anything. Only administrators can do it, and each download is audited.
+
+Container backups need nothing else. VM backups need `guestfish` on the server:
+`apt install libguestfs-tools` (Debian/Ubuntu), `dnf install guestfs-tools`
+(Fedora) or `pacman -S libguestfs` (Arch). The disks are copied to the data
+directory while the backup is open, so it needs that much free space, and are
+read inside an isolated appliance. You see the folders as the guest does; if it
+has disks that it does not mount by itself, the guest goes under `system` and
+each of those disks gets a folder with its device name (`sdb1`). Disks encrypted by the guest (LUKS,
+BitLocker) and incremental archives cannot be browsed. The Docker image does not
+include `guestfish`. A backup closes with the
+dialog or after 30 minutes without use.
+
 ### Proxmox Backup Server as a target
 
 A `pbs` target uploads each run to a Proxmox Backup Server repository instead of
@@ -265,6 +339,19 @@ Configure **webhook (HTTPS)** or **email (SMTP)** notifications for events like:
 - A VM going down unexpectedly.
 - Low disk space.
 - Backup success/failure.
+- An instance about to expire, and its shutdown when it does.
+- With the Cluster/HA module on: a node down or back, loss of quorum, fencing,
+  failover, a workload that will not start and DRBD problems. Every node with
+  channels configured sends its own notice.
+
+### Send the audit log to syslog
+
+**Settings → Logging → Send the audit log to a syslog server** copies every
+audit entry to a collector: `udp://host:514`, `tcp://host:514` or
+`tls://host:6514` (RFC 5424, the entry as JSON in the message). With TCP and
+TLS, what happens while the collector is down is sent when it returns; UDP
+gives no such guarantee. TLS checks the certificate against the system's
+authorities. The **Audit** page shows whether entries are being delivered.
 
 ## 8. Quotas and scheduling
 
@@ -272,6 +359,11 @@ Configure **webhook (HTTPS)** or **email (SMTP)** notifications for events like:
   create, clone, import, restore and resize. Admins are exempt.
 - **VM scheduling**: cron-based auto power on/off (e.g. shut down test VMs at
   night).
+- **Expiry** (*Schedule* tab, or `webkvm-cli vms expire <id> 30d`): a notice
+  goes out 24 hours before; at the date the instance is shut down and cannot
+  start until you change it. It is never deleted.
+- **Deletion protection** (instance page, or `webkvm-cli vms protect <id>`):
+  the instance cannot be deleted until the protection is turned off.
 
 ## 9. Users, roles and API
 

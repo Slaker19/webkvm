@@ -70,7 +70,7 @@ Run the unattended installer on your server as root:
 curl -fsSL https://raw.githubusercontent.com/Slaker19/webkvm/main/scripts/install-webkvm.sh | sudo bash
 ```
 
-The installer auto-detects your package manager (`apt`, `dnf`, `pacman`), installs required virtualization packages (`qemu-kvm`, `libvirt-daemon-system`), configures dual bridge/NAT networking, generates TLS certificates, and registers the `webkvm.service` systemd unit.
+The installer auto-detects your package manager (`apt`, `dnf`, `pacman`), installs required virtualization packages (`qemu-kvm`, `libvirt-daemon-system`), offers optional bridge and NAT setup, generates TLS certificates, and registers the `webkvm.service` systemd unit.
 
 **Access the Web UI**:
 - URL: `https://<YOUR-SERVER-IP>:8080` (or `https://localhost:8080` if running locally)

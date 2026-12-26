@@ -7,7 +7,7 @@
 //   VM-detail tab. Anything that still slips through is handled at runtime
 //   by isRemoteUnsupported()/remoteErrorText(), never shown as a raw error.
 
-import { nodeConsoleURL } from './nodes.js';
+import { nodeConsoleURL, withoutSelfDuplicates } from './nodes.js';
 
 // Support of each VM-detail tab on a remote KVM node.
 //   full     every control of the tab is class A/B
@@ -140,8 +140,8 @@ export function remoteErrorText(t, e) {
     const key = `remote.errors.${code}`;
     const out = t(key);
     if (out !== key) {
-      const node = e?.data?.node;
-      return node ? `${out} (${node})` : out;
+      const about = e?.data?.subject || e?.data?.node;
+      return about ? `${out} (${about})` : out;
     }
   }
   if (e?.status === 403 && /remote node access/i.test(e?.message || '')) {
@@ -264,7 +264,7 @@ export function instanceRootPool(vm, pools = []) {
 
 // Enabled libvirt nodes other than the VM's current node.
 export function kvmMigrateTargets(nodes, vm) {
-  const list = Array.isArray(nodes) ? nodes : [];
+  const list = withoutSelfDuplicates(nodes);
   const remote = isRemoteVm(vm);
   const curId = vm?.node_id || '';
   const curName = String(vm?.node || '').toLowerCase();

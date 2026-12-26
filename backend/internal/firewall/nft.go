@@ -146,6 +146,32 @@ type Manager struct {
 	// to the firewall.confirm_window_secs setting; nil keeps the
 	// field/test default).
 	windowProvider func() time.Duration
+	// bans returns the addresses the jail keeps out. Every apply makes the
+	// table again, and with it the sets they are in.
+	bans func() []Ban
+	// rendered are the management networks of the last apply. Under rulesMu.
+	rendered       []string
+	renderedUplink string
+	// guestNets returns the networks whose guests go through the firewall of
+	// the host (see hostfw.go).
+	guestNets func() []GuestNet
+	// What the last apply left in the firewall of the host. Under rulesMu.
+	chainsOK, zonesOK, sawFirewalld bool
+}
+
+// Ban is an address the jail keeps out until a time.
+type Ban struct {
+	IP    string
+	Until time.Time
+	// WebOnly closes only the port of the panel.
+	WebOnly bool
+}
+
+// SetBanProvider wires the jail. Call it before the first Apply.
+func (m *Manager) SetBanProvider(p func() []Ban) {
+	m.applyMu.Lock()
+	defer m.applyMu.Unlock()
+	m.bans = p
 }
 
 // pendingApply is the in-flight Safe-Apply transaction.
@@ -221,7 +247,9 @@ func (m *Manager) Apply() (map[string]int, error) {
 	m.rulesMu.Lock()
 	defer m.rulesMu.Unlock()
 
-	ruleset := m.BuildRuleset()
+	mgmt := m.EffectiveManagementCIDRs()
+	uplink := defaultUplinkIface()
+	ruleset := m.buildForUplink(uplink)
 	pending := map[string]int{}
 
 	if ruleset == "" {
@@ -235,6 +263,9 @@ func (m *Manager) Apply() (map[string]int, error) {
 	if err := m.applyRuleset(ruleset); err != nil {
 		return nil, err
 	}
+	m.rendered = mgmt
+	m.renderedUplink = uplink
+	m.letGuestsThrough()
 
 	// Recompute applied/pending per VM.
 	for _, fw := range m.store.All() {
@@ -260,7 +291,9 @@ func (m *Manager) Apply() (map[string]int, error) {
 // m.pending mid-read (data race). applyMu is released before rendering,
 // which touches no shared mutable state beyond the already-snapshotted
 // values and m.store (independently synchronized).
-func (m *Manager) BuildRuleset() string {
+func (m *Manager) BuildRuleset() string { return m.buildForUplink(defaultUplinkIface()) }
+
+func (m *Manager) buildForUplink(uplink string) string {
 	m.applyMu.Lock()
 	var host HostFirewall
 	if m.host != nil {
@@ -270,16 +303,24 @@ func (m *Manager) BuildRuleset() string {
 		host = m.pending.next
 	}
 	m.applyMu.Unlock()
-	return m.buildRulesetWith(host, m.store.All())
+	return m.renderWithUplink(host, m.store.All(), uplink)
 }
 
 // buildRulesetWith renders the complete ruleset for a given host
 // firewall and VM set. Split from BuildRuleset so Safe-Apply can render
 // the NEXT ruleset before it is persisted.
 func (m *Manager) buildRulesetWith(host HostFirewall, all []VMFirewall) string {
+	return m.renderWithUplink(host, all, defaultUplinkIface())
+}
+
+func (m *Manager) renderWithUplink(host HostFirewall, all []VMFirewall, uplink string) string {
 	var natBridges []NATBridge
 	if m.natBridges != nil {
 		natBridges = m.natBridges()
+	}
+	var bans []Ban
+	if m.bans != nil {
+		bans = m.bans()
 	}
 	// Always render the table: the jail_blacklist set and the
 	// management-port drop must exist even when no per-VM rule was
@@ -303,6 +344,7 @@ func (m *Manager) buildRulesetWith(host HostFirewall, all []VMFirewall) string {
 	b.WriteString("\tset jail_blacklist {\n")
 	b.WriteString("\t\ttype ipv4_addr\n")
 	b.WriteString("\t\tflags timeout\n")
+	b.WriteString(banElements(bans, false))
 	b.WriteString("\t}\n")
 	// Web-jail bans close only the panel. A failed web login must not take
 	// SSH (or libvirt/Incus) down with it: on a shared NAT that turns five
@@ -310,6 +352,7 @@ func (m *Manager) buildRulesetWith(host HostFirewall, all []VMFirewall) string {
 	b.WriteString("\tset jail_blacklist_web {\n")
 	b.WriteString("\t\ttype ipv4_addr\n")
 	b.WriteString("\t\tflags timeout\n")
+	b.WriteString(banElements(bans, true))
 	b.WriteString("\t}\n")
 	mgmt := managementCIDRs(m.mgmtCIDRs)
 	if len(mgmt) > 0 {
@@ -452,7 +495,7 @@ func (m *Manager) buildRulesetWith(host HostFirewall, all []VMFirewall) string {
 	// name/hook from "postrouting" above — that one only fires for
 	// explicit per-target DNAT forwards.
 	if len(natBridges) > 0 {
-		uplink := defaultUplinkIface()
+
 		b.WriteString("\tchain nat_bridges {\n")
 		b.WriteString("\t\ttype nat hook postrouting priority srcnat + 10; policy accept;\n")
 		for _, nb := range natBridges {

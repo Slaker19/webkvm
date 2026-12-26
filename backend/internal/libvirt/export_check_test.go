@@ -57,3 +57,21 @@ func TestValidateDisksReadableRejectsMissingDisk(t *testing.T) {
 		t.Errorf("error should name the offending path, got: %v", err)
 	}
 }
+
+// The disks that are not files used to be left out of the archive in silence.
+func TestValidateDisksReadableRejectsDisksThatAreNotFiles(t *testing.T) {
+	for source, want := range map[string]string{
+		`<disk type='block' device='disk'><source dev='/dev/zvol/tank/vm'/>`:            "/dev/zvol/tank/vm",
+		`<disk type='network' device='disk'><source protocol='rbd' name='pool/image'/>`: "network",
+	} {
+		xml := `<domain><devices>` + source + `<target dev='vdb' bus='virtio'/></disk></devices></domain>`
+		err := (&Connector{}).validateDisksReadable(xml)
+		if err == nil || !strings.Contains(err.Error(), "vdb") || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", source, err)
+		}
+	}
+	empty := `<domain><devices><disk type='file' device='cdrom'><target dev='sda' bus='sata'/></disk></devices></domain>`
+	if err := (&Connector{}).validateDisksReadable(empty); err != nil {
+		t.Errorf("an empty CD-ROM drive is not a problem: %v", err)
+	}
+}

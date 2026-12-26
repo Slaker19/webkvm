@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -621,11 +622,11 @@ func TestMiddleware_LiveRole_APITokenNotDuplicated(t *testing.T) {
 		roleLookupCalls++
 		return "viewer", nil
 	})
-	m.SetTokenValidator(func(tok string) (string, string, int, error) {
+	m.SetTokenValidator(func(tok string) (TokenIdentity, error) {
 		if tok == "api-tok" {
-			return "alice", "operator", 2, nil
+			return TokenIdentity{Username: "alice", Role: "operator", SessionEpoch: 2}, nil
 		}
-		return "", "", 0, errors.New("bad token")
+		return TokenIdentity{}, errors.New("bad token")
 	})
 
 	var gotRole string
@@ -643,6 +644,31 @@ func TestMiddleware_LiveRole_APITokenNotDuplicated(t *testing.T) {
 	}
 	if roleLookupCalls != 0 {
 		t.Fatalf("api token called roleLookup %d times, want 0", roleLookupCalls)
+	}
+}
+
+func TestMiddleware_LimitedAPIToken(t *testing.T) {
+	m := newTestManager(t)
+	var asked []string
+	m.SetTokenValidator(func(string) (TokenIdentity, error) {
+		return TokenIdentity{Username: "alice", Role: "admin", Allows: func(method, path string) bool {
+			asked = append(asked, method+" "+path)
+			return path == "/api/vms"
+		}}, nil
+	})
+	h := m.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	for path, want := range map[string]int{"/api/vms": 200, "/api/users": 403, "/api/vms/a%2Fstart": 403} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer wvmb_x")
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		if rr.Code != want || (want == 403 && !strings.Contains(rr.Body.String(), `"code":"token_scope"`)) {
+			t.Errorf("%s: %d %s", path, rr.Code, rr.Body)
+		}
+	}
+	// The scope sees the escaped path, which is what the router matches.
+	if !slices.Contains(asked, "GET /api/vms/a%2Fstart") {
+		t.Errorf("asked = %v", asked)
 	}
 }
 
@@ -668,5 +694,36 @@ func TestValidateMFAToken_RequiresExplicitEpoch(t *testing.T) {
 	}
 	if username, epoch, err := m.ValidateMFAToken(pending); err != nil || username != "alice" || epoch != 0 {
 		t.Fatalf("explicit zero epoch: username = %q, epoch = %d, err = %v", username, epoch, err)
+	}
+}
+
+func TestStreamCredentialRevocation(t *testing.T) {
+	m := newTestManager(t)
+	token, _, err := m.GenerateToken("alice", "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := true
+	m.SetTokenValidator(func(string) (TokenIdentity, error) {
+		return TokenIdentity{Username: "alice", Role: "operator", Active: func() bool { return active }}, nil
+	})
+	for _, credential := range []string{token, "api-token"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/events", nil)
+		req.Header.Set("Authorization", "Bearer "+credential)
+		var stream *http.Request
+		m.Middleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { stream = r })).ServeHTTP(httptest.NewRecorder(), req)
+		if stream == nil || !StreamCredentialActive(stream) {
+			t.Fatal("stream rejected")
+		}
+		if credential == token {
+			if err := m.Revoke(token); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			active = false
+		}
+		if StreamCredentialActive(stream) {
+			t.Fatal("revoked stream still active")
+		}
 	}
 }

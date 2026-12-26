@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -17,6 +16,7 @@ import (
 	"webkvm/internal/compute"
 	"webkvm/internal/fsutil"
 	"webkvm/internal/models"
+	"webkvm/internal/sysutil"
 )
 
 // BaseCloudImageItem describes an official cloud base image in the local pool.
@@ -327,10 +327,8 @@ func (h *Handler) DeleteContainerImage(w http.ResponseWriter, r *http.Request) {
 	}
 	if delErr != nil {
 		// Best-effort execution via Incus CLI or API as fallback
-		cmd := exec.Command("incus", "image", "delete", fp)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			cmd2 := exec.Command("lxc", "image", "delete", fp)
-			if out2, err2 := cmd2.CombinedOutput(); err2 != nil {
+		if out, err := sysutil.DefaultRunner.RunWithTimeout("incus", time.Minute, "image", "delete", "--", fp); err != nil {
+			if out2, err2 := sysutil.DefaultRunner.RunWithTimeout("lxc", time.Minute, "image", "delete", "--", fp); err2 != nil {
 				jsonErr(w, http.StatusInternalServerError, fmt.Sprintf("failed to delete image: %v / %s / %s", delErr, string(out), string(out2)))
 				return
 			}
@@ -347,6 +345,9 @@ func (h *Handler) ListBaseCloudImages(w http.ResponseWriter, r *http.Request) {
 	var result []BaseCloudImageItem
 
 	for _, app := range appliances.Defaults {
+		if app.Format == "iso" {
+			continue
+		}
 		if app.Category != "cloud" && app.Category != "nas" && app.Category != "router" {
 			continue
 		}
@@ -404,6 +405,10 @@ func (h *Handler) PullBaseCloudImage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if app.Format == "iso" {
+		jsonErr(w, http.StatusBadRequest, "install ISO appliances from the app store")
+		return
+	}
 	// The pool is resolved synchronously: a bad pool name is something
 	// the operator can fix right now, and reporting it through a job
 	// they have to go and poll would be needless friction.
@@ -495,7 +500,7 @@ func (h *Handler) PullBaseCloudImage(w http.ResponseWriter, r *http.Request) {
 		// straight through http.DefaultClient, bypassing every SSRF guard the
 		// other download call sites enforce.
 		const maxBaseImageBytes int64 = 10 << 30
-		if _, err := secureDownloadWithProgress(jobID, app.URL, tmpDest, 30*time.Minute, maxBaseImageBytes); err != nil {
+		if _, err := secureDownloadWithProgress(jobID, app.URL, tmpDest, sysutil.DiskTimeout, maxBaseImageBytes); err != nil {
 			updateJob(jobID, 99, "error", "Download error: "+err.Error())
 			return
 		}

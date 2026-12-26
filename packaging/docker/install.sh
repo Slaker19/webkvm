@@ -86,7 +86,9 @@ preflight() {
   fi
   local mem_kib
   mem_kib="$(awk '/MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)"
-  [[ "${mem_kib}" =~ ^[0-9]+$ && "${mem_kib}" -ge 2097152 ]] || die "at least 2 GiB RAM is required (found $((mem_kib/1024)) MiB)"
+  # MemTotal leaves out what the kernel and firmware reserve: a 2 GB machine
+  # reads as 1.9 GiB or less.
+  [[ "${mem_kib}" =~ ^[0-9]+$ && "${mem_kib}" -ge 1843200 ]] || die "a machine with at least 2 GB of RAM is required (found $((mem_kib/1024)) MiB)"
   if command -v ip >/dev/null 2>&1; then
     ip route get 1.1.1.1 >/dev/null 2>&1 || die "no usable network route found (required for --network host mode)"
   fi
@@ -123,6 +125,22 @@ pkg_available() {
     pacman) pacman -Si "$p" >/dev/null 2>&1 ;;
   esac
 }
+# wait_for_packages lets the updates of a machine that has just booted end: they
+# lock the package manager, for minutes on a new cloud VM.
+wait_for_packages() {
+  local said=0 end=$((SECONDS + ${WEBKVM_PKG_WAIT:-900})) from_cloud_init=0
+  # cloud-init may be what runs this, and would never end.
+  if grep -qs cloud-final /proc/self/cgroup; then from_cloud_init=1; fi
+  # Not the ones in containers, which this machine also sees.
+  while pgrep --ns $$ --nslist pid -x 'apt|apt-get|dpkg|dnf|dnf5|dnf-3|yum|rpm|pacman' >/dev/null 2>&1 ||
+    [[ "${from_cloud_init}" == 0 && "$(timeout 10 cloud-init status 2>/dev/null)" == *running* ]]; do
+    [[ "${said}" == 1 ]] || log "waiting for the updates of the system to end..."
+    said=1
+    [[ "${SECONDS}" -lt "${end}" ]] || { log "warning: they have not ended; continuing anyway"; return 0; }
+    sleep 3
+  done
+}
+
 pkg_install() {
   # Retry package installs: mirror timeouts (pacman/dnf/apt) are transient,
   # so a failed transaction is retried a couple of times before aborting.
@@ -132,7 +150,7 @@ pkg_install() {
     local ok=0
     for attempt in $(seq 1 "${attempts}"); do
       if case "${PKG}" in
-        apt) apt-get install -y --no-install-recommends "$p" ;;
+        apt) apt-get install -y -o DPkg::Lock::Timeout=300 --no-install-recommends "$p" ;;
         dnf) "${YUM_BIN:-dnf}" install -y "$p" ;;
         pacman) pacman -S --needed --noconfirm "$p" ;;
       esac; then
@@ -241,14 +259,70 @@ detect_compose() {
   fi
 }
 
-enable_libvirtd() {
-  if systemctl --no-pager cat libvirtd.service >/dev/null 2>&1; then
-    systemctl enable --now libvirtd.service
-  elif systemctl --no-pager cat virtqemud.service >/dev/null 2>&1; then
-    systemctl enable --now virtqemud.service
-  else
-    die "libvirt daemon service was not found after installation"
+# enable_libvirt enables libvirt the way the distribution does: as one daemon, or
+# as one per driver. They exclude each other: with both enabled, each start of one
+# stops the other, also with VMs running. If the other is in use, it stays until
+# the next boot. The same function is in all the installers.
+enable_libvirt() {
+  lv_one="libvirtd.service libvirtd.socket"
+  lv_split="virtqemud.service virtqemud.socket virtstoraged.socket virtnetworkd.socket virtnodedevd.socket virtsecretd.socket virtnwfilterd.socket virtinterfaced.socket virtproxyd.socket"
+  # --no-pager: 'systemctl cat' can die with SIGPIPE without a terminal.
+  lv_has() { systemctl --no-pager cat "$1" >/dev/null 2>&1; }
+  lv_on() { systemctl is-enabled --quiet "$1" 2>/dev/null; }
+  lv_use="${lv_one}" lv_other="${lv_split}"
+  if ! lv_has libvirtd.service; then
+    lv_has virtqemud.service || return 1
+    lv_use="${lv_split}" lv_other=""
+  elif lv_on virtqemud.socket && ! lv_on libvirtd.service && ! lv_on libvirtd.socket; then
+    lv_use="${lv_split}" lv_other="${lv_one}"
+  elif lv_on virtqemud.socket || { ! lv_on libvirtd.service && ! lv_on libvirtd.socket; }; then
+    # shellcheck disable=SC2086 # two folders
+    if lv_has virtqemud.socket && grep -Eqrs '^enable +virtqemud\.socket' ${LIBVIRT_PRESETS:-/etc/systemd/system-preset /usr/lib/systemd/system-preset}; then
+      lv_use="${lv_split}" lv_other="${lv_one}"
+    fi
   fi
+  lv_now="--now"
+  for lv_unit in ${lv_other}; do
+    if systemctl is-active --quiet "${lv_unit}"; then lv_now=""; fi
+    if lv_on "${lv_unit}"; then systemctl disable "${lv_unit}" >/dev/null 2>&1 || true; fi
+  done
+  lv_failed=0
+  for lv_unit in virtlogd.socket virtlockd.socket ${lv_use}; do
+    lv_has "${lv_unit}" || continue
+    # shellcheck disable=SC2086 # empty when there is nothing to start
+    systemctl enable ${lv_now} "${lv_unit}" >/dev/null 2>&1 || case "${lv_unit}" in libvirtd.service|virtqemud.socket) lv_failed=1 ;; esac
+  done
+  return "${lv_failed}"
+}
+
+# shut_guests_down has the VMs shut down in order when the host does. Debian and
+# Ubuntu do it by themselves; Fedora and Arch leave that off, and the host cuts
+# the power to its VMs. A host where it was set up stays as it is. The same
+# function is in all the installers.
+shut_guests_down() {
+  systemctl --no-pager cat libvirt-guests.service >/dev/null 2>&1 || return 0
+  if systemctl is-enabled --quiet libvirt-guests.service 2>/dev/null; then return 0; fi
+  lv_conf="$(systemctl show -p EnvironmentFiles --value libvirt-guests.service 2>/dev/null | sed -n '1s/ (.*//p')"
+  if [ -z "${lv_conf}" ] || [ -e "${lv_conf}" ]; then return 0; fi
+  # Which ones start with the host is up to the autostart of each one.
+  printf '%s\n' '# Written by WebKVM.' ON_BOOT=ignore ON_SHUTDOWN=shutdown PARALLEL_SHUTDOWN=10 SHUTDOWN_TIMEOUT=120 >"${lv_conf}" || return 1
+  systemctl enable --now libvirt-guests.service >/dev/null 2>&1
+}
+
+# no_factory_network stops the network "default" (virbr0) that the packages of
+# libvirt bring and start with the host: nobody asked for it, and WebKVM does not
+# use it. $1 is 1 when it was there before installing, and then it stays as it is.
+# The same function is in both installers.
+no_factory_network() {
+  [ "$1" != 1 ] || return 0
+  virsh -c qemu:///system net-info default >/dev/null 2>&1 || return 0
+  virsh -c qemu:///system net-autostart --disable default >/dev/null 2>&1 || true
+  virsh -c qemu:///system net-destroy default >/dev/null 2>&1 || true
+}
+
+enable_libvirtd() {
+  enable_libvirt || die "libvirt could not be started after installation"
+  shut_guests_down || log "warning: the VMs of this host will not be shut down in order when it is: enable libvirt-guests.service"
   for _ in $(seq 1 10); do
     virsh -c qemu:///system list --all >/dev/null 2>&1 && return 0
     sleep 1
@@ -303,8 +377,11 @@ log "updating package index..."
 pkg_update || log "warning: could not refresh the package index; continuing anyway"
 
 log "installing libvirt/QEMU (host hypervisor stack: ${LIBVIRT_PKGS[*]})..."
+FACTORY_NETWORK=0
+if [[ -e /etc/libvirt/qemu/networks/default.xml ]]; then FACTORY_NETWORK=1; fi
 pkg_install "${LIBVIRT_PKGS[@]}" || die "one or more libvirt/QEMU packages failed to install"
 enable_libvirtd
+no_factory_network "${FACTORY_NETWORK}"
 check_or_install_incus
 
 install_docker

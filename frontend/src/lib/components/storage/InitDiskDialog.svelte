@@ -1,4 +1,5 @@
 <script>
+  import { untrack } from 'svelte';
   import * as Dialog from '$lib/components/ui/dialog';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
@@ -8,6 +9,7 @@
   import { upsertTask, updateTask, finishTask } from '$lib/stores/tasks.svelte.js';
   import { api } from '$lib/stores/auth.svelte.js';
   import { t } from '$lib/i18n.svelte.js';
+  import { onOpen } from '$lib/utils/onOpen.svelte.js';
   import { poolForFolder, poolsForFolders } from '$lib/purpose.js';
 
   let { open = $bindable(false), disk = null, hostDisks = [], onInitialized = () => {} } = $props();
@@ -82,25 +84,38 @@
     }
   }
 
-  $effect(() => {
-    if (open) {
-      initDiskPath = disk ? disk.path : hostDisks.find((d) => !d.is_system)?.path || '';
-      const cleanName = initDiskPath.replace('/dev/', '').replace(/[^a-zA-Z0-9]/g, '');
-      initDiskName = `storage-${cleanName || '1'}`;
-      initDiskMount = `/mnt/storage-${cleanName || '1'}`;
+  // A disk with data is mounted unless the user asks for a format.
+  function pickDisk(path) {
+    const d = disk?.path === path ? disk : hostDisks.find((x) => x.path === path);
+    const cleanName = path.replace('/dev/', '').replace(/[^a-zA-Z0-9]/g, '');
+    initDiskPath = path;
+    initDiskName = `storage-${cleanName || '1'}`;
+    initDiskMount = `/mnt/storage-${cleanName || '1'}`;
+    initDiskMode = d && (d.fstype || d.children?.some((c) => c.fstype)) ? 'mount' : 'format';
+    initDiskDevice = '';
+  }
+
+  const firstDisk = $derived(hostDisks.find((d) => !d.is_system)?.path || '');
+
+  onOpen(
+    () => open,
+    () => {
+      pickDisk(disk?.path || firstDisk);
       initDiskFs = 'ext4';
       initDiskCreatePool = true;
       initDiskSelectedSubfolders = [...DEFAULT_INIT_SUBFOLDERS];
       initDiskRegisterBackup = true;
-      initDiskMode =
-        disk && (disk.fstype || disk.children?.some((c) => c.fstype)) ? 'mount' : 'format';
-      initDiskDevice = '';
       initDiskNoFail = true;
       initDiskAutomount = true;
       initDiskReadOnly = false;
       initDiskExtraOptions = '';
       loadFilesystems();
     }
+  );
+
+  // The list can come after the dialog.
+  $effect(() => {
+    if (open && !initDiskPath && firstDisk) untrack(() => pickDisk(firstDisk));
   });
 
   const initDiskOptionsPreview = $derived.by(() => {
@@ -284,7 +299,7 @@
           >
           <select
             id="init-disk-select"
-            bind:value={initDiskPath}
+            bind:value={() => initDiskPath, pickDisk}
             class="input w-full font-mono text-xs"
           >
             {#each hostDisks.filter((d) => !d.is_system) as d (d.path)}

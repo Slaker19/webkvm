@@ -26,11 +26,11 @@ func cadenaAuth(t *testing.T, epocaToken, epocaCuenta int, rolActual string) htt
 	m := NewManager("secreto-de-pruebas-suficientemente-largo-123456", nil)
 	t.Cleanup(m.Close)
 	// El validador imita a cmd/server/main.go.
-	m.SetTokenValidator(func(plain string) (string, string, int, error) {
+	m.SetTokenValidator(func(plain string) (TokenIdentity, error) {
 		if plain != "wvmb_token-valido" {
-			return "", "", 0, errors.New("invalid token")
+			return TokenIdentity{}, errors.New("invalid token")
 		}
-		return "alice", rolActual, epocaToken, nil
+		return TokenIdentity{Username: "alice", Role: rolActual, SessionEpoch: epocaToken}, nil
 	})
 
 	lookup := func(username string) (bool, int, bool, error) {

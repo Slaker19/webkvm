@@ -280,7 +280,7 @@ func s3StageFileForRestore(tgt Target, filename string, dataDir string) (localPa
 		return "", 0, nil, cerr
 	}
 	key := s3ObjectKey(tgt, filename)
-	dir := filepath.Join(dataDir, "backup-staging", tgt.ID+"-"+randHex(4))
+	dir := filepath.Join(dataDir, stagingName, tgt.ID+"-"+randHex(4))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", 0, nil, err
 	}
@@ -373,7 +373,7 @@ func stageS3Files(tgt Target, runSuffix string, filenames []string, dataDir stri
 		return "", nil, err
 	}
 
-	dir := filepath.Join(dataDir, "backup-staging", tgt.ID+"-"+randHex(4))
+	dir := filepath.Join(dataDir, stagingName, tgt.ID+"-"+randHex(4))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", nil, err
 	}

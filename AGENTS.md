@@ -1,7 +1,7 @@
 # WebKVM — Contexto para desarrollo (AGENTS)
 
 > Documento vivo para agentes y humanos.
-> Rama `main`; release en preparación, `v0.1.24` (2026-12-18); última publicada, `v0.1.23-fix01`.
+> Rama `main`; release en preparación, `v0.1.24` (2026-12-26); última publicada, `v0.1.23-fix01`.
 
 ## 1. Qué es
 
@@ -18,13 +18,13 @@ Binario único Go ~14 MB, ~15 MB RAM en idle. Gestiona **QEMU/KVM + Incus/LXC** 
 
 ```
 webkvm/
-  backend/           Go (module webkvm, go 1.26.12). 433 .go, ~117k líneas (~76k sin tests)
+  backend/           Go (module webkvm, go 1.26.12). unos 970 .go, ~246k líneas (~148k sin tests)
     cmd/server/      main.go (1123L) + tls.go — único binario prod
     cmd/cli/         main.go (2007L) — webkvm-cli
     cmd/migrate-disk-names/  one-shot renombrado discos
-    internal/        37 paquetes (ver §3)
+    internal/        50 paquetes (ver §3)
     internal/frontend/dist/  copia de ../frontend/dist (la hace make, no editar a mano)
-  frontend/          Svelte 5 + Vite 6. 257 ficheros en src/ (168 .svelte)
+  frontend/          Svelte 5 + Vite 6. Unos 410 ficheros en src/ (224 .svelte)
     src/routes/      22 rutas hash `#/...` (VmList, VmDetail, VmCreate, MultiView, Storage, Networks, Backup, Firewall, ...)
     src/lib/components/vm-detail/  16 submódulos (overview/hardware/disks/net/usb/pci/console/metrics/...)
     src/lib/stores/  15 stores .svelte.js (auth, events, tasks, theme, terminalSettings, ...)
@@ -47,9 +47,9 @@ webkvm/
 - `backend/cmd/cli/main.go`: `--server/--token/--insecure/--json`, `login/logout`, zero-token local firmando HS256 con `/opt/webkvm/jwt.key` como admin. Subcomandos: `vms/images/storage/disks/networks/settings/audit/users/tokens/backup/snippets`.
 - `backend/internal/frontend/embed.go`: `//go:embed all:dist`. El frontend se sirve desde aquí.
 
-### 3.2 Paquetes `internal/` (37)
+### 3.2 Paquetes `internal/` (50)
 
-`api audit auth backupstore backup user cloudinit compute compute/incus config configstore diskprobe diskstate events firewall frontend fsutil helperscripts hostcaps imgsafe libvirt libvirtbackup logging mdraid metrics models netguard netstore nodes notify remotebrowse safego smart sysutil tokens vmsched vzdump zvol`
+`api appliances audit auth backupcrypt backupfiles backupstore cloudinit compute (compute/incus) config configstore diskprobe diskstate events firewall frontend fsutil ha hainstall helperscripts hostcaps hostsched imgsafe incusremote libvirt libvirtbackup logging mdraid metrics models netfile netguard netprofiles netstore nodes notify oidc pve remotebrowse safego smart sysutil teams tokens user vmsched volumes vzdump webpush zvol`
 
 Ficheros grandes (orientación, no editar monolitos sin descomponer):
 `compute/incus/incus.go:4220 backupstore/runner.go:2727 api/vms.go:2208 api/storage.go:2003 api/console.go:1535 api/host_disks.go:1528 models/types.go:1500 libvirt/domain.go:1395 libvirt/storage.go:1383`
@@ -73,7 +73,7 @@ Ficheros grandes (orientación, no editar monolitos sin descomponer):
 4. **Seam `compute.Backend`**: handlers contra interfaz, no contra libvirt.
 5. **Sin `panic()` en prod**: devolver error + defaults seguros (`internal/cloudinit`, `internal/user` ya saneados).
 6. **Seguridad storage/imágenes**: `backing_guard`, `imgsafe`, `confine/path_safety`, pools fail-closed, dialer anti-SSRF (bloquea 10/8, 172.16/12, 192.168/16, 127/8, 169.254/16, 100.64/10, fc00::/7...), firewall con ventana de confirmación 30s + rollback.
-7. **Tests**: 239 `*_test.go`. Convención: unit con mocks (`CommandRunner`, stores temp), sin integración real. Cobertura fuerte en auth/RBAC, XML libvirt, storage/backup, red/firewall, métricas.
+7. **Tests**: unos 580 `*_test.go`. Convención: unit con mocks (`CommandRunner`, stores temp), sin integración real. Cobertura fuerte en auth/RBAC, XML libvirt, storage/backup, red/firewall, métricas.
 
 ## 4. Frontend (Svelte 5)
 
@@ -94,13 +94,23 @@ Ficheros grandes (orientación, no editar monolitos sin descomponer):
 - `make build` = frontend + backend (`webkvm`) + cli (`webkvm-cli`). `make binary/dist` empaqueta tarball + 2 binarios + `SHA256SUMS`. `make deb/rpm` (nfpm), `make docker-build`.
 - `make install-systemd`: instala en `/usr/local/bin`, guarda `.previous`, health-check 20s con auto-`rollback`. `make rollback` restaura. `make install` (completo), `install-systemd-force` (sin check), `install-caddy` (`SKIP_INSTALL=1` solo Caddyfile), `regen-cert`, `install-all`, `uninstall` (conserva `/opt/webkvm` y logs).
 - Instalador canónico `packaging/standalone/install.sh`: detecta apt/dnf/pacman, instala runtime (libvirt/qemu/ovmf/swtpm), despliega binario precompilado (nunca compila en destino), escribe `config.json`, TLS, `enable --now`, health-check. Vars: `WEBKVM_*`, `NETWORK_MODE`, `NONINTERACTIVE`.
-- `scripts/`: `setup-network.sh` (bridge/NAT), `setup-bridge.sh`, `generate-self-signed.sh`, `install-caddy-systemd.sh`, `detect-webkvm-endpoint.sh` (usado por Makefile, no hardcodear 8080), `smoke.sh` (E2E pool→volumen→define→start→teardown), `build-in-docker.sh`, `webkvm-backup.sh`, `check-i18n.*`, `check-undefined-components.*`.
+- `scripts/`: `setup-network.sh` (bridge/NAT, solo con flags), `generate-self-signed.sh`, `install-caddy-systemd.sh`, `detect-webkvm-endpoint.sh` (usado por Makefile, no hardcodear 8080), `smoke.sh` (E2E pool→volumen→define→start→teardown), `build-in-docker.sh`, `webkvm-backup.sh`, `check-i18n.*`, `check-undefined-components.*`.
 - Systemd `scripts/webkvm.service`: `After libvirtd/network-online`, root, `DATA_DIR=/opt/webkvm`, `ExecStart=/usr/local/bin/webkvm`, hardening con `ReadWritePaths`.
 - Docker: imagen `slaker1908/webkvm:latest`, `network_mode:host`, `privileged:true`, `pid:host`. Monta `/opt/webkvm` en misma ruta, `/dev:rslave`, `/var/run/libvirt`, sockets systemd, `/etc/passwd+shadow+group+pam.d:ro`. No bundlea libvirtd.
 - CI `.github/workflows/`: `ci.yml` (frontend: lint+prettier+i18n+undefined+test+build; backend: libvirt-dev + reuse artifact frontend-dist + golangci-lint + `go test -race`; packaging: `test-installer.sh`), `release.yml` (tag `v*` → tarball+deb/rpm+SHA256 fail-closed), `docker-publish.yml`.
 - Datadir `/opt/webkvm` es única fuente de estado (users, jwt.key, config, pools-meta). Backup sin qcow2/iso.
 
 ## 6. Estado actual
+
+- **Cierre de la release 0.1.24 (2026-12-26, en local sin publicar)**. Última batería sobre el árbol final: backend 54/54 paquetes con `-race`, `go vet`, `golangci-lint` 0 incidencias y `govulncheck` 0 vulnerabilidades alcanzables; frontend 475 unitarias + 546 DOM, ESLint, Prettier, i18n, comprobaciones de textos/componentes y build `0.1.24`; `npm audit` 0 vulnerabilidades tras actualizar dos dependencias de desarrollo. Backend y frontend repetidos sobre los últimos cambios. El `.deb` final 0.1.24 se instaló en Ubuntu 24.04 sobre la versión pública 0.1.23-fix01 y el `.rpm` final en Fedora 44 sobre `0.1.24-rc.10`, conservando usuarios, `jwt.key` y el servicio activo; Debian ordena `0.1.23.fix01 < 0.1.24~rc.10 < 0.1.24`. `make release-check`, `actionlint`, `shellcheck`, `test-installer.sh`, `test-updater.sh`, `test-ha-stack.sh`, OCF (67/67) y el test de integridad del sysext pasan; integración del sysext en CI/release y artefactos finales con `SHA256SUMS` generados. El tag local `v0.1.24` sigue apuntando a `e481b84`; falta autorización para commit, recolocación del tag y publicación.
+
+- **Cierre de ZimaOS e Incus (2026-12-26, en local sin publicar)**. `packaging/zimaos/` instala `webkvm_incus.raw` solo con su SHA-256 y carga AppArmor fail-closed; `WEBKVM_DISABLE_APPARMOR=false` es obligatorio en la configuración validada. Las 19 apps se probaron en ZimaOS 1.8.1 con LXC sin privilegios, `security.nesting=true` y AppArmor enforce. En ese kernel 6.18.9, `crun` puede bloquear `namespace_unlock` y paralizar el host: los aprovisionamientos usan `runc` solo en ZimaOS (`appliances.ProvisionForHost`) y conservan `crun` en los demás hosts. Docker se instala por APT firmado y huella fijada, las contraseñas iniciales usan CSPRNG, nesting exige opt-in, Beszel deja el emparejamiento del agente para su UI y n8n/Stirling/Uptime/Vaultwarden usan registros oficiales que no dependen del Docker Hub limitado. Un clon desechable completó RAUC A→B→A con persistencia y autorreparación de `/etc`; no fue una actualización online firmada del proveedor. La candidata de ese cierre fue `0.1.24-rc.9`; el cierre final es `0.1.24` (ver arriba).
+
+- **Funciones añadidas a 0.1.24 (2026-12-22, en local sin publicar)**. Protección contra borrado y caducidad (`api/vm_expiry.go`; `RunVMExpiry` arranca desde `main.go`, no desde `NewRouter`, porque goleak vigila el paquete `api`). Copias cifradas (`backupcrypt/`, `backupstore/encrypt.go`): el nombre del archivo no cambia y el cifrado se detecta por la cabecera; `Target.PreviousKeys` conserva las frases anteriores. Ficheros sueltos (`backupfiles/`, `api/backup_browse.go`): los contenedores se leen del tar y las VM con `guestfish --listen`; el formato del disco sale de `domain.xml` y nunca se sondea. Tokens con alcance (`tokens/scopes.go`): lista de rutas permitidas; toda ruta nueva queda cerrada hasta añadirla, y `TestTokenScopesAgainstTheRealRouter` lo comprueba contra el router. Auditoría a syslog (`audit/forward.go`): `audit.log` es la cola y `audit-forward.json` guarda la última entrada entregada. Avisos del clúster (`ha/cluster_alerts.go`). `request()` del frontend tiene límite de tiempo (2 min las lecturas, 31 min los cambios); una lectura lenta debe pasar `timeoutMs`.
+
+- **Migración y HA de VM KVM (2026-12-25, en local sin publicar)**. `libvirt/migration_files.go` hace lo que libvirt no hace al migrar: comprueba las redes del destino, rechaza pisar un disco con la misma ruta, lleva el CD de cloud-init y, con la VM apagada, NVRAM y TPM, separa el disco de una imagen base que solo tiene el origen y limpia el lado que sobra. Necesita `Pool.SetShell` (se pone en `main.go`). Un disco nuevo solo es una capa sobre la imagen base si están en el mismo sistema de ficheros. HA: `clone-max` y los nodos permitidos salen de `drbdadm dump` (`drbdHosts`), porque DRBD 8.4 solo admite dos nodos. Ese mismo DRBD llama `peer` al otro nodo y no acepta `drbdadm connect RES:NODO`: usar `nameDRBDPeers`. Una instancia parada y huérfana en `crm_mon` es lo que queda de un clon al bajar `clone-max`, no un fallo. Los agentes OCF van embebidos en `hainstall/ocf/`, copia de `packaging/ocf/` que vigila `TestAgents`. El HA de una VM exige el panel en HA (guía de HA, 8.6); en ese caso el nodo local también está registrado como remoto con `is_self`, y toda lista de destinos debe pasar por `withoutSelfDuplicates`.
+
+- **Cloud-init y primer arranque (2026-12-25, en local sin publicar)**. `cloudinit.FromRequest` es la única conversión de la petición a `Config`; `h.checkCloudInit` valida una copia antes de crear nada y `h.resolveUserData` rellena snippets y variables (VM en `buildCloudInitSeed`, contenedores antes de `CreateDomain`). `cloudinit/merge.go` combina documentos: nunca pegar YAML detrás de YAML, porque de dos claves `runcmd` solo cuenta la última. El seed va en un CD `virtio-scsi` (Windows, SATA), porque el kernel `genericcloud` de Debian 12 no trae AHCI. La primera tarjeta nunca es `optional`: si todas lo son, networkd espera dos minutos en cada arranque. Las contraseñas van en `hashed_passwd`, que también vale para usuarios que ya existen. Matriz de 16 imágenes con DHCP e IP fija, en laboratorio. El DHCP de WebKVM usa `dhcp-ignore-clid`: el identificador de systemd-networkd sale del machine-id, que un clon comparte.
 
 - **Consolidación 0.1.24 (2026-12-18, en local sin publicar)**: estado de sincronización de usuarios/equipos en API/CLI/Usuarios (`GET /api/users/sync/status`, `users sync-status`), clasificación de nodos antiguos con HTTP 405 como `upgrade_required` con cambios pendientes y reintento automático, preflight de CPU (`POST /api/vms/{id}/migrate/preflight`) y aviso en el diálogo de migración, verificación de copias de contenedores Incus marcada como `unsupported`, y `govulncheck` en CI + workflow semanal Security. Incluye la base de seguridad de 0.1.23-fix01 (Go 1.26.12, x/net 0.64.0, Vite 6.4.6). Validado en laboratorio con libvirt real el 2026-12-18: copia KVM con imagen base cacheada, restauración cruzada en otro host sin esa base, arranque hasta login, reescritura de NIC al puente elegido, verificación aislada en `webkvm-verify` (resultado `partial` sin `qemu-guest-agent`) y limpieza de capas base/instantánea al fallar o terminar. El 2026-12-19 se validó además en Ubuntu 24.04 LTS, Debian 13, Fedora 44 y Arch Linux: binario con `-tags libvirt_dlopen` (sin dependencias de versión de libvirt), instalador standalone y paquetes nativos (`.deb`, `.rpm`, PKGBUILD de referencia), alta/arranque/parada/borrado de VM KVM, `setup-network.sh` y persistencia tras reinicio.
 

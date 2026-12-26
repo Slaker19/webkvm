@@ -37,6 +37,7 @@ const (
 	CodeInvalidWatchdogDev = "invalid_watchdog_device"
 	CodeSoftdogWarning     = "softdog_no_hardware_protection"
 	CodeSBDDisabledWarning = "sbd_disabled_no_automatic_failover"
+	CodeDynamicAddress     = "dynamic_address"
 )
 
 // DefaultSBDTimeout is SBD_WATCHDOG_TIMEOUT when the request omits it.
@@ -268,6 +269,8 @@ func (e ClusterEnv) ClusterExists(ctx context.Context) []string {
 		{e.CorosyncConf, "corosync.conf"}, {e.CIBPath, "cluster CIB"},
 	} {
 		switch _, err := os.Stat(item.path); {
+		case err == nil && item.path == e.CIBPath && cibFileIsLeftover(item.path):
+			// Written by the distro package on its first start: setup parks it.
 		case err == nil:
 			reasons = append(reasons, item.label+" exists")
 		case errors.Is(err, fs.ErrNotExist):
@@ -537,7 +540,9 @@ func (e ClusterEnv) checkLocalMember(b *planBuilder, req ClusterRequest, parsed 
 }
 
 // hostAuth verifies `pcs host auth` was done by reading pcsd's known-hosts
-// (host names only: the tokens are never decoded). Nothing is executed.
+// (names and addresses only: the tokens are never decoded). A node recorded at
+// another address counts as missing: pcs would call the old one, which by now
+// can be any machine. Nothing is executed.
 func (e ClusterEnv) hostAuth(req ClusterRequest) (missing []string, unknown bool) {
 	data, err := os.ReadFile(e.PcsKnownHosts)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -550,14 +555,36 @@ func (e ClusterEnv) hostAuth(req ClusterRequest) (missing []string, unknown bool
 		return nil, true
 	}
 	var file struct {
-		KnownHosts map[string]json.RawMessage `json:"known_hosts"`
+		KnownHosts map[string]struct {
+			DestList []struct {
+				Addr string `json:"addr"`
+			} `json:"dest_list"`
+		} `json:"known_hosts"`
 	}
 	if json.Unmarshal(data, &file) != nil || file.KnownHosts == nil {
 		return nil, true
 	}
 	for _, n := range req.Nodes {
-		if _, ok := file.KnownHosts[n.Name]; !ok {
+		known, ok := file.KnownHosts[n.Name]
+		if !ok {
 			missing = append(missing, n.Name)
+			continue
+		}
+		want, err := netip.ParseAddr(n.Address)
+		if err != nil {
+			continue
+		}
+		old := ""
+		for _, d := range known.DestList {
+			// A destination given by name follows the node: nothing to compare.
+			if addr, err := netip.ParseAddr(d.Addr); err != nil || addr.Unmap() == want.Unmap() {
+				old = ""
+				break
+			}
+			old = d.Addr
+		}
+		if old != "" {
+			missing = append(missing, n.Name+" (pcs has it at "+old+")")
 		}
 	}
 	return missing, false
@@ -601,6 +628,10 @@ func (e ClusterEnv) Plan(ctx context.Context, req ClusterRequest) ClusterPlan {
 	if e.DialCheck != nil && len(req.Nodes) > 0 {
 		ok, detail := peerPCSDPorts(ctx, e, req.Nodes)
 		b.add(CodePeerPCSDPort, ok, "critical", detail)
+	}
+	if len(req.Nodes) > 0 {
+		dynamic := dynamicAddresses(ctx, e, req.Nodes)
+		b.add(CodeDynamicAddress, len(dynamic) == 0, "warning", strings.Join(dynamic, ", "))
 	}
 	if e.DpkgStatus != "" {
 		if v, found, err := pcsPackageVersion(e.DpkgStatus); err == nil && found {

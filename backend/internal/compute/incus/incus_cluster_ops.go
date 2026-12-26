@@ -12,6 +12,7 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"webkvm/internal/compute"
+	"webkvm/internal/sysutil"
 )
 
 // Compile-time proof that the Incus adapter offers the optional cluster
@@ -21,7 +22,7 @@ var _ compute.ClusterBackend = (*IncusBackend)(nil)
 const memberStatusOnline = "Online"
 
 // clusterOpTimeout bounds a single move/evacuate/restore operation.
-const clusterOpTimeout = 30 * time.Minute
+const clusterOpTimeout = sysutil.DiskTimeout
 
 var evacuateModeRe = regexp.MustCompile(`^[a-z][a-z-]{0,31}$`)
 

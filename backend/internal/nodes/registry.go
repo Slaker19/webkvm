@@ -24,6 +24,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -221,6 +222,8 @@ type Registry struct {
 	proberTimeout time.Duration
 	probeDeadline time.Duration
 	httpTimeout   time.Duration
+	// monitored is set while StartHealthMonitor runs.
+	monitored atomic.Bool
 }
 
 // New loads (or creates) the registry at {dataDir}/nodes.json.
@@ -1085,7 +1088,8 @@ func (r *Registry) ProbeAll() []Node {
 // ProbeAllStale probes only the nodes whose last probe is older than ttl.
 // Recent results are reused, so a UI polling /api/nodes does not hammer SSH
 // or libvirt. A zero ttl falls back to 15s. Probes run in parallel under a
-// global deadline; slow nodes are reported offline/stale, never awaited.
+// global deadline; slow nodes are reported offline/stale, never awaited. Those
+// known to be down are probed too, but the caller does not wait for them.
 func (r *Registry) ProbeAllStale(ttl time.Duration) []Node {
 	if ttl <= 0 {
 		ttl = 15 * time.Second
@@ -1096,17 +1100,32 @@ func (r *Registry) ProbeAllStale(ttl time.Duration) []Node {
 		r.lastProbe = map[string]time.Time{}
 	}
 	ids := make([]string, 0, len(r.nodes))
-	for id := range r.nodes {
+	var down []string
+	for id, n := range r.nodes {
 		if now.Sub(r.lastProbe[id]) >= ttl {
-			ids = append(ids, id)
+			if r.KnownDown(*n) {
+				down = append(down, id)
+			} else {
+				ids = append(ids, id)
+			}
 			// Mark before probing so two concurrent requests do not both
 			// dial the same node.
 			r.lastProbe[id] = now
 		}
 	}
 	r.mu.Unlock()
+	if len(down) > 0 {
+		go r.probeMany(down)
+	}
 	r.probeMany(ids)
 	return r.List()
+}
+
+// KnownDown reports whether the last check of a remote node found it down and
+// the health monitor keeps checking it. Nobody has to wait for such a node: a
+// host that is off costs seconds in each connection.
+func (r *Registry) KnownDown(n Node) bool {
+	return r.monitored.Load() && !n.IsLocal() && n.Status == "offline"
 }
 
 // MarkUnreachable records that a remote node could not be reached by a caller
@@ -1130,6 +1149,8 @@ func (r *Registry) StartHealthMonitor(ctx context.Context, interval time.Duratio
 	if interval <= 0 {
 		interval = 30 * time.Second
 	}
+	r.monitored.Store(true)
+	defer r.monitored.Store(false)
 	// Initial probe on startup
 	go r.ProbeAll()
 

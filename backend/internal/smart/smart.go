@@ -81,6 +81,11 @@ func ListPhysicalDisks() []string {
 		parts := strings.Split(filepath.Clean(e), string(filepath.Separator))
 		if len(parts) >= 2 {
 			devName := parts[len(parts)-2]
+			// The disks of an iSCSI server have no SMART data, and smartctl
+			// cannot even be killed while the server is off.
+			if real, err := filepath.EvalSymlinks(e); err == nil && strings.Contains(real, "/session") {
+				continue
+			}
 			devPath := "/dev/" + devName
 			if _, valErr := ValidateDevice(devPath); valErr == nil {
 				res = append(res, devPath)
@@ -225,7 +230,8 @@ type rawSmartJSON struct {
 		Name     string `json:"name"`
 		Protocol string `json:"protocol"`
 	} `json:"device"`
-	SmartStatus struct {
+	SCSIModel   string `json:"scsi_model_name"`
+	SmartStatus *struct {
 		Passed bool `json:"passed"`
 	} `json:"smart_status"`
 	Temperature struct {
@@ -280,7 +286,6 @@ func ParseJSON(devPath string, data []byte) (Info, error) {
 		Firmware:           raw.FirmwareVer,
 		Protocol:           raw.Device.Protocol,
 		Available:          true,
-		Healthy:            raw.SmartStatus.Passed,
 		TemperatureC:       raw.Temperature.Current,
 		PowerOnHours:       raw.PowerOnTime.Hours,
 		PowerCycles:        raw.PowerCycleCount,
@@ -290,9 +295,20 @@ func ParseJSON(devPath string, data []byte) (Info, error) {
 		FetchedAt:          time.Now().Unix(),
 	}
 
-	if raw.SmartStatus.Passed {
-		info.Status = "PASSED"
-	} else {
+	if info.Model == "" {
+		info.Model = raw.SCSIModel
+	}
+
+	switch {
+	case raw.SmartStatus == nil:
+		// The disk gave no verdict, as virtual disks and many USB bridges do.
+		// That is not a failure: only its telemetry counts, if it has any.
+		info.Status = "UNKNOWN"
+		info.Available = raw.NVMeLog != nil || raw.ATASmartAttributes != nil
+		info.Healthy = info.Available
+	case raw.SmartStatus.Passed:
+		info.Status, info.Healthy = "PASSED", true
+	default:
 		info.Status = "FAILED"
 	}
 
@@ -330,12 +346,12 @@ func ParseJSON(devPath string, data []byte) (Info, error) {
 			switch attr.ID {
 			case 5: // Reallocated_Sector_Ct
 				info.ReallocatedSectors = attr.Raw.Value
-				if attr.Raw.Value > 0 && info.Status == "PASSED" {
+				if attr.Raw.Value > 0 && info.Status != "FAILED" {
 					info.Status = "WARNING"
 				}
 			case 197: // Current_Pending_Sector
 				info.PendingSectors = attr.Raw.Value
-				if attr.Raw.Value > 0 && info.Status == "PASSED" {
+				if attr.Raw.Value > 0 && info.Status != "FAILED" {
 					info.Status = "WARNING"
 				}
 			case 194: // Temperature_Celsius

@@ -1,7 +1,7 @@
 <script>
   import { onMount } from 'svelte';
   import { fly } from 'svelte/transition';
-  import { auth, api } from './lib/stores/auth.svelte.js';
+  import { auth } from './lib/stores/auth.svelte.js';
   import { getRoute, navigate } from './lib/router.svelte.js';
   import { events } from './lib/stores/events.svelte.js';
   import { refreshBranding } from './lib/stores/branding.svelte.js';
@@ -176,24 +176,12 @@
     }
   });
 
-  // On session changes, re-validate the cached user/role by calling
-  // /auth/me so a freshly-demoted user doesn't keep stale perms.
+  // Re-validate the cached user/role on login and whenever the event
+  // stream drops: the server ends it when the account is demoted, disabled
+  // or revoked, so the UI follows within seconds instead of on reload.
   $effect(() => {
-    if (auth.isLoggedIn) {
-      api
-        .me()
-        .then((u) => {
-          if (u.username !== auth.user || u.role !== auth.role) {
-            auth.setSession(u.username, u.role, u.must_change_password);
-          }
-          // Keep the picture in step with the server, including the case
-          // where another session cleared it.
-          if ((u.avatar || '') !== auth.avatar) auth.setAvatar(u.avatar);
-        })
-        .catch(() => {
-          /* 401 etc — auth.onUnauthorized() already handled */
-        });
-    }
+    void events.reconnectAttempts;
+    if (auth.isLoggedIn) auth.revalidate();
   });
 </script>
 

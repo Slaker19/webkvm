@@ -137,7 +137,9 @@ type KVMSpec struct {
 	PreferredNode      string
 	Stickiness         int
 	MigrationThreshold int
-	CloneMax           int
+	// Replicas are the hosts that have a copy of the DRBD volume, empty if
+	// unknown. The VM can only run on them.
+	Replicas []string
 }
 
 // IncusSpec describes the single ocf:webkvm:incus primitive of an instance.
@@ -242,6 +244,29 @@ func locationCommands(top string, cluster, allowed []string, preferred string) (
 	return cmds, ids
 }
 
+// nodesWithCopy returns the nodes where a VM may run, given the ones that were
+// asked for (none: all) and the ones that have no copy of its disk.
+func nodesWithCopy(cluster, allowed, without []string) ([]string, error) {
+	if len(without) == 0 {
+		return allowed, nil
+	}
+	for _, node := range allowed {
+		if containsStr(without, node) {
+			return nil, opErr(CodeNodeNotAllowed, "node %s has no copy of the disk of the VM", node)
+		}
+	}
+	if len(allowed) > 0 {
+		return allowed, nil
+	}
+	var have []string
+	for _, node := range cluster {
+		if !containsStr(without, node) {
+			have = append(have, node)
+		}
+	}
+	return have, nil
+}
+
 func metaArgs(kv ...string) []string { return append([]string{"meta"}, kv...) }
 
 // PlanEnableKVM builds the D2 pattern: DRBD promotable clone + group(fs, vm)
@@ -269,15 +294,30 @@ func PlanEnableKVM(spec KVMSpec, start bool) (Plan, error) {
 		return Plan{}, opErr(CodeInvalid, "unsupported filesystem type")
 	}
 	stick, thr := defaults(spec.Stickiness, spec.MigrationThreshold)
+	cloneMax := len(spec.ClusterNodes)
+	if cloneMax < 2 {
+		cloneMax = 3
+	}
+	var without []string // nodes that have no copy of the volume
+	if len(spec.Replicas) > 0 {
+		cloneMax = len(spec.Replicas) // the agent refuses to run with more
+		for _, node := range spec.ClusterNodes {
+			if !replicaMatches(node, spec.ClusterNodes, spec.Replicas) {
+				without = append(without, node)
+			}
+		}
+		if len(spec.ClusterNodes)-len(without) < 2 {
+			return Plan{}, opErr(CodeInvalid, "DRBD resource %s is on %s: at least two of them have to be nodes of the cluster, with the same name",
+				spec.DRBDResource, strings.Join(spec.Replicas, ", "))
+		}
+	}
+	allowed, err := nodesWithCopy(spec.ClusterNodes, spec.AllowedNodes, without)
+	if err != nil {
+		return Plan{}, err
+	}
+	spec.AllowedNodes = allowed
 	if err := validateCommon(spec.AllowedNodes, spec.PreferredNode, spec.ClusterNodes, stick, thr); err != nil {
 		return Plan{}, opErr(CodeInvalid, "%v", err)
-	}
-	cloneMax := spec.CloneMax
-	if cloneMax <= 0 {
-		cloneMax = len(spec.ClusterNodes)
-		if cloneMax < 2 {
-			cloneMax = 3
-		}
 	}
 	data, clone, fs, vm, grp := KVMResourceIDs(spec.Name)
 	disabled := []string{}
@@ -304,6 +344,11 @@ func PlanEnableKVM(spec KVMSpec, start bool) (Plan, error) {
 	loc, ids := locationCommands(grp, spec.ClusterNodes, spec.AllowedNodes, spec.PreferredNode)
 	cmds = append(cmds, loc...)
 	constraints = append(constraints, ids...)
+	for _, node := range without {
+		id := "webkvm-loc-" + clone + "-" + node
+		cmds = append(cmds, []string{"constraint", "location", "add", id, clone, node, "score=-INFINITY"})
+		constraints = append(constraints, id)
+	}
 	return Plan{Key: key, Commands: cmds, Resources: []string{grp, clone}, Constraints: constraints, Top: grp, VM: vm}, nil
 }
 
@@ -1088,10 +1133,20 @@ func ApplyPlacement(ctx context.Context, runner sysutil.CommandRunner, key Workl
 	cmds := [][]string{}
 	var root xmlElement
 	if xmlErr := unmarshalXML(cib, &root); xmlErr == nil {
+		_, clone, _, _, _ := KVMResourceIDs(key.Name)
+		var without []string
 		for _, loc := range cibLocations(root) {
-			if loc.Rsc == top && strings.HasPrefix(loc.ID, "webkvm-loc-") {
-				cmds = append(cmds, []string{"constraint", "remove", loc.ID})
+			if !strings.HasPrefix(loc.ID, "webkvm-loc-") {
+				continue
 			}
+			if loc.Rsc == top {
+				cmds = append(cmds, []string{"constraint", "remove", loc.ID})
+			} else if key.Kind == KindKVM && loc.Rsc == clone {
+				without = append(without, loc.Node)
+			}
+		}
+		if allowed, err = nodesWithCopy(cluster, allowed, without); err != nil {
+			return nil, err
 		}
 	}
 	add, _ := locationCommands(top, cluster, allowed, preferred)
@@ -1119,4 +1174,29 @@ func clusterNodesOf(cib []byte) ([]string, error) {
 		return nil, err
 	}
 	return cibNodeNames(root), nil
+}
+
+// A short name may identify a replica only when it is unambiguous on both sides.
+func replicaMatches(node string, cluster, replicas []string) bool {
+	if containsStr(replicas, node) {
+		return true
+	}
+	count := func(names []string) int {
+		n := 0
+		for _, name := range names {
+			if sameHostName(name, node) {
+				n++
+			}
+		}
+		return n
+	}
+	if count(cluster) != 1 || count(replicas) != 1 {
+		return false
+	}
+	for _, name := range replicas {
+		if sameHostName(name, node) && (!strings.Contains(node, ".") || !strings.Contains(name, ".") || strings.EqualFold(name, node)) {
+			return true
+		}
+	}
+	return false
 }

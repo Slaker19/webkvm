@@ -18,7 +18,7 @@
     vmUsesSharedStorage,
     remoteErrorText,
   } from '$lib/utils/remoteRoutes.js';
-  import { vmNodeName } from '$lib/utils/nodes.js';
+  import { vmNodeName, withoutSelfDuplicates } from '$lib/utils/nodes.js';
 
   let vms = $state([]);
   let nodes = $state([]);
@@ -337,7 +337,7 @@
         api.getHAModule().catch(() => null),
       ]);
       vms = Array.isArray(vmRes) ? vmRes : vmRes?.vms || [];
-      nodes = Array.isArray(nodeRes) ? nodeRes : nodeRes?.nodes || [];
+      nodes = withoutSelfDuplicates(Array.isArray(nodeRes) ? nodeRes : nodeRes?.nodes);
       pools = Array.isArray(poolRes) ? poolRes : poolRes?.pools || [];
       networks = Array.isArray(netRes) ? netRes : netRes?.networks || [];
       incusMembers = Array.isArray(memberRes?.members) ? memberRes.members : [];
@@ -502,7 +502,6 @@
         await api.waitJob(job.id, {
           title: t('vms.movingStorage', { name: vm.name || vm.id, pool: defaultSharedNetfsName }),
           kind: 'storage',
-          timeout: 4 * 60 * 60 * 1000,
         });
       }
       effectiveShared = true;
@@ -548,7 +547,6 @@
         await api.waitJob(job.id, {
           title: t('vms.movingStorage', { name: vm.name || vm.id, pool: defaultSharedNetfsName }),
           kind: 'storage',
-          timeout: 4 * 60 * 60 * 1000,
         });
       }
       if (wasRunning) {

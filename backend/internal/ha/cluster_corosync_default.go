@@ -1,7 +1,10 @@
 package ha
 
 import (
+	"encoding/xml"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/netip"
 	"os"
 	"regexp"
@@ -68,6 +71,73 @@ func cibDescribesCluster(path string) bool {
 	return cibNodesRE.Match(data)
 }
 
+// cibPackageLeftover reports whether a CIB is what Pacemaker writes when the
+// distro package starts it once with the placeholder corosync.conf: at most
+// one node and nothing configured. Anything it cannot read is not a leftover.
+func cibPackageLeftover(data []byte) bool {
+	type anyChild struct {
+		XMLName xml.Name
+	}
+	type section struct {
+		Children []anyChild `xml:",any"`
+	}
+	var cib struct {
+		XMLName       xml.Name `xml:"cib"`
+		Configuration *struct {
+			CrmConfig struct{} `xml:"crm_config"`
+			Nodes     section  `xml:"nodes"`
+			Resources section  `xml:"resources"`
+			// Constraints, fencing topology, ACLs, tags, alerts, defaults...
+			Others []section `xml:",any"`
+		} `xml:"configuration"`
+	}
+	if xml.Unmarshal(data, &cib) != nil || cib.Configuration == nil {
+		return false
+	}
+	c := cib.Configuration
+	if len(c.Nodes.Children) > 1 || len(c.Resources.Children) > 0 {
+		return false
+	}
+	for _, o := range c.Others {
+		if len(o.Children) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func cibFileIsLeftover(path string) bool {
+	data, err := os.ReadFile(path)
+	return err == nil && cibPackageLeftover(data)
+}
+
+// ParkPackageLeftovers moves aside the placeholder corosync.conf of the distro
+// package and the empty CIB its first start leaves: pcs takes either of them
+// for an existing cluster. With a corosync.conf that describes a real cluster,
+// or that cannot be read, nothing is touched. The caller makes sure Pacemaker
+// is stopped. It returns the backup paths.
+func ParkPackageLeftovers(corosyncConf, cibPath string) []string {
+	var parked []string
+	switch _, err := os.Stat(corosyncConf); {
+	case err == nil:
+		backup, perr := parkCorosyncPlaceholder(corosyncConf)
+		if perr != nil {
+			return nil
+		}
+		parked = append(parked, backup)
+	case !errors.Is(err, fs.ErrNotExist):
+		return nil
+	}
+	if cibPath != "" && cibFileIsLeftover(cibPath) {
+		if backup, err := parkFile(cibPath); err == nil {
+			parked = append(parked, backup)
+			// Its digest: Pacemaker rejects one without the other.
+			_ = os.Rename(cibPath+".sig", backup+".sig")
+		}
+	}
+	return parked
+}
+
 // CorosyncPlaceholderBackupSuffix is appended to the package placeholder when
 // WebKVM parks it. The original contents are preserved for the operator.
 const CorosyncPlaceholderBackupSuffix = ".webkvm-backup"
@@ -79,6 +149,10 @@ func parkCorosyncPlaceholder(path string) (string, error) {
 	if !corosyncDefaultConfig(path) {
 		return "", fmt.Errorf("%s does not hold the package placeholder", path)
 	}
+	return parkFile(path)
+}
+
+func parkFile(path string) (string, error) {
 	backup := path + CorosyncPlaceholderBackupSuffix
 	if _, err := os.Stat(backup); err == nil {
 		backup = fmt.Sprintf("%s.%d", backup, time.Now().Unix())

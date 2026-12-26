@@ -108,6 +108,10 @@ type cspFallbackWriter struct {
 	wrote bool
 }
 
+// Unwrap lets http.ResponseController reach the connection, which has the
+// deadlines.
+func (w *cspFallbackWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 func (w *cspFallbackWriter) ensureCSP() {
 	if w.wrote {
 		return

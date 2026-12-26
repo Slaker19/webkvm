@@ -18,7 +18,6 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"webkvm/internal/audit"
-	"webkvm/internal/cloudinit"
 	"webkvm/internal/compute"
 	"webkvm/internal/firewall"
 	"webkvm/internal/ha"
@@ -29,7 +28,7 @@ import (
 )
 
 func (h *Handler) ListVMs(w http.ResponseWriter, r *http.Request) {
-	vms, err := h.compute.ListDomains()
+	vms, err := h.listVMs()
 	if err != nil {
 		// A degraded local libvirt must not hide the remote nodes: keep
 		// going when there is at least one enabled remote node to list.
@@ -262,7 +261,7 @@ func (h *Handler) federateVMsContext(ctx context.Context, vms []models.VM, role 
 			}
 			continue
 		}
-		if h.nodeBreakerOpen(n) {
+		if h.nodeBreakerOpen(n) || h.nodes.KnownDown(n) {
 			// Skipped, but its last listing is still shown (stale).
 			for _, v := range staleFor(n.ID) {
 				v.Node, v.NodeID = n.Name, n.ID
@@ -612,6 +611,7 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusForbidden, err.Error())
 		return
 	}
+	withoutWriteTimeout(w) // a new image is downloaded before answering
 	// The next listing must show the new instance: no fresh shortcut.
 	defer invalidateFreshListings()
 	var req models.CreateVMRequest
@@ -645,8 +645,7 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 	// A local VM cannot reserve more RAM than the host has. Without this,
 	// absurd values were accepted and only failed later at start time.
 	if (req.Node == "" || req.Node == "local") && req.RAMMB > 0 {
-		if total := hostMemoryMB(); total > 0 && req.RAMMB > total {
-			jsonErr(w, http.StatusBadRequest, fmt.Sprintf("ram_mb must not exceed this host's total memory (%d MB)", total))
+		if refuseRAMAboveHost(w, req.RAMMB, hostMemoryMB()) {
 			return
 		}
 	}
@@ -805,6 +804,9 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 			writeNodeError(w, target, err)
 			return
 		}
+		if refuseRAMAboveHost(w, req.RAMMB, conn.HostMemoryMB()) {
+			return
+		}
 		if e := resolveRemoteMedia(conn, &req); e != nil {
 			e.write(w, target)
 			return
@@ -897,7 +899,7 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 			// filesystem and read or write its data (F7).
 			allowed, aerr := h.requireVolumeAccess(r, req.ExistingDiskPool, req.ExistingDiskName)
 			if aerr != nil {
-				jsonErr(w, http.StatusBadGateway, "could not verify existing disk ownership")
+				jsonErr(w, http.StatusBadGateway, "could not verify existing disk ownership: "+aerr.Error())
 				return
 			}
 			if !allowed {
@@ -1012,14 +1014,7 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 	// Fail fast on invalid cloud-init payloads BEFORE the VM is created,
 	// so a bad form gets a clean 400 instead of a half-provisioned VM.
 	if req.CloudInit != nil {
-		if err := (cloudinit.Config{
-			User:           req.CloudInit.User,
-			Password:       req.CloudInit.Password,
-			SSHKey:         req.CloudInit.SSHKey,
-			Hostname:       req.CloudInit.Hostname,
-			CustomUserData: req.CloudInit.CustomUserData,
-			SnippetID:      req.CloudInit.SnippetID,
-		}).Validate(); err != nil {
+		if err := h.checkCloudInit(*req.CloudInit); err != nil {
 			jsonErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -1067,9 +1062,18 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 		return h.authorizeDiskSource(r, source, func() bool { return optical })
 	}
 	req.OwnerID = owner
+	if isContainer && req.CloudInit != nil {
+		if err := h.resolveUserData(req.CloudInit); err != nil {
+			jsonErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	usingExistingDisk := req.ExistingDiskPool != "" && req.ExistingDiskName != ""
 	freshKVMDisk := !isContainer && !usingExistingDisk &&
 		(req.DiskGB > 0 || req.BaseImageName != "")
+	if req.CloudInit != nil && !isContainer {
+		defer h.workloadStarter.Creating(req.Name)()
+	}
 	vm, err := func() (models.VM, error) {
 		if freshKVMDisk && h.volumeOwners != nil {
 			state := h.deployState()
@@ -1268,6 +1272,10 @@ func (h *Handler) UpdateVM(w http.ResponseWriter, r *http.Request) {
 			writeRAMRuleError(w, e)
 			return
 		}
+		// Only growing is checked: an oversized VM stays editable.
+		if req.RAMMB != nil && (readErr != nil || *req.RAMMB > before.RAMMB) && refuseRAMAboveHost(w, *req.RAMMB, h.memoryMB()) {
+			return
+		}
 	}
 
 	// Quota: growing vCPU/RAM on a VM counts against its owner.
@@ -1346,6 +1354,18 @@ func (h *Handler) UpdateVM(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, http.StatusConflict, err.Error())
 			return
 		}
+		if errors.Is(err, compute.ErrDomainMustBeStoppedForFirmware) {
+			jsonErrCode(w, http.StatusConflict, "firmware_running", err.Error())
+			return
+		}
+		if errors.Is(err, compute.ErrBadFirmware) {
+			jsonErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if errors.Is(err, compute.ErrSecureBootNeedsUEFI) {
+			jsonErrCode(w, http.StatusBadRequest, "secure_boot_needs_uefi", err.Error())
+			return
+		}
 		if errors.Is(err, compute.ErrSPICEUnavailable) {
 			jsonErrCode(w, http.StatusConflict, "spice_unavailable", err.Error())
 			return
@@ -1385,10 +1405,17 @@ func (h *Handler) DeleteVM(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer release()
+		if rejectProtected(w, op, id) {
+			return
+		}
 		deleteDisks := wantsDeleteDisks(r.URL.Query())
 		// Capture the disks before undefining: their pool and source are
 		// only reachable through the domain XML.
-		vm, _ := op.GetDomain(id)
+		vm, err := op.GetDomain(id)
+		if err != nil {
+			h.vmActionErr(w, err, nil)
+			return
+		}
 		if err := op.DeleteDomain(id); err != nil {
 			h.vmActionErr(w, err, nil)
 			return
@@ -1425,8 +1452,15 @@ func (h *Handler) DeleteVM(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if rejectProtected(w, h.compute, id) {
+		return
+	}
 	// Capture the attached sources before undefining the domain.
-	vm, _ := h.compute.GetDomain(id)
+	vm, err := h.compute.GetDomain(id)
+	if err != nil {
+		h.vmActionErr(w, err, nil)
+		return
+	}
 	// An HA workload in a maintenance window passes the Pacemaker guard, but
 	// deleting it while it runs would pull the instance from under its
 	// resource agent: ask the operator to stop it first.
@@ -1437,6 +1471,11 @@ func (h *Handler) DeleteVM(w http.ResponseWriter, r *http.Request) {
 	deleteDisks := wantsDeleteDisks(r.URL.Query())
 	var snapshotVolumes []models.DiskVolumeRef
 	if deleteDisks && vm.Name != "" && vm.Hypervisor != "incus" {
+		// Once the VM is gone nothing shows which disks were left behind.
+		if err := h.canDeleteDisks(vm); err != nil {
+			jsonErr(w, http.StatusConflict, fmt.Sprintf("the disks of %s cannot be deleted now: %v", vm.Name, err))
+			return
+		}
 		var snapErr error
 		snapshotVolumes, snapErr = h.compute.SnapshotDiskVolumes(id)
 		if snapErr != nil {
@@ -1508,13 +1547,12 @@ func (h *Handler) DeleteVM(w http.ResponseWriter, r *http.Request) {
 			h.logError("vm_disk_cleanup_skipped",
 				fmt.Errorf("disk cleanup skipped: %v", disksKept), vm.Name)
 		}
-		// The cloud-init seed ISO lives outside every storage pool
-		// and is cleaned up separately from the storage volumes, only
-		// once libvirt confirms no live, persistent or snapshot XML
-		// still references it.
-		if cd := h.findCloudInitCdrom(vm.Disks); cd != nil && h.removeUnusedCloudInitSeed(cd.Source) {
-			disksDeleted = append(disksDeleted, cd.Source)
-		}
+	}
+	// The cloud-init seed holds credentials and belongs to this VM alone, so it
+	// goes even if the disks stay, once libvirt confirms that no definition or
+	// snapshot refers to it.
+	if cd := h.findCloudInitCdrom(vm.Disks); cd != nil && h.removeUnusedCloudInitSeed(cd.Source) && deleteDisks {
+		disksDeleted = append(disksDeleted, cd.Source)
 	}
 	// Clean up any orphaned per-VM state so the stores never keep
 	// rules/schedules for a VM that no longer exists.
@@ -1534,6 +1572,11 @@ func (h *Handler) DeleteVM(w http.ResponseWriter, r *http.Request) {
 			h.vmScheduler.Rebuild()
 		}
 	}
+	if h.backupStore != nil {
+		if err := h.backupStore.ForgetVM(vm.ID); err != nil {
+			h.logError("backup_targets_cleanup_after_delete_failed", err, id)
+		}
+	}
 	h.pruneVMCoverFiles(id, "") // uploaded <id>.<ext> covers
 	h.audit.Log(auditFor(r, "vm.delete", id, map[string]interface{}{
 		"disks_deleted": disksDeleted,
@@ -1544,6 +1587,27 @@ func (h *Handler) DeleteVM(w http.ResponseWriter, r *http.Request) {
 		"disks_deleted": disksDeleted,
 		"disks_kept":    disksKept,
 	})
+}
+
+// canDeleteDisks returns an error if the storage of a VM does not answer, or if it
+// cannot be known now whether other disks are built on the ones of the VM.
+func (h *Handler) canDeleteDisks(vm models.VM) error {
+	checked := false
+	for _, d := range vm.Disks {
+		ref, ok := diskVolumeRef(d)
+		if !ok {
+			continue
+		}
+		_, err := h.compute.GetPoolPath(ref.Pool)
+		if err == nil && !checked {
+			_, err = h.compute.BackingDependents(ref.Pool, ref.Name)
+			checked = true
+		}
+		if errors.Is(err, compute.ErrPoolDown) || errors.Is(err, compute.ErrBackingCheckUnavailable) {
+			return err
+		}
+	}
+	return nil
 }
 
 // diskVolumeRef uses the actual file source, since DiskInfo.Name can
@@ -1573,7 +1637,14 @@ func wantsDeleteDisks(q url.Values) bool {
 // (firewall, scheduler, covers) does not apply: those stores belong to the
 // node that owns the VM.
 func (h *Handler) deleteRemoteVM(w http.ResponseWriter, r *http.Request, id string) {
-	vm, _ := h.compute.GetDomain(id)
+	if rejectProtected(w, h.compute, id) {
+		return
+	}
+	vm, err := h.compute.GetDomain(id)
+	if err != nil {
+		h.vmActionErr(w, err, nil)
+		return
+	}
 	deleteDisks := wantsDeleteDisks(r.URL.Query())
 	if err := h.compute.DeleteDomain(id); err != nil {
 		h.vmActionErr(w, err, nil)

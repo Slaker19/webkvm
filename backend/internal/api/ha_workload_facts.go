@@ -2,9 +2,11 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -75,6 +77,9 @@ type domainXML struct {
 		Disks []struct {
 			Type   string `xml:"type,attr"`
 			Device string `xml:"device,attr"`
+			Driver struct {
+				Format string `xml:"type,attr"`
+			} `xml:"driver"`
 			Source struct {
 				File     string `xml:"file,attr"`
 				Dev      string `xml:"dev,attr"`
@@ -92,13 +97,15 @@ type domainXML struct {
 	} `xml:"devices"`
 }
 
+type domainFacts struct{ disks, cds, bridges, networks, qcow2 []string }
+
 // parseDomainFacts extracts disk paths and the libvirt networks/bridges used
 // by a domain XML. Disks without a local path (network disks) are reported as
 // "<protocol>:<name>" so eligibility rejects them with a clear reason.
-func parseDomainFacts(raw string) (disks, bridges, networks []string, err error) {
+func parseDomainFacts(raw string) (f domainFacts, err error) {
 	var d domainXML
 	if err := xml.Unmarshal([]byte(raw), &d); err != nil {
-		return nil, nil, nil, err
+		return f, err
 	}
 	seen := map[string]bool{}
 	for _, disk := range d.Devices.Disks {
@@ -111,18 +118,25 @@ func parseDomainFacts(raw string) (disks, bridges, networks []string, err error)
 		}
 		if p != "" && !seen[p] {
 			seen[p] = true
-			disks = append(disks, p)
+			if disk.Device == "cdrom" {
+				f.cds = append(f.cds, p)
+			} else {
+				f.disks = append(f.disks, p)
+				if disk.Driver.Format == "qcow2" {
+					f.qcow2 = append(f.qcow2, p)
+				}
+			}
 		}
 	}
 	for _, nic := range d.Devices.Interfaces {
 		switch {
 		case nic.Type == "bridge" && nic.Source.Bridge != "":
-			bridges = appendUnique(bridges, nic.Source.Bridge)
+			f.bridges = appendUnique(f.bridges, nic.Source.Bridge)
 		case nic.Type == "network" && nic.Source.Network != "":
-			networks = appendUnique(networks, nic.Source.Network)
+			f.networks = appendUnique(f.networks, nic.Source.Network)
 		}
 	}
-	return disks, bridges, networks, nil
+	return f, nil
 }
 
 func appendUnique(list []string, v string) []string {
@@ -134,7 +148,38 @@ func appendUnique(list []string, v string) []string {
 	return append(list, v)
 }
 
-func (f *backendWorkloadFacts) KVM(_ context.Context, name string) (kvmVMFacts, error) {
+// withBases adds the images that the disks are built on. They have to be on the
+// replicated volume too, or the VM cannot start on another node.
+func withBases(ctx context.Context, def domainFacts) []string {
+	all := def.disks
+	for _, disk := range def.qcow2 {
+		if !strings.HasPrefix(disk, "/") {
+			continue
+		}
+		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		out, err := sysutil.DefaultRunner.Run(cctx, "qemu-img", "info", "-U", "-f", "qcow2", "--backing-chain", "--output=json", disk)
+		cancel()
+		var chain []struct {
+			File string `json:"filename"`
+			Base string `json:"full-backing-filename"`
+		}
+		if err == nil {
+			err = json.Unmarshal(out, &chain)
+		}
+		if err != nil {
+			slog.Warn("ha_disk_chain_unreadable", "disk", disk, "err", err)
+			continue
+		}
+		for _, image := range chain {
+			if image.Base != "" {
+				all = appendUnique(all, image.Base)
+			}
+		}
+	}
+	return all
+}
+
+func (f *backendWorkloadFacts) KVM(ctx context.Context, name string) (kvmVMFacts, error) {
 	if f.h.isRemote() {
 		return kvmVMFacts{}, errNotOnThisNode
 	}
@@ -160,19 +205,19 @@ func (f *backendWorkloadFacts) KVM(_ context.Context, name string) (kvmVMFacts, 
 	if err != nil {
 		return kvmVMFacts{}, err
 	}
-	disks, bridges, networks, err := parseDomainFacts(raw)
+	def, err := parseDomainFacts(raw)
 	if err != nil {
 		return kvmVMFacts{}, fmt.Errorf("parse domain XML: %w", err)
 	}
-	out.DiskPaths = disks
-	out.Bridges = bridges
-	if len(networks) > 0 {
+	out.DiskPaths, out.CDPaths = withBases(ctx, def), def.cds
+	out.Bridges = def.bridges
+	if len(def.networks) > 0 {
 		if nets, nerr := kvm.ListNetworks(); nerr == nil {
 			byName := map[string]string{}
 			for _, n := range nets {
 				byName[n.Name] = n.Bridge
 			}
-			for _, n := range networks {
+			for _, n := range def.networks {
 				if br := byName[n]; br != "" {
 					out.Bridges = appendUnique(out.Bridges, br)
 				}
@@ -181,8 +226,7 @@ func (f *backendWorkloadFacts) KVM(_ context.Context, name string) (kvmVMFacts, 
 	}
 	// XML of record: the persistent definition. Following symlinks lets a
 	// definition that lives on the replicated filesystem be recognised there.
-	def := filepath.Join(libvirtDefinitionDir, name+".xml")
-	if real, rerr := filepath.EvalSymlinks(def); rerr == nil {
+	if real, rerr := filepath.EvalSymlinks(filepath.Join(libvirtDefinitionDir, name+".xml")); rerr == nil {
 		out.XMLPath = real
 	}
 	return out, nil

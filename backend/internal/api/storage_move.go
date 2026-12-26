@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/http"
@@ -137,6 +138,17 @@ func (h *Handler) MoveVMStorage(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusConflict, compute.ErrDomainMustBeStoppedToMove.Error())
 		return
 	}
+	if !isContainerVM(vm) {
+		snaps, err := h.compute.ListSnapshots(id)
+		if err != nil {
+			h.vmActionErr(w, err, nil)
+			return
+		}
+		if len(snaps) > 0 {
+			h.vmActionErr(w, compute.ErrHasSnapshotsToMove, nil)
+			return
+		}
+	}
 
 	user, role, ip := audit.FromRequest(r)
 	// A cross-pool move keeps the user's bytes, so only the destination
@@ -170,9 +182,11 @@ func (h *Handler) MoveVMStorage(w http.ResponseWriter, r *http.Request) {
 		var commit func([]models.VolumeRelocation) error
 		if h.volumeOwners != nil && h.remote == nil && !isContainerVM(vm) {
 			state := h.deployState()
-			state.storageMoveMu.Lock()
-			defer state.storageMoveMu.Unlock()
-			commit = h.volumeOwners.Relocate
+			commit = func(disks []models.VolumeRelocation) error {
+				state.storageMoveMu.Lock()
+				defer state.storageMoveMu.Unlock()
+				return h.volumeOwners.Relocate(disks)
+			}
 		}
 		if err := h.compute.MoveDomainStorage(id, destPool, progress, commit); err != nil {
 			return nil, err
@@ -248,7 +262,7 @@ func (h *Handler) MoveVolume(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, compute.ErrVolumeNotFound) {
 			jsonErr(w, http.StatusNotFound, err.Error())
 		} else {
-			jsonErr(w, http.StatusBadGateway, "could not verify volume attachments")
+			jsonErr(w, http.StatusBadGateway, "could not verify volume attachments: "+err.Error())
 		}
 		return
 	}
@@ -330,31 +344,28 @@ func (h *Handler) MoveVolume(w http.ResponseWriter, r *http.Request) {
 				release := h.acquireDeployLock("base-image:" + imageID)
 				defer release()
 			}
-			if kind == "disk" {
-				state := h.deployState()
-				state.storageMoveMu.RLock()
-				defer state.storageMoveMu.RUnlock()
+			access := func() error {
+				if kind != "disk" {
+					return nil
+				}
 				ok, err := h.requireVolumeAccess(r, srcPool, volName)
 				if err != nil {
-					return nil, fmt.Errorf("recheck source volume access: %w", err)
+					return fmt.Errorf("recheck source volume access: %w", err)
 				}
 				if !ok {
-					return nil, errors.New("access to the source volume is no longer allowed")
+					return errors.New("access to the source volume is no longer allowed")
 				}
+				return nil
 			}
-			err := h.compute.MoveVolume(srcPool, volName, destPool, compute.MoveVolumeOpts{
-				Kind:       kind,
-				NewName:    req.NewName,
-				KeepSource: req.Copy,
-				OnProgress: progress,
-			})
-			if err != nil {
+			if err := access(); err != nil {
 				return nil, err
 			}
-			if h.volumeOwners != nil {
-				destName := volName
-				if req.NewName != "" {
-					destName = req.NewName
+			destName := cmp.Or(req.NewName, volName)
+			relocated := false
+			relocate := func() {
+				relocated = true
+				if h.volumeOwners == nil {
+					return
 				}
 				next := volumes.Owner{CreatedAt: time.Now().UTC()}
 				if req.Copy {
@@ -364,12 +375,44 @@ func (h *Handler) MoveVolume(w http.ResponseWriter, r *http.Request) {
 				} else if prev, ok := h.volumeOwners.Get(srcPool, volName); ok {
 					next.Owner, next.Groups = prev.Owner, prev.Groups
 				}
-				if v, verr := h.compute.GetStorageVolume(destPool, destName); verr == nil {
-					next.Capacity = v.Capacity
-				}
 				_ = h.volumeOwners.Set(destPool, destName, next)
 				if !req.Copy {
 					_ = h.volumeOwners.Delete(srcPool, volName)
+				}
+			}
+			err := h.compute.MoveVolume(srcPool, volName, destPool, compute.MoveVolumeOpts{
+				Kind:       kind,
+				NewName:    req.NewName,
+				KeepSource: req.Copy,
+				OnProgress: progress,
+				Commit: func(last func() error) error {
+					// The copy may have taken hours, and the name may be
+					// of somebody else's disk by now.
+					state := h.deployState()
+					state.storageMoveMu.Lock()
+					defer state.storageMoveMu.Unlock()
+					if err := access(); err != nil {
+						return err
+					}
+					if err := last(); err != nil {
+						return err
+					}
+					relocate()
+					return nil
+				},
+			})
+			if err != nil {
+				return nil, err
+			}
+			if !relocated {
+				relocate()
+			}
+			if h.volumeOwners != nil {
+				if v, err := h.compute.GetStorageVolume(destPool, destName); err == nil {
+					if o, ok := h.volumeOwners.Get(destPool, destName); ok {
+						o.Capacity = v.Capacity
+						_ = h.volumeOwners.Set(destPool, destName, o)
+					}
 				}
 			}
 			return map[string]any{"volume": volName, "pool": destPool, "copied": req.Copy}, nil

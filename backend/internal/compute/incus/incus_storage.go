@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
@@ -14,6 +16,7 @@ import (
 	"webkvm/internal/compute"
 	"webkvm/internal/fsutil"
 	"webkvm/internal/models"
+	"webkvm/internal/netfile"
 )
 
 // --- Storage / pools / volumes / ISO ---
@@ -24,6 +27,9 @@ func (b *IncusBackend) localDeviceID(path string) uint64 {
 	}
 	return fsutil.DeviceID(path)
 }
+
+// poolWait is how long the server of a pool may take to answer.
+const poolWait = 5 * time.Second
 
 func (b *IncusBackend) ListStoragePools() ([]models.StoragePool, error) {
 	if b.client == nil {
@@ -50,7 +56,13 @@ func (b *IncusBackend) ListStoragePools() ([]models.StoragePool, error) {
 		} else {
 			sp.Path = "/var/lib/incus/storage-pools/" + p.Name
 		}
-		if res, err := b.client.GetStoragePoolResources(p.Name); err == nil && res != nil {
+		if filepath.IsAbs(sp.Path) && netfile.Answers(sp.Path, poolWait) != nil {
+			// Its server is off, and Incus would wait for it.
+			sp.State, sp.UsageUnknown = "unavailable", true
+			result = append(result, sp)
+			continue
+		}
+		if res, err := b.poolResources(p.Name); err == nil && res != nil {
 			sp.Capacity = int64(res.Space.Total)
 			sp.Available = int64(res.Space.Total - res.Space.Used)
 			if p.Driver != "dir" {
@@ -70,6 +82,14 @@ func (b *IncusBackend) ListStoragePools() ([]models.StoragePool, error) {
 		result = append(result, sp)
 	}
 	return result, nil
+}
+
+// poolResources returns the space of a pool. Incus measures it when it is asked,
+// and that may wait for a server that is off.
+func (b *IncusBackend) poolResources(name string) (*api.ResourcesStoragePool, error) {
+	return b.askResources.Ask(name, 2*poolWait, func() (*api.ResourcesStoragePool, error) {
+		return b.client.GetStoragePoolResources(name)
+	})
 }
 
 // poolAllocation returns a pool's used bytes and whether the backend can
@@ -97,6 +117,9 @@ func (b *IncusBackend) CreateStoragePool(ctx context.Context, req models.CreateP
 			return models.StoragePool{}, fmt.Errorf("invalid pool path %q: traversal not allowed", req.Path)
 		}
 		if driver == "dir" {
+			if err := netfile.Answers(req.Path, poolWait); err != nil {
+				return models.StoragePool{}, fmt.Errorf("%w: %s", compute.ErrPoolDown, req.Path)
+			}
 			if err := os.MkdirAll(req.Path, 0755); err != nil {
 				return models.StoragePool{}, fmt.Errorf("create pool directory %q: %w", req.Path, err)
 			}
@@ -143,7 +166,7 @@ func (b *IncusBackend) CreateStoragePool(ctx context.Context, req models.CreateP
 	} else {
 		sp.Path = "/var/lib/incus/storage-pools/" + pool.Name
 	}
-	if res, err := b.client.GetStoragePoolResources(pool.Name); err == nil && res != nil {
+	if res, err := b.poolResources(pool.Name); err == nil && res != nil {
 		sp.Capacity = int64(res.Space.Total)
 		sp.Available = int64(res.Space.Total - res.Space.Used)
 		if pool.Driver != "dir" {
@@ -357,6 +380,15 @@ func (b *IncusBackend) StoragePathInUse(_, _, _ string) (bool, error) {
 
 func (b *IncusBackend) FindVolumeAttachments(poolName, volName string) ([]models.VolumeAttachment, error) {
 	return nil, compute.ErrNotImplemented
+}
+
+func (b *IncusBackend) PathAttachments(path string) ([]models.VolumeAttachment, error) {
+	return nil, nil
+}
+
+// PoolAttachments has nothing to add: Incus does not delete a pool in use.
+func (b *IncusBackend) PoolAttachments(name string) ([]models.VolumeAttachment, error) {
+	return nil, nil
 }
 func (b *IncusBackend) FindZVolAttachments(zvolName string) ([]models.VolumeAttachment, error) {
 	return nil, nil

@@ -5,6 +5,7 @@
   import { Card } from '$lib/components/ui/card';
   import Icon from '$lib/components/Icon.svelte';
   import { t } from '$lib/i18n.svelte.js';
+  import { onOpen } from '$lib/utils/onOpen.svelte.js';
 
   let { disk = null, open = false, onClose = () => {} } = $props();
 
@@ -12,12 +13,13 @@
   let loadingSmart = $state(false);
   let smartData = $state(null);
 
-  $effect(() => {
-    if (open && disk) {
+  onOpen(
+    () => open && disk?.path,
+    () => {
       smartData = disk.smart;
       refresh();
     }
-  });
+  );
 
   async function refresh() {
     if (!disk?.path) return;
@@ -107,9 +109,12 @@
               >{t('smart.overallHealth')}</span
             >
             <div
-              class="mt-1 font-mono font-bold text-sm {activeSmart.healthy
-                ? 'text-success'
-                : 'text-destructive'}"
+              class="mt-1 font-mono font-bold text-sm {!activeSmart.status ||
+              activeSmart.status === 'UNKNOWN'
+                ? 'text-muted-foreground'
+                : activeSmart.healthy
+                  ? 'text-success'
+                  : 'text-destructive'}"
             >
               {activeSmart.status || t('smart.unknown')}
             </div>

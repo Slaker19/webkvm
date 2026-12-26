@@ -20,6 +20,7 @@ import (
 	"webkvm/internal/config"
 	"webkvm/internal/models"
 	"webkvm/internal/pve"
+	"webkvm/internal/sysutil"
 	"webkvm/internal/vzdump"
 )
 
@@ -747,7 +748,8 @@ func (h *Handler) ExportToPVE(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+	withoutWriteTimeout(w)
+	ctx, cancel := context.WithTimeout(r.Context(), sysutil.DiskTimeout)
 	defer cancel()
 
 	vmid := req.VMID

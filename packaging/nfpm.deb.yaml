@@ -101,6 +101,10 @@ depends:
   - btrfs-progs
   - f2fs-tools
   - smartmontools
+suggests:
+  # Reading single files out of a VM backup.
+  - libguestfs-tools
+
 recommends:
   - incus
   - mdadm

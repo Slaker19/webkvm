@@ -1,13 +1,13 @@
 package libvirt
 
 import (
+	"cmp"
 	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -16,6 +16,7 @@ import (
 
 	libvirt "libvirt.org/go/libvirt"
 	"webkvm/internal/models"
+	"webkvm/internal/sysutil"
 )
 
 var (
@@ -54,6 +55,9 @@ func (c *Connector) AttachDisk(id string, req models.AttachDiskRequest) error {
 	defer dom.Free()
 
 	format := req.Format
+	if isBlockDevice(req.Source) {
+		format = "raw"
+	}
 	if format == "" {
 		format = "qcow2"
 	}
@@ -93,6 +97,17 @@ func (c *Connector) AttachDisk(id string, req models.AttachDiskRequest) error {
 		return errors.New("shared ISO media requires a read-only CD-ROM")
 	}
 
+	if req.Source != "" {
+		if err := c.sourceAnswers(req.Source, req.Device != "cdrom" && format == "qcow2"); err != nil {
+			return err
+		}
+	}
+	if active, _ := dom.IsActive(); active && req.Source != "" && device != "cdrom" {
+		if err := c.noClonesOn([]string{req.Source}, false); err != nil {
+			return err
+		}
+	}
+
 	// Naming/bus scheme follows the ORIGINAL requested device, not the
 	// possibly-overridden one above: a .img reattached as a disk still
 	// keeps SCSI/SATA naming (sd*) rather than switching to virtio (vd*),
@@ -104,9 +119,9 @@ func (c *Connector) AttachDisk(id string, req models.AttachDiskRequest) error {
 		devLetter = nextVirtioDev(dom, "vd")
 	}
 
-	var sourceXML string
+	var sourceXML, sourceType string
 	if req.Source != "" {
-		sourceXML = fmt.Sprintf("<source file='%s'/>", xmlEscape(req.Source))
+		sourceType, sourceXML = diskSourceXML(req.Source)
 	}
 
 	var driverXML string
@@ -114,7 +129,7 @@ func (c *Connector) AttachDisk(id string, req models.AttachDiskRequest) error {
 	var createdVol *libvirt.StorageVol
 	if req.Device == "cdrom" {
 		driverXML = "<driver name='qemu' type='raw'/>"
-		diskType = "file"
+		diskType = cmp.Or(sourceType, "file")
 	} else if req.ZVol != "" {
 		cleanZVol := strings.TrimPrefix(strings.TrimSpace(req.ZVol), "/dev/zvol/")
 		devPath := "/dev/zvol/" + cleanZVol
@@ -128,7 +143,7 @@ func (c *Connector) AttachDisk(id string, req models.AttachDiskRequest) error {
 		driverXML = fmt.Sprintf("<driver %s/>", diskDriverXMLAttrs("raw", cacheIO, req.DiskDiscard))
 	} else if req.Source != "" {
 		driverXML = fmt.Sprintf("<driver %s/>", diskDriverXMLAttrs(format, req.DiskCacheIO, req.DiskDiscard))
-		diskType = "file"
+		diskType = sourceType
 	} else {
 		// Create new volume
 		poolName := req.Pool
@@ -214,13 +229,55 @@ func (c *Connector) AttachDisk(id string, req models.AttachDiskRequest) error {
 	if err == nil && (domState == libvirt.DOMAIN_RUNNING || domState == libvirt.DOMAIN_PAUSED) {
 		flags |= libvirt.DOMAIN_DEVICE_MODIFY_LIVE
 	}
-	if err := dom.AttachDeviceFlags(devXML, flags); err != nil {
+	if busType == "scsi" {
+		err = ensureSCSIController(dom, flags)
+	}
+	if err == nil {
+		err = dom.AttachDeviceFlags(devXML, flags)
+	}
+	if err != nil {
 		if createdVol != nil {
 			if derr := createdVol.Delete(0); derr != nil {
 				slog.Warn("attach_disk_cleanup_failed", "id", id, "err", derr)
 			}
 		}
 		return err
+	}
+	return nil
+}
+
+// scsiDomain is the part of *libvirt.Domain that ensureSCSIController needs.
+type scsiDomain interface {
+	GetXMLDesc(flags libvirt.DomainXMLFlags) (string, error)
+	AttachDeviceFlags(xml string, flags libvirt.DomainDeviceModifyFlags) error
+}
+
+var scsiControllerRe = regexp.MustCompile(`<controller\b[^>]*\btype=['"]scsi['"]`)
+
+// ensureSCSIController gives the VM a virtio-scsi controller before its first
+// SCSI disk. The one that libvirt adds on its own is an LSI from the nineties,
+// with no driver in Windows, in OVMF or in the kernels of the cloud images.
+func ensureSCSIController(dom scsiDomain, flags libvirt.DomainDeviceModifyFlags) error {
+	for _, side := range []struct {
+		flag libvirt.DomainDeviceModifyFlags
+		xml  libvirt.DomainXMLFlags
+	}{
+		{libvirt.DOMAIN_DEVICE_MODIFY_CONFIG, libvirt.DOMAIN_XML_INACTIVE},
+		{libvirt.DOMAIN_DEVICE_MODIFY_LIVE, 0},
+	} {
+		if flags&side.flag == 0 {
+			continue
+		}
+		xml, err := dom.GetXMLDesc(side.xml)
+		if err != nil {
+			return err
+		}
+		if scsiControllerRe.MatchString(xml) {
+			continue
+		}
+		if err := dom.AttachDeviceFlags(`<controller type='scsi' index='0' model='virtio-scsi'/>`, side.flag); err != nil {
+			return fmt.Errorf("add a SCSI controller: %w", err)
+		}
 	}
 	return nil
 }
@@ -436,6 +493,10 @@ func (c *Connector) ChangeDiskBus(id, target, newBus string) error {
 		oldBus = bm[1]
 	}
 
+	// Once detached it could not be attached again.
+	if err := c.sourceAnswers(source, device == "disk" && format == "qcow2"); err != nil {
+		return err
+	}
 	if err := c.DetachDisk(id, target); err != nil {
 		return fmt.Errorf("detach disk %q: %w", target, err)
 	}
@@ -508,11 +569,21 @@ func (c *Connector) UpdateDiskSource(id, target, source string, mediaOnly bool) 
 	if source != "" && strings.HasSuffix(strings.ToLower(source), ".img") && strings.Contains(diskXML, "device='cdrom'") {
 		return fmt.Errorf("%q is a raw disk image, not optical media — it can't boot from a CD-ROM slot; detach this drive and use \"Add Disk\" to attach it as a real disk instead", filepath.Base(source))
 	}
+	if source != "" {
+		if err := c.sourceAnswers(source, false); err != nil {
+			return err
+		}
+	}
 
 	return dom.UpdateDeviceFlags(diskXMLWithSource(diskXML, source), flags)
 }
 
+// The images that libvirt recorded under the old one go away: it finds those of
+// the new one by itself.
+var backingStoreRe = regexp.MustCompile(`(?s)\s*<backingStore\b.*</backingStore>|\s*<backingStore\b[^>]*/>`)
+
 func diskXMLWithSource(diskXML, source string) string {
+	diskXML = backingStoreRe.ReplaceAllLiteralString(diskXML, "")
 	if source == "" {
 		return regexp.MustCompile(`\s*<source\b[^>]*/>`).ReplaceAllString(diskXML, "")
 	}
@@ -559,6 +630,9 @@ func (c *Connector) AttachNetworkIface(id string, req models.AttachNetRequest) e
 		return fmt.Errorf("network %q is not a host Linux bridge; WebKVM only attaches to real bridges (vmbr0, vmbr1, …)", req.Network)
 	}
 
+	if err := c.vlanWorks(req.Network, req.VLANTag); err != nil {
+		return err
+	}
 	ifaceXML := interfaceXMLWithVLAN(req.Network, model, req.VLANTag)
 
 	flags := libvirt.DOMAIN_DEVICE_MODIFY_CONFIG
@@ -715,6 +789,12 @@ func (c *Connector) UpdateNetworkIface(id, oldMAC string, req models.UpdateNetIf
 			vlanBlock := fmt.Sprintf("<vlan><tag id='%d'/></vlan>\n  ", *req.VLANTag)
 			// Insert before closing </interface>.
 			updated = strings.Replace(updated, "</interface>", vlanBlock+"</interface>", 1)
+		}
+	}
+
+	if req.VLANTag != nil || req.Network != nil {
+		if err := c.cardVLANWorks(updated); err != nil {
+			return err
 		}
 	}
 
@@ -885,6 +965,10 @@ func (c *Connector) ResizeDomainDisk(ctx context.Context, id, target string, new
 		return 0, fmt.Errorf("disk %q has no source file (probably a block device or empty cdrom)", target)
 	}
 
+	if err := c.disksAnswer(dom, false); err != nil {
+		return 0, err
+	}
+
 	newBytes := uint64(newSizeGB) * 1024 * 1024 * 1024
 
 	state, _, _ := dom.GetState()
@@ -903,8 +987,7 @@ func (c *Connector) ResizeDomainDisk(ctx context.Context, id, target string, new
 		return int64(newBytes), nil
 	}
 
-	cmd := exec.CommandContext(ctx, "qemu-img", "resize", disk.Source, fmt.Sprintf("%d", newBytes))
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := sysutil.DefaultRunner.Run(ctx, "qemu-img", "resize", disk.Source, fmt.Sprintf("%d", newBytes)); err != nil {
 		return 0, fmt.Errorf("qemu-img resize failed: %s: %w", strings.TrimSpace(string(out)), err)
 	}
 

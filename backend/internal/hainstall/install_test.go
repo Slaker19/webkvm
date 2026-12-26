@@ -752,3 +752,54 @@ func TestUninstallRemovesResolvedAgentNames(t *testing.T) {
 		t.Fatalf("unexpected uninstall commands: %v", fake.commands)
 	}
 }
+
+// On Debian the packages start Pacemaker with a placeholder configuration, and
+// pcs takes what that leaves for an existing cluster.
+func TestInstallMovesPackageLeftoversAside(t *testing.T) {
+	const cib = `<cib><configuration><crm_config/><nodes><node id="1" uname="node1"/></nodes><resources/><constraints/></configuration></cib>`
+	for _, tc := range []struct {
+		name      string
+		before    bool // corosync.conf was there before the install
+		active    string
+		wantMoved bool
+	}{
+		{name: "fresh node", wantMoved: true},
+		{name: "corosync.conf already there", before: true},
+		{name: "pacemaker already running", active: "pacemaker.service"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			fake := newFakeNode()
+			if tc.active != "" {
+				fake.activeServices[tc.active], fake.enabledServices[tc.active] = true, true
+			}
+			m := New(t.TempDir(), fake.runner())
+			if m.corosyncConf != "" || m.cibPath != "" {
+				t.Fatal("a test runner must not point at the host's files")
+			}
+			m.corosyncConf, m.cibPath = filepath.Join(dir, "corosync.conf"), filepath.Join(dir, "cib.xml")
+			write := func() {
+				if err := errors.Join(os.WriteFile(m.corosyncConf, []byte("totem {\n cluster_name: debian\n}\n"), 0o600), os.WriteFile(m.cibPath, []byte(cib), 0o600)); err != nil {
+					t.Error(err)
+				}
+			}
+			if tc.before {
+				write()
+			}
+			run := fake.runner().Handler
+			m.runner = &sysutil.MockCommandRunner{Handler: func(ctx context.Context, name string, args ...string) ([]byte, error) {
+				if cmd := name + " " + strings.Join(args, " "); strings.Contains(cmd, "apt-get") && strings.Contains(cmd, " install ") {
+					write()
+				}
+				return run(ctx, name, args...)
+			}}
+			if err := m.Start(Options{}); err != nil {
+				t.Fatal(err)
+			}
+			waitDone(t, m)
+			if moved := fileAbsent(m.corosyncConf) && fileAbsent(m.cibPath); moved != tc.wantMoved {
+				t.Errorf("moved = %v, want %v (log %v)", moved, tc.wantMoved, m.Snapshot().Log)
+			}
+		})
+	}
+}

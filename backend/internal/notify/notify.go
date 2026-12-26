@@ -108,6 +108,7 @@ const (
 type Notifier struct {
 	mu          sync.RWMutex
 	cfg         Config
+	configPath  string
 	sec         secrets
 	secretsPath string
 
@@ -118,20 +119,28 @@ type Notifier struct {
 	httpClient *http.Client
 }
 
-// New loads the config, secrets and recent alerts. Callers wire the config from their
-// own store; the secrets file path is derived from dataDir.
+// New loads the config, secrets and recent alerts from dataDir. cfg is the
+// starting point until the operator saves another one.
 func New(dataDir string, cfg Config, logger *slog.Logger) (*Notifier, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	n := &Notifier{
 		cfg:         cfg,
+		configPath:  filepath.Join(dataDir, "notify-config.json"),
 		secretsPath: filepath.Join(dataDir, "notify-secrets.json"),
 		eventsPath:  filepath.Join(dataDir, "notify-events.json"),
 		logger:      logger,
 		httpClient:  newSafeClient(10 * time.Second),
 	}
 	if err := n.loadSecrets(); err != nil {
+		return nil, err
+	}
+	if data, err := os.ReadFile(n.configPath); err == nil {
+		if err := json.Unmarshal(data, &n.cfg); err != nil {
+			return nil, fmt.Errorf("parse notify-config.json: %w", err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	if err := n.loadEvents(); err != nil {
@@ -206,14 +215,14 @@ func (n *Notifier) loadSecrets() error {
 	return nil
 }
 
-// saveSecrets persists the secrets file atomically with 0600 perms.
-func (n *Notifier) saveSecrets() error {
-	sec := n.sec
-	data, err := json.MarshalIndent(sec, "", "  ")
+// savePrivate writes v atomically with 0600 perms: besides the secrets, some
+// channel addresses (Discord, Slack) let anyone who has them post.
+func savePrivate(path string, v any) error {
+	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := n.secretsPath + ".tmp"
+	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
@@ -221,7 +230,7 @@ func (n *Notifier) saveSecrets() error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, n.secretsPath)
+	return os.Rename(tmp, path)
 }
 
 // Status is what the API exposes: configuration WITHOUT any secrets,
@@ -289,7 +298,7 @@ func (n *Notifier) Update(cfg Config, webhookSecret, telegramBotToken, smtpUser,
 			n.sec.GotifyToken = gotifyToken
 		}
 	}
-	return n.saveSecrets()
+	return errors.Join(savePrivate(n.configPath, n.cfg), savePrivate(n.secretsPath, n.sec))
 }
 
 // validateConfig enforces safe values: only https webhook URLs, valid ports,

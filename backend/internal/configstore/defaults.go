@@ -249,6 +249,21 @@ func DefaultSchema() Schema {
 			Default:       "json",
 		},
 
+		{
+			Key:           "audit.syslog_url",
+			Section:       "Logging",
+			Label:         "Send the audit log to a syslog server",
+			Description:   "Address of a syslog collector (RFC 5424) that receives a copy of every audit entry: udp://host:514, tcp://host:514 or tls://host:6514. With TCP and TLS, entries kept during an outage are sent when the collector is back. TLS checks the certificate against the system's authorities. Empty turns it off. Applies immediately.",
+			LabelES:       "Enviar la auditoría a un servidor syslog",
+			LabelCA:       "Envia l’auditoria a un servidor syslog",
+			DescriptionES: "Dirección de un colector syslog (RFC 5424) que recibe una copia de cada entrada de auditoría: udp://host:514, tcp://host:514 o tls://host:6514. Con TCP y TLS, las entradas guardadas durante una caída se envían cuando el colector vuelve. TLS comprueba el certificado con las autoridades del sistema. Vacío lo desactiva. Se aplica de inmediato.",
+			DescriptionCA: "Adreça d’un col·lector syslog (RFC 5424) que rep una còpia de cada entrada d’auditoria: udp://host:514, tcp://host:514 o tls://host:6514. Amb TCP i TLS, les entrades desades durant una caiguda s’envien quan el col·lector torna. TLS comprova el certificat amb les autoritats del sistema. Buit ho desactiva. S’aplica immediatament.",
+			Type:          FieldString,
+			Default:       "",
+			Placeholder:   "tcp://192.168.1.20:514",
+			HotReload:     true,
+		},
+
 		// --- Network --------------------------------------------------------
 		{
 			Key:           "network.vlan_aware_default",

@@ -51,50 +51,70 @@ PY
 }
 WEB_PORT="$(detect_port)"
 
+# remove_backup_mounts unmounts the NFS and SMB backup targets, and deletes their
+# units and passwords. The files on the server are not touched. The same function
+# is in packaging/nfpm/postremove.sh and packaging/standalone/uninstall.sh.
+remove_backup_mounts() {
+  for unit in "${UNIT_DIR:-/etc/systemd/system}"/*.mount; do
+    grep -qs '^Description=WebKVM ' "${unit}" || continue
+    where="$(sed -n 's/^Where=//p' "${unit}")"
+    systemctl disable --now "$(basename "${unit%.mount}").automount" >/dev/null 2>&1 || true
+    systemctl disable "$(basename "${unit}")" >/dev/null 2>&1 || true
+    # Lazy: the server can be off.
+    umount -l "${where}" >/dev/null 2>&1 || true
+    rm -f "${unit}" "${unit%.mount}.automount"
+    echo "  - the backup target ${where} is no longer mounted; its files are still on the server"
+  done
+  rm -f "${CREDENTIALS_DIR:-/etc/webkvm}"/backup-smb-creds-*
+  systemctl daemon-reload >/dev/null 2>&1 || true
+}
+
 echo "[1/4] stopping service"
 systemctl disable --now webkvm.service 2>/dev/null || true
 rm -f /etc/systemd/system/webkvm.service \
   /etc/systemd/system/webkvm.service.previous \
   "${BIN}" "${BIN}.previous" "${BIN}.new" "${BIN}.rollback" \
-  /usr/local/bin/webkvm-cli /usr/local/bin/webkvm-cli.previous \
-  /usr/local/bin/webkvm-update 2>/dev/null || true
+  "${BIN}-cli" "${BIN}-cli.previous" "${BIN}-update" "${BIN}-backup.sh" "${BIN}-ha-stack" 2>/dev/null || true
+rm -rf /usr/lib/ocf/resource.d/webkvm
 systemctl daemon-reload
 
 # ── networks ───────────────────────────────────────────────────────────
 if [[ "${PURGE_NETWORKS:-0}" == 1 ]]; then
-  echo "[2/4] removing libvirt networks and bridges"
-  for net in br0-bridge default; do
-    virsh net-autostart --disable "$net" 2>/dev/null || true
-    virsh net-destroy "$net" 2>/dev/null || true
-    virsh net-undefine "$net" 2>/dev/null || true
-  done
-  # Fallback: virbr* devices can remain if libvirtd was already stopped
-  for br in virbr0 virbr1 virbr0-nic; do
-    if ip link show "$br" >/dev/null 2>&1; then
-      ip link set "$br" down 2>/dev/null || true
-      ip link del "$br" 2>/dev/null || true
-      echo "  - bridge $br removed (fallback)"
-    fi
-  done
-  # bridge + macvlan slave created by setup-network.sh (macvlan mode)
+  echo "[2/4] removing the networks of WebKVM"
+  # Of old versions. The network "default" of libvirt stays: it is not of WebKVM.
+  virsh net-destroy br0-bridge >/dev/null 2>&1 || true
+  virsh net-undefine br0-bridge >/dev/null 2>&1 || true
+  # The one with the address of the host is never touched: without it the host
+  # is off its own network.
+  HOST_BRIDGE="$(ip route show default 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')"
+
+  # bridge + macvlan slave of the old macvlan mode of setup-network.sh. Its port
+  # says who made it: a br0 without mv-br0 is of the host (OpenMediaVault, the
+  # admin...) and stays.
   br="${BRIDGE_NAME}"
   mv="mv-${BRIDGE_NAME}"
-  if [ -d "/sys/class/net/${br}/bridge" ]; then
-    ip link set "$br" down 2>/dev/null || true
-    ip link del "$br" 2>/dev/null || true
-    echo "  - bridge $br removed"
-  fi
+  ours=0
   if [ -d "/sys/class/net/${mv}" ]; then
+    ours=1
+    if [ -d "/sys/class/net/${br}/bridge" ]; then
+      ip link set "$br" down 2>/dev/null || true
+      ip link del "$br" 2>/dev/null || true
+      echo "  - bridge $br removed"
+    fi
     ip link del "$mv" 2>/dev/null || true
     echo "  - macvlan slave $mv removed"
+  elif [ -d "/sys/class/net/${br}/bridge" ] && [ ! -e "/etc/webkvm/${br}-bridge.sh" ]; then
+    echo "  = bridge $br kept: WebKVM did not make it, or it has the address of this host"
   fi
-  # systemd-networkd configs + service created by setup-network.sh
-  shopt -s nullglob 2>/dev/null || true
-  for f in /etc/systemd/network/*"${BRIDGE_NAME}"* /etc/systemd/network/mv-*; do
-    grep -qF "# Managed by webkvm" "$f" 2>/dev/null || continue
-    rm -f "$f" "$f.bak" 2>/dev/null || true
-    echo "  - removed $f"
-  done
+  if [ "${ours}" = 1 ] || [ "${br}" != "${HOST_BRIDGE}" ]; then
+    # systemd-networkd configs + service created by setup-network.sh
+    shopt -s nullglob 2>/dev/null || true
+    for f in /etc/systemd/network/*"${BRIDGE_NAME}"* /etc/systemd/network/mv-*; do
+      grep -qF "# Managed by webkvm" "$f" 2>/dev/null || continue
+      rm -f "$f" "$f.bak" 2>/dev/null || true
+      echo "  - removed $f"
+    done
+  fi
   for f in /etc/systemd/system/webkvm-mv-"${BRIDGE_NAME}"@*.service /etc/sysctl.d/90-webkvm-bridge.conf; do
     if [ -f "$f" ] && grep -qF "webkvm" "$f" 2>/dev/null; then
       rm -f "$f" 2>/dev/null || true
@@ -102,73 +122,78 @@ if [[ "${PURGE_NETWORKS:-0}" == 1 ]]; then
     fi
   done
 
-  # ── v2.4+ network model: the installer's own isolated NAT bridge
-  # (vmbr1) and its dummy carrier (dummy0) — see
-  # scripts/setup-network.sh's ensure_vmbr1_nat/apply_nat_vmbr1. This
-  # is a SEPARATE thing from the legacy br0/macvlan cleanup above: the
-  # networking rewrite that introduced vmbr0/vmbr1 (v2.4.0) never got a
-  # matching update here, so PURGE_NETWORKS=1 silently left vmbr1,
-  # dummy0, their dnsmasq unit and persistence files behind on every
-  # v2.4+ install (confirmed live: reproduced on a real test VM).
-  #
-  # vmbr0/br0 (the PRIMARY bridge, whichever holds the host's own LAN
-  # IP) is NEVER touched here — same rule as the API's DeleteNetwork:
-  # removing it without a replacement cuts the host off its own network.
+  # The networks made by the panel or by setup-network.sh: each has a script in
+  # /etc/webkvm that makes its bridge.
+  for f in /etc/webkvm/*-bridge.sh; do
+    grep -q '^# Written by WebKVM' "$f" 2>/dev/null || continue
+    br="$(basename "$f" -bridge.sh)"
+    if [ "$br" = "${HOST_BRIDGE}" ] || grep -q '^# Not made at boot' "$f"; then
+      echo "  = $br kept: it has the address of this host"
+      continue
+    fi
+    systemctl disable --now "webkvm-${br}-dnsmasq.service" "webkvm-${br}-bridge.service" >/dev/null 2>&1 || true
+    dummy="$(sed -n 's/^\[ -e .* \] || ip link add \([^ ]*\) type dummy$/\1/p' "$f")"
+    ip link del "$br" 2>/dev/null || true
+    [ -z "$dummy" ] || ip link del "$dummy" 2>/dev/null || true
+    rm -f "$f" "/etc/webkvm/${br}-dnsmasq.conf" "/etc/webkvm/${br}-dnsmasq.leases" \
+      "/var/lib/misc/dnsmasq.${br}.leases" \
+      "/etc/systemd/system/webkvm-${br}-dnsmasq.service" "/etc/systemd/system/webkvm-${br}-bridge.service"
+    echo "  - network $br removed"
+  done
+
+  # vmbr1 as the installers before 0.1.24 made it: dummy0 as its port, and
+  # netplan, NetworkManager or systemd-networkd to make it at boot.
   VM1_BR="vmbr1"
   VM1_DUMMY="dummy0"
   MANAGED_MARKER="# Managed by webkvm"
-  if [ -d "/sys/class/net/${VM1_BR}/bridge" ] || [ -f "/etc/systemd/system/webkvm-${VM1_BR}-dnsmasq.service" ]; then
-    echo "  - removing isolated NAT bridge ${VM1_BR} (installer-managed)"
-    systemctl disable --now "webkvm-${VM1_BR}-dnsmasq.service" 2>/dev/null || true
-    rm -f "/etc/systemd/system/webkvm-${VM1_BR}-dnsmasq.service" "/etc/webkvm/${VM1_BR}-dnsmasq.conf"
-    # NAT rule — mirror of apply_nat_vmbr1(), in reverse.
+  OLD_VMBR1=0
+  for f in "/etc/netplan/zz-webkvm-${VM1_BR}.yaml" "/etc/systemd/system/webkvm-${VM1_DUMMY}.service" \
+           "/etc/systemd/system/webkvm-${VM1_BR}-dnsmasq.service" \
+           "/etc/systemd/network/${VM1_DUMMY}.netdev" "/etc/systemd/network/${VM1_BR}.netdev" \
+           "/etc/systemd/network/${VM1_DUMMY}.network" "/etc/systemd/network/${VM1_BR}.network"; do
+    grep -qF "${MANAGED_MARKER}" "$f" 2>/dev/null || continue
+    OLD_VMBR1=1
+    case "$f" in */system/*) systemctl disable --now "$(basename "$f")" >/dev/null 2>&1 || true ;; esac
+    rm -f "$f"
+    echo "  - removed $f"
+  done
+  if [ "${OLD_VMBR1}" = 1 ]; then
+    rm -f "/etc/webkvm/${VM1_BR}-dnsmasq.conf" "/etc/webkvm/${VM1_BR}-dnsmasq.leases"
+    if command -v nmcli >/dev/null 2>&1; then
+      nmcli con delete "${VM1_BR}" >/dev/null 2>&1 || true
+      nmcli con delete "${VM1_BR}-${VM1_DUMMY}" >/dev/null 2>&1 || true
+    fi
     if command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active --quiet firewalld 2>/dev/null; then
       firewall-cmd --permanent --zone=internal --remove-interface="${VM1_BR}" >/dev/null 2>&1 || true
       firewall-cmd --permanent --zone=internal --remove-masquerade >/dev/null 2>&1 || true
-      firewall-cmd --reload >/dev/null 2>&1 || true
-      echo "  - firewalld: ${VM1_BR}/masquerade removed from internal zone"
     fi
-    if command -v ufw >/dev/null 2>&1 && grep -qF "webkvm ${VM1_BR} masquerade" /etc/ufw/before.rules 2>/dev/null; then
-      echo "  ! ufw: a webkvm NAT rule for ${VM1_BR} is still in /etc/ufw/before.rules"
-      echo "    (marked '# webkvm ${VM1_BR} masquerade') — editing firewall rule files"
-      echo "    automatically is too risky here; remove that block by hand and run"
-      echo "    'ufw reload' if you want it gone."
+    if grep -qsF "webkvm ${VM1_BR} masquerade" /etc/ufw/before.rules; then
+      echo "  ! ufw: a NAT rule for ${VM1_BR} is still in /etc/ufw/before.rules, marked"
+      echo "    '# webkvm ${VM1_BR} masquerade': remove that block by hand and run 'ufw reload'"
     fi
     if command -v iptables >/dev/null 2>&1; then
-      uplink="$(ip route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}' | head -1)"
-      if [ -n "${uplink}" ]; then
-        iptables -t nat -D POSTROUTING -s "100.0.0.0/24" -o "${uplink}" -j MASQUERADE 2>/dev/null || true
-      fi
+      [ -z "${HOST_BRIDGE}" ] || iptables -t nat -D POSTROUTING -s "100.0.0.0/24" -o "${HOST_BRIDGE}" -j MASQUERADE 2>/dev/null || true
       iptables -D FORWARD -i "${VM1_BR}" -j ACCEPT 2>/dev/null || true
       iptables -D FORWARD -o "${VM1_BR}" -j ACCEPT 2>/dev/null || true
     fi
-    # Persistence: netplan / nmcli / systemd-networkd (only whichever one
-    # setup-network.sh actually used — the others are simply absent).
-    for f in "/etc/netplan/zz-webkvm-${VM1_BR}.yaml" "/etc/systemd/system/webkvm-${VM1_DUMMY}.service"; do
-      if [ -f "$f" ] && grep -qF "${MANAGED_MARKER}" "$f" 2>/dev/null; then
-        rm -f "$f"
-        echo "  - removed $f"
-      fi
-    done
-    systemctl disable "webkvm-${VM1_DUMMY}.service" 2>/dev/null || true
-    if command -v nmcli >/dev/null 2>&1; then
-      nmcli con delete "${VM1_BR}" >/dev/null 2>&1 && echo "  - nmcli: ${VM1_BR} connection removed"
-      nmcli con delete "${VM1_BR}-${VM1_DUMMY}" >/dev/null 2>&1 || true
-    fi
-    for f in "/etc/systemd/network/${VM1_DUMMY}.netdev" "/etc/systemd/network/${VM1_BR}.netdev" \
-             "/etc/systemd/network/${VM1_DUMMY}.network" "/etc/systemd/network/${VM1_BR}.network"; do
-      if [ -f "$f" ] && grep -qF "${MANAGED_MARKER}" "$f" 2>/dev/null; then
-        rm -f "$f"
-        echo "  - removed $f"
-      fi
-    done
-    # Live interfaces last, once persistence is gone (so nothing recreates them on reboot).
-    ip link set "${VM1_DUMMY}" nomaster 2>/dev/null || true
-    ip link del "${VM1_DUMMY}" 2>/dev/null || true
-    ip link set "${VM1_BR}" down 2>/dev/null || true
+    # Last, so that nothing makes them again.
     ip link del "${VM1_BR}" 2>/dev/null || true
-    echo "  - bridge ${VM1_BR} and ${VM1_DUMMY} removed"
+    ip link del "${VM1_DUMMY}" 2>/dev/null || true
+    echo "  - bridge ${VM1_BR} removed"
   fi
+
+  # The firewall of WebKVM and the rules that let its networks through the one
+  # of the host.
+  if command -v nft >/dev/null 2>&1; then nft delete table ip webkvm 2>/dev/null || true; fi
+  if command -v iptables >/dev/null 2>&1; then
+    for hook in INPUT FORWARD; do
+      iptables -w 5 -D "${hook}" -j "WEBKVM-${hook}" 2>/dev/null || true
+      iptables -w 5 -F "WEBKVM-${hook}" 2>/dev/null || true
+      iptables -w 5 -X "WEBKVM-${hook}" 2>/dev/null || true
+    done
+  fi
+  rm -f /etc/firewalld/zones/webkvm.xml /etc/firewalld/zones/webkvm-isolated.xml
+  rmdir /etc/webkvm 2>/dev/null || true
 
   systemctl daemon-reload 2>/dev/null || true
   # firewall port opened by installer (the REAL one — see detect_port)
@@ -182,18 +207,37 @@ if [[ "${PURGE_NETWORKS:-0}" == 1 ]]; then
     echo "  - ufw: removed ${WEB_PORT}/tcp"
   fi
 else
-  echo "[2/4] keeping libvirt networks/bridges (use PURGE_NETWORKS=1 to remove)"
+  echo "[2/4] keeping the networks (use PURGE_NETWORKS=1 to remove)"
 fi
 
 # ── storage pools (only with PURGE_DATA) ───────────────────────────────
 if [[ "${PURGE_DATA:-0}" == 1 ]]; then
   echo "[3/4] removing storage pools (data purge)"
+  remove_backup_mounts
+  # The pool of a NAS can be mounted in here: rm would go into it and delete the
+  # files of the server.
+  mounted="$(awk '{print $5}' "${WEBKVM_MOUNTINFO:-/proc/self/mountinfo}" | while IFS= read -r m; do
+    m="$(printf '%b' "$m")"; case "$m" in "${DATA_DIR}"/*) printf '%s\n' "$m" ;; esac; done)"
+  if [[ -n "${mounted}" ]]; then
+    echo "  ! ${DATA_DIR} is kept, because this is mounted in it and its files would be deleted too:" >&2
+    sed 's/^/      /' <<<"${mounted}" >&2
+    echo "    Unmount it (virsh pool-destroy NAME for a pool, umount for the rest) and run this again." >&2
+    exit 1
+  fi
+  # The VMs belong to libvirt: they stay defined, without the disks they had
+  # here. Say which ones, so that they are not found out at the next start.
+  for vm in $(virsh list --all --uuid 2>/dev/null); do
+    if virsh domblklist "$vm" 2>/dev/null | grep -qF " ${DATA_DIR}/"; then
+      echo "  ! VM $(virsh domname "$vm" 2>/dev/null | head -1) had disks in ${DATA_DIR}: it stays defined without them"
+      echo "    (to remove it: virsh destroy $vm; virsh undefine --nvram $vm)"
+    fi
+  done
   # "ISOS" is the pre-v2.5 name of the ISO library. An install that was
   # never started after the upgrade still has it, so both names are
   # destroyed here; virsh simply no-ops on the one that is absent.
   for pool in webkvm-disks webkvm-isos ISOS; do
-    virsh pool-destroy "$pool" 2>/dev/null || true
-    virsh pool-undefine "$pool" 2>/dev/null || true
+    virsh pool-destroy "$pool" >/dev/null 2>&1 || true
+    virsh pool-undefine "$pool" >/dev/null 2>&1 || true
   done
   rm -rf -- "${DATA_DIR}"
   echo "  - removed ${DATA_DIR}"

@@ -7,6 +7,7 @@
   import Icon from '$lib/components/Icon.svelte';
   import Alert from '$lib/components/Alert.svelte';
   import { t } from '$lib/i18n.svelte.js';
+  import { onOpen } from '$lib/utils/onOpen.svelte.js';
   import { deployablePools } from '$lib/purpose.js';
 
   let {
@@ -37,11 +38,12 @@
     deployablePools(poolOptions, isIncusTemplate ? 'container' : 'vm')
   );
 
-  $effect(() => {
-    if (open) {
-      templateId = templates[0]?.id || '';
+  onOpen(
+    () => open,
+    () => {
+      templateId = '';
       name = '';
-      net = netOptions[0]?.name || 'default';
+      net = '';
       pool = '';
       linked = false;
       showPass = false;
@@ -52,6 +54,11 @@
       ciKey = '';
       ciHostname = '';
     }
+  );
+
+  $effect(() => {
+    if (!templates.some((v) => v.id === templateId)) templateId = templates[0]?.id || '';
+    if (!netOptions.some((n) => n.name === net)) net = netOptions[0]?.name || 'default';
   });
 
   $effect(() => {
@@ -102,6 +109,9 @@
           </ol>
         </div>
       {:else}
+        {#if selectedTemplate?.tpm_enabled}
+          <p class="text-sm text-warning">{t('vms.cloneTpmWarning')}</p>
+        {/if}
         <div class="space-y-1.5">
           <Label for="inst-template-comp">{t('vms.templateLabel')}</Label>
           <select id="inst-template-comp" bind:value={templateId} class="input w-full">

@@ -79,7 +79,7 @@ func buildPoolXML(poolType string, req models.CreatePoolRequest) (string, error)
 `, xmlEscape(req.SourceUsername), xmlEscape(req.SecretUUID))
 		}
 
-		return fmt.Sprintf(`<pool type='netfs'>
+		poolXML := fmt.Sprintf(`<pool type='netfs'>
   <name>%s</name>
   <source>
     <host name='%s'/>
@@ -96,7 +96,8 @@ func buildPoolXML(poolType string, req models.CreatePoolRequest) (string, error)
 			xmlEscape(format),
 			authBlock,
 			xmlEscape(req.Path),
-		), nil
+		)
+		return withMountOptions(poolXML), nil
 
 	case "iscsi":
 		if req.SourceHost == "" {
@@ -208,20 +209,6 @@ func extractPoolFormatFromXML(xml string) string {
 	return xml[i : i+j]
 }
 
-// extractAutostartFromXML returns true if the pool XML has
-// <pool ... autostart='yes'> or <autostart>yes</autostart> in the
-// newer style. Used so we can re-apply the flag after a redefine.
-func extractAutostartFromXML(xml string) bool {
-	if strings.Contains(xml, "autostart='yes'") ||
-		strings.Contains(xml, `autostart="yes"`) {
-		return true
-	}
-	if strings.Contains(xml, "<autostart>yes</autostart>") {
-		return true
-	}
-	return false
-}
-
 // extractSourceHost returns the host name from <source><host name='...'/>
 // in the pool XML. Returns "" if absent.
 func extractSourceHost(xml string) string {
@@ -307,4 +294,34 @@ func extractSourceDevice(xml string) string {
 		return ""
 	}
 	return xml[i : i+j]
+}
+
+// withMountOptions adds to a pool the options its share needs. A pool that
+// already has some keeps them.
+//
+//   - NFS is only tried once. If the server is off, mount tries for two minutes,
+//     and when the host starts libvirt answers nobody until that ends.
+//   - By default only root can write to an SMB share, and QEMU does not run as
+//     root: no VM on it started.
+func withMountOptions(poolXML string) string {
+	var options []string
+	switch extractPoolFormatFromXML(poolXML) {
+	case "nfs", "auto":
+		options = []string{"retry=0"}
+	case "cifs":
+		options = []string{"file_mode=0777", "dir_mode=0777"}
+	default:
+		return poolXML
+	}
+	const root = "<pool type='netfs'>"
+	end := strings.LastIndex(poolXML, "</pool>")
+	if end < 0 || !strings.Contains(poolXML, root) || strings.Contains(poolXML, ":mount_opts>") {
+		return poolXML
+	}
+	poolXML = poolXML[:end] + "  <fs:mount_opts>\n"
+	for _, option := range options {
+		poolXML += "    <fs:option name='" + option + "'/>\n"
+	}
+	poolXML += "  </fs:mount_opts>\n</pool>"
+	return strings.Replace(poolXML, root, "<pool type='netfs' xmlns:fs='http://libvirt.org/schemas/storagepool/fs/1.0'>", 1)
 }

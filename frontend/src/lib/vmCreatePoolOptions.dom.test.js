@@ -46,7 +46,7 @@ vi.mock('$lib/stores/auth.svelte.js', () => {
   const api = new Proxy(
     {
       listPools: () => Promise.resolve(fx.pools),
-      listNetworks: () => Promise.resolve({ networks: [{ name: 'default', mode: 'nat' }] }),
+      listNetworks: () => Promise.resolve({ networks: [{ name: 'vmbr0', kind: 'direct' }] }),
       listNodes: () => Promise.resolve({ nodes: fx.nodes }),
       getNodeIncusInventory: (id) => {
         fx.inventoryRequests.push(id);
@@ -555,7 +555,7 @@ describe('VmCreate never offers a pool from another storage world', () => {
     fx.routeQuery = {
       base_image: 'ubuntu-24.04',
       name: 'quick-ubuntu',
-      network: 'default',
+      network: 'vmbr0',
     };
     await unmount(app);
     target.innerHTML = '';
@@ -589,7 +589,7 @@ describe('VmCreate never offers a pool from another storage world', () => {
     expect(fx.createVM.mock.calls[0][0]).toMatchObject({
       name: 'quick-ubuntu',
       base_image_id: 'ubuntu-24.04',
-      network: 'default',
+      network: 'vmbr0',
       storage_pool: 'webkvm-disks',
       cloud_init: { user: 'ubuntu', password: 'testpass1' },
     });

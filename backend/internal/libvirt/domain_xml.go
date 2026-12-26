@@ -1,12 +1,9 @@
 package libvirt
 
 import (
-	"context"
-	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -25,10 +22,13 @@ var (
 	ovmfCode         string
 	ovmfCodeSecboot  string
 	ovmfVarsTemplate string
+	// ovmfVarsSecboot has the keys of Microsoft, without which Secure Boot
+	// checks nothing. A distribution without that file uses the other one.
+	ovmfVarsSecboot string
 )
 
 func init() {
-	ovmfCode, ovmfCodeSecboot, ovmfVarsTemplate = resolveOVMFFiles()
+	ovmfCode, ovmfCodeSecboot, ovmfVarsTemplate, ovmfVarsSecboot = resolveOVMFFiles(fileExists)
 }
 
 // bootDeviceAttr maps the API boot order ("disk"|"cdrom"|"network") to the
@@ -66,15 +66,23 @@ func bootOrderFromXML(xmlDesc string) string {
 	return "disk"
 }
 
-func resolveOVMFFiles() (code, codeSecboot, varsTpl string) {
+func resolveOVMFFiles(exists func(string) bool) (code, codeSecboot, varsTpl, varsSecboot string) {
+	// ZimaOS ships QEMU's split EDK2 images. The 64-bit firmware uses
+	// the i386 variables template, as specified by 60-edk2-x86_64.json.
+	const codePath = "/usr/share/qemu/edk2-x86_64-code.fd"
+	const varsPath = "/usr/share/qemu/edk2-i386-vars.fd"
+	if zimaHost() && exists(codePath) && exists(varsPath) {
+		return codePath, "/usr/share/qemu/edk2-x86_64-secure-code-win11.fd", varsPath, varsPath
+	}
 	candidates := []struct {
-		code, codeSecboot, varsTpl string
+		code, codeSecboot, varsTpl, varsSecboot string
 	}{
 		// Ubuntu 24.04+ / 26.04 / Debian 13
 		{
 			code:        "/usr/share/OVMF/OVMF_CODE_4M.fd",
-			codeSecboot: "/usr/share/OVMF/OVMF_CODE_4M.secboot.fd",
+			codeSecboot: "/usr/share/OVMF/OVMF_CODE_4M.ms.fd",
 			varsTpl:     "/usr/share/OVMF/OVMF_VARS_4M.fd",
+			varsSecboot: "/usr/share/OVMF/OVMF_VARS_4M.ms.fd",
 		},
 		// Arch Linux / edk2-ovmf
 		{
@@ -87,12 +95,14 @@ func resolveOVMFFiles() (code, codeSecboot, varsTpl string) {
 			code:        "/usr/share/OVMF/OVMF_CODE.fd",
 			codeSecboot: "/usr/share/OVMF/OVMF_CODE.secboot.fd",
 			varsTpl:     "/usr/share/OVMF/OVMF_VARS.fd",
+			varsSecboot: "/usr/share/OVMF/OVMF_VARS.secboot.fd",
 		},
 		// Fedora / RHEL alternative location
 		{
 			code:        "/usr/share/edk2/ovmf/OVMF_CODE.fd",
 			codeSecboot: "/usr/share/edk2/ovmf/OVMF_CODE.secboot.fd",
 			varsTpl:     "/usr/share/edk2/ovmf/OVMF_VARS.fd",
+			varsSecboot: "/usr/share/edk2/ovmf/OVMF_VARS.secboot.fd",
 		},
 		// openSUSE / SLES / generic fallback
 		{
@@ -101,20 +111,17 @@ func resolveOVMFFiles() (code, codeSecboot, varsTpl string) {
 			varsTpl:     "/usr/share/qemu/ovmf-x86_64-vars.bin",
 		},
 	}
-	for _, c := range candidates {
-		if _, err := os.Stat(c.code); err == nil {
-			if _, err := os.Stat(c.varsTpl); err == nil {
-				return c.code, c.codeSecboot, c.varsTpl
-			}
+	// Without any, libvirt reports the missing path of the first one.
+	found := candidates[0]
+	for i := len(candidates) - 1; i >= 0; i-- {
+		if c := candidates[i]; exists(c.code) && (exists(c.varsTpl) || !exists(found.varsTpl)) {
+			found = c
 		}
 	}
-	for _, c := range candidates {
-		if _, err := os.Stat(c.code); err == nil {
-			return c.code, c.codeSecboot, c.varsTpl
-		}
+	if found.varsSecboot == "" || !exists(found.varsSecboot) {
+		found.varsSecboot = found.varsTpl
 	}
-	// Fallback: return the modern path so libvirt reports a clear error if missing.
-	return candidates[0].code, candidates[0].codeSecboot, candidates[0].varsTpl
+	return found.code, found.codeSecboot, found.varsTpl, found.varsSecboot
 }
 
 // tpmBackendVersionRE reads the version back off an existing
@@ -216,22 +223,15 @@ func buildOSFeaturesXML(name, firmware, chipset, machine, boot string, secureBoo
 		kvmHiddenXML = "\n    <kvm>\n      <hidden state='on'/>\n    </kvm>"
 	}
 	if firmware == "uefi" && chipset == "q35" {
-		nvramPath := nvramDir + "/" + name + "_VARS.fd"
-		var loaderStr string
-		var smmStr string
+		smmStr := ""
 		if secureBoot {
-			loaderStr = fmt.Sprintf("<loader readonly='yes' secure='yes' type='pflash'>%s</loader>", ovmfCodeSecboot)
-			smmStr = "\n    <smm/>"
-		} else {
-			loaderStr = fmt.Sprintf("<loader readonly='yes' type='pflash'>%s</loader>", ovmfCode)
-			smmStr = ""
+			smmStr = "\n    <smm state='on'/>"
 		}
 		osXML = fmt.Sprintf(`<os>
     <type arch='x86_64' machine='q35'>hvm</type>
     %s
-    <nvram template='%s'>%s</nvram>
     %s
-  </os>`, loaderStr, ovmfVarsTemplate, nvramPath, boot)
+  </os>`, uefiXML(name, secureBoot), boot)
 		featuresXML = fmt.Sprintf(`<features>
     <acpi/>
     <apic/>%s%s
@@ -272,9 +272,9 @@ const domainXMLTemplate = `<domain type='kvm'>
     <emulator>/usr/bin/qemu-system-x86_64</emulator>
     <controller type='usb' model='qemu-xhci'/>
     %s
-    <disk type='file' device='disk'>
+    <disk type='%s' device='disk'>
       <driver %s/>
-      <source file='%s'/>
+      %s
       <target dev='%s' bus='%s'/>
     </disk>
     %s
@@ -289,8 +289,22 @@ const domainXMLTemplate = `<domain type='kvm'>
   </devices>
 </domain>`
 
+// isBlockDevice reports whether the volume at path is a disk of the host, such
+// as an iSCSI LUN or an LVM volume, and not an image file.
+func isBlockDevice(path string) bool { return strings.HasPrefix(path, "/dev/") }
+
+// diskSourceXML returns the type of a disk whose content is at path and its
+// source element. QEMU refuses a block device given as a file.
+func diskSourceXML(path string) (diskType, source string) {
+	if isBlockDevice(path) {
+		return "block", fmt.Sprintf("<source dev='%s'/>", xmlEscape(path))
+	}
+	return "file", fmt.Sprintf("<source file='%s'/>", xmlEscape(path))
+}
+
 func buildDomainXML(name, uuid, title, memoryXML string, vcpus int, iothreadsXML, cputuneXML, osXML, featuresXML, cpuXML, controllerXML, diskDriverAttrs, diskPath, targetDev, diskBus, isoXML, virtioISOXML, interfaceXML, serialXML, graphicsXML, videoXML, devicesExtra string) string {
-	return fmt.Sprintf(domainXMLTemplate, xmlEscape(name), uuid, title, memoryXML, vcpus, iothreadsXML, cputuneXML, osXML, featuresXML, cpuXML, controllerXML, diskDriverAttrs, xmlEscape(diskPath), xmlEscape(targetDev), xmlEscape(diskBus), isoXML, virtioISOXML, interfaceXML, serialXML, graphicsXML, videoXML, devicesExtra)
+	diskType, diskSource := diskSourceXML(diskPath)
+	return fmt.Sprintf(domainXMLTemplate, xmlEscape(name), uuid, title, memoryXML, vcpus, iothreadsXML, cputuneXML, osXML, featuresXML, cpuXML, controllerXML, diskType, diskDriverAttrs, diskSource, xmlEscape(targetDev), xmlEscape(diskBus), isoXML, virtioISOXML, interfaceXML, serialXML, graphicsXML, videoXML, devicesExtra)
 }
 
 func buildCPUXML(cpuMode, cpuModel string, sockets, cores, threads *int, flags []string) string {
@@ -511,26 +525,40 @@ func deepestSourcePath(diskXML string) string {
 	return matches[len(matches)-1][1]
 }
 
-// rootDiskName returns the base file name of a disk image, walking the backing
-// chain with qemu-img when the XML does not expose it. This gives stable names
-// (e.g. "ubuntu-1.qcow2") even when the active source is a snapshot overlay.
-func rootDiskName(path string) string {
-	if path == "" {
-		return ""
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "qemu-img", "info", "--output=json", "--backing-chain", "-f", "qcow2", "--", path).Output()
+type rootName struct {
+	mod  time.Time
+	size int64
+	name string
+}
+
+// rootDiskName returns the file name of the image at the bottom of a chain. It
+// stays the same (e.g. "ubuntu-1.qcow2") when snapshots put others on top. It is
+// for the VMs that are off, whose definition does not tell, so it is asked again
+// only when the image has changed.
+func (c *Connector) rootDiskName(path string) string {
+	info, err := os.Stat(path)
 	if err != nil {
 		return filepath.Base(path)
 	}
-	var chain []struct {
-		Filename string `json:"filename"`
+	if known, ok := c.rootNames.Load(path); ok && known.(rootName).mod.Equal(info.ModTime()) && known.(rootName).size == info.Size() {
+		return known.(rootName).name
 	}
-	if err := json.Unmarshal(out, &chain); err != nil || len(chain) == 0 {
-		return filepath.Base(path)
+	root := path
+	for range 100 {
+		below, err := backingFileOf(root)
+		if err == nil && below != "" {
+			err = filesAnswer(below)
+		}
+		if err != nil {
+			return filepath.Base(path)
+		}
+		if below == "" {
+			break
+		}
+		root = below
 	}
-	return filepath.Base(chain[len(chain)-1].Filename)
+	c.rootNames.Store(path, rootName{info.ModTime(), info.Size(), filepath.Base(root)})
+	return filepath.Base(root)
 }
 
 func (c *Connector) parseDisksFiltered(xmlDesc string, disksOnly bool) []models.DiskInfo {
@@ -585,8 +613,8 @@ func (c *Connector) parseDisksFiltered(xmlDesc string, disksOnly bool) []models.
 			if fm := diskDriverRe.FindStringSubmatch(d); len(fm) > 1 && fm[1] == "qcow2" {
 				if ds := deepestSourcePath(d); ds != "" {
 					displaySource = ds
-				} else if !disksOnly {
-					displaySource = rootDiskName(source)
+				} else if !disksOnly && !c.isRemote() && !strings.Contains(d, "<backingStore") && c.filesAnswer(source) == nil {
+					displaySource = c.rootDiskName(source)
 				}
 			}
 		} else if zvolName != "" {

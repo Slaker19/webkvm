@@ -27,6 +27,17 @@
   let detailModalEntry = $state(null);
   let integrity = $state(null);
   let verifying = $state(false);
+  // Forwarding to syslog; null when it is off.
+  let forward = $state(null);
+
+  async function loadForward() {
+    try {
+      const st = await api.auditForward();
+      forward = st?.enabled ? st : null;
+    } catch {
+      forward = null;
+    }
+  }
 
   async function verifyIntegrity() {
     verifying = true;
@@ -64,7 +75,7 @@
     {
       label: t('audit.catVmHardware'),
       value:
-        'vm.update,vm.disk_attach,vm.disk_detach,vm.disk_resize,vm.disk_bus_change,vm.net_attach,vm.net_detach,vm.pci_attach,vm.pci_detach,vm.usb_attach,vm.usb_detach,vm.shared_folder_attach,vm.shared_folder_detach,vm.meta_update,vm.boot_set,vm.autostart_set,vm.schedule_set,vm.schedule_manual,vm.alert.rules,vm.firewall',
+        'vm.update,vm.disk_attach,vm.disk_detach,vm.disk_resize,vm.disk_bus_change,vm.net_attach,vm.net_detach,vm.pci_attach,vm.pci_detach,vm.usb_attach,vm.usb_detach,vm.shared_folder_attach,vm.shared_folder_detach,vm.meta_update,vm.boot_set,vm.autostart_set,vm.schedule_set,vm.schedule_manual,vm.alert.rules,vm.firewall,vm.protection_set,vm.expiry_set',
     },
     {
       label: t('audit.catUsers'),
@@ -79,11 +90,12 @@
     {
       label: t('audit.catBackup'),
       value:
-        'backup.run_started,backup.run.delete,backup.restore,backup.restore_failed,backup.target.create,backup.target.update,backup.target.delete,backup.schedule.create,backup.file.delete,backup.config.delete,system.backup,system.backup.failed',
+        'backup.run_started,backup.run.delete,backup.restore,backup.restore_failed,backup.target.create,backup.target.update,backup.target.delete,backup.schedule.create,backup.file.delete,backup.config.delete,backup.browse,backup.file_download,system.backup,system.backup.failed',
     },
   ]);
 
   async function loadLogs() {
+    void loadForward();
     loading = true;
     error = null;
     try {
@@ -208,6 +220,19 @@
 <div class="p-3 sm:p-5 w-full max-w-[1700px] mx-auto space-y-6">
   <PageHeader title={t('audit.title')} subtitle={t('audit.subtitle')}>
     {#snippet actions()}
+      {#if forward}
+        <span
+          role="status"
+          title={forward.error || undefined}
+          class="text-xs {forward.error ? 'text-destructive' : 'text-muted-foreground'}"
+        >
+          {forward.error
+            ? t('audit.forwardFailing', { n: forward.pending })
+            : forward.pending > 0
+              ? t('audit.forwardPending', { n: forward.pending })
+              : t('audit.forwardOk')}
+        </span>
+      {/if}
       <Button
         variant="outline"
         size="sm"

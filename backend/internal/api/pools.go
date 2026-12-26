@@ -138,6 +138,12 @@ func (h *Handler) validateDiskSourcePath(path string) (string, error) {
 	if !filepath.IsAbs(cleanPath) || strings.Contains(cleanPath, "..") || strings.Contains(path, "..") {
 		return "", fmt.Errorf("invalid source path: absolute path without traversal required")
 	}
+	if isBlockDevice(cleanPath) {
+		if _, _, err := h.blockVolume(cleanPath); err != nil {
+			return "", err
+		}
+		return cleanPath, nil
+	}
 	resolved, err := filepath.Abs(cleanPath)
 	if err != nil {
 		return "", fmt.Errorf("invalid source path")
@@ -147,7 +153,7 @@ func (h *Handler) validateDiskSourcePath(path string) (string, error) {
 	}
 	pools, err := h.compute.ListStoragePools()
 	if err != nil {
-		return "", fmt.Errorf("could not validate source path")
+		return "", fmt.Errorf("could not validate source path: %w", err)
 	}
 	for _, p := range pools {
 		base := p.Path
@@ -177,6 +183,10 @@ func (h *Handler) validateDiskSourcePath(path string) (string, error) {
 func (h *Handler) resolveVolumeFromSource(path string) (pool, name string, ok bool) {
 	if path == "" || h.compute == nil {
 		return "", "", false
+	}
+	if isBlockDevice(path) {
+		pool, name, err := h.blockVolume(path)
+		return pool, name, err == nil
 	}
 	resolved, err := filepath.Abs(path)
 	if err != nil {
@@ -250,7 +260,7 @@ func (h *Handler) validateSharedFolderPath(path string) error {
 	}
 	pools, err := h.compute.ListStoragePools()
 	if err != nil {
-		return fmt.Errorf("could not validate host path")
+		return fmt.Errorf("could not validate host path: %w", err)
 	}
 	for _, p := range pools {
 		base := p.Path

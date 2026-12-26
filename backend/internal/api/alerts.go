@@ -85,7 +85,7 @@ func (h *Handler) alertVisibility(r *http.Request) func(string) bool {
 
 	var visible map[string]bool
 	if h.compute != nil {
-		if all, err := h.compute.ListDomains(); err == nil {
+		if all, err := h.listVMs(); err == nil {
 			visible = make(map[string]bool)
 			for _, vm := range h.filterVMsByACL(r, all) {
 				visible[vm.ID] = true

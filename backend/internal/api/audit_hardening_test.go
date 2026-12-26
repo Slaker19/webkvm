@@ -5,9 +5,6 @@ import (
 	"net/url"
 	"strings"
 	"testing"
-	"time"
-
-	"webkvm/internal/models"
 )
 
 func TestSanitizeRequestID(t *testing.T) {
@@ -81,37 +78,15 @@ func TestWantsDeleteDisks(t *testing.T) {
 	}
 }
 
-type hangingStartBackend struct {
-	startupBackend
-	release chan struct{}
-}
-
-func (b *hangingStartBackend) StartDomain(string) error {
-	<-b.release
-	return nil
-}
-
-func TestWorkloadStarterTimesOutOnHungBackend(t *testing.T) {
-	release := make(chan struct{})
-	defer close(release)
-	be := &hangingStartBackend{
-		startupBackend: startupBackend{vms: []models.VM{{ID: "hung", State: models.VMStateShutoff}}},
-		release:        release,
-	}
-	starter := &WorkloadStarter{be: be, timeout: 40 * time.Millisecond}
-	start := time.Now()
-	err := starter.Start("hung")
-	if err == nil || !strings.Contains(err.Error(), "timed out") {
-		t.Fatalf("expected timeout error, got %v", err)
-	}
-	if time.Since(start) > 2*time.Second {
-		t.Fatalf("Start blocked too long: %s", time.Since(start))
-	}
-}
-
 func TestIsDiskOnlySnapshotRevertErr(t *testing.T) {
-	if isDiskOnlySnapshotRevertErr(nil) {
+	if isDiskOnlySnapshotRevertErr(nil) || isDiskOnlySnapshotRunningErr(nil) {
 		t.Fatal("nil error must not match")
+	}
+	if !isDiskOnlySnapshotRunningErr(errors.New("refusing snapshot reversion: a disk-only snapshot requires the VM to be shut off")) {
+		t.Fatal("expected running disk-only snapshot error to match")
+	}
+	if isDiskOnlySnapshotRunningErr(errors.New("Invalid target domain state 'disk-snapshot'. Refusing snapshot reversion")) {
+		t.Fatal("external disk-snapshot error must not match shut-off message")
 	}
 	if !isDiskOnlySnapshotRevertErr(errors.New("Invalid target domain state 'disk-snapshot'. Refusing snapshot reversion")) {
 		t.Fatal("expected disk-snapshot revert error to match")

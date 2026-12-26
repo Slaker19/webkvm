@@ -4,9 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
+
+	"webkvm/internal/ha"
 )
 
 // Start launches the install in the background and returns immediately. The
@@ -49,6 +54,7 @@ func (m *Manager) finish() {
 	m.busy = false
 	m.saveLocked()
 	m.mu.Unlock()
+	m.InstallAgents()
 }
 
 // fail records a terminal failure without purging anything: the operator
@@ -157,6 +163,8 @@ func (m *Manager) runInstall(opts Options, carried []string) {
 // the units that were definitively off before. The deferred restore also
 // covers a panic or an interrupted run.
 func (m *Manager) installAndRestore(ctx context.Context, pm packageManager, opts Options, missing []string, snaps []unitSnap) (ok bool) {
+	// Only what this install creates may be cleaned up after it.
+	fresh := m.corosyncConf != "" && fileAbsent(m.corosyncConf) && fileAbsent(m.cibPath)
 	defer func() {
 		if r := recover(); r != nil {
 			ok = false
@@ -164,6 +172,9 @@ func (m *Manager) installAndRestore(ctx context.Context, pm packageManager, opts
 			m.fail("install_packages", StatePartial, "internal_error", fmt.Sprint(r), missing)
 		}
 		m.restoreUnits(ctx, snaps)
+		if fresh {
+			m.parkLeftovers(ctx, snaps)
+		}
 	}()
 	return m.installPackages(ctx, pm, opts.Linstor, missing)
 }
@@ -231,6 +242,29 @@ func (m *Manager) restoreUnits(ctx context.Context, snaps []unitSnap) {
 	}
 	m.setStep("restore_units", StepDone, strings.Join(restored, ", "))
 	m.logf("units restored to disabled/stopped: %s", strings.Join(restored, ", "))
+}
+
+func fileAbsent(path string) bool {
+	_, err := os.Stat(path)
+	return errors.Is(err, fs.ErrNotExist)
+}
+
+// parkLeftovers clears the way for forming a cluster: on Debian and Ubuntu the
+// packages start Pacemaker with a placeholder configuration, and what that
+// leaves on disk reads as an existing cluster to pcs. Only when both services
+// were off before and are off again.
+func (m *Manager) parkLeftovers(ctx context.Context, snaps []unitSnap) {
+	for _, unit := range []string{"corosync.service", "pacemaker.service"} {
+		if !slices.ContainsFunc(snaps, func(s unitSnap) bool { return s.unit == unit && s.restorable() }) {
+			return
+		}
+		if state, ok := m.systemctlState(ctx, "is-active", unit); !ok || (state != "inactive" && state != "failed") {
+			return
+		}
+	}
+	if parked := ha.ParkPackageLeftovers(m.corosyncConf, m.cibPath); len(parked) > 0 {
+		m.logf("moved aside what the packages' first start left: %s", strings.Join(parked, ", "))
+	}
 }
 
 // applyVerify sets the final state. It re-reads the unit states: a unit that

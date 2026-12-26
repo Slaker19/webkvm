@@ -3,6 +3,7 @@ package backupstore
 import (
 	"archive/tar"
 	"bufio"
+	"cmp"
 	"compress/gzip"
 	"context"
 	cryptorand "crypto/rand"
@@ -25,9 +26,9 @@ import (
 	"syscall"
 	"time"
 
-	"webkvm/internal/fsutil"
 	"webkvm/internal/libvirtbackup"
 	"webkvm/internal/models"
+	"webkvm/internal/netfile"
 	"webkvm/internal/safego"
 	"webkvm/internal/sysutil"
 
@@ -69,7 +70,7 @@ type VMXMLSource func(vmID string) (string, error)
 // volume paths for a single VM. Called once per in-scope VM
 // during the run. Optional — when nil, no snapshot entries
 // are written to the per-VM archive (backward-compatible).
-type VMSnapshotSource func(vmID string) ([]SnapshotBackup, error)
+type VMSnapshotSource func(vmID string) (SnapshotSet, error)
 
 // VMExportSource streams a single instance's backup archive into w
 // (v1.4 Fase 3). The runner uses it for LXD containers, whose data
@@ -85,8 +86,9 @@ type VMExportSource func(ctx context.Context, vm models.VM, w io.Writer) (int64,
 // the incremental-backup entry point: the runner passes the backup
 // XML and optional checkpoint XML, and the connector executes
 // `virsh backup-begin` under the hood. Optional; nil disables
-// incremental backups (the runner falls back to full tar.zst).
-type VMBeginBackup func(ctx context.Context, vmID, backupXML, checkpointXML string) error
+// incremental backups (the runner falls back to full tar.zst). quiesce wraps
+// the start of the copy, the only moment the guest has to be frozen.
+type VMBeginBackup func(ctx context.Context, vmID, backupXML, checkpointXML string, quiesce func(func() error) error) error
 
 // VMListCheckpoints returns the checkpoint names for a domain.
 type VMListCheckpoints func(vmID string) ([]string, error)
@@ -100,7 +102,9 @@ type VMDeleteCheckpoint func(vmID, name string) error
 type Runner struct {
 	store   *Store
 	dataDir string
+	cronMu  sync.Mutex // guards cron
 	cron    *cron.Cron
+	firing  sync.Map // schedules running now, by ID
 	logger  *slog.Logger
 	// mu serializes backup runs. Only one tar/upload at a time:
 	// a manual "Backup now" and a cron tick are mutually exclusive
@@ -130,6 +134,9 @@ type Runner struct {
 	// Optional; nil fails a run that includes a container.
 	exportSource  VMExportSource
 	guestFSFreeze func(string, bool) (int, error)
+	host          KVMHost    // nil trusts the list of VMs read at the start (tests)
+	live          LiveCopier // nil reads the disks directly (tests)
+	liveLeftovers func()     // removes what an interrupted copy left
 	// beginBackup starts a push-mode libvirt backup (incremental).
 	// Optional; nil disables incremental backups.
 	beginBackup VMBeginBackup
@@ -164,8 +171,8 @@ func (r *Runner) withGuestQuiesced(vm models.VM, write func() error) (err error)
 		r.logger.Warn("backup_guest_not_quiesced", "vm", vm.ID, "err", freezeErr)
 		return write()
 	}
-	// A slow or stalled archive must never leave the guest frozen indefinitely.
-	// If the safety timer fires, the archive cannot be considered consistent.
+	// A stalled start must never leave the guest frozen indefinitely.
+	// If the safety timer fires, the copy cannot be considered consistent.
 	thawed := make(chan error, 1)
 	thaw := func() {
 		_, e := r.guestFSFreeze(vm.ID, false)
@@ -291,14 +298,21 @@ func (r *Runner) SetScheduleSuccessHook(fn func(Schedule, Job)) { r.onScheduleSu
 // Start installs cron entries for every enabled schedule.
 // Re-call after any CreateSchedule/UpdateSchedule.
 func (r *Runner) Start(ctx context.Context) {
-	for _, sc := range r.store.ListSchedules() {
-		if !sc.Enabled {
-			continue
-		}
-		r.addSchedule(sc)
+	removeStaging(r.dataDir)
+	r.store.updateShareUnits()
+	if r.liveLeftovers != nil {
+		go func() {
+			defer safego.Recover("backup_leftovers")
+			// Never during a run: its copies look the same.
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.liveLeftovers()
+		}()
 	}
-	r.cron.Start()
+	r.Reload()
 	<-ctx.Done()
+	r.cronMu.Lock()
+	defer r.cronMu.Unlock()
 	r.cron.Stop()
 }
 
@@ -306,7 +320,7 @@ func (r *Runner) addSchedule(sc Schedule) {
 	id := sc.ID
 	_, err := r.cron.AddFunc(sc.Cron, func() {
 		defer safego.Recover("backup_cron")
-		_, _ = r.RunOnce(context.Background(), id, id)
+		r.fire(id)
 	})
 	if err != nil {
 		// The store validates cron at write time (CreateSchedule /
@@ -319,16 +333,46 @@ func (r *Runner) addSchedule(sc Schedule) {
 	}
 }
 
-// Reload re-installs cron entries. Call after any change to schedules.
-func (r *Runner) Reload() {
-	// cron doesn't have a public "remove all"; the simplest is to
-	// stop and start a new Cron. This is fine because the cron
-	// library is goroutine-cheap.
-	stopped := r.cron.Stop()
-	if stopped != nil {
-		// Wait for the in-flight jobs to finish.
-		<-stopped.Done()
+// fire runs a schedule when its time comes. Nobody is waiting for the result,
+// so a run that cannot even start has to show up in the schedule and in the
+// notification channels like any other failure.
+func (r *Runner) fire(id string) {
+	sc, ok := r.store.GetSchedule(id)
+	if !ok || !sc.Enabled {
+		return
 	}
+	if _, busy := r.firing.LoadOrStore(id, true); busy {
+		r.logger.Warn("backup_schedule_still_running", "schedule", id, "name", sc.Name)
+		return
+	}
+	defer r.firing.Delete(id)
+	job, err := r.RunOnce(context.Background(), sc.TargetID, sc.ID)
+	if err == nil {
+		return
+	}
+	r.logger.Error("backup_schedule_failed", "schedule", id, "name", sc.Name, "job", job.ID, "err", err)
+	if !job.EndedAt.IsZero() {
+		return // the run itself recorded it
+	}
+	r.reportStartFailure(sc, err)
+}
+
+func (r *Runner) reportStartFailure(sc Schedule, err error) {
+	id := sc.ID
+	if serr := r.store.SetScheduleLastRun(id, "error", err.Error(), time.Time{}); serr != nil {
+		r.logger.Error("backup_schedule_update_failed", "schedule_id", id, "err", serr)
+	}
+	if r.alertFunc != nil {
+		r.alertFunc("error", "Backup failed", fmt.Sprintf("Scheduled backup %s could not start: %s", sc.Name, err))
+	}
+}
+
+// Reload re-installs cron entries. Call after any change to schedules. It does
+// not wait for a backup in progress, which may take hours: that one goes on.
+func (r *Runner) Reload() {
+	r.cronMu.Lock()
+	defer r.cronMu.Unlock()
+	r.cron.Stop()
 	r.cron = cron.New()
 	for _, sc := range r.store.ListSchedules() {
 		if !sc.Enabled {
@@ -445,16 +489,32 @@ func (r *Runner) runJob(ctx context.Context, tgt Target, job Job, scheduleID str
 	defer r.store.LockTarget(tgt.ID)()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	job.RunSuffix = time.Now().UTC().Format("20060102T150405.000000000Z") + "-" + randHex(6)
-	if err := r.store.UpdateJob(job); err != nil {
+	giveUp := func(err error) (Job, error) {
+
 		job.Status = "error"
-		job.Error = "record backup run identity: " + err.Error()
+		job.Error = err.Error()
 		job.Stage = "failed"
 		job.EndedAt = time.Now().UTC()
 		if updateErr := r.store.UpdateJob(job); updateErr != nil {
 			r.logger.Error("backup_job_update_failed", "job_id", job.ID, "err", updateErr)
 		}
-		return job, fmt.Errorf("record backup run identity: %w", err)
+		if sc, ok := r.store.GetSchedule(scheduleID); scheduleID != "" && ok {
+			r.reportStartFailure(sc, err)
+		}
+		return job, err
+	}
+	// It may have been edited or deleted while this run waited for its turn.
+	now, ok := r.store.GetTarget(tgt.ID)
+	if !ok {
+		return giveUp(fmt.Errorf("%w: %q", ErrTargetNotFound, tgt.ID))
+	}
+	if job.ScopeVMID != "" {
+		now.VMFilter, now.VMIDs, now.VMTags = tgt.VMFilter, tgt.VMIDs, tgt.VMTags
+	}
+	tgt = now
+	job.RunSuffix = time.Now().UTC().Format("20060102T150405.000000000Z") + "-" + randHex(6)
+	if err := r.store.UpdateJob(job); err != nil {
+		return giveUp(fmt.Errorf("record backup run identity: %w", err))
 	}
 
 	// report persists live progress so the UI can poll it. Stage is
@@ -485,9 +545,10 @@ func (r *Runner) runJob(ctx context.Context, tgt Target, job Job, scheduleID str
 	// feature is not wired (beginBackup == nil) or the target is
 	// remote (SFTP/S3), degrade gracefully to a full backup and
 	// record the reason in the job message.
-	canIncremental := r.beginBackup != nil && tgt.Type == TargetLocal
+	// libvirt writes incremental images itself, in the clear.
+	canIncremental := r.beginBackup != nil && tgt.Type == TargetLocal && tgt.Secret.EncryptionKey == ""
 	if mode == "incremental" && !canIncremental {
-		job.Message = "incremental_unavailable_fallback_full"
+		job.Notes = append(job.Notes, JobNote{Code: "incremental_unavailable_fallback_full"})
 		mode = "full"
 		job.Mode = mode
 	}
@@ -496,13 +557,13 @@ func (r *Runner) runJob(ctx context.Context, tgt Target, job Job, scheduleID str
 	var staging string
 	switch tgt.Type {
 	case TargetSFTP, TargetPBS:
-		staging = filepath.Join(r.dataDir, "backup-staging", tgt.ID+"-"+randHex(4))
+		staging = filepath.Join(r.dataDir, stagingName, tgt.ID+"-"+randHex(4))
 		destDir = staging
 	case TargetS3:
 		// Object stores can't stream from a "directory" path the way a
 		// local FS does, so stage the run locally first (like SFTP) and
 		// stream each file up from disk.
-		staging = filepath.Join(r.dataDir, "backup-staging", tgt.ID+"-"+randHex(4))
+		staging = filepath.Join(r.dataDir, stagingName, tgt.ID+"-"+randHex(4))
 		destDir = staging
 	}
 
@@ -513,6 +574,20 @@ func (r *Runner) runJob(ctx context.Context, tgt Target, job Job, scheduleID str
 		files, totalBytes, err = r.writeIncrementalBackup(ctx, tgt, destDir, job, report)
 	} else {
 		files, totalBytes, err = r.writeBackupContext(ctx, tgt, destDir, job, report)
+	}
+	// Keep the run index incomplete even if every surviving file verifies.
+	var batch *batchFailure
+	if errors.As(err, &batch) && len(batch.saved) > 0 {
+		err = nil
+	}
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	if err != nil && !errors.Is(err, ErrShareDown) {
+		// "input/output error" does not say that the server is off.
+		if down := tgt.shareReady(shareWaitRead); down != nil {
+			err = fmt.Errorf("%w (%w)", down, err)
+		}
 	}
 	remoteIndexed := tgt.Type != TargetPBS && mode == "full"
 	if err != nil && remoteIndexed {
@@ -571,7 +646,7 @@ func (r *Runner) runJob(ctx context.Context, tgt Target, job Job, scheduleID str
 		verifyOnWrite := tgt.VerifyOnWrite || r.config().VerifyOnWrite
 		if err == nil && (tgt.Type == TargetSFTP || tgt.Type == TargetS3) &&
 			verifyOnWrite && len(files) > 0 {
-			err = verifyWrittenRun(r.store, tgt, staging, files, func(name string) { report(94, "verifying", map[string]any{"file": name}) })
+			err = verifyWrittenRun(ctx, r.store, tgt, staging, files, func(name string) { report(94, "verifying", map[string]any{"file": name}) })
 		}
 		if err == nil && verifyOnWrite && tgt.Type == TargetLocal {
 			for _, file := range files {
@@ -580,7 +655,7 @@ func (r *Runner) runJob(ctx context.Context, tgt Target, job Job, scheduleID str
 				}
 			}
 		}
-		if err == nil && remoteIndexed {
+		if err == nil && remoteIndexed && batch == nil {
 			err = r.store.recordRemoteRun(tgt.ID, job.RunSuffix, files, true)
 		}
 		if staging != "" && (tgt.Type != TargetPBS || err == nil) {
@@ -588,6 +663,12 @@ func (r *Runner) runJob(ctx context.Context, tgt Target, job Job, scheduleID str
 		}
 	} else if staging != "" && tgt.Type != TargetPBS {
 		_ = os.RemoveAll(staging)
+	}
+	if batch != nil && len(batch.saved) > 0 {
+		if err == nil {
+			job.Outcome = "partial"
+		}
+		err = errors.Join(err, batch)
 	}
 	job.EndedAt = time.Now().UTC()
 	job.Size = totalBytes
@@ -609,6 +690,10 @@ func (r *Runner) runJob(ctx context.Context, tgt Target, job Job, scheduleID str
 		job.Error = err.Error()
 		job.Progress = 100
 		job.Stage = "failed"
+		if errors.Is(err, context.Canceled) {
+			job.Outcome = "cancelled"
+		}
+
 		job.StageVars = nil
 		job.Message = ""
 		if uerr := r.store.UpdateJob(job); uerr != nil {
@@ -620,8 +705,15 @@ func (r *Runner) runJob(ctx context.Context, tgt Target, job Job, scheduleID str
 			}
 		}
 		if r.alertFunc != nil {
-			r.alertFunc("error", "Backup failed",
-				fmt.Sprintf("Backup job %s to %s failed: %s", job.ID, tgt.Name, err.Error()))
+			title, detail := "Backup failed", err.Error()
+			switch job.Outcome {
+			case "partial":
+				title = "Backup completed with errors"
+				detail = fmt.Sprintf("Saved: %s. %s", strings.Join(batch.saved, ", "), detail)
+			case "cancelled":
+				title = "Backup cancelled"
+			}
+			r.alertFunc("error", title, fmt.Sprintf("Backup job %s to %s: %s", job.ID, tgt.Name, detail))
 		}
 		return job, err
 	}
@@ -633,9 +725,20 @@ func (r *Runner) runJob(ctx context.Context, tgt Target, job Job, scheduleID str
 	if uerr := r.store.UpdateJob(job); uerr != nil {
 		r.logger.Error("backup_job_update_failed", "job_id", job.ID, "err", uerr)
 	}
+	job.Notes = r.store.jobNotes(job.ID)
 	if r.alertFunc != nil {
-		r.alertFunc("info", "Backup completed",
-			fmt.Sprintf("Backup job %s to %s completed successfully (%d files).", job.ID, tgt.Name, len(job.Filenames)))
+		text := fmt.Sprintf("Backup job %s to %s completed successfully (%d files).", job.ID, tgt.Name, len(job.Filenames))
+		for _, n := range job.Notes {
+			switch n.Code {
+			case "snapshots_omitted":
+				text += fmt.Sprintf(" Snapshots of %s left out because it was running: %s.", n.VMID, n.Detail)
+			case "snapshots_unsupported":
+				text += fmt.Sprintf(" Snapshots of %s left out because the archive cannot hold its disk layers: %s.", n.VMID, n.Detail)
+			case "incremental_vm_off":
+				text += fmt.Sprintf(" %s was off: its whole disks were copied instead of only the changes.", n.VMID)
+			}
+		}
+		r.alertFunc("info", "Backup completed", text)
 	}
 
 	// Report completion before pruning. The target lock prevents pruning
@@ -741,26 +844,22 @@ func (p *byteProgressWriter) Write(b []byte) (int, error) {
 func (r *Runner) writeBackup(tgt Target, destDir string, job Job, onProgress ...func(int, string, map[string]any)) (_ []JobFile, _ int64, runErr error) {
 	return r.writeBackupContext(context.Background(), tgt, destDir, job, onProgress...)
 }
-func (r *Runner) writeBackupContext(parent context.Context, tgt Target, destDir string, job Job, onProgress ...func(int, string, map[string]any)) (_ []JobFile, _ int64, runErr error) {
-	if err := parent.Err(); err != nil {
+func (r *Runner) writeBackupContext(ctx context.Context, tgt Target, destDir string, job Job, onProgress ...func(int, string, map[string]any)) (_ []JobFile, _ int64, runErr error) {
+	if err := ctx.Err(); err != nil {
 		return nil, 0, err
 	}
 	var progress func(int, string, map[string]any)
 	if len(onProgress) > 0 {
 		progress = onProgress[0]
 	}
-	cfg := r.config()
-	maxSizeMB := cfg.MaxFileSizeMB
-	if maxSizeMB <= 0 {
-		maxSizeMB = 1 << 20 // 1 TiB in MiB; effectively unlimited
-	}
-	maxSize := int64(maxSizeMB) * 1024 * 1024
 
 	var dir backupOutputDir
 	var err error
 	switch tgt.Type {
 	case TargetNFS, TargetSMB:
-		dir, err = openNetworkBackupDir(tgt, r.dataDir)
+		if err = tgt.shareReady(shareWaitRun); err == nil {
+			dir, err = openNetworkBackupDir(tgt, r.dataDir)
+		}
 	default:
 		dir, err = tgt.openOutput(destDir, r.dataDir)
 	}
@@ -770,27 +869,9 @@ func (r *Runner) writeBackupContext(parent context.Context, tgt Target, destDir 
 	}
 	defer dir.Close()
 
-	// One timestamp + random suffix for the whole run. Every
-	// file in this run shares them so the operator can group
-	// by `<UTC>-<rand>` and see "this is one backup".
-	host, err := os.Hostname()
-	if err != nil {
-		host = "unknown"
-	}
-	host = strings.ReplaceAll(host, " ", "_")
-	tsNano, suffix, ok := strings.Cut(job.RunSuffix, "-")
-	if !ok {
-		tsNano, suffix = time.Now().UTC().Format("20060102T150405.000000000Z"), randHex(6)
-	}
-
-	// Run-level context with a 30-minute cap. A single backup
-	// run is allowed up to 30 min total; aborts cleanly on
-	// timeout and removes the half-written files. (Raised from
-	// 10 min: multi-VM runs with a large disk can take longer,
-	// and since backups now run in the background the HTTP
-	// request no longer shares this context.)
-	ctx, cancel := context.WithTimeout(parent, 30*time.Minute)
-	defer cancel()
+	run := r.newArchiveRun(tgt, destDir, job)
+	run.dir = dir
+	dir.removePartials(run.host)
 
 	// Resolve the in-scope VMs up front. A failure aborts the
 	// whole run rather than silently writing a config-only
@@ -840,206 +921,45 @@ func (r *Runner) writeBackupContext(parent context.Context, tgt Target, destDir 
 		}
 	}
 
-	if err := r.store.recordRunScope(tgt.ID, tsNano+"-"+suffix, job.ScopeVMID); err != nil {
+	if err := r.store.recordRunScope(tgt.ID, run.tsNano+"-"+run.suffix, job.ScopeVMID); err != nil {
 		return nil, 0, fmt.Errorf("record backup run scope: %w", err)
 	}
 
 	// 1) Per-VM archives.
 	var files []JobFile
 	var totalBytes int64
-	var omissions []error
-	defer func() {
-		if len(omissions) > 0 {
-			runErr = errors.Join(runErr, errors.Join(omissions...))
-		}
-	}()
-	vmTotal := len(scope)
-	if vmTotal == 0 {
-		vmTotal = 1
-	}
+	var batch batchFailure
+	batch.recordMissing(tgt, scope)
+	defer func() { runErr = batch.finish(runErr) }()
 	for i, vm := range scope {
 		if err := ctx.Err(); err != nil {
-			return nil, totalBytes, err
+			return files, totalBytes, err
 		}
-		// Sanitise the VM name into something that survives
-		// the filesystem (no slashes, no leading dots, all
-		// lowercase-ish). The producer does not impose any
-		// constraint on the name; the runner does.
-		name := sanitizeVMName(vm.ID)
-		// Containers have no local disk files to tar up: the per-VM
-		// archive IS the native LXD export (tar.gz), streamed straight
-		// from the daemon. KVM VMs use the target's configured codec
-		// (zstd by default, gzip opt-in) and its extension.
-		compression := normalizeCompression(tgt.Compression)
-		ext := archiveExt(compression)
+		bar := newVMBar(progress, vm, i, len(scope), 70)
+		var out vmBackup
 		if vm.Hypervisor == "incus" {
-			ext = ".tar.gz"
+			out, err = r.archiveContainer(ctx, run, vm, bar)
+		} else {
+			out, err = r.archiveVM(ctx, run, vm, bar)
 		}
-		if vm.Hypervisor == "incus" && r.exportSource == nil {
-			r.logger.Error("backup_no_export_source", "vm", vm.ID)
-			return nil, totalBytes, fmt.Errorf("container %s cannot be backed up: no LXD export source wired", vm.ID)
-		}
-		var vmBackup VMBackup
-		if vm.Hypervisor != "incus" {
-			// Fetch the VM's libvirt XML. If the source is nil
-			// (test path), use a placeholder so the archive
-			// shape stays consistent.
-			xml := "<domain type='kvm'><name>" + xmlEscape(vm.ID) + "</name></domain>"
-			if r.xmlSource != nil {
-				real, xerr := r.xmlSource(vm.ID)
-				if xerr != nil {
-					return files, totalBytes, fmt.Errorf("domain XML %s: %w", vm.ID, xerr)
-				} else {
-					xml = real
-				}
-			}
-			// Collect snapshot metadata and overlay volumes.
-			// The producer writes snapshots/<name>.xml and
-			// snapshots/<name>/<basename> entries for each.
-			var snaps []SnapshotBackup
-			if r.snapSource != nil {
-				var snapErr error
-				snaps, snapErr = r.snapSource(vm.ID)
-				if snapErr != nil {
-					return files, totalBytes, fmt.Errorf("snapshots %s: %w", vm.ID, snapErr)
-				}
-			}
-
-			// Per-VM size cap. Filter the disks down to those
-			// under r.dataDir (the producer would do this anyway
-			// via os.Stat, but excluding them here keeps the
-			// manifest clean).
-			for _, d := range vm.Disks {
-				if d.Device == "disk" && d.Source == "" {
-					return files, totalBytes, fmt.Errorf("unsupported disk %s on %s", d.Target, vm.ID)
-				}
-			}
-			disks := filterInTreeDisks(vm.Disks, r.dataDir)
-			vmBackup = VMBackup{ID: vm.ID, DomainXML: xml, Disks: disks, Snapshots: snaps}
-		}
-		filename := backupArchiveName(host, tsNano, suffix, name+ext)
-		f, err := dir.create(filename, os.O_WRONLY)
-		if err != nil {
-			r.logger.Error("backup_create_failed", "target", tgt.ID, "path", filepath.Join(destDir, filename), "err", err)
-			return files, totalBytes, fmt.Errorf("%w: create: %v", ErrTargetPathUnwritable, err)
-		}
-		// Shared progress window for this VM (both branches).
-		base := i * 70 / vmTotal
-		vmNextBase := (i + 1) * 70 / vmTotal
-		vmSpan := vmNextBase - base
-		if vmSpan < 1 {
-			vmSpan = 1
-		}
-		vmVars := map[string]any{"name": vm.ID, "i": i + 1, "n": len(scope)}
-		if progress != nil {
-			// Report the phase immediately so the bar isn't stuck on
-			// "preparing" while the first ~1GB streams out.
-			progress(base, "compress_vm", vmVars)
-		}
-
-		if vm.Hypervisor == "incus" {
-			// Container: stream the LXD export directly into the
-			// artifact. MaxFileSizeMB is not applied here — the export
-			// is a single opaque tar.gz produced by the daemon (there
-			// is no per-disk granularity to skip).
-			// Progress denominator: the configured root disk size is the
-			// documented upper bound of the export.
-			var est int64 = int64(vm.DiskGB) * (1 << 30)
-			if est <= 0 {
-				est = 1
-			}
-			var out io.Writer = f
-			if progress != nil {
-				out = &byteProgressWriter{
-					w:     f,
-					total: est,
-					base:  base,
-					span:  vmSpan,
-					last:  base,
-					on: func(pct int) {
-						progress(pct, "compress_vm", vmVars)
-					},
-				}
-			}
-			size, werr := r.exportSource(ctx, vm, out)
-			closeErr := f.Close()
-			if werr != nil || closeErr != nil {
-				_ = dir.remove(filename)
-				err := werr
-				if err == nil {
-					err = closeErr
-				}
-				return nil, totalBytes, fmt.Errorf("write container %s: %w", vm.ID, err)
-			}
-			if progress != nil {
-				progress(vmNextBase, "compress_vm", vmVars)
-			}
-			files = append(files, JobFile{Filename: filename, Size: size, Kind: "vm", VMID: vm.ID})
-			totalBytes += size
+		if errors.Is(err, errVMGone) && job.ScopeVMID == "" {
+			r.logger.Warn("backup_vm_gone", "vm", vm.ID, "name", vm.Name)
 			continue
 		}
+		if stop := batch.record(ctx, tgt, vm, out, err); stop != nil {
+			return files, totalBytes, stop
+		}
+		if err != nil {
+			continue
+		}
+		for _, f := range out.files {
+			files = append(files, f)
+			totalBytes += f.Size
+		}
+		for _, n := range out.notes {
+			r.store.addJobNote(job.ID, n)
+		}
 
-		// Estimate the uncompressed size of this VM's disks so the
-		// progress bar moves while the archive streams out (a big
-		// VM would otherwise sit frozen at its base percentage for
-		// minutes).
-		var est int64
-		for _, d := range vm.Disks {
-			if d.Source == "" {
-				continue
-			}
-			if dff, derr := os.Stat(d.Source); derr == nil {
-				est += dff.Size()
-			}
-		}
-		if est == 0 {
-			est = 1
-		}
-		var out io.Writer = f
-		if progress != nil {
-			out = &byteProgressWriter{
-				w:     f,
-				total: est,
-				base:  base,
-				span:  vmSpan,
-				last:  base,
-				on: func(pct int) {
-					progress(pct, "compress_vm", vmVars)
-				},
-			}
-		}
-		var res ProducerResult
-		werr := r.withGuestQuiesced(vm, func() error {
-			var err error
-			res, err = ProduceVMArchive(ctx, vmBackup, ProducerOpts{
-				Compression:   compression,
-				ZstdLevel:     tgt.ZstdLevel,
-				DiskSizeLimit: maxSize,
-			}, out)
-			return err
-		})
-		cerr := f.Close()
-		if len(res.SkippedDisks) > 0 {
-			omissions = append(omissions, fmt.Errorf("VM %s: disks omitted: %s", vm.ID, strings.Join(res.SkippedDisks, "; ")))
-		}
-		if werr != nil || cerr != nil {
-			_ = dir.remove(filename)
-			err := werr
-			if err == nil {
-				err = cerr
-			}
-			return files, totalBytes, fmt.Errorf("write vm %s: %w", vm.ID, err)
-		}
-		if progress != nil {
-			progress(vmNextBase, "compress_vm", vmVars)
-		}
-		files = append(files, JobFile{
-			Filename: filename,
-			Size:     res.TotalBytes,
-			Kind:     "vm",
-			VMID:     vm.ID,
-		})
-		totalBytes += res.TotalBytes
 	}
 
 	// 2) The config tar (always; even when no VMs were in
@@ -1047,7 +967,7 @@ func (r *Runner) writeBackupContext(parent context.Context, tgt Target, destDir 
 	if progress != nil {
 		progress(72, "config", nil)
 	}
-	cfgFilename := backupArchiveName(host, tsNano, suffix, "config.tar.zst")
+	cfgFilename := run.name("config.tar.zst")
 	cfgSize, cfgErr := r.writeConfigBackup(ctx, dir, cfgFilename, tgt, func() {
 		if progress != nil {
 			progress(80, "config_copy", nil)
@@ -1063,7 +983,7 @@ func (r *Runner) writeBackupContext(parent context.Context, tgt Target, destDir 
 	})
 	totalBytes += cfgSize
 
-	if len(omissions) == 0 {
+	if batch.cause == nil {
 		r.logger.Info("backup_run_complete",
 			"target", tgt.ID,
 			"files", len(files),
@@ -1075,15 +995,9 @@ func (r *Runner) writeBackupContext(parent context.Context, tgt Target, destDir 
 }
 
 // writeIncrementalBackup produces per-VM qcow2 files via libvirt
-// push-mode backups with dirty-bitmap checkpoints. For each in-scope
-// VM it:
-//
-//  1. Fetches the domain XML and parses the disk devices.
-//  2. Looks up the existing chain (if any) to determine the parent
-//     checkpoint for an incremental backup.
-//  3. Creates a new libvirt checkpoint with bitmaps.
-//  4. Calls BeginBackup with the appropriate <domainbackup> XML.
-//  5. Records the checkpoint in the chain store.
+// push-mode backups with dirty-bitmap checkpoints (see checkpointVM).
+// libvirt only does that with running VMs: the others get an archive
+// like those of a full backup, and a note says so.
 //
 // The config archive is still produced as a tar (same as full).
 // Returns the per-file list and total bytes written.
@@ -1093,7 +1007,7 @@ func (r *Runner) writeIncrementalBackup(
 	destDir string,
 	job Job,
 	progress func(int, string, map[string]any),
-) ([]JobFile, int64, error) {
+) (files []JobFile, totalBytes int64, err error) {
 	if progress == nil {
 		progress = func(int, string, map[string]any) {}
 	}
@@ -1112,194 +1026,74 @@ func (r *Runner) writeIncrementalBackup(
 		return nil, 0, fmt.Errorf("incremental backup does not support containers (%s); use a full backup", strings.Join(containers, ", "))
 	}
 
-	cfg := r.config()
-	maxSizeMB := cfg.MaxFileSizeMB
-	if maxSizeMB <= 0 {
-		maxSizeMB = 1 << 20
-	}
-	maxSize := int64(maxSizeMB) * 1024 * 1024
-
-	dir, err := tgt.openOutput(destDir, r.dataDir)
+	run := r.newArchiveRun(tgt, destDir, job)
+	run.dir, err = tgt.openOutput(destDir, r.dataDir)
 	if err != nil {
 		r.logger.Error("backup_destination_failed", "target", tgt.ID, "path", destDir, "err", err)
 		return nil, 0, err
 	}
-	defer dir.Close()
+	defer run.dir.Close()
+	run.dir.removePartials(run.host)
 
-	host, err := os.Hostname()
-	if err != nil {
-		host = "unknown"
-	}
-	host = strings.ReplaceAll(host, " ", "_")
-	tsNano, suffix, ok := strings.Cut(job.RunSuffix, "-")
-	if !ok {
-		tsNano, suffix = time.Now().UTC().Format("20060102T150405.000000000Z"), randHex(6)
-	}
-
-	if err := r.store.recordRunScope(tgt.ID, tsNano+"-"+suffix, job.ScopeVMID); err != nil {
+	if err := r.store.recordRunScope(tgt.ID, run.tsNano+"-"+run.suffix, job.ScopeVMID); err != nil {
 		return nil, 0, fmt.Errorf("record backup run scope: %w", err)
 	}
 
-	var files []JobFile
-	var totalBytes int64
-	vmTotal := len(scope)
-	if vmTotal == 0 {
-		vmTotal = 1
-	}
-
+	var batch batchFailure
+	batch.recordMissing(tgt, scope)
+	defer func() { err = batch.finish(err) }()
 	for i, vm := range scope {
 		if err := ctx.Err(); err != nil {
 			return files, totalBytes, err
 		}
-
-		name := sanitizeVMName(vm.ID)
-		base := (i * 80) / vmTotal
-		vmNextBase := ((i + 1) * 80) / vmTotal
-		vmVars := map[string]any{"vm": name}
-
-		// Discover disks: prefer vm.Disks if populated, fallback to domain XML.
-		var parsedDisks []diskInfo
-		for _, d := range vm.Disks {
-			if d.Device == "cdrom" || d.Source == "" || isISOAttachment(d) {
-				continue
+		bar := newVMBar(progress, vm, i, len(scope), 80)
+		var out vmBackup
+		err := r.whileSteady(ctx, vm, func(ctx context.Context, now models.VM) (err error) {
+			if hasProcess(now.State) {
+				out, err = r.checkpointVM(ctx, run, now, &job, bar)
+				return err
 			}
-			targetDev := d.Target
-			if targetDev == "" {
-				targetDev = d.Device
-			}
-			parsedDisks = append(parsedDisks, diskInfo{
-				Device: targetDev,
-				Source: d.Source,
-			})
-		}
-		if len(parsedDisks) == 0 && r.xmlSource != nil {
-			if domainXML, xerr := r.xmlSource(vm.ID); xerr == nil && domainXML != "" {
-				parsedDisks = parseDomainDisks(domainXML)
-			}
-		}
-		if len(parsedDisks) == 0 {
-			r.logger.Warn("backup_no_disks", "vm", vm.ID, "name", name)
+			out, err = r.copyVM(ctx, run, now, bar)
+			out.notes = append(out.notes, JobNote{Code: "incremental_vm_off", VMID: vm.ID})
+			return err
+		})
+		if errors.Is(err, errVMGone) && job.ScopeVMID == "" {
+			r.logger.Warn("backup_vm_gone", "vm", vm.ID, "name", vm.Name)
 			continue
 		}
-
-		var diskTargets []libvirtbackup.DiskTarget
-		var diskDevs []string
-		var unavailable []string
-		for _, d := range parsedDisks {
-			fi, err := os.Stat(d.Source)
-			if err != nil {
-				unavailable = append(unavailable, fmt.Sprintf("%s: %v", d.Device, err))
-				continue
-			}
-			if fi.Size() > maxSize {
-				unavailable = append(unavailable, fmt.Sprintf("%s: %s (oversize: %d > %d bytes)", d.Device, d.Source, fi.Size(), maxSize))
-				continue
-			}
-			// Include the device name so multi-disk VMs don't collide on
-			// the same output path (libvirt refuses to overwrite stores).
-			outPath := filepath.Join(destDir, fmt.Sprintf("webkvm-%s-%s-%s-%s-%s.qcow2", host, tsNano, suffix, name, d.Device))
-			diskTargets = append(diskTargets, libvirtbackup.DiskTarget{Device: d.Device, File: outPath})
-			diskDevs = append(diskDevs, d.Device)
+		if stop := batch.record(ctx, tgt, vm, out, err); stop != nil {
+			return files, totalBytes, stop
 		}
-
-		if len(unavailable) > 0 {
-			return files, totalBytes, fmt.Errorf("VM %s: incremental backup cannot include disks: %s", vm.ID, strings.Join(unavailable, "; "))
-		}
-
-		// Do not append to an unreadable or partly deleted chain.
-		chainStore := NewChainStore(r.dataDir, tgt.ID)
-		parentCheckpoint := ""
-		chain, err := chainStore.GetChain(vm.ID)
 		if err != nil {
-			return files, totalBytes, fmt.Errorf("load incremental chain for %s: %w", vm.ID, err)
+			continue
 		}
-		if chain != nil {
-			for _, name := range chain.AllFiles() {
-				if info, err := os.Lstat(filepath.Join(destDir, filepath.Base(name))); err != nil || !info.Mode().IsRegular() {
-					return files, totalBytes, fmt.Errorf("incremental chain for %s is missing a regular archive: %s", vm.ID, filepath.Base(name))
-				}
-			}
-			parentCheckpoint = chain.Checkpoint
+		for _, f := range out.files {
+			files = append(files, f)
+			totalBytes += f.Size
 		}
-
-		// Create checkpoint + backup XML.
-		checkpointName := libvirtbackup.GenerateCheckpointName()
-		backupXML := libvirtbackup.BuildBackupXML(diskTargets, parentCheckpoint)
-		checkpointXML := libvirtbackup.BuildCheckpointXML(checkpointName, diskDevs)
-
-		// Execute the backup.
-		progress(base, "checkpoint", vmVars)
-		if berr := r.beginBackup(ctx, vm.ID, backupXML, checkpointXML); berr != nil {
-			return files, totalBytes, fmt.Errorf("backup vm %s: %w", vm.ID, berr)
+		for _, n := range out.notes {
+			r.store.addJobNote(job.ID, n)
 		}
 
-		// Persist the checkpoint ID on the job so the UI can show it.
-		job.CheckpointID = checkpointName
-		if uerr := r.store.UpdateJob(job); uerr != nil {
-			r.logger.Error("job_checkpoint_update_failed", "job_id", job.ID, "err", uerr)
-		}
-
-		// Record the checkpoint in the chain (one entry per checkpoint, tracking all disks).
-		var chkTotalSize int64
-		diskFiles := make(map[string]string, len(diskTargets))
-		primaryFile := ""
-		for _, dt := range diskTargets {
-			baseName := filepath.Base(dt.File)
-			if primaryFile == "" {
-				primaryFile = baseName
-			}
-			diskFiles[dt.Device] = baseName
-			fi, serr := os.Stat(dt.File)
-			var size int64
-			if serr == nil {
-				size = fi.Size()
-			}
-			chkTotalSize += size
-			files = append(files, JobFile{
-				Filename: baseName,
-				Size:     size,
-				Kind:     "vm",
-				VMID:     vm.ID,
-			})
-			totalBytes += size
-		}
-
-		entryMode := "incremental"
-		if parentCheckpoint == "" {
-			entryMode = "full"
-		}
-		entry := CheckpointEntry{
-			Name:       checkpointName,
-			JobID:      job.ID,
-			BackupFile: primaryFile,
-			DiskFiles:  diskFiles,
-			Parent:     parentCheckpoint,
-			Mode:       entryMode,
-			SizeBytes:  chkTotalSize,
-			CreatedAt:  time.Now().UTC(),
-		}
-		if _, cerr := chainStore.AppendEntry(vm.ID, tgt.ID, name, entry); cerr != nil {
-			return files, totalBytes, fmt.Errorf("save incremental chain for %s: %w", vm.ID, cerr)
-		}
-
-		progress(vmNextBase, "checkpoint", vmVars)
 	}
 
 	// Config archive (same as full).
 	progress(80, "config_copy", nil)
-	cfgFilename := backupArchiveName(host, tsNano, suffix, "config.tar.zst")
-	cfgSize, cfgErr := r.writeConfigBackup(ctx, dir, cfgFilename, tgt, nil)
+	cfgFilename := run.name("config.tar.zst")
+	cfgSize, cfgErr := r.writeConfigBackup(ctx, run.dir, cfgFilename, tgt, nil)
 	if cfgErr != nil {
-		r.logger.Warn("backup_config_failed", "target", tgt.ID, "err", cfgErr)
-	} else {
-		files = append(files, JobFile{
-			Filename: cfgFilename,
-			Size:     cfgSize,
-			Kind:     "config",
-		})
-		totalBytes += cfgSize
+		return files, totalBytes, fmt.Errorf("write config: %w", cfgErr)
 	}
+	files = append(files, JobFile{
+		Filename: cfgFilename,
+		Size:     cfgSize,
+		Kind:     "config",
+	})
+	totalBytes += cfgSize
 
+	if batch.cause != nil {
+		return files, totalBytes, nil
+	}
 	r.logger.Info("backup_incremental_complete",
 		"target", tgt.ID,
 		"files", len(files),
@@ -1307,6 +1101,143 @@ func (r *Runner) writeIncrementalBackup(
 		"vms", len(scope),
 	)
 	return files, totalBytes, nil
+}
+
+// checkpointVM copies what has changed in the disks of a running VM since the
+// last checkpoint of its chain, or everything if there is none:
+//
+//  1. Lists the disks, from the VM or else from its domain XML.
+//  2. Looks up the existing chain (if any) to determine the parent
+//     checkpoint for an incremental backup.
+//  3. Starts the copy and a new libvirt checkpoint with bitmaps.
+//  4. Records the checkpoint in the chain store.
+func (r *Runner) checkpointVM(ctx context.Context, run archiveRun, vm models.VM, job *Job, bar vmBar) (out vmBackup, err error) {
+	name := sanitizeVMName(vm.ID)
+
+	// Discover disks: prefer vm.Disks if populated, fallback to domain XML.
+	var parsedDisks []diskInfo
+	for _, d := range vm.Disks {
+		if d.Device == "cdrom" || d.Source == "" || isISOAttachment(d) {
+			continue
+		}
+		parsedDisks = append(parsedDisks, diskInfo{Device: cmp.Or(d.Target, d.Device), Source: d.Source})
+	}
+	if len(parsedDisks) == 0 && r.xmlSource != nil {
+		if domainXML, xerr := r.xmlSource(vm.ID); xerr == nil && domainXML != "" {
+			parsedDisks = parseDomainDisks(domainXML)
+		}
+	}
+	if len(parsedDisks) == 0 {
+		r.logger.Warn("backup_no_disks", "vm", vm.ID, "name", name)
+		return out, nil
+	}
+
+	var diskTargets []libvirtbackup.DiskTarget
+	var diskDevs []string
+	var unavailable []string
+	for _, d := range parsedDisks {
+		fi, err := statBackupDisk(d.Source)
+		if err != nil {
+			unavailable = append(unavailable, fmt.Sprintf("%s: %v", d.Device, err))
+			continue
+		}
+		if fi.Size() > run.maxSize {
+			unavailable = append(unavailable, fmt.Sprintf("%s: %s (oversize: %d > %d bytes)", d.Device, d.Source, fi.Size(), run.maxSize))
+			continue
+		}
+		// Include the device name so multi-disk VMs don't collide on
+		// the same output path (libvirt refuses to overwrite stores).
+		diskTargets = append(diskTargets, libvirtbackup.DiskTarget{Device: d.Device, File: filepath.Join(run.destDir, run.name(name+"-"+d.Device+".qcow2"))})
+		diskDevs = append(diskDevs, d.Device)
+	}
+	if len(unavailable) > 0 {
+		return out, fmt.Errorf("incremental backup cannot include disks: %s", strings.Join(unavailable, "; "))
+	}
+
+	// Do not append to an unreadable or partly deleted chain.
+	chainStore := NewChainStore(r.dataDir, run.tgt.ID)
+	parentCheckpoint := ""
+	chain, err := chainStore.GetChain(vm.ID)
+	if err != nil {
+		return out, fmt.Errorf("load incremental chain: %w", err)
+	}
+	if chain != nil {
+		for _, name := range chain.AllFiles() {
+			if info, err := os.Lstat(filepath.Join(run.destDir, filepath.Base(name))); err != nil || !info.Mode().IsRegular() {
+				return out, fmt.Errorf("incremental chain is missing a regular archive: %s", filepath.Base(name))
+			}
+		}
+		parentCheckpoint = chain.Checkpoint
+	}
+
+	// Create checkpoint + backup XML.
+	checkpointName := libvirtbackup.GenerateCheckpointName()
+	backupXML := libvirtbackup.BuildBackupXML(diskTargets, parentCheckpoint)
+	checkpointXML := libvirtbackup.BuildCheckpointXML(checkpointName, diskDevs)
+
+	// Outside the chain nobody can use the files nor the checkpoint, which
+	// exists from the start of the copy.
+	discard := func() {
+		if r.deleteCheckpoint != nil {
+			_ = r.deleteCheckpoint(vm.ID, checkpointName)
+		}
+		for _, dt := range diskTargets {
+			_ = netfile.Remove(dt.File)
+		}
+	}
+
+	// Execute the backup.
+	bar.at(bar.from, "checkpoint")
+	quiesce := func(start func() error) error { return r.withGuestQuiesced(vm, start) }
+	if err := r.beginBackup(ctx, vm.ID, backupXML, checkpointXML, quiesce); err != nil {
+		discard()
+		return out, err
+	}
+
+	// Persist the checkpoint ID on the job so the UI can show it.
+	job.CheckpointID = checkpointName
+	if uerr := r.store.UpdateJob(*job); uerr != nil {
+		r.logger.Error("job_checkpoint_update_failed", "job_id", job.ID, "err", uerr)
+	}
+
+	// Record the checkpoint in the chain (one entry per checkpoint, tracking all disks).
+	var chkTotalSize int64
+	diskFiles := make(map[string]string, len(diskTargets))
+	for _, dt := range diskTargets {
+		baseName := filepath.Base(dt.File)
+		diskFiles[dt.Device] = baseName
+		var size int64
+		if fi, serr := os.Stat(dt.File); serr == nil {
+			size = fi.Size()
+		}
+		chkTotalSize += size
+		out.files = append(out.files, JobFile{
+			Filename: baseName,
+			Size:     size,
+			Kind:     "vm",
+			VMID:     vm.ID,
+		})
+	}
+	entryMode := "incremental"
+	if parentCheckpoint == "" {
+		entryMode = "full"
+	}
+	entry := CheckpointEntry{
+		Name:       checkpointName,
+		JobID:      job.ID,
+		BackupFile: out.files[0].Filename,
+		DiskFiles:  diskFiles,
+		Parent:     parentCheckpoint,
+		Mode:       entryMode,
+		SizeBytes:  chkTotalSize,
+		CreatedAt:  time.Now().UTC(),
+	}
+	if _, err := chainStore.AppendEntry(vm.ID, run.tgt.ID, name, entry); err != nil {
+		discard()
+		return vmBackup{}, fmt.Errorf("save incremental chain: %w", err)
+	}
+	bar.at(bar.to, "checkpoint")
+	return out, nil
 }
 
 // RestoreCheckpoint flattens an incremental backup chain to a specific
@@ -1333,6 +1264,11 @@ func (r *Runner) RestoreCheckpoint(
 	if r.store != nil {
 		defer r.store.LockTarget(tgt.ID)()
 	}
+	if err := tgt.shareReady(shareWaitRun); err != nil {
+		return "", err
+	}
+	ctx, stop := netfile.While(ctx, tgt.Path)
+	defer stop()
 	cs := NewChainStore(r.dataDir, tgt.ID)
 	chain, err := cs.GetChain(vmID)
 	if err != nil {
@@ -1366,7 +1302,7 @@ func (r *Runner) RestoreCheckpoint(
 	if err := os.MkdirAll(stagingDir, 0o700); err != nil {
 		return "", fmt.Errorf("create staging: %w", err)
 	}
-	defer func() { _ = os.RemoveAll(stagingDir) }()
+	defer func() { _ = netfile.RemoveAll(stagingDir) }()
 
 	// Discover devices to restore.
 	type diskToRestore struct {
@@ -1436,7 +1372,7 @@ func (r *Runner) RestoreCheckpoint(
 			if err = checkSpace(subStaging, info.Size()); err != nil {
 				return "", err
 			}
-			if err := fsutil.CopyFileFast(srcPath, dstPath); err != nil {
+			if err := netfile.CopyFile(srcPath, dstPath); err != nil {
 				return "", fmt.Errorf("copy %s to staging: %w", fn, err)
 			}
 			stagedFiles[i] = dstPath
@@ -1446,8 +1382,7 @@ func (r *Runner) RestoreCheckpoint(
 		for i := 1; i < len(stagedFiles); i++ {
 			parent := stagedFiles[i-1]
 			child := stagedFiles[i]
-			cmd := exec.CommandContext(ctx, "qemu-img", "rebase", "-u", "-b", parent, "-F", "qcow2", child)
-			if out, err := cmd.CombinedOutput(); err != nil {
+			if out, err := sysutil.DefaultRunner.Run(ctx, "qemu-img", "rebase", "-u", "-b", parent, "-F", "qcow2", child); err != nil {
 				return "", fmt.Errorf("rebase %s: %w: %s", filepath.Base(child), err, strings.TrimSpace(string(out)))
 			}
 		}
@@ -1458,14 +1393,12 @@ func (r *Runner) RestoreCheckpoint(
 			return "", err
 		}
 		flatFile := filepath.Join(subStaging, "restored-flat.qcow2")
-		cmd := exec.CommandContext(ctx, "qemu-img", "convert", "-O", "qcow2", tipFile, flatFile)
-		if out, err := cmd.CombinedOutput(); err != nil {
+		if out, err := sysutil.DefaultRunner.Run(ctx, "qemu-img", "convert", "-O", "qcow2", tipFile, flatFile); err != nil {
 			return "", fmt.Errorf("convert: %w: %s", err, strings.TrimSpace(string(out)))
 		}
 
 		// Verify the flat image.
-		cmd = exec.CommandContext(ctx, "qemu-img", "check", flatFile)
-		if out, err := cmd.CombinedOutput(); err != nil {
+		if out, err := sysutil.DefaultRunner.Run(ctx, "qemu-img", "check", flatFile); err != nil {
 			return "", fmt.Errorf("verify: %w: %s", err, strings.TrimSpace(string(out)))
 		}
 
@@ -1533,8 +1466,8 @@ func parseDomainDisks(xmlStr string) []diskInfo {
 //     Files we cannot stat (gone, race, missing) are skipped
 //     rather than failing the check; the run will just produce
 //     a smaller archive.
-//   - Approximate size of the config tar: the data-dir tree
-//     minus the disk pool. This is usually <10 MB (users.json,
+//   - Approximate size of the config tar: the files that go
+//     in it. This is usually <10 MB (users.json,
 //     targets.json, schedules.json, audit.log) but a chatty
 //     audit.log can grow large over time.
 //   - 20% buffer for zstd overhead and the tar framing.
@@ -1549,7 +1482,7 @@ func (r *Runner) estimateRunBytes(scope []models.VM) (int64, error) {
 			if d.Source == "" {
 				continue
 			}
-			fi, err := os.Stat(d.Source)
+			fi, err := statBackupDisk(d.Source)
 			if err != nil {
 				// Gone or unreadable; the producer will
 				// handle it. Skip the estimate entry.
@@ -1558,37 +1491,14 @@ func (r *Runner) estimateRunBytes(scope []models.VM) (int64, error) {
 			total += fi.Size()
 		}
 	}
-	// Approximate the config tar by walking r.dataDir and adding
-	// every regular file's size, excluding the POOLS subtree.
-	//
-	// Skipping only "pools/webkvm-disks" left every other pool under
-	// the data dir counted as if it were configuration: the ISO
-	// library and the Incus pool live right next to it, so a host
-	// with a 1.7 GB ISO library and a 9.5 GB container pool
-	// estimated a ~10 GB "config tar" that is really a few MB of
-	// JSON. With the 20% buffer on top, a run could be refused for
-	// lack of space on a disk that had plenty. VM disks are counted
-	// above from their real paths, wherever they live.
-	if r.dataDir != "" {
-		poolsDir := filepath.Join(r.dataDir, "pools")
-		_ = filepath.WalkDir(r.dataDir, func(path string, de os.DirEntry, err error) error {
-			if err != nil {
-				return nil
+	// What goes in the config archive, and not the whole data dir: next to it
+	// are pools and shares, whose server may be off.
+	if entries, err := r.collectConfigEntries(); err == nil {
+		for _, e := range entries {
+			if fi, err := os.Stat(e.srcPath); err == nil {
+				total += fi.Size()
 			}
-			if de.IsDir() {
-				// Skip every storage pool subtree.
-				if path == poolsDir {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			fi, err := de.Info()
-			if err != nil {
-				return nil
-			}
-			total += fi.Size()
-			return nil
-		})
+		}
 	}
 	// Add the overhead.
 	total = total * (100 + overheadPct) / 100
@@ -1661,13 +1571,8 @@ func (r *Runner) resolveScope(tgt Target) ([]models.VM, error) {
 	default:
 		return nil, fmt.Errorf("unknown vm_filter %q", filter)
 	}
-	if filter == "include" {
-		for _, vm := range out {
-			delete(included, vm.ID)
-		}
-		if len(included) > 0 {
-			return nil, fmt.Errorf("requested workloads missing from inventory")
-		}
+	if filter == "include" && len(out) == 0 && len(included) > 0 {
+		return nil, fmt.Errorf("%s: %w", strings.Join(tgt.VMIDs, ", "), errVMMissing)
 	}
 	if filter == "exclude" && len(out) == 0 && len(tgt.VMIDs) > 0 {
 		return nil, fmt.Errorf("empty workload inventory after exclusions")
@@ -2145,7 +2050,7 @@ func sha256LocalFile(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func verifyWrittenRun(store *Store, tgt Target, staging string, files []JobFile, progress func(string)) error {
+func verifyWrittenRun(ctx context.Context, store *Store, tgt Target, staging string, files []JobFile, progress func(string)) error {
 	for _, file := range files {
 		if file.Filename == "" {
 			return errors.New("missing archive filename")
@@ -2153,21 +2058,31 @@ func verifyWrittenRun(store *Store, tgt Target, staging string, files []JobFile,
 		if progress != nil {
 			progress(file.Filename)
 		}
-		if err := verifyWrittenPrimary(store, tgt, staging, file.Filename); err != nil {
+		if err := verifyWrittenPrimary(ctx, store, tgt, staging, file.Filename); err != nil {
 			return fmt.Errorf("post-write verification failed: %w", err)
 		}
 	}
 	return nil
 }
 
+var verifyRetryWait = 10 * time.Second
+
 // verifyWrittenPrimary compares one remote archive with its staged copy.
 // A read error alone is insufficient evidence to delete a backup.
-func verifyWrittenPrimary(store *Store, tgt Target, staging, primary string) error {
+func verifyWrittenPrimary(ctx context.Context, store *Store, tgt Target, staging, primary string) error {
 	localSHA, err := sha256LocalFile(filepath.Join(staging, primary))
 	if err != nil {
 		return fmt.Errorf("local checksum of %s: %w", primary, err)
 	}
 	b, err := VerifyBackup(tgt, primary)
+	for try := 1; err != nil && tgt.isRemote() && try < 3; try++ { // a cut of the network
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(verifyRetryWait):
+		}
+		b, err = VerifyBackup(tgt, primary)
+	}
 	if err != nil {
 		if store != nil {
 			_ = store.RecordVerification(tgt.ID, primary, "", false, err.Error())
@@ -2293,13 +2208,10 @@ type RestoreFileResult struct {
 // Guards (A2 fix for bug #8, extended in Phase II):
 //
 //  1. The target's path is validated against the deny-list.
-//  2. The source archive's compressed size is checked
-//     up-front (MaxRestoreSourceBytes).
+//  2. Nothing is extracted without free space for the whole
+//     content of the archive (the zip-bomb defence).
 //  3. The tar command runs under a context timeout
 //     (MaxRestoreDuration).
-//  4. After extraction, the size of the restored tree is
-//     summed and capped (MaxRestoreExtractedBytes). The
-//     zip-bomb defence.
 //
 // All guards surface as ErrTargetPathUnwritable or a wrapped
 // error; the HTTP handler maps the sentinel to 400 and the
@@ -2375,6 +2287,13 @@ func RestoreRun(ctx context.Context, tgt Target, runSuffix, dataDir string, file
 func (s *Store) RestoreFiles(ctx context.Context, tgt Target, runSuffix, dataDir string, filenames []string, onProgress ...func(int, string, map[string]any)) (RestoreResult, error) {
 	if err := tgt.checkVolume(nil); err != nil {
 		return RestoreResult{}, err
+	}
+	if s != nil {
+		release, err := s.useRuns(tgt.ID, runSuffix, filenames)
+		if err != nil {
+			return RestoreResult{}, err
+		}
+		defer release()
 	}
 	if tgt.Type == TargetPBS {
 		if runSuffix == "" && len(filenames) > 0 {
@@ -2703,7 +2622,13 @@ func extractOne(ctx context.Context, tgt Target, f restoreFile, destDir string) 
 	if MaxRestoreSourceBytes > 0 && f.size > MaxRestoreSourceBytes {
 		return "", fmt.Errorf("source archive %s is %d bytes, exceeds cap of %d", f.name, f.size, MaxRestoreSourceBytes)
 	}
-	if err := scanRestoreArchive(src, f.name, true, destDir); err != nil {
+	in, err := openArchive(src, tgt)
+	if err != nil {
+		return "", fmt.Errorf("open %s: %w", f.name, err)
+	}
+	err = scanRestoreArchive(in, f.name, true, destDir)
+	_ = in.Close()
+	if err != nil {
 		if errors.Is(err, ErrDiskFull) {
 			return "", err
 		}
@@ -2711,7 +2636,11 @@ func extractOne(ctx context.Context, tgt Target, f restoreFile, destDir string) 
 	}
 	tctx, cancel := context.WithTimeout(ctx, MaxRestoreDuration)
 	defer cancel()
-	cmd, err := buildExtractCmd(tctx, src, destDir, f.name)
+	if in, err = openArchive(src, tgt); err != nil {
+		return "", fmt.Errorf("open %s: %w", f.name, err)
+	}
+	defer in.Close()
+	cmd, err := buildExtractCmd(tctx, in, destDir, f.name)
 	if err != nil {
 		return "", err
 	}
@@ -2801,15 +2730,16 @@ func CheckRestoreArchive(src, name string) error {
 }
 
 func readRestoreArchive(src, name string, validatePaths bool) error {
-	return scanRestoreArchive(src, name, validatePaths, "")
-}
-func scanRestoreArchive(src, name string, validatePaths bool, dest string) error {
-	var expanded int64
 	f, err := os.Open(src)
 	if err != nil {
 		return fmt.Errorf("open %s for validation: %w", name, err)
 	}
 	defer f.Close()
+	return scanRestoreArchive(f, name, validatePaths, "")
+}
+
+func scanRestoreArchive(f io.Reader, name string, validatePaths bool, dest string) error {
+	var expanded int64
 
 	var r io.Reader
 	switch {
@@ -3002,27 +2932,28 @@ func validateTarMemberName(name string) error {
 }
 
 // Let tar manage one decompressor and its exit status without staging a second archive.
-func buildExtractCmd(ctx context.Context, src, destDir, name string) (*exec.Cmd, error) {
+// The archive goes in through stdin: it may be decrypted on the way.
+func buildExtractCmd(ctx context.Context, src io.Reader, destDir, name string) (*exec.Cmd, error) {
+	var cmd *exec.Cmd
 	if strings.HasSuffix(name, ".tar.gz") {
-		return exec.CommandContext(ctx, "tar", "-xzf", src, "-C", destDir), nil
+		cmd = exec.CommandContext(ctx, "tar", "-xzf", "-", "-C", destDir)
 	}
 	if strings.HasSuffix(name, ".tar.zst") {
-		return exec.CommandContext(ctx, "tar", "-I", "zstd", "-xf", src, "-C", destDir), nil
+		cmd = exec.CommandContext(ctx, "tar", "-I", "zstd", "-xf", "-", "-C", destDir)
 	}
-	return nil, fmt.Errorf("unsupported archive extension for %s", name)
+	if cmd == nil {
+		return nil, fmt.Errorf("unsupported archive extension for %s", name)
+	}
+	cmd.Stdin = src
+	return cmd, nil
 }
 
-// Caps for restore. Sourced as vars (not consts) so tests can
-// dial them down to small values without rebuilding the world.
-// Defaults:
-//   - Source archive: 100 GB compressed. A real backup of a
-//     50 GB VM compresses to 10-30 GB; 100 GB is plenty.
-//   - Extracted: 500 GB. A restore that fills a 500 GB tree
-//     is almost certainly wrong; refuse before the disk fills.
-//   - Duration: 30 min. A tar -xzf on local disk completes
-//     in seconds; the cap is the "NFS got slow" backstop.
+// Caps for restore; 0 means none. The size of the disks is not a sign
+// that something is wrong: what protects the host is that nothing is
+// extracted without free space for all of it (scanRestoreArchive).
+// Sourced as vars (not consts) so tests can dial them down.
 var (
-	MaxRestoreSourceBytes    int64         = 100 << 30 // 100 GiB
-	MaxRestoreExtractedBytes int64         = 500 << 30 // 500 GiB
-	MaxRestoreDuration       time.Duration = 30 * time.Minute
+	MaxRestoreSourceBytes    int64
+	MaxRestoreExtractedBytes int64
+	MaxRestoreDuration       = sysutil.DiskTimeout
 )

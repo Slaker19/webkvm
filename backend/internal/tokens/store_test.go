@@ -3,6 +3,7 @@ package tokens
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -157,4 +158,68 @@ func lookupID(t *testing.T, s *Store, plain string) string {
 	}
 	t.Fatal("token not found")
 	return ""
+}
+
+// A version from before scopes reads only "hash": it must not find one for a
+// limited token, or it would accept it without its limit.
+func TestLimitedTokenIsUnusableByOlderVersions(t *testing.T) {
+	dir := t.TempDir()
+	s, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, limited, err := s.Create("limited", "admin", "admin", []string{"read"}, time.Hour, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, full, err := s.Create("full", "admin", "admin", nil, time.Hour, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "api-tokens.json")
+	var old []map[string]any
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &old); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range old {
+		if hasHash := e["hash"] != ""; hasHash != (e["name"] == "full") {
+			t.Errorf("%v: hash = %v", e["name"], e["hash"])
+		}
+	}
+
+	again, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := again.Validate(limited)
+	if err != nil || len(tok.Scopes) != 1 {
+		t.Fatalf("limited token after a restart: %+v, %v", tok, err)
+	}
+	if _, err := again.Validate(full); err != nil {
+		t.Fatal(err)
+	}
+
+	// The older version rewrites the file without the fields it does not know.
+	for _, e := range old {
+		delete(e, "scopes")
+		delete(e, "scoped_hash")
+	}
+	data, _ = json.Marshal(old)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	back, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := back.Validate(limited); err == nil {
+		t.Error("the limited token came back without its limit")
+	}
+	if _, err := back.Validate(full); err != nil {
+		t.Error(err)
+	}
 }

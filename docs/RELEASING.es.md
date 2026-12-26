@@ -28,13 +28,14 @@ npm run build
 cd ..
 bash scripts/check-i18n.sh
 bash scripts/check-undefined-components.sh
+bash packaging/zimaos/test-incus-sysext.sh
 
 # Workflows (sintaxis, expresiones, entradas de las acciones, shellcheck)
 go run github.com/rhysd/actionlint/cmd/actionlint@latest
 ```
 
-Esperado: lint 0, tests Go con race OK, 456 unitarios + 492 DOM de frontend,
-i18n simétrico en `en/es/ca` y build correcto.
+Esperado: lint 0, tests Go con race OK, 475 unitarios + 546 DOM de frontend,
+i18n simétrico en `en/es/ca`, pruebas de integridad del sysext y build correcto.
 
 ## 2. Revisión de contenido público
 
@@ -53,6 +54,10 @@ git diff --check
 - `docs/runbooks/HA-CLUSTER*` debe usar placeholders (direcciones RFC 5737 y
   `node-a/b/c`), no una topología real.
 - `scripts/deploy-to-dev.sh` usa una dirección de documentación por defecto.
+- `packaging/zimaos/validated/webkvm_incus.raw`, su `SHA256SUMS` y
+  `webkvm-incus-notices.tar.gz` son entradas de release intencionadas,
+  validadas en ZimaOS; se confirman juntas y la imagen nunca se sustituye por
+  una recompilación local.
 - Sin claves privadas, tokens ni contraseñas: `git grep` de `PRIVATE KEY`,
   `ghp_`, `github_pat_`, `sk-`, `AKIA`, `xox` no debe devolver nada.
 
@@ -84,9 +89,13 @@ git diff --cached --stat
 El índice no debe contener artefactos internos ignorados. Commit de release:
 
 ```bash
-git commit -m "chore(release): v0.1.24"
-git tag -a v0.1.24 -m "WebKVM v0.1.24"
-git push origin main --follow-tags
+if git show-ref --verify --quiet refs/tags/v0.1.24; then
+  git log -1 --oneline v0.1.24
+  exit 1
+fi
+git commit -m "chore(release): v0.1.24" || exit 1
+git tag -a v0.1.24 -m "WebKVM v0.1.24" || exit 1
+git push --atomic origin main refs/tags/v0.1.24
 ```
 
 ## 5. Release de GitHub y assets
@@ -98,7 +107,15 @@ Al empujar el tag `v0.1.24`, `.github/workflows/release.yml` genera:
 - `webkvm-0.1.24.tar.gz`
 - `webkvm_0.1.24_amd64.deb`
 - `webkvm-0.1.24-1.x86_64.rpm`
+- `webkvm-update`
+- `PKGBUILD` y `webkvm-bin.install`, con el checksum de este tarball
+- `webkvm_incus.raw`, `webkvm-install-incus-sysext.sh` y
+  `webkvm-incus-notices.tar.gz` para Incus opcional en ZimaOS
+- `webkvm-zimaos-compose.yml`
 - `SHA256SUMS`
+
+Las fechas salen del commit etiquetado, así que volver a compilarlo con las
+mismas herramientas genera los mismos ficheros.
 
 Marca la release como **latest**. El updater de la UI e `install.sh` leen
 `/releases/latest`; un draft o una release antigua no se ofrecerá.
@@ -128,9 +145,11 @@ mantenedores de WebKVM. No lo publicamos y no podemos responder por él; no lo
 presentes como oficial ni recomendado.
 
 El `packaging/arch/PKGBUILD` de este repositorio es una referencia para
-compilar en local con `makepkg` desde el tarball oficial. Si lo usas, actualiza
-`sha256sums` con `updpkgsums` o copia el valor del `SHA256SUMS` de la release;
-nunca compiles con `SKIP`.
+compilar en local con `makepkg`. Su checksum es un valor de relleno que `makepkg`
+rechaza: el binario incluye su propio commit, así que el hash no puede ir en ese
+mismo commit. Descarga el `PKGBUILD` y el `webkvm-bin.install` publicados con la
+release, o usa `scripts/render-pkgbuild.sh` con un tarball local. Nunca compiles
+con `SKIP`.
 
 ## 8. Clústeres HA
 

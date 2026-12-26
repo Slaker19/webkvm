@@ -1,8 +1,11 @@
 package libvirt
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"webkvm/internal/models"
@@ -185,5 +188,108 @@ func TestOtherDomainAttachments(t *testing.T) {
 	}
 	if len(otherDomainAttachments(atts[:2], "uuid-self", "self")) != 0 {
 		t.Fatal("self-only attachments must not count as shared")
+	}
+}
+
+func sharePool(t *testing.T, c *Connector, name string) (mountpoint string) {
+	t.Helper()
+	mountpoint = t.TempDir()
+	pool, err := c.conn.StoragePoolDefineXML(`<pool type='netfs'><name>`+name+`</name><source><host name='192.0.2.1'/>
+		<dir path='/vol'/><format type='nfs'/></source><target><path>`+xmlEscape(mountpoint)+`</path></target></pool>`, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.Free()
+	return mountpoint
+}
+
+// The host started with the NAS off: what is written in the folder of the share
+// stays under it when it comes back.
+func TestStoppedShareIsNotAFolder(t *testing.T) {
+	c := testHost(t)
+	local := diskPool(t, c, "local")
+	mountpoint := sharePool(t, c, "nas")
+	base := filepath.Join(local, "base.qcow2")
+	makeImage(t, base, "")
+
+	if err := c.MoveVolume("local", "base.qcow2", "nas", MoveVolumeOpts{}); !errors.Is(err, ErrPoolDown) {
+		t.Errorf("move to a share that is not mounted: %v, want ErrPoolDown", err)
+	}
+	if left, _ := os.ReadDir(mountpoint); len(left) > 0 {
+		t.Errorf("something was written under the share: %v", left)
+	}
+	// Its disks may be built on this one.
+	if _, err := c.builtOn(base); !errors.Is(err, ErrBackingCheckUnavailable) {
+		t.Errorf("linked clones on a share that is not mounted: %v, want ErrBackingCheckUnavailable", err)
+	}
+	if _, err := os.Stat(base); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestMoveVolumeOnlyTouchesItsOwnFiles(t *testing.T) {
+	c := testHost(t)
+	src, dst := diskPool(t, c, "src"), diskPool(t, c, "dst")
+	path := func(dir, name string) string { return filepath.Join(dir, name) }
+	content := func(path string) string { data, _ := os.ReadFile(path); return string(data) }
+	write := func(path, data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const big = 4 << 20
+
+	// Several at a time to the same name: one of them wins, and its file stays.
+	for i := range 10 {
+		name := fmt.Sprintf("v%d.img", i)
+		write(path(src, name), strings.Repeat("x", big))
+		errs := make(chan error, 4)
+		for range cap(errs) {
+			go func() {
+				errs <- c.MoveVolume("src", name, "dst", MoveVolumeOpts{NewName: "same.img", KeepSource: true})
+			}()
+		}
+		done := 0
+		for range cap(errs) {
+			if <-errs == nil {
+				done++
+			}
+		}
+		if got := len(content(path(dst, "same.img"))); done != 1 || got != big {
+			t.Fatalf("%d copies ended well and the file has %d bytes", done, got)
+		}
+		if err := os.Remove(path(dst, "same.img")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Within a file system it is a rename, which would replace the other file.
+	write(path(src, "a.img"), "a")
+	write(path(dst, "b.img"), "b")
+	if err := renameNew(path(src, "a.img"), path(dst, "b.img")); !errors.Is(err, os.ErrExist) || content(path(dst, "b.img")) != "b" {
+		t.Errorf("rename onto another file: %v, %q", err, content(path(dst, "b.img")))
+	}
+
+	// Whoever records the owner may refuse, before anything has changed.
+	refuse := MoveVolumeOpts{Commit: func(func() error) error { return errors.New("no") }}
+	if err := c.MoveVolume("src", "a.img", "dst", refuse); err == nil || content(path(src, "a.img")) != "a" || content(path(dst, "a.img")) != "" {
+		t.Errorf("refused move: %v", err)
+	}
+	refuse.KeepSource = true
+	if err := c.MoveVolume("src", "a.img", "dst", refuse); err == nil || content(path(dst, "a.img")) != "" {
+		t.Errorf("refused copy: %v", err)
+	}
+
+	// The original changes while it is copied.
+	changing := MoveVolumeOpts{KeepSource: true, Commit: func(last func() error) error {
+		write(path(src, "a.img"), "longer")
+		return last()
+	}}
+	if err := c.MoveVolume("src", "a.img", "dst", changing); err == nil || content(path(dst, "a.img")) != "" {
+		t.Errorf("copy of a file that changed meanwhile: %v", err)
+	}
+	if err := c.MoveVolume("src", "a.img", "dst", MoveVolumeOpts{}); err != nil || content(path(dst, "a.img")) != "longer" || content(path(src, "a.img")) != "" {
+		t.Errorf("move: %v", err)
 	}
 }

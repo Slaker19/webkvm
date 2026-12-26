@@ -23,10 +23,11 @@ WebKVM supports moving both **KVM virtual machines** and **Incus containers** be
 3. Choose the destination node.
 4. Options:
    - **Live migration (no downtime)**: enabled by default when the VM is running.
-   - **Shared storage**: auto-detected when the VM's disks live inside a `netfs` pool (such as `/mnt/kvm-shared`). When unchecked during live migration, libvirt copies disk blocks over the network.
+   - **Shared storage**: auto-detected when the VM's disks live inside a `netfs` pool (such as `/mnt/kvm-shared`). When unchecked during live migration, the disks are copied over the network and the ones of the source are deleted at the end, unless another VM uses them. It is refused if the destination already has a file at the same path.
    - **Offline migration**: requires **Shared storage** to be enabled so the destination node can access the same disk path.
    - **CPU model**: if the two hosts have different CPU models/XSAVE flags, use a portable CPU model (such as `qemu64` / `host-model`) instead of `host-passthrough` so live migration succeeds in both directions.
-5. Click **Migrate**. Once complete, the UI navigates to the VM on its new host.
+   - **Networks**: the destination needs a bridge or network with the same name that the VM uses. The dialog checks it when you choose the node and names the missing one.
+5. Click **Migrate**. The cloud-init CD, the UEFI settings and the TPM go with the VM. If its disk depends on a base image that only the source has, that part is copied into the disk first. Do not close the tab: that cancels the migration. Once complete, the UI navigates to the VM on its new host.
 6. The VM's **owner account** is carried to the destination if it does not exist there yet (same password, role, permissions, quotas and TOTP; existing local accounts are never overwritten), and the destination re-registers the disk ownership from the VM metadata.
 
 ### Cluster-wide user accounts

@@ -90,7 +90,7 @@ func (h *Handler) ListGroups(w http.ResponseWriter, r *http.Request) {
 
 	counts := map[string]int{}
 	if err := h.lv.EnsureConnected(); err == nil {
-		allVMs, _ := h.compute.ListDomains()
+		allVMs, _ := h.listVMs()
 		if role != models.RoleAdmin {
 			allVMs = h.filterVMsByACL(r, allVMs)
 		}
@@ -164,6 +164,15 @@ func (h *Handler) UpdateGroup(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "color must be a #rrggbb hex string")
 		return
 	}
+	// Without the list of the VMs a new name would leave them with the old one.
+	var vms []models.VM
+	if oldName != req.Name {
+		var err error
+		if vms, err = h.compute.ListDomains(); err != nil {
+			jsonErr(w, http.StatusServiceUnavailable, "cannot list the VMs of the group: "+err.Error())
+			return
+		}
+	}
 	h.gs.mu.Lock()
 	defer h.gs.mu.Unlock()
 	cur, ok := h.gs.byName[oldName]
@@ -195,24 +204,21 @@ func (h *Handler) UpdateGroup(w http.ResponseWriter, r *http.Request) {
 	// log it via the response.
 	if oldName != req.Name {
 		var renameFailures []string
-		if err := h.lv.EnsureConnected(); err == nil {
-			allVMs, _ := h.compute.ListDomains()
-			for _, vm := range allVMs {
-				meta, err := h.compute.GetVMMeta(vm.ID)
-				if err != nil {
-					continue
+		for _, vm := range vms {
+			meta, err := h.compute.GetVMMeta(vm.ID)
+			if err != nil {
+				continue
+			}
+			changed := false
+			for i, g := range meta.Groups {
+				if g == oldName {
+					meta.Groups[i] = req.Name
+					changed = true
 				}
-				changed := false
-				for i, g := range meta.Groups {
-					if g == oldName {
-						meta.Groups[i] = req.Name
-						changed = true
-					}
-				}
-				if changed {
-					if err := h.compute.SetVMMeta(vm.ID, meta); err != nil {
-						renameFailures = append(renameFailures, vm.ID)
-					}
+			}
+			if changed {
+				if err := h.compute.SetVMMeta(vm.ID, meta); err != nil {
+					renameFailures = append(renameFailures, vm.ID)
 				}
 			}
 		}
@@ -231,6 +237,11 @@ func (h *Handler) UpdateGroup(w http.ResponseWriter, r *http.Request) {
 // VM that referenced it.
 func (h *Handler) DeleteGroup(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(chiURLParam(r, "name"))
+	vms, err := h.compute.ListDomains() // they must not keep the tag
+	if err != nil {
+		jsonErr(w, http.StatusServiceUnavailable, "cannot list the VMs of the group: "+err.Error())
+		return
+	}
 	h.gs.mu.Lock()
 	if _, ok := h.gs.byName[name]; !ok {
 		h.gs.mu.Unlock()
@@ -246,28 +257,33 @@ func (h *Handler) DeleteGroup(w http.ResponseWriter, r *http.Request) {
 	h.gs.mu.Unlock()
 
 	// Scrub the tag from every VM's metadata.
-	if err := h.lv.EnsureConnected(); err == nil {
-		allVMs, _ := h.compute.ListDomains()
-		for _, vm := range allVMs {
-			meta, err := h.compute.GetVMMeta(vm.ID)
-			if err != nil {
-				continue
-			}
-			filtered := meta.Groups[:0]
-			for _, g := range meta.Groups {
-				if g != name {
-					filtered = append(filtered, g)
-				}
-			}
-			if len(filtered) != len(meta.Groups) {
-				_ = h.compute.SetVMMeta(vm.ID, models.VMMeta{
-					Alias: meta.Alias, Notes: meta.Notes, Cover: meta.Cover,
-					Groups: filtered, UpdatedAt: meta.UpdatedAt,
-				})
+	for _, vm := range vms {
+		meta, err := h.compute.GetVMMeta(vm.ID)
+		if err != nil {
+			continue
+		}
+		// Only the groups change: owner, tags, template and
+		// protection flags stay as they are.
+		if meta, changed := withoutGroup(meta, name); changed {
+			if err := h.compute.SetVMMeta(vm.ID, meta); err != nil {
+				h.logError("group_delete_meta_update_failed", err, vm.Name)
 			}
 		}
 	}
 	jsonResp(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// withoutGroup removes a group from the metadata and keeps everything else.
+func withoutGroup(meta models.VMMeta, name string) (models.VMMeta, bool) {
+	kept := make([]string, 0, len(meta.Groups))
+	for _, g := range meta.Groups {
+		if g != name {
+			kept = append(kept, g)
+		}
+	}
+	changed := len(kept) != len(meta.Groups)
+	meta.Groups = kept
+	return meta, changed
 }
 
 func isValidHexColor(s string) bool {

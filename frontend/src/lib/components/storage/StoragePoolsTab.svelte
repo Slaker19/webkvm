@@ -149,6 +149,12 @@
               </span>
             </div>
 
+            {#if p.state === 'unavailable' || p.state === 'inactive'}
+              <p class="flex items-center gap-1.5 text-xs text-warning">
+                <Icon name="warning" size={14} />
+                {t(p.state === 'inactive' ? 'storage.poolStopped' : 'storage.poolDown')}
+              </p>
+            {/if}
             {#if p.capacity > 0}
               {@const bd = breakdownByPool[p.name]}
               <div class="space-y-1 my-3">

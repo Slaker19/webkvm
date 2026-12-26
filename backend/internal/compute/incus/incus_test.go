@@ -523,8 +523,8 @@ func TestBridgeForNetwork(t *testing.T) {
 	// ("webkvm-bridge", "default") are rejected — never a logical→physical
 	// guess. Existing NAT bridges are explicit choices (below).
 	for _, bad := range []string{"webkvm-bridge", "default", "lan", "does-not-exist"} {
-		if _, err := b.bridgeForNetwork(bad); !errors.Is(err, compute.ErrNoPhysicalBridge) {
-			t.Errorf("bridgeForNetwork(%q): want ErrNoPhysicalBridge, got %v", bad, err)
+		if _, err := b.bridgeForNetwork(bad); err == nil || !strings.Contains(err.Error(), bad) {
+			t.Errorf("bridgeForNetwork(%q): got %v", bad, err)
 		}
 	}
 

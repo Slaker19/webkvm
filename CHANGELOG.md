@@ -8,9 +8,17 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 ## [Unreleased]
 
-## [0.1.24] — 2026-12-18
+## [0.1.24] — 2026-12-26
 
 - **Cluster account sync status**: the Users page shows per-peer sync state (synced, pending, conflict or upgrade required), with `GET /api/users/sync/status` and `webkvm-cli users sync-status`. Peers returning HTTP 405 on the sync endpoint are reported as requiring an upgrade while local changes stay pending and retry automatically.
+- **ZimaOS support and optional Incus `systemd-sysext` profile**: opt-in `WEBKVM_ZIMAOS=1` mode auto-detects ZimaOS split EDK2 UEFI firmware (`/usr/share/qemu/edk2-x86_64-code.fd` + `/usr/share/qemu/edk2-i386-vars.fd`), exposes only the protected `virbr0` bridge, disables host `nftables` management (`fwMgr = nil`, `KeepNetworks`, `WatchAddresses` and post-start firewall reapply skipped), coexists cleanly with native ZVM (`x-casaos` XML metadata preserved), and ships a CasaOS/ZimaOS v2 Compose profile (`packaging/zimaos/docker-compose.yml`). Adds a pinned admin-only `zimaos` 1.8.1 ISO installer entry in the App Store (SHA-256 verified, blank target disk, warning about nested `192.168.122.0/24` collisions). Includes reproducible `packaging/zimaos/build-sysext.sh` and `install-incus-sysext.sh` tooling to run Incus 6.0.5 + LXCFS via an isolated `systemd-sysext` (`ID=_any`) with self-healing `/etc/subuid`, `/etc/subgid`, and AppArmor loading across RAUC A/B updates.
+- **App Store fixes (19/19 verified in Incus LXC)**: resolved Docker-inside-Incus permissions with `crun` where supported and Docker's default `runc` on ZimaOS 1.8.1 (whose 6.18.9 kernel can deadlock `crun` in `namespace_unlock`), missing dependencies/configs (`wget`, Gitea token path, AdGuard port/config, Moodle/Odoo Ubuntu 24.04 compatibility, WireGuard Easy without IPv6 NAT, n8n permissions/webhook URL and its pinned official GHCR image; Uptime Kuma and Vaultwarden use their official GHCR mirrors; Stirling-PDF uses its official GHCR image and requires login with a generated initial password; Compose app passwords are exported instead of silently becoming empty), and added post-install HTTP availability checks. Beszel deploys its working hub; agents require the real KEY/TOKEN pairing from **Add System**, instead of an unpaired agent restarting forever. Also distinguished running disk-only snapshot revert HTTP 409 messages (`shut it off first`) from external `disk-snapshot` reverts.
+- **Deletion protection and expiry**: an instance can be protected against deletion, which also covers bulk and remote deletes. It can also get an expiry date: a notice goes out 24 hours before, then the instance is shut down (powered off after 5 minutes if it does not respond) and cannot start until the date changes. Nothing is deleted. In the UI, the API and `webkvm-cli vms protect|unprotect|expire`.
+- **Encrypted backups**: local, NFS/SMB, SFTP and S3 targets can encrypt archives with a passphrase (AES-256-GCM, key derived with scrypt). Restore and verification decrypt on their own, earlier passphrases keep opening old archives, and `webkvm-cli backup decrypt` recovers one without a server. **Without the passphrase the archives cannot be recovered.**
+- **Restore single files**: *Browse files* opens a backup of an instance and downloads a file or a folder without restoring it. VM backups need `guestfish` on the server; the disks are read inside its isolated appliance, never mounted by the host. Disks the guest does not mount by itself get their own folder.
+- **API tokens with limited scope**: `read`, `metrics`, `power`, `vms` and `backup`. A limited token never reaches consoles, guest commands, disk export, restores, users, tokens or settings, and a route that no scope names is refused. Versions before 0.1.24 refuse these tokens, since they would ignore the limit.
+- **Cluster alerts**: node down or back, loss of quorum, fencing, failover, a workload that will not start and DRBD problems reach the notification channels while the Cluster/HA module is on.
+- **Audit forwarding to syslog** (`audit.syslog_url`, RFC 5424 over UDP, TCP or TLS): entries kept during an outage of the collector are sent when it is back, and TCP and TLS wait for the collector to confirm them. The Audit page shows the state.
 - **Migration CPU preflight**: `POST /api/vms/{id}/migrate/preflight` and the Migrate dialog check guest CPU compatibility before live migration and explain when the VM must be shut down and migrated offline.
 - **Backup verification scope**: automatic restore verification now identifies native Incus container backups and records them as `unsupported` with a clear message instead of failing under the privileged-archive path; KVM verification is unchanged.
 - **Backup chain integrity and restore isolation**: KVM backups archive the root cached base image of the disk backing chain (standalone disks are no longer duplicated as `_base`), and restore rebases snapshot/base chains with an explicit qcow2 backing format; failed imports and automatic verification remove extracted base/snapshot layers. Restore-as-VM and automatic verification rewrite bridge-attached NICs to the selected network, keeping verification on the isolated `webkvm-verify` bridge.
@@ -19,13 +27,149 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
   - Reject low-entropy or repeated passwords (e.g. `aaaaaaaaaaaaaaaa`, `1111111111111111`, `passwordpassword`, `1234123412341234`) even at 16+ characters, while keeping varied passphrases valid.
   - Fail closed on `CreateDisk` and `ResizeDomainDisk` quota/pool ACL checks for non-admins on unowned VMs or when owner lookup fails.
   - Set `OwnerID` when creating VMs on remote libvirt nodes; unify `disks`, `delete_disks` and `deleteDisks` aliases for both `true` and `1`.
-  - Add a bounded `60s` timeout in `WorkloadStarter` so a hung compute backend does not stall HTTP handlers indefinitely.
+  - Bound VM start and resume to `60s` without letting one hung start block the others. The error says whether the request reached the hypervisor, a request reported as not sent never runs later, and quotas count starts still in progress.
+  - Close consoles, the host terminal and the event stream within seconds when an account is demoted, disabled, revoked or deleted. The UI picks up the new role without a reload.
   - Log a warning if `server.trusted_cidrs` includes a `/0` wildcard CIDR (`0.0.0.0/0`, `::/0`).
   - Sanitize `X-Request-ID` (1–64 printable ASCII chars, no whitespace/control chars), validate snapshot names (`^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$`), populate `creation_time` in snapshot job results, return HTTP `409` instead of raw `500` when reverting a disk-only snapshot, validate cloud-init snippet `type` (`user-data`, `meta-data`, `network-config`), and `encodeURIComponent(vmId)` in `/console/` URLs.
   - Guard `webkvm-update` against silent downgrades unless `--allow-downgrade` is passed.
+  - Refuse a VM on another node that asks for more RAM than the node has, as was already done on the local host.
+  - Verify the ZimaOS Incus sysext against its release SHA-256 before activation, hash the root-owned copy to close the copy/install race, and stop `incusd` if its mandatory AppArmor profile cannot load.
+  - Make Incus nesting an explicit opt-in for every App Store deployment, generate initial guest passwords with `crypto.getRandomValues`, and install Docker everywhere through its signed APT repository instead of piping a remote shell script into root.
+- **Fixes: backups**
+  - **Scheduled backups never ran on their own**, in any earlier version: the schedule was saved and *Run now* worked, but nothing happened when its time came. They run now, and one that cannot start is reported. **They will start by themselves after updating: review the time, the free space and the retention of each schedule.**
+  - **A slow NAS froze the whole panel** for up to minutes during a backup, a disk move, an upload or an import to NFS or SMB, and one that was switched off froze it until it came back. The panel keeps working now, and a run to a NAS that stops answering ends with an error after a few minutes. NFS targets use the mount option `soft` from the next time they are mounted.
+  - **Backups of running VMs mixed blocks from different moments** when the guest kept writing, and failed after 30 seconds when it had the guest agent. QEMU now makes a copy of a single instant next to the disks and the guest is frozen only while it starts. This needs free space where the disks are. Snapshots with memory cannot be copied while the VM runs; the job names those it leaves out. A VM that starts, stops or loses a snapshot while it is being copied is copied again.
+  - **Backups of a VM created from a cloud image and with snapshots lacked its own disk**, and so did those of linked clones. Restoring such an archive now warns about the missing layer. **Make a new backup of those VMs after updating.**
+  - **Snapshots were lost on restore**, without a word. They come back and can be reverted to, and the job says which ones could not.
+  - **Long jobs were cut**: backups, restores, exports, downloads and migrations after 30 minutes, and restores of archives over 100 GiB, or over 500 GiB once extracted.
+  - An incremental copy is no longer marked as good when the VM stops halfway, and VMs that are off are copied whole instead of failing the run.
+  - **An interrupted run left a truncated archive that was listed as a backup**, and with SFTP or S3 its temporary files stayed on the server for ever. Unfinished archives have another name now and are cleaned up.
+  - **Editing the server, folder or password of an NFS or SMB target changed nothing**: the previous share stayed mounted. The new one is mounted now, and if that fails the previous one stays.
+  - *Test* on an NFS or SMB target only looked at the local folder. It now mounts the share and writes to it. Testing a saved target no longer asks for its password again.
+  - A share that was not mounted was shown as a target without backups, and reconciling it dropped their records. It is mounted again when possible, or reported.
+  - Deleting a target during a backup or a restore broke it. It is refused now, and deleting one works even if its server no longer exists.
+  - **One instance that failed stopped the whole run.** The others are copied now and the run ends as *with errors*, naming the one that failed; what was copied can be restored.
+  - **After deleting an instance chosen in a target, that target copied none of the others.** Deleting it in the panel now takes it out of its targets. If it goes missing in another way, the others are copied and the run ends as *with errors*, saying which one; the target editor shows it so that you can clear it.
+  - A schedule created as disabled was saved as enabled.
+  - A second target or SMB pool on the same path replaced the first one and unmounted it.
+  - A run that had to wait used its target as it was before an edit, and retention used the policy from when the run began.
+  - **Restoring as a VM from Proxmox Backup Server failed** unless the new name was the archived one. When a run holds several instances, the dialog now asks which one. Errors include the reason given by its client.
+  - **A VM backup made on Ubuntu could not be restored on Debian, Fedora or Arch**, and a UEFI VM of another distribution could not be restored on Fedora.
+  - Backups and exports of UEFI VMs keep the firmware settings, such as what to start. They do not have the content of the TPM, and the restore says so: a disk encrypted with BitLocker asks for its recovery key.
+- **Fixes: disks and storage**
+  - **Starting a VM while its disks were being moved lost what it wrote**, and moving the storage of a VM with snapshots broke them. The start waits its turn with an error, and a VM with snapshots is not moved.
+  - Some VMs never started again after moving their disks: their definition still pointed to the earlier files.
+  - **Unmounting a disk in use answered OK, and wiping it then erased it with its VMs running.** Unmounting, wiping, formatting and creating RAID, LVM or ZFS on a disk that anything uses is refused, naming the VMs. *Unmount* also did nothing on an idle disk.
+  - **Deleting a pool that filled a disk unmounted the whole disk**, and a pool whose folder was gone could not be deleted.
+  - **Uploads that took over 60 seconds were cut** since v0.1.19.
+  - **Exporting a VM created from a cloud image, or with snapshots, downloaded an archive without its system**, and disks on block devices were left out without a word. The disk now goes in whole, and an export that fails is no longer taken for a complete download.
+  - An imported disk that depends on an image outside its archive is refused. It could read the disk of another VM in the same pool.
+  - Disks without SMART data, such as virtual ones, were reported as failing; a failing disk sent two notices.
+- **Fixes: storage on other machines (NFS, SMB, iSCSI)**
+  - **With the server of a pool or of a backup target switched off, the panel froze and WebKVM did not start again.** Now the lists answer within seconds and mark what is not available, and what needs that storage is refused saying why. If the host starts with the server of an NFS pool switched off, libvirt answers within seconds, not after 3 minutes; if the server is on another network that drops the packets, it still waits. The VMs that could not start do so when the server is back, also if that is right away.
+  - Forcing off a VM whose NAS did not answer left libvirt waiting for it, and no VM could be managed. Stopping, suspending or deleting that VM is now refused saying why, and the usage guide tells how to do it if the NAS is not coming back.
+  - Changing the password of an iSCSI pool made it stop starting with the host.
+  - Pools come back by themselves when their server does, with a notice for both. The VMs that start with the host and could not because of it start then.
+  - The share of a backup target no longer delays the start of the host.
+  - **VMs on an SMB pool without a password never started**: only root could write to it. Existing pools change the next time that they start.
+  - Changing the user or the password of an SMB pool always failed. If the share does not accept the new ones, the previous ones stay.
+  - iSCSI pools could be created but not used. Their disks can be listed, attached and used for a new VM. They are created and deleted on their server; snapshots, clones and backups of these disks are not supported, and say so.
+  - A pool whose server no longer exists can be deleted. Deleting a VM with its disks is refused while their storage is away, instead of leaving the disks behind.
+  - Two pools on the same folder or share are refused with a clear message.
+- **The installer makes no network on its own, and asks more**: networks only with `--network=`, `NETWORK_MODE` or its menu, where *none* is the default. The `.deb` and `.rpm` packages make none either, not even the one of Incus. The installer also leaves stopped the network `default` (`virbr0`) that comes with libvirt, unless it was there before. It asks for the port, HTTPS, the first password, containers and networks, shows what it is going to do and waits for a yes; `--yes` installs without questions. The whole output stays in `/var/log/webkvm-install.log`. The wizard for new instances says so when there is no network yet.
+- **OpenMediaVault**: the installer and the panel see it and never make `vmbr0` or `br0` on its cards, even when asked. They use the bridge that is there, or give the steps for its web.
+- **Fixes: networks**
+  - **Making `vmbr0` could leave the host without network, or without its other cards.** With netplan, the file that also had other cards was set aside. On Debian with `/etc/network/interfaces`, the card had a second address after a restart. With systemd-networkd and one file for all the cards, the card did not join the bridge. On cloud images with NetworkManager (Fedora), the card had another name after a restart and the bridge lost it. Now other cards, extra addresses, routes, DNS search domains and the hardware address stay, the card is found by its address, and everything goes back to how it was if the router does not answer. A WiFi card is refused. `setup-network.sh --bridge` needs `--apply`; `--direct-bridge` and `setup-bridge.sh` are gone.
+  - The guests of `vmbr1` and other private networks got no address on hosts with SELinux, and no way out on hosts with Docker, ufw or firewalld.
+  - **Networks made in the panel were lost when the host restarted**, and *Start on boot* did nothing. They come back now, before the VMs start. **Those already lost have to be created again.** A card is found again even if its name changes. A direct network that took the address of the host does not come back by itself: start it from the panel, or set the bridge up in the network configuration of the host.
+  - **A direct network on the only network card left the host without Internet**, because its default route was lost.
+  - **The firewall could close the panel and SSH to the local network** when it was applied while the host had no address for a moment. It now follows the changes of address.
+  - Starting a VM or changing the firewall removed the blocks of the SSH jail.
+  - VMs that start with the host stayed off if they used a network that appears later, such as the ones of Incus or Docker.
+  - A VLAN tag on a network that ignores them is refused; the VM looked isolated and was not.
+  - Adding a network card to a container took a minute on networks without DHCP.
+  - The internal bridges of libvirt, Incus and Docker, such as `virbr0`, were listed as networks to choose.
+  - On a host without networks, the form first offers a private network with a way out, which works with any card.
+- **Fixes: installation**
+  - **On Fedora, and others with one libvirt daemon per driver, each restart of WebKVM swapped the libvirt daemons**, also with VMs running, because the package turned on two models that exclude each other. It uses the one of the distribution. If you installed on Arch with the script, run the installer again after updating.
+  - On a machine that had just been created, the installer failed because the updates of the system were still running. It waits for them.
+  - Installing again keeps the certificate, both the one made by WebKVM and your own.
+  - The `.deb` and `.rpm` packages turn containers on if Incus is installed, as the installer already did.
+  - On Fedora and Arch the VMs were suspended or cut off when the host was turned off. They are asked to shut down now, if you had not configured `libvirt-guests` yourself.
+  - **`apt purge webkvm` and `uninstall.sh` with `PURGE_DATA=1` deleted the files of a NAS mounted inside `/opt/webkvm`.** Nothing is deleted now while something is mounted there. In addition, `apt purge` deleted the disks of the VMs and the local backups without a warning; it now deletes only the settings, users, keys and logs.
+  - On Fedora, a new installation with `dnf` left Incus without a storage pool, because it was set up before Incus was installed. If that is your case, create a pool for containers in Storage.
+  - `uninstall.sh` with `PURGE_NETWORKS=1` removed any bridge called `br0`, also one that WebKVM had not made. It now removes the networks of WebKVM and their firewall rules, and never the bridge with the address of the host.
+  - Docker: network shares of pools and backup targets mounted on the host are visible in the container (`rslave`). Take the new `docker-compose.yml`.
+- **Fixes: virtual machines**
+  - **A clone of a UEFI VM used the firmware settings of its source**, in the same file: they could not run at the same time, and deleting one left the other without them. The clones that already exist get their own the next time that they start.
+  - **Changing the firmware or Secure Boot of a VM answered OK and changed nothing.** It works now, with the VM off. Secure Boot also checks what starts, because it has the keys of Microsoft (not on Arch, whose firmware comes without them). **VMs that already had it on have no keys: turn it off and on again.**
+  - **Running a VM damaged its linked clones.** It cannot be started while they exist, and a VM that starts with the host or with the cluster cannot be the source of one. **After updating, look for linked clones of VMs that you use, and make full clones of them before deleting them.**
+  - **Automatic snapshots were never removed**, whatever the number to keep: any snapshot with newer ones was refused. It can now be deleted and the newer ones stay, unless a linked clone or another branch depends on it. **After updating, the next automatic snapshot removes the surplus.**
+  - **After going back to a snapshot, it could not be deleted while another VM had the same ISO in its drive.** The revert leaves the CD drives as they were. VMs where this had happened are fixed when you delete the snapshot.
+  - Deleting a snapshot made with the VM on, over one made with it off, failed with an internal error of libvirt. The message now says which one to delete first.
+  - A VM whose QEMU stops answering (frozen, or its storage gone) no longer blocks the instance list nor the metrics of the others.
+  - Listing instances locked their disks for a moment, and a VM started right then failed with `Failed to get "write" lock`.
+  - The uptime of a VM (page and `webkvm_vm_uptime_seconds`) was the CPU time it had used. It is now the time since it was started; VMs on another node show none.
+  - Creating or cloning a container failed when its image took over 90 seconds.
+  - Deleting a group that owns volumes, or giving it the name of another one, is refused instead of leaving disks without an owner.
+  - The same ISO can be used by several VMs, and a CD can be ejected on a VM of another node.
+  - Cancelling a migration no longer leaves the job waiting, and forcing off a VM that is starting ends the start with a clear message.
+  - Several actions on something that does not exist, is repeated or is in another state answered with an internal error; they now say what happens (404, 409 or 400).
+  - Batch clone ignored the option to start the clones, and it no longer makes linked clones unless asked.
+  - Deleting a group wiped the owner, tags and template flag of its instances.
+  - The RAM limit of the host also applies when editing a VM, and the installer accepts machines sold as 2 GB.
+  - The API refuses to clone a running VM at once, instead of taking the job and failing later.
+- **Fixes: migration between nodes**
+  - **A migration that copies the disks overwrote a disk of the destination with the same path**, even one of another VM. It is now refused, naming it.
+  - **A VM made from a cloud image on shared storage did not start on the other node**, because its disk depended on an image that only the first one had. Migrating it copies that part into the disk. New disks on a NAS are complete from the start.
+  - If the destination does not have the network of the VM, you are told before it starts. A VM that was off moved all the same and then did not start.
+  - The cloud-init CD, and with the VM off also its UEFI settings and TPM, go with it. They stayed on the first node.
+  - A migration that copies the disks deletes the ones of the source at the end, unless another VM uses them. A migration that fails leaves nothing on the destination.
+  - Migrating as shared a disk that is not gives a clear message.
+- **Fixes: cluster and HA**
+  - **HA could not be turned on for a VM whose DRBD volume was on fewer nodes than the cluster**, the usual case with three nodes and two copies. Only the nodes with a copy are used now.
+  - **Removing a node did not see that it held the other DRBD copy** with the version that comes with Debian and Ubuntu (8.4). It is refused if fewer than two would be left. The notices and the repair commands also work with that version.
+  - The agents that Pacemaker uses came only with the packages. WebKVM now always installs them, and the [HA guide](docs/runbooks/HA-CLUSTER.md) explains how to put the panel in HA.
+  - A node whose address had changed could not join again, and nothing said why. The wizard warns about addresses given by the router.
+  - A healthy cluster could be shown as degraded after lowering the copies of a resource.
+  - The reason why a VM cannot have HA now names the CD and the base image that are on one node only.
+- **Fixes: interface**
+  - **Dialogs lost what you had chosen or typed when the page refreshed**, every few seconds: create from template, import, move and migrate. In *Initialize disk*, the chosen disk could go back to the first of the list. The error of a failed migration was wiped too.
+  - Choosing a disk that already has data in *Initialize disk* proposes to mount it, not to format it.
+  - With the panel in HA, the migration dialog offered the node itself as the destination.
+- **Fixes: cloud-init and first boot** (tested with 16 images of 9 distributions, with DHCP and with a fixed address)
+  - **The fixed address chosen when creating a VM was not applied** on images that do not call their card `eth0`. It is now matched by MAC.
+  - **Debian 12 VMs did not read their configuration**: no user, password or name. Their kernel has no driver for the SATA drive that held it. It is now on a `virtio-scsi` one, which can also be added to a running VM.
+  - Debian 12 and Arch waited two minutes for the network on every boot. On Fedora, two network managers got in the way of each other and the packages of the first boot failed to install.
+  - **A clone running at the same time as its source got the same IP address.** The networks of WebKVM now tell each machine apart by its MAC, the existing ones too, and new VMs do the same on other networks if they use netplan (Ubuntu, and Debian 12 or later).
+  - **Applying cloud-init again to change the password did not change it**, and removed the fixed address. It now changes in a few seconds, also on a running VM, and the network stays as it is unless you ask for another one. A new network applies when the VM restarts.
+  - **Of several snippets, only the last one was applied**, and part of what WebKVM adds was lost. With YAML of your own all of them were ignored, and containers got none. They now add up, and what you write has priority.
+  - Your own YAML can really use `{{ .VM.User }}` and `{{ .VM.Hostname }}`, and a document that cannot be read is refused before creating anything.
+  - **Rocky Linux 8 and AlmaLinux 8 could not be deployed**: the download was refused once finished, because of an old size in the catalog.
+  - Built-in snippets: *Linux Security Hardened* really closes password access, the ones for WireGuard, QEMU Guest Agent and Beszel no longer fail (the Beszel one leaves its installer ready, because it needs the key of your hub) and the Docker one also works on Debian.
+  - **The password of a container without a user was lost**: the panel showed a user `ubuntu` that did not exist. It is now the one of `root`, and the panel says so.
+  - Alpine had no DNS with a fixed address, in VMs and containers, and its user could not log in because `bash` and `sudo` were missing.
+  - On openSUSE, `sudo` asked for the password of `root`, which nobody knows.
+  - SSH accepts the password on images that only took a key.
+  - Starting a VM while it was still being created left it without its configuration. It is now refused, with a message.
+- **Fixes: command line**
+  - These commands never worked: `vms clone`, `vms snapshot create`, `vms autostart`, `networks create`, `settings set`, `host disks probe --deep`, and `backup targets`, `jobs`, `schedules` and `run` with the name of a target.
+  - `tokens create` did not show the new token and `tokens list` printed an empty table.
+  - New: `storage download-iso`, and `vms create --image` to start from an image already in a pool.
+- **Other fixes**
+  - The web interface gives up on a request the server never answers, instead of waiting for ever, and no longer reports as failed the tasks that take over 10 minutes.
+  - **Notification channels were forgotten on every restart**: the settings are now kept in `notify-config.json` (0600). Configure the channels once more after updating.
+  - The SSH jail counted reading a host key (`ssh-keyscan`, monitoring, another WebKVM adding the node) as an attack and blocked that machine for an hour. Failed logins still count.
+  - SFTP targets accept a `known_hosts` line, and ask the server for the type of key that was pinned: `ssh-ed25519 SHA256:…` failed against servers that also have an ECDSA key.
+  - Forming a cluster on new Debian and Ubuntu nodes failed with `cluster_exists` because installing Pacemaker leaves an empty cluster behind. The installer and the wizard now set it aside.
+  - With a node that was off, the Nodes page took 6 seconds each time, and the instance list 3 seconds about once a minute. Nobody waits any longer for a node that is known to be down; it is checked in the background.
+  - Networks that were stopped appeared as active, and DHCP addresses that never expire showed a date in year 1.
+  - Three tabs of Settings and several task titles were not translated.
+  - A request with an ignored body and `Connection: close` could lose its answer.
+- **Reproducible release artifacts**: timestamps come from the tagged commit, and each release ships an Arch `PKGBUILD` with the checksum of its own tarball. The copy in the repository holds a placeholder that `makepkg` rejects.
 - **Security CI**: `govulncheck` runs in CI and in a weekly Security workflow; Go 1.26.12 and the updated `golang.org/x/*` modules are covered.
 - **Security baseline**: includes the v0.1.23-fix01 toolchain/dependency refresh (Go 1.26.12, `golang.org/x/net` 0.64.0, Vite 6.4.6).
-- **Verification and limits**: validated with Go short tests, race tests in CI, frontend unit + DOM tests, lint, Prettier, i18n symmetry, build and `govulncheck`; lab validation covered real KVM backup and cross-host restore with a cached base image plus isolated restore verification. Live mixed-version two-node upgrade, real S3/SFTP/PBS restore, and full browser E2E remain follow-up validation.
+- **Verification and limits**: validated with Go short tests, race tests in CI, frontend unit + DOM tests, lint, Prettier, i18n symmetry, build and `govulncheck`; lab validation covered real KVM backup and cross-host restore with a cached base image plus isolated restore verification. It also covered a real three-node Pacemaker cluster (SBD, DRBD), encrypted backups over SFTP and S3, backup and restore with Proxmox Backup Server, schedules for backups, snapshots, power and host updates fired by their own timetable, syslog over UDP, TCP and TLS, nodes with mixed versions, update and rollback with existing data, and the web interface in a browser. The Update button can only be tested once the release is published.
 
 ## [0.1.23-fix01] — 2026-12-18
 

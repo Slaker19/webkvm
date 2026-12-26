@@ -636,6 +636,8 @@ func TestNeedsCloudInit(t *testing.T) {
 		"provision": {ProvisionScript: "#!/bin/bash\n"},
 		"user-data": {CustomUserData: "#cloud-config\n"},
 		"snippet":   {SnippetID: "snip-1"},
+		"snippets":  {SnippetIDs: []string{"snip-1"}},
+		"resolved":  {SnippetData: []string{"#cloud-config\n"}},
 	} {
 		if !needsCloudInit(ci) {
 			t.Errorf("%s is delivered only by cloud-init, so it must require it", name)

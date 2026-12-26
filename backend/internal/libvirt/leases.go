@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"math"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -15,13 +18,180 @@ import (
 	"webkvm/internal/models"
 )
 
-// leaseFilePath returns the per-bridge dnsmasq leasefile path
-// configureBridgeDHCP writes (see its dhcp-leasefile= directive). Every
-// bridge gets its own file — without this, multiple per-bridge dnsmasq
-// instances would all fall back to dnsmasq's compiled-in default path
-// and stomp on each other's lease records.
+// Replaced by tests.
+var (
+	leaseDir   = "/var/lib/misc"
+	selinuxDir = "/sys/fs/selinux"
+)
+
+// newLeaseFile is where the DHCP of a bridge is told to keep its leases: a file
+// for each one, or they would all share the default one of dnsmasq. SELinux does
+// not let dnsmasq write in /etc, and without the file it does not start.
+func newLeaseFile(br string) string {
+	if _, err := os.Stat(filepath.Join(selinuxDir, "enforce")); err == nil {
+		return filepath.Join(leaseDir, "dnsmasq."+br+".leases")
+	}
+	return filepath.Join(bootDir, br+"-dnsmasq.leases")
+}
+
+func dhcpConfPath(br string) string { return filepath.Join(bootDir, br+"-dnsmasq.conf") }
+func dhcpUnitName(br string) string { return "webkvm-" + br + "-dnsmasq.service" }
+
+// dhcpOption returns the value of an option in the DHCP configuration of a
+// bridge.
+func dhcpOption(conf, option string) string {
+	for line := range strings.Lines(conf) {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), option+"="); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+// leaseFilePath is the lease file that the DHCP of a bridge uses.
 func leaseFilePath(br string) string {
-	return "/etc/webkvm/" + br + "-dnsmasq.leases"
+	if conf, err := os.ReadFile(dhcpConfPath(br)); err == nil { // lgtm[go/path-injection] - callers validate the name
+		if f := dhcpOption(string(conf), "dhcp-leasefile"); f != "" {
+			return f
+		}
+	}
+	return newLeaseFile(br)
+}
+
+// moveLeasesOutOfEtc fixes the DHCP that earlier versions left unable to start
+// on hosts with SELinux.
+func moveLeasesOutOfEtc() {
+	files, _ := filepath.Glob(filepath.Join(bootDir, "*-dnsmasq.conf"))
+	for _, f := range files {
+		br := strings.TrimSuffix(filepath.Base(f), "-dnsmasq.conf")
+		conf, err := os.ReadFile(f) // lgtm[go/path-injection] - listed from our folder
+		if err != nil || !safeBridgeName(br) {
+			continue
+		}
+		old, now := dhcpOption(string(conf), "dhcp-leasefile"), newLeaseFile(br)
+		if old == "" || filepath.Dir(old) != bootDir || old == now {
+			continue
+		}
+		if data, err := os.ReadFile(old); err == nil {
+			_ = os.WriteFile(now, data, 0o644) // lgtm[go/path-injection] - name checked above
+		}
+		if err := os.WriteFile(f, []byte(strings.Replace(string(conf), "dhcp-leasefile="+old, "dhcp-leasefile="+now, 1)), 0o644); err != nil {
+			slog.Default().Warn("network_dhcp_not_fixed", "bridge", br, "err", err)
+			continue
+		}
+		_ = os.Remove(old)
+		// Without its bridge, whoever makes it starts it.
+		if isLinuxBridge(br) {
+			if err := startDHCP(br); err != nil {
+				slog.Default().Warn("network_dhcp_not_fixed", "bridge", br, "err", err)
+				continue
+			}
+		}
+		slog.Default().Info("network_dhcp_fixed", "bridge", br, "leases", now)
+	}
+}
+
+// onlyByMAC makes the DHCP tell its guests apart by their MAC. By default it uses
+// the identifier that they send, and systemd-networkd makes it from the machine-id:
+// a clone got the address of the VM that it comes from.
+const onlyByMAC = "dhcp-ignore-clid\n"
+
+// dhcpKnowsByMAC tells whether dnsmasq has the option: RHEL 8 has 2.79, too old.
+func dhcpKnowsByMAC() bool {
+	out, _ := bootRunner.RunWithTimeout("dnsmasq", bootTimeout, "--help")
+	return strings.Contains(string(out), "--"+strings.TrimSpace(onlyByMAC))
+}
+
+// identifyGuestsByMAC puts the option in the DHCP of the networks made by earlier
+// versions. The guests keep their address.
+func identifyGuestsByMAC() {
+	files, _ := filepath.Glob(filepath.Join(bootDir, "*-dnsmasq.conf"))
+	known := false
+	for _, f := range files {
+		br := strings.TrimSuffix(filepath.Base(f), "-dnsmasq.conf")
+		before, err := os.ReadFile(f) // lgtm[go/path-injection] - listed from our folder
+		if err != nil || !safeBridgeName(br) || strings.Contains(string(before), onlyByMAC) {
+			continue
+		}
+		if known = known || dhcpKnowsByMAC(); !known {
+			return
+		}
+		conf := strings.TrimRight(string(before), "\n") + "\n" + onlyByMAC
+		if err := os.WriteFile(f, []byte(conf), 0o644); err != nil {
+			slog.Default().Warn("network_dhcp_not_fixed", "bridge", br, "err", err)
+			continue
+		}
+		if !isLinuxBridge(br) { // whoever makes the bridge starts its DHCP
+			continue
+		}
+		_, _ = bootRunner.RunWithTimeout("systemctl", bootTimeout, "stop", dhcpUnitName(br))
+		if data, err := os.ReadFile(leaseFilePath(br)); err == nil {
+			_ = os.WriteFile(leaseFilePath(br), []byte(lastLeasePerMAC(string(data))), 0o644)
+		}
+		if err := startDHCP(br); err != nil {
+			slog.Default().Warn("network_dhcp_not_fixed", "bridge", br, "err", err)
+			if os.WriteFile(f, before, 0o644) == nil {
+				_ = startDHCP(br)
+			}
+			continue
+		}
+		slog.Default().Info("network_dhcp_by_mac", "bridge", br)
+	}
+}
+
+// lastLeasePerMAC drops the older leases of each guest. The first boot can take one
+// with another identifier, and the DHCP could then prefer its address to the one
+// in use.
+func lastLeasePerMAC(leases string) string {
+	type lease struct {
+		expiry int64
+		line   string
+	}
+	last := map[string]lease{}
+	var order []string
+	for line := range strings.Lines(leases) {
+		fields := strings.Fields(line)
+		if len(fields) < 4 {
+			continue
+		}
+		expiry, err := strconv.ParseInt(fields[0], 10, 64)
+		if err != nil {
+			continue
+		}
+		if expiry == 0 { // never expires
+			expiry = math.MaxInt64
+		}
+		old, seen := last[fields[1]]
+		if !seen {
+			order = append(order, fields[1])
+		}
+		if !seen || expiry > old.expiry {
+			last[fields[1]] = lease{expiry, strings.TrimSpace(line) + "\n"}
+		}
+	}
+	var out strings.Builder
+	for _, mac := range order {
+		out.WriteString(last[mac].line)
+	}
+	return out.String()
+}
+
+// dhcpSettles is how long the DHCP of a bridge has to be up to be taken as
+// started: with a bad configuration it stops at once. Replaced by tests.
+var dhcpSettles = 700 * time.Millisecond
+
+// startDHCP starts the DHCP of a bridge, or starts it again.
+func startDHCP(br string) error {
+	unit := dhcpUnitName(br)
+	if out, err := bootRunner.RunWithTimeout("systemctl", bootTimeout, "restart", unit); err != nil {
+		return fmt.Errorf("start the DHCP of %q: %w (%s)", br, err, strings.TrimSpace(string(out)))
+	}
+	time.Sleep(dhcpSettles)
+	if _, err := bootRunner.RunWithTimeout("systemctl", bootTimeout, "is-active", "--quiet", unit); err != nil {
+		why, _ := bootRunner.RunWithTimeout("journalctl", bootTimeout, "-u", unit, "-t", "dnsmasq", "-n", "3", "-o", "cat", "--no-pager")
+		return fmt.Errorf("the DHCP of %q does not stay up: %s", br, strings.Join(strings.FieldsFunc(string(why), func(r rune) bool { return r == '\n' }), "; "))
+	}
+	return nil
 }
 
 // parseLeases parses dnsmasq leasefile content from an io.Reader: one lease per line,

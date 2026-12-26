@@ -281,9 +281,7 @@
               />
               <LocalFolderBrowser onSelect={(p) => (poolPath = p)} />
               <p class="text-[11px] text-muted-foreground mt-1">
-                {@html t('storage.absolutePathHint', {
-                  name: `<code class="text-foreground font-mono">/mnt/${poolName || 'mi-disco'}</code>`,
-                })}
+                {t('storage.absolutePathHint', { name: poolName || 'disk' })}
               </p>
             </div>
           {/if}

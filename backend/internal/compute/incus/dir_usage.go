@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"webkvm/internal/safego"
 )
 
 // A dir pool's real content has to be measured: Incus reports a null usage
@@ -50,20 +52,26 @@ func dirUsageBytes(root string) (int64, bool) {
 	}
 	dirUsageCache.Unlock()
 
-	// A pool whose directory is gone (a disk that failed to mount) must not
-	// report "0 B used" as a fact.
-	if _, err := os.Stat(root); err != nil {
-		return 0, false
-	}
-	bytes, ok := walkDirBytes(root, dirUsageBudget, dirUsageMaxItems)
-	if !ok {
-		return 0, false
-	}
-	dirUsageCache.Lock()
-	dirUsageCache.m[root] = dirUsageEntry{bytes: bytes, at: time.Now()}
-	dirUsageCache.Unlock()
-	return bytes, true
+	// The walk cannot stop itself while a file of a share does not answer.
+	bytes, err := dirUsageWalks.Ask(root, dirUsageBudget+time.Second, func() (int64, error) {
+		// A pool whose directory is gone (a disk that failed to mount) must not
+		// report "0 B used" as a fact.
+		if _, err := os.Stat(root); err != nil {
+			return 0, err
+		}
+		bytes, ok := walkDirBytes(root, dirUsageBudget, dirUsageMaxItems)
+		if !ok {
+			return 0, errDirUsageBudget
+		}
+		dirUsageCache.Lock()
+		dirUsageCache.m[root] = dirUsageEntry{bytes: bytes, at: time.Now()}
+		dirUsageCache.Unlock()
+		return bytes, nil
+	})
+	return bytes, err == nil
 }
+
+var dirUsageWalks safego.Group[int64]
 
 func walkDirBytes(root string, budget time.Duration, maxItems int) (int64, bool) {
 	deadline := time.Now().Add(budget)

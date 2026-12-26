@@ -114,6 +114,25 @@ export const auth = {
     }
   },
 
+  // Pick up a role or avatar changed on the server while the app is open.
+  // A 401 is handled by request(); any other failure keeps the current
+  // state, because being offline says nothing about the session.
+  async revalidate() {
+    if (statusState !== STATUS.IN) return;
+    let u;
+    try {
+      u = await api.me();
+    } catch {
+      return;
+    }
+    // Signed out, or signed in as someone else, while the request ran.
+    if (statusState !== STATUS.IN) return;
+    if (u.username !== userState || u.role !== roleState) {
+      auth.setSession(u.username, u.role, u.must_change_password);
+    }
+    if ((u.avatar || '') !== avatarState) auth.setAvatar(u.avatar);
+  },
+
   // Expired/invalid session: clear local state and bounce to /login.
   // The "session expired" banner is only meaningful when there WAS a
   // session: a signed-in user whose requests start failing, or a reload
@@ -219,26 +238,61 @@ function routeRemoteVMDetail(path) {
   return `${path}${path.includes('?') ? '&' : '?'}${sel}`;
 }
 
+// How long a request may take before the page stops waiting. Reads answer in
+// seconds, so a longer silence means a hung server; changes may legitimately
+// last as long as the server allows an ordinary request to (30 min). A slow
+// read says so with `timeoutMs`, and so does what moves whole disks, which the
+// server lets run for as long as sysutil.DiskTimeout.
+const READ_TIMEOUT_MS = 2 * 60 * 1000;
+const LONG_TIMEOUT_MS = 31 * 60 * 1000;
+const DISK_TIMEOUT_MS = 24 * 60 * 60 * 1000;
+
 async function request(path, opts = {}) {
   path = routeRemoteVMDetail(path);
-  const { credentialCheck = false, skipAuthRedirect = false, ...fetchOpts } = opts;
+  const { credentialCheck = false, skipAuthRedirect = false, timeoutMs, ...fetchOpts } = opts;
   const method = (fetchOpts.method || 'GET').toUpperCase();
+  const limit = timeoutMs ?? (UNSAFE_METHODS.includes(method) ? LONG_TIMEOUT_MS : READ_TIMEOUT_MS);
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, limit);
+  const signal = fetchOpts.signal
+    ? AbortSignal.any([fetchOpts.signal, controller.signal])
+    : controller.signal;
   const headers = { 'Content-Type': 'application/json', ...fetchOpts.headers };
   // V13-SEC-01: cookie session + double-submit CSRF on mutations.
   if (UNSAFE_METHODS.includes(method) && csrfState) headers['X-CSRF-Token'] = csrfState;
 
-  const res = await fetch(`${BASE}${path}`, {
-    ...fetchOpts,
-    method,
-    headers,
-    credentials: 'include',
-  });
+  let res;
+  let text;
+  try {
+    res = await fetch(`${BASE}${path}`, {
+      ...fetchOpts,
+      method,
+      headers,
+      credentials: 'include',
+      signal,
+    });
+    text = await res.text().catch((err) => {
+      if (timedOut) throw err;
+      return '';
+    });
+  } catch (err) {
+    if (timedOut) throw new ApiError(t('apiErrors.requestTimeout'), 0, 'timeout');
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 
   if (res.status === 401 && (credentialCheck || skipAuthRedirect)) {
-    const body = await res
-      .clone()
-      .json()
-      .catch(() => ({}));
+    let body = {};
+    try {
+      body = JSON.parse(text);
+    } catch {
+      // Not JSON: treated as an unknown 401.
+    }
     const isCredential =
       typeof credentialCheck === 'function' ? credentialCheck(body) : credentialCheck;
     if (isCredential || skipAuthRedirect) {
@@ -266,7 +320,6 @@ async function request(path, opts = {}) {
     throw new ApiError('Session expired', 401, 'unauthorized');
   }
 
-  const text = await res.text().catch(() => '');
   let data;
   try {
     data = JSON.parse(text);
@@ -434,7 +487,12 @@ export const api = {
   getVM: (id, node, hv) => request(`/vms/${id}${nodeQuery(node, hv)}`),
   listIncusProfiles: () => request('/vms/incus-profiles'),
   listIncusImages: () => request('/vms/incus-images'),
-  createVM: (data) => request('/vms', { method: 'POST', body: JSON.stringify(data) }),
+  createVM: (data) =>
+    request('/vms', {
+      method: 'POST',
+      body: JSON.stringify(data),
+      timeoutMs: DISK_TIMEOUT_MS,
+    }),
   updateVM: (id, data) => request(`/vms/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   deleteVM: (id, withDisks = false, node, hv) =>
     request(`/vms/${id}${withDisks ? `?disks=true${nodeParams(node, hv)}` : nodeQuery(node, hv)}`, {
@@ -463,21 +521,25 @@ export const api = {
     request(`/vms/${encodeURIComponent(id)}/move${nodeQuery(node, hv)}`, {
       method: 'POST',
       body: JSON.stringify({ target_member: targetMember, live: !!live }),
+      timeoutMs: DISK_TIMEOUT_MS,
     }),
   evacuateIncusMember: (name, mode = '', force = false) =>
     request(`/cluster/members/${encodeURIComponent(name)}/evacuate`, {
       method: 'POST',
       body: JSON.stringify({ ...(mode ? { mode } : {}), ...(force ? { force: true } : {}) }),
+      timeoutMs: DISK_TIMEOUT_MS,
     }),
   restoreIncusMember: (name, force = false) =>
     request(`/cluster/members/${encodeURIComponent(name)}/restore`, {
       method: 'POST',
       body: JSON.stringify(force ? { force: true } : {}),
+      timeoutMs: DISK_TIMEOUT_MS,
     }),
   migrateVM: (id, sourceNode, destNode, live = false, sharedStorage = false) =>
     request(`/vms/${id}/migrate${nodeQuery(sourceNode)}`, {
       method: 'POST',
       body: JSON.stringify({ node: destNode, live, shared_storage: sharedStorage }),
+      timeoutMs: DISK_TIMEOUT_MS,
     }),
   preflightMigrateVM: (id, sourceNode, destNode, live = true, sharedStorage = false) =>
     request(`/vms/${id}/migrate/preflight${nodeQuery(sourceNode)}`, {
@@ -505,9 +567,15 @@ export const api = {
       body: JSON.stringify(data),
     }),
   deleteSnapshot: (vmId, sid, node, hv) =>
-    request(`/vms/${vmId}/snapshots/${sid}${nodeQuery(node, hv)}`, { method: 'DELETE' }),
+    request(`/vms/${vmId}/snapshots/${sid}${nodeQuery(node, hv)}`, {
+      method: 'DELETE',
+      timeoutMs: DISK_TIMEOUT_MS,
+    }),
   revertSnapshot: (vmId, sid, node, hv) =>
-    request(`/vms/${vmId}/snapshots/${sid}/revert${nodeQuery(node, hv)}`, { method: 'POST' }),
+    request(`/vms/${vmId}/snapshots/${sid}/revert${nodeQuery(node, hv)}`, {
+      method: 'POST',
+      timeoutMs: DISK_TIMEOUT_MS,
+    }),
   getVMFirewall: (vmId) => request(`/vms/${vmId}/firewall`),
   setVMFirewall: (vmId, data) =>
     request(`/vms/${vmId}/firewall`, { method: 'PUT', body: JSON.stringify(data) }),
@@ -517,7 +585,11 @@ export const api = {
     request(`/vms/${vmId}/unset-template${nodeQuery(node, hv)}`, { method: 'POST' }),
   listTemplates: () => request('/templates'),
   instantiateTemplate: (id, data) =>
-    request(`/templates/${id}/instantiate`, { method: 'POST', body: JSON.stringify(data) }),
+    request(`/templates/${id}/instantiate`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+      timeoutMs: DISK_TIMEOUT_MS,
+    }),
   listAppliances: () => request('/appliances'),
   deployAppliance: (id, data) =>
     request(`/appliances/${id}/deploy`, { method: 'POST', body: JSON.stringify(data) }),
@@ -738,6 +810,7 @@ export const api = {
 
   getDownloadJob: (jobId) => request(`/storage/jobs/${jobId}`),
   verifyAudit: () => request('/audit/verify'),
+  auditForward: () => request('/audit/forward'),
   pauseDownloadJob: (jobId) =>
     request(`/storage/jobs/${encodeURIComponent(jobId)}/pause`, { method: 'POST' }),
   resumeDownloadJob: (jobId) =>
@@ -765,7 +838,7 @@ export const api = {
   // display a real progress bar in the UI.
   waitJob: async (jobId, opts = {}) => {
     const delay = opts.delay ?? 800;
-    const timeout = opts.timeout ?? 10 * 60 * 1000;
+    const timeout = opts.timeout ?? DISK_TIMEOUT_MS;
     const started = Date.now();
     const taskId = 'async:' + jobId;
 
@@ -1171,7 +1244,7 @@ export const api = {
       let msg = `HTTP ${res.status}`;
       try {
         const j = await res.json();
-        if (j.error) msg = j.error;
+        msg = localizedApiErrorMessage(j, msg);
       } catch {
         /* ignore: non-JSON response */
       }
@@ -1235,12 +1308,9 @@ export const api = {
       xhr.open('POST', `${BASE}/vms/import`);
       xhr.withCredentials = true;
       if (csrfState) xhr.setRequestHeader('X-CSRF-Token', csrfState);
-      // Imports can take many minutes for multi-GB archives (upload
-      // + extract + libvirt define). 30 minutes covers a 5 GB file
-      // on a slow link with margin. Without this, the browser's
-      // default XHR timeout (~0 = none) means a hung server would
-      // only surface via the generic onerror handler.
-      xhr.timeout = 30 * 60 * 1000;
+      // The browser has no limit of its own, so a hung server would never
+      // surface.
+      xhr.timeout = DISK_TIMEOUT_MS;
       xhr.onload = () => {
         if (xhr.status === 401) {
           auth.onUnauthorized();
@@ -1264,7 +1334,7 @@ export const api = {
           reject(new ApiError(msg, xhr.status, 'import_failed'));
         }
       };
-      xhr.ontimeout = () => reject(new ApiError('Import timed out (30 min)', 0, 'timeout'));
+      xhr.ontimeout = () => reject(new ApiError(t('apiErrors.requestTimeout'), 0, 'timeout'));
       xhr.onerror = () => reject(new ApiError('Network error', 0, 'network'));
       xhr.onabort = () => reject(new ApiError('Import aborted', 0, 'aborted'));
       xhr.send(formData);
@@ -1328,6 +1398,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
       skipAuthRedirect: true,
+      timeoutMs: DISK_TIMEOUT_MS,
     }),
 
   // --- boot ---
@@ -1350,7 +1421,7 @@ export const api = {
   },
   systemRestart: () => request('/system/restart', { method: 'POST' }),
   systemUpdate: () => request('/system/update', { method: 'POST' }),
-  systemBackup: () => request('/system/backup', { method: 'POST' }),
+  systemBackup: () => request('/system/backup', { method: 'POST', timeoutMs: DISK_TIMEOUT_MS }),
   systemBackups: () => request('/system/backups'),
 
   // --- Settings (config store) ---
@@ -1672,7 +1743,9 @@ export const api = {
       body: JSON.stringify({ config: true }),
     }),
   verifyBackup: (id, filename) =>
-    request(`/backup/targets/${id}/verify?filename=${encodeURIComponent(filename)}`),
+    request(`/backup/targets/${id}/verify?filename=${encodeURIComponent(filename)}`, {
+      timeoutMs: LONG_TIMEOUT_MS,
+    }),
   restoreBackup: (id, filename) =>
     request(`/backup/targets/${id}/restore`, {
       method: 'POST',
@@ -1722,7 +1795,20 @@ export const api = {
     request(`/backup/targets/${id}/restore-as-vm`, {
       method: 'POST',
       body: JSON.stringify(payload),
+      timeoutMs: DISK_TIMEOUT_MS,
     }),
+  // Reading single files out of a backup (see BackupFileBrowser.svelte).
+  openBackupBrowse: (payload) =>
+    request('/backup/browse', { method: 'POST', body: JSON.stringify(payload) }),
+  getBackupBrowse: (sid) => request(`/backup/browse/${encodeURIComponent(sid)}`),
+  closeBackupBrowse: (sid) =>
+    request(`/backup/browse/${encodeURIComponent(sid)}`, { method: 'DELETE', keepalive: true }),
+  listBackupBrowse: (sid, path) =>
+    request(`/backup/browse/${encodeURIComponent(sid)}/files?path=${encodeURIComponent(path)}`, {
+      timeoutMs: LONG_TIMEOUT_MS,
+    }),
+  backupBrowseDownloadUrl: (sid, path) =>
+    `${BASE}/backup/browse/${encodeURIComponent(sid)}/download?path=${encodeURIComponent(path)}`,
   listBackupSchedules: () => request('/backup/schedules'),
   backupVerifyResults: () => request('/backup/verify-results'),
   createBackupSchedule: (data) =>

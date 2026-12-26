@@ -139,14 +139,17 @@ func TestCheckChainInside(t *testing.T) {
 	mk(t, "create", "-f", "qcow2", base, "1M")
 	ov := filepath.Join(pool, "vm.qcow2")
 	mk(t, "create", "-f", "qcow2", "-b", base, "-F", "qcow2", ov)
-	if err := CheckChainInside(context.Background(), ov, "qcow2", pool); err != nil {
+	if err := CheckChainInside(context.Background(), ov, "qcow2", pool, []string{ov, base}); err != nil {
 		t.Fatalf("legit chain rejected: %v", err)
+	}
+	if err := CheckChainInside(context.Background(), ov, "qcow2", pool, []string{ov}); err == nil {
+		t.Fatal("disk backed by the image of another VM accepted")
 	}
 	hostfile := filepath.Join(outside, "secret")
 	os.WriteFile(hostfile, make([]byte, 4096), 0o600)
 	evil := filepath.Join(pool, "evil.qcow2")
 	mk(t, "create", "-f", "qcow2", "-b", hostfile, "-F", "raw", evil)
-	if err := CheckChainInside(context.Background(), evil, "qcow2", pool); err == nil {
+	if err := CheckChainInside(context.Background(), evil, "qcow2", pool, []string{evil, hostfile}); err == nil {
 		t.Fatal("chain leaving the pool accepted")
 	}
 }

@@ -46,6 +46,7 @@ func openForWrapper(uri string) (*libvirt.Connect, func(), error) {
 func NewRemoteConnector(uri string) (*Connector, error) {
 	c := NewConnector(uri, nil)
 	if err := c.Open(); err != nil {
+		c.abandon()
 		return nil, errors.New("remote libvirt connection failed")
 	}
 	return c, nil
@@ -80,6 +81,22 @@ func migrateFlagsClient(live, sharedStorage bool) libvirt.DomainMigrateFlags {
 // destination may be any node, including the local one.
 func (c *Connector) MigrateDomainTo(dest *Connector, id string, live, sharedStorage bool) error {
 	return c.MigrateDomainVia(context.Background(), dest, id, live, sharedStorage, "")
+}
+
+func (c *Connector) checkStopped(id string) error {
+	dom, err := c.lookupDomain(id)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dom.Free() }()
+	state, _, err := dom.GetState()
+	if err != nil {
+		return err
+	}
+	if state != libvirt.DOMAIN_SHUTOFF {
+		return errors.New("offline migration requires a stopped VM")
+	}
+	return nil
 }
 
 // MigrationURI is the data-channel URI the SOURCE node must dial to reach the
@@ -159,12 +176,8 @@ func (c *Connector) MigrateDomainVia(ctx context.Context, dest *Connector, id st
 		return errors.New("destination connection lost")
 	}
 	if !live {
-		state, _, err := dom.GetState()
-		if err != nil {
+		if err := c.checkStopped(id); err != nil {
 			return err
-		}
-		if state != libvirt.DOMAIN_SHUTOFF {
-			return errors.New("offline migration requires a stopped VM")
 		}
 	}
 	if sharedStorage {
@@ -180,8 +193,8 @@ func (c *Connector) MigrateDomainVia(ctx context.Context, dest *Connector, id st
 		if err != nil {
 			return err
 		}
-		if !migrationDisksShared(vm.Disks, src, dst) {
-			return errors.New("shared migration requires all disks on matching active netfs exports")
+		if disk, ok := migrationDisksShared(vm.Disks, src, dst); !ok {
+			return fmt.Errorf("%w: %s", ErrMigrationNotShared, disk)
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -189,6 +202,9 @@ func (c *Connector) MigrateDomainVia(ctx context.Context, dest *Connector, id st
 	}
 	if live {
 		if err := c.checkLiveMigrationCPU(dconn, dom); err != nil {
+			return err
+		}
+		if err := migrationFilesAnswer(c, dest, dom); err != nil {
 			return err
 		}
 	}
@@ -204,7 +220,13 @@ func (c *Connector) MigrateDomainVia(ctx context.Context, dest *Connector, id st
 		err   error
 	}
 	done := make(chan result, 1)
+	// Of its own: nobody may be waiting for the call any more when it returns.
+	if err := errors.Join(dom.Ref(), dconn.Ref()); err != nil {
+		return err
+	}
 	go func() {
+		defer func() { _, _ = dconn.Close() }()
+		defer func() { _ = dom.Free() }()
 		moved, err := dom.Migrate(dconn, migrateFlagsClient(live, sharedStorage), "", miguri, 0)
 		done <- result{moved, err}
 	}()
@@ -212,10 +234,21 @@ func (c *Connector) MigrateDomainVia(ctx context.Context, dest *Connector, id st
 	select {
 	case r = <-done:
 	case <-ctx.Done():
-		// AbortJob makes the blocked Migrate return; wait for it so the
-		// domain handle is not freed under a running call.
-		_ = dom.AbortJob()
-		r = <-done
+		// This makes the blocked Migrate return, unless QEMU waits for a
+		// server that is off.
+		aborted := make(chan struct{})
+		if err := dom.Ref(); err == nil {
+			go func() {
+				defer close(aborted)
+				defer func() { _ = dom.Free() }()
+				_ = dom.AbortJob()
+			}()
+		}
+		select {
+		case r = <-done:
+		case <-time.After(abortWait):
+			r.err = errors.New("libvirt does not stop the migration")
+		}
 		// A successful migration wins a race with cancellation.
 		if r.err != nil {
 			r.err = errors.Join(ctx.Err(), r.err)
@@ -228,6 +261,29 @@ func (c *Connector) MigrateDomainVia(ctx context.Context, dest *Connector, id st
 		r.moved.Free()
 	}
 	return nil
+}
+
+// abortWait is how long a migration may take to stop.
+const abortWait = 30 * time.Second
+
+// migrationFilesAnswer returns an error if either node would wait for the server
+// of a disk, an ISO or a shared folder of the VM.
+func migrationFilesAnswer(src, dest *Connector, dom *libvirt.Domain) error {
+	if err := src.disksAnswer(dom, true); err != nil {
+		return err
+	}
+	if dest.isRemote() {
+		return nil
+	}
+	desc, err := dom.GetXMLDesc(0)
+	if err != nil {
+		return err
+	}
+	files, _, err := dest.domainFiles(desc, true)
+	if err != nil {
+		return err
+	}
+	return filesAnswer(files...)
 }
 
 // checkLiveMigrationCPU rejects a live migration when the source guest CPU
@@ -346,6 +402,19 @@ func (c *Connector) MigrateDomain(destURI, id string, live, sharedStorage bool) 
 	defer dom.Free()
 
 	return dom.MigrateToURI(destURI, migrateFlags(live, sharedStorage), "", 0)
+}
+
+// HostMemoryMB is the total RAM of the host behind this connection, or 0 when
+// it cannot be read.
+func (c *Connector) HostMemoryMB() int64 {
+	if err := c.ensureConnected(); err != nil {
+		return 0
+	}
+	info, err := c.conn.GetNodeInfo()
+	if err != nil {
+		return 0
+	}
+	return int64(info.Memory / 1024)
 }
 
 // HostResources reports a node's CPU count and free/total RAM, read from the
@@ -525,31 +594,38 @@ func NewRemoteConnectorContext(ctx context.Context, uri string) (*Connector, err
 	}
 }
 
-func migrationDisksShared(disks []models.DiskInfo, src, dst []models.StoragePool) bool {
+// ErrMigrationNotShared is a disk or a CD that the destination does not have.
+var ErrMigrationNotShared = errors.New("not on storage that both nodes share")
+
+// migrationDisksShared returns the first disk that the nodes do not share.
+func migrationDisksShared(disks []models.DiskInfo, src, dst []models.StoragePool) (string, bool) {
 	count := 0
 	for _, d := range disks {
-		if d.Device == "cdrom" && d.Source == "" {
+		if d.Device == "cdrom" && (d.Source == "" || isSeed(d.Source)) { // takeFiles takes the seeds
 			continue
 		}
-		if !filepath.IsAbs(d.Source) {
-			return false
-		}
-		matched := false
-		for _, p := range src {
-			if p.Type != "netfs" || p.State != "active" || p.SourceHost == "" || p.SourceDir == "" || !filepath.IsAbs(p.Path) || !strings.HasPrefix(filepath.Clean(d.Source), filepath.Clean(p.Path)+"/") {
-				continue
-			}
-			for _, q := range dst {
-				if q.Type == "netfs" && q.State == "active" && filepath.Clean(q.Path) == filepath.Clean(p.Path) && q.SourceHost == p.SourceHost && q.SourceDir == p.SourceDir {
-					matched = true
-					break
-				}
-			}
-		}
-		if !matched {
-			return false
+		if !sharedPath(d.Source, src, dst) {
+			return d.Source, false
 		}
 		count++
 	}
-	return count > 0
+	return "the VM has no disks", count > 0
+}
+
+// sharedPath reports whether both nodes have the file, on the same export.
+func sharedPath(path string, src, dst []models.StoragePool) bool {
+	if !filepath.IsAbs(path) {
+		return false
+	}
+	for _, p := range src {
+		if p.Type != "netfs" || p.State != "active" || p.SourceHost == "" || p.SourceDir == "" || !filepath.IsAbs(p.Path) || !strings.HasPrefix(filepath.Clean(path), filepath.Clean(p.Path)+"/") {
+			continue
+		}
+		for _, q := range dst {
+			if q.Type == "netfs" && q.State == "active" && filepath.Clean(q.Path) == filepath.Clean(p.Path) && q.SourceHost == p.SourceHost && q.SourceDir == p.SourceDir {
+				return true
+			}
+		}
+	}
+	return false
 }

@@ -81,8 +81,9 @@ func TestPoolCircuitBreakerAndRecovery(t *testing.T) {
 		}
 		return &Connector{uri: uri}, nil
 	})
-	now := time.Now()
-	p.now = func() time.Time { return now }
+	start := time.Now()
+	var elapsed atomic.Int64
+	p.now = func() time.Time { return start.Add(time.Duration(elapsed.Load())) }
 	n := remoteNode("n1")
 	_, err := p.Connector(context.Background(), n)
 	if !errors.Is(err, ErrSSHAuthDenied) {
@@ -99,7 +100,7 @@ func TestPoolCircuitBreakerAndRecovery(t *testing.T) {
 	if calls.Load() != 1 {
 		t.Fatalf("breaker did not skip connects: %d", calls.Load())
 	}
-	now = now.Add(16 * time.Second)
+	elapsed.Store(int64(16 * time.Second))
 	fail.Store(false)
 	if _, err := p.Connector(context.Background(), n); err != nil {
 		t.Fatal(err)
@@ -207,6 +208,37 @@ func TestPoolIdleEviction(t *testing.T) {
 	if p.Status("n1").State != PoolStateClosed {
 		t.Fatal("idle connection not evicted")
 	}
+
+	// A migration may take hours.
+	_, release, err := p.hold(context.Background(), remoteNode("n1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(5 * time.Hour)
+	p.evictIdle()
+	if p.Status("n1").State != PoolStateOpen {
+		t.Fatal("connection evicted while in use")
+	}
+	release()
+	now = now.Add(11 * time.Minute)
+	p.evictIdle()
+	if p.Status("n1").State != PoolStateClosed {
+		t.Fatal("connection not evicted after its use")
+	}
+}
+
+// An Open that nobody waits for any more must not leave its connection open.
+func TestAbandonedConnectorStaysClosed(t *testing.T) {
+	c := testHost(t)
+	c.abandon()
+	if err := c.open(); err == nil || c.Get() != nil {
+		t.Fatalf("open = %v, with a connection: %v", err, c.Get() != nil)
+	}
+	c.abandoned = false
+	if err := c.open(); err != nil || c.Get() == nil {
+		t.Fatalf("open = %v", err)
+	}
+	c.Close()
 }
 
 func TestPoolBuildURIErrorsAreTypedAndLocalSkipsBuild(t *testing.T) {

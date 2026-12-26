@@ -218,11 +218,11 @@ func TestBackingFileOfResolvesRelative(t *testing.T) {
 		"-b", "base.qcow2", "-F", "qcow2", clone, "8M").CombinedOutput(); err != nil {
 		t.Skipf("relative backing not supported here: %v: %s", err, out)
 	}
-	if got := backingFileOf(clone); got != base {
-		t.Errorf("backingFileOf = %q, want %q", got, base)
+	if got, err := backingFileOf(clone); got != base || err != nil {
+		t.Errorf("backingFileOf = %q, %v, want %q", got, err, base)
 	}
-	if got := backingFileOf(base); got != "" {
-		t.Errorf("an image with no backing file returned %q", got)
+	if got, err := backingFileOf(base); got != "" || err != nil {
+		t.Errorf("an image with no backing file returned %q, %v", got, err)
 	}
 }
 

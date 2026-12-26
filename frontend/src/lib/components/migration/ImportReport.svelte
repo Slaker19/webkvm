@@ -1,5 +1,6 @@
 <script>
   import { navigate } from '$lib/router.svelte.js';
+  import { importWarning } from '$lib/apiErrors.js';
   import { t } from '$lib/i18n.svelte.js';
   import { Button } from '$lib/components/ui/button';
   import { Badge } from '$lib/components/ui/badge';
@@ -27,7 +28,7 @@
     };
 
     for (const it of doneItems) {
-      for (const w of it.warnings || []) push(w);
+      for (const w of it.warnings || []) push(importWarning(w));
     }
     if (doneItems.some((it) => (it.guest?.snapshots || 0) > 0)) {
       push(t('migration.limitSnapshots'));

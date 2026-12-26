@@ -12,12 +12,13 @@ import (
 	"webkvm/internal/ha"
 	"webkvm/internal/models"
 	"webkvm/internal/nodes"
+	"webkvm/internal/sysutil"
 )
 
 const sampleDomainXML = `<domain type="kvm"><name>web</name><devices>
-<disk type="file" device="disk"><source file="/mnt/vm/web.qcow2"/></disk>
+<disk type="file" device="disk"><driver type="qcow2"/><source file="/mnt/vm/web.qcow2"/></disk>
 <disk type="file" device="cdrom"><source file="/isos/a.iso"/></disk>
-<disk type="block" device="disk"><source dev="/dev/vg0/data"/></disk>
+<disk type="block" device="disk"><driver type="raw"/><source dev="/dev/vg0/data"/></disk>
 <disk type="network" device="disk"><source protocol="rbd" name="pool/img"/></disk>
 <disk type="file" device="cdrom"/>
 <interface type="bridge"><source bridge="br0"/></interface>
@@ -54,17 +55,18 @@ func (f *fakeIncusSecondary) HAInspector(_ context.Context, project, _ string) (
 }
 
 func TestParseDomainFacts(t *testing.T) {
-	disks, bridges, networks, err := parseDomainFacts(sampleDomainXML)
+	got, err := parseDomainFacts(sampleDomainXML)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"/mnt/vm/web.qcow2", "/isos/a.iso", "/dev/vg0/data", "rbd:pool/img"}; !reflect.DeepEqual(disks, want) {
-		t.Fatalf("disks = %v, want %v", disks, want)
+	want := domainFacts{qcow2: []string{"/mnt/vm/web.qcow2"},
+		disks: []string{"/mnt/vm/web.qcow2", "/dev/vg0/data", "rbd:pool/img"}, cds: []string{"/isos/a.iso"},
+		bridges: []string{"br0"}, networks: []string{"default"},
 	}
-	if !reflect.DeepEqual(bridges, []string{"br0"}) || !reflect.DeepEqual(networks, []string{"default"}) {
-		t.Fatalf("bridges=%v networks=%v", bridges, networks)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
 	}
-	if _, _, _, err := parseDomainFacts("<domain"); err == nil {
+	if _, err := parseDomainFacts("<domain"); err == nil {
 		t.Fatal("malformed XML must fail")
 	}
 }
@@ -90,7 +92,7 @@ func TestKVMFactsFromBackend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !got.Exists || !got.Running || got.XMLPath != real || len(got.DiskPaths) != 4 {
+	if !got.Exists || !got.Running || got.XMLPath != real || len(got.DiskPaths) != 3 || len(got.CDPaths) != 1 {
 		t.Fatalf("facts = %+v", got)
 	}
 	if !reflect.DeepEqual(got.Bridges, []string{"br0", "virbr0"}) {
@@ -156,5 +158,33 @@ func TestIncusFactsFindsProviderThroughCombinedOrDirectly(t *testing.T) {
 	}
 	if e := factsErr(compute.ErrNotImplemented, "Incus instance"); e.Status != 503 || e.Code != "facts_unavailable" {
 		t.Fatalf("%+v", e)
+	}
+}
+
+// A disk on the replicated volume that is built on an image outside of it does
+// not start on another node.
+func TestHADisksIncludeTheirBaseImage(t *testing.T) {
+	prev := sysutil.DefaultRunner
+	t.Cleanup(func() { sysutil.DefaultRunner = prev })
+	sysutil.DefaultRunner = &sysutil.MockCommandRunner{Handler: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		if len(args) < 5 || args[2] != "-f" || args[3] != "qcow2" || args[len(args)-1] == "/dev/vg0/data" {
+			t.Fatalf("unexpected probe %v", args)
+		}
+		switch args[len(args)-1] {
+		case "/mnt/vm/web.qcow2":
+			return []byte(`[{"filename":"/mnt/vm/web.qcow2","full-backing-filename":"/pool/base.qcow2"},{"filename":"/pool/base.qcow2"}]`), nil
+		case "/mnt/vm/own.qcow2":
+			return []byte(`[{"filename":"/mnt/vm/own.qcow2"}]`), nil
+		}
+		return nil, errors.New("unreadable")
+	}}
+	def, err := parseDomainFacts(sampleDomainXML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := withBases(context.Background(), def)
+	want := []string{"/mnt/vm/web.qcow2", "/dev/vg0/data", "rbd:pool/img", "/pool/base.qcow2"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v", got)
 	}
 }

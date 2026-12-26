@@ -1,18 +1,20 @@
 package libvirt
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"libvirt.org/go/libvirt"
 	"webkvm/internal/config"
+	"webkvm/internal/netfile"
 	"webkvm/internal/safego"
 )
 
@@ -27,11 +29,34 @@ var ErrDomainNotRunning = errors.New("the VM must be running to use the console"
 var ErrNoSerialDevice = errors.New("this VM has no serial console device; add one to its hardware to use the text console")
 
 type Connector struct {
-	uri      string
-	cfg      *config.Config
-	conn     *libvirt.Connect
-	mu       sync.RWMutex
-	purposes *PoolPurposeStore
+	uri         string
+	cfg         *config.Config
+	conn        *libvirt.Connect
+	storageConn *libvirt.Connect // see storage()
+	mu          sync.RWMutex
+	opening     safego.Group[struct{}]
+	purposes    *PoolPurposeStore
+	abandoned   bool     // see abandon
+	known       sync.Map // uuid -> models.VM, see stalled.go
+	disks       sync.Map // uuid -> *sync.RWMutex, see disk_lock.go
+	rootNames   sync.Map // path -> rootName, see domain_xml.go
+	forcedOff   sync.Map // uuid -> time.Time of the last ForceOffDomain
+	starts      sync.Map // uuid -> *atomic.Int32, see startsOf
+
+	// What pool_down.go keeps.
+	askPools safego.Group[[]poolRef]
+	askPool  safego.Group[poolRef]
+	askSize  safego.Group[int64]
+	askUsage safego.Group[int64]
+	starting safego.Group[struct{}]
+	removing safego.Group[struct{}]
+	deleting sync.Map // name -> nil, while DeletePool works
+	// stoppedPools has the names of the pools that libvirt stopped by itself.
+	stoppedPools sync.Map
+	lastPools    atomic.Pointer[poolList]
+	poolChanges  atomic.Uint64
+	lastUsage    sync.Map // pool -> int64
+
 	// keepAlive makes Open arm libvirt's client keepalive (pooled remote
 	// connections) so a silently dead SSH link is noticed in seconds.
 	keepAlive bool
@@ -79,32 +104,48 @@ func NewConnector(uri string, cfg *config.Config) *Connector {
 
 // IsConnected reports whether the libvirt connection is currently alive.
 // Safe to call from any goroutine.
-func (c *Connector) IsConnected() bool {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if c.conn == nil {
+func (c *Connector) IsConnected() bool { return isAlive(c.Get()) }
+
+func isAlive(conn *libvirt.Connect) bool {
+	if conn == nil {
 		return false
 	}
-	alive, err := c.conn.IsAlive()
+	alive, err := conn.IsAlive()
 	return err == nil && alive
 }
 
-// Open establishes the libvirt connection. Idempotent: if a connection
-// (even a dead one) is already held, it's closed first — this is what
-// lets ensureConnected below call Open again to recover from a
-// mid-runtime drop, not just the initial connect.
+// openWait is how long libvirt may take to accept a connection. It does not
+// while it starts, and then it may be waiting for the server of a pool.
+const openWait = 20 * time.Second
+
+// closeWait is how long to wait for libvirt to say goodbye.
+const closeWait = 2 * time.Second
+
+// Open establishes the libvirt connection, in place of the one there is. When
+// it takes too long it returns an error and goes on in the background.
 func (c *Connector) Open() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	return c.replace(c.Get())
+}
 
-	if c.conn != nil {
-		c.conn.Close()
-		c.conn = nil
+// replace opens a connection unless old is no longer the current one: somebody
+// else has already opened another.
+func (c *Connector) replace(old *libvirt.Connect) error {
+	_, err := c.opening.Ask("", openWait, func() (struct{}, error) {
+		if c.Get() != old {
+			return struct{}{}, nil
+		}
+		return struct{}{}, c.open()
+	})
+	if errors.Is(err, safego.ErrNoAnswer) {
+		return errors.New("libvirt connect: libvirt does not answer")
 	}
+	return err
+}
 
+func (c *Connector) open() error {
 	// The event loop must exist BEFORE the first connection so domain
 	// event callbacks can register against it. ensureEventLoop is a
-	// sync.Once, so re-running Open() after a later drop is a no-op here.
+	// sync.Once, so re-running this after a later drop is a no-op here.
 	ensureEventLoop(slog.Default())
 
 	conn, err := libvirt.NewConnect(c.uri)
@@ -126,8 +167,50 @@ func (c *Connector) Open() error {
 			}
 		}
 	}
-	c.conn = conn
+	var storageConn *libvirt.Connect
+	if !c.isRemote() {
+		if storageConn, err = libvirt.NewConnect(c.uri); err != nil {
+			slog.Warn("libvirt_storage_connection_failed", "err", err)
+			storageConn = nil
+		}
+	}
+	old, ok := c.swap(conn, storageConn)
+	for _, o := range old {
+		// Somebody may be in the middle of a call.
+		time.AfterFunc(time.Minute, func() { _, _ = o.Close() })
+	}
+	if !ok {
+		return errors.New("libvirt connect: too late")
+	}
 	return nil
+}
+
+// swap puts others in the place of the connections in use, and returns those that
+// nobody will use from now on: the new ones, and false, if c is abandoned.
+func (c *Connector) swap(conn, storageConn *libvirt.Connect) (old []*libvirt.Connect, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.abandoned && conn != nil {
+		return slices.DeleteFunc([]*libvirt.Connect{conn, storageConn}, func(o *libvirt.Connect) bool { return o == nil }), false
+	}
+	for _, o := range []*libvirt.Connect{c.conn, c.storageConn} {
+		if o != nil {
+			old = append(old, o)
+		}
+	}
+	c.conn, c.storageConn = conn, storageConn
+	return old, true
+}
+
+// storage returns the connection to use for pools and volumes. When it is
+// blocked by a server that is off, those that ask about VMs do not notice.
+func (c *Connector) storage() *libvirt.Connect {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.storageConn != nil {
+		return c.storageConn
+	}
+	return c.conn
 }
 
 func (c *Connector) DiskPoolName() string {
@@ -138,13 +221,27 @@ func (c *Connector) ISOPoolName() string {
 	return config.ISOPoolName
 }
 
-func (c *Connector) Close() {
+// abandon is Close after an Open that failed. It may be still waiting for
+// libvirt, and nobody would close the connection that it gets.
+func (c *Connector) abandon() {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.abandoned = true
+	c.mu.Unlock()
+	c.Close()
+}
 
-	if c.conn != nil {
-		c.conn.Close()
-		c.conn = nil
+func (c *Connector) Close() {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		old, _ := c.swap(nil, nil)
+		for _, o := range old {
+			_, _ = o.Close()
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(closeWait): // calls that wait for a server that is off
 	}
 }
 
@@ -235,52 +332,58 @@ func (c *Connector) ensureAppPool(name, path string) {
 
 	cleanPath := filepath.Clean(path)
 
-	pool, err := c.conn.LookupStoragePoolByName(name)
-	if err != nil {
+	ref, err := c.poolNow(name)
+	if isNoPool(err) {
 		c.defineAndStartAppPool(name, cleanPath)
+		return
+	}
+	if err != nil {
+		slog.Warn("pool_lookup_failed", "pool", name, "err", err)
+		return
+	}
+	// If the pool already exists but points to a different path (e.g. after
+	// changing DATA_DIR), undefine it and recreate it at the new location.
+	moved := ref.path != "" && filepath.Clean(ref.path) != cleanPath
+	// A running pool whose directory still exists belongs to the
+	// instance serving it. Repointing it from here would move another
+	// instance's storage to this DATA_DIR: a rollback run did exactly
+	// that and left the live host's pools on a deleted directory.
+	if moved && poolPathConflict(ref.active, pathExists(ref.path)) {
+		slog.Warn("pool_path_conflict",
+			"pool", name, "running_path", ref.path, "configured_path", cleanPath,
+			"hint", "another WebKVM instance owns this pool; destroy the pool before changing DATA_DIR")
+		return
+	}
+	if !moved && ref.active {
+		return
+	}
+	pool, err := c.pool(name)
+	if err != nil {
+		slog.Warn("pool_lookup_failed", "pool", name, "err", err)
 		return
 	}
 	defer pool.Free()
-
-	// If the pool already exists but points to a different path (e.g. after
-	// changing DATA_DIR), undefine it and recreate it at the new location.
-	xmlDesc, _ := pool.GetXMLDesc(0)
-	currentPath := extractPoolPath(xmlDesc)
-	if currentPath != "" && filepath.Clean(currentPath) != cleanPath {
-		info, _ := pool.GetInfo()
-		// A running pool whose directory still exists belongs to the
-		// instance serving it. Repointing it from here would move another
-		// instance's storage to this DATA_DIR: a rollback run did exactly
-		// that and left the live host's pools on a deleted directory.
-		if poolPathConflict(info.State == libvirt.STORAGE_POOL_RUNNING, pathExists(currentPath)) {
-			slog.Warn("pool_path_conflict",
-				"pool", name, "running_path", currentPath, "configured_path", cleanPath,
-				"hint", "another WebKVM instance owns this pool; destroy the pool before changing DATA_DIR")
-			return
-		}
-		slog.Info("pool_path_changed_recreating", "pool", name, "old_path", currentPath, "new_path", cleanPath)
-		if info.State == libvirt.STORAGE_POOL_RUNNING {
-			if err := pool.Destroy(); err != nil {
-				slog.Warn("pool_stop_failed", "pool", name, "err", err)
-				return
-			}
-		}
-		if err := pool.Undefine(); err != nil {
-			slog.Warn("pool_undefine_failed", "pool", name, "err", err)
-			return
-		}
-		c.defineAndStartAppPool(name, cleanPath)
-		return
-	}
-
-	info, _ := pool.GetInfo()
-	if info.State != libvirt.STORAGE_POOL_RUNNING {
+	defer c.poolsChanged()
+	if !moved {
 		if err := pool.Create(0); err != nil {
 			slog.Warn("pool_start_failed", "pool", name, "err", err)
 			return
 		}
 		slog.Info("pool_started", "pool", name)
+		return
 	}
+	slog.Info("pool_path_changed_recreating", "pool", name, "old_path", ref.path, "new_path", cleanPath)
+	if ref.active {
+		if err := pool.Destroy(); err != nil {
+			slog.Warn("pool_stop_failed", "pool", name, "err", err)
+			return
+		}
+	}
+	if err := pool.Undefine(); err != nil {
+		slog.Warn("pool_undefine_failed", "pool", name, "err", err)
+		return
+	}
+	c.defineAndStartAppPool(name, cleanPath)
 }
 
 // poolPathConflict reports whether a pool belongs to another instance: it is
@@ -289,9 +392,10 @@ func poolPathConflict(running, pathExists bool) bool {
 	return running && pathExists
 }
 
+// pathExists also says yes when it cannot be known: the server of the path is off.
 func pathExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
+	_, err := statPath(path, poolWait)
+	return err == nil || !netfile.Answered(err)
 }
 
 func (c *Connector) defineAndStartAppPool(name, cleanPath string) {
@@ -304,7 +408,12 @@ func (c *Connector) defineAndStartAppPool(name, cleanPath string) {
     </permissions>
   </target>
 </pool>`, xmlEscape(name), xmlEscape(cleanPath))
-	p, err := c.conn.StoragePoolDefineXML(xmlStr, 0)
+	conn := c.storage()
+	if conn == nil {
+		return
+	}
+	defer c.poolsChanged()
+	p, err := conn.StoragePoolDefineXML(xmlStr, 0)
 	if err != nil {
 		slog.Warn("pool_define_failed", "pool", name, "err", err)
 		return
@@ -339,79 +448,14 @@ func (c *Connector) defineAndStartAppPool(name, cleanPath string) {
 // any call site that already invokes ensureConnected/EnsureConnected
 // (i.e. nearly every VM/pool/network handler) doubles as a retry point.
 func (c *Connector) ensureConnected() error {
-	c.mu.RLock()
-	conn := c.conn
-	c.mu.RUnlock()
-
-	if conn != nil {
-		if alive, err := conn.IsAlive(); err == nil && alive {
-			return nil
-		}
+	conn := c.Get()
+	if isAlive(conn) && isAlive(c.storage()) {
+		return nil
 	}
 
-	if err := c.Open(); err != nil {
+	if err := c.replace(conn); err != nil {
 		return fmt.Errorf("libvirt connection lost: %w", err)
 	}
 	slog.Info("libvirt_reconnected")
 	return nil
-}
-
-// WaitForPools waits up to timeout for all autostart and defined storage pools
-// to become active. If an autostart pool is inactive, it attempts to start it.
-// When timeout <= 0 it returns immediately without waiting.
-func (c *Connector) WaitForPools(ctx context.Context, timeout time.Duration) error {
-	if timeout <= 0 {
-		return nil
-	}
-	deadline := time.Now().Add(timeout)
-	ticker := time.NewTicker(500 * time.Millisecond)
-	defer ticker.Stop()
-
-	slog.Info("libvirt_wait_pools_start", "timeout_sec", timeout.Seconds())
-
-	for {
-		if err := c.ensureConnected(); err != nil {
-			slog.Debug("libvirt_wait_pools_connecting", "err", err)
-		} else {
-			c.mu.RLock()
-			conn := c.conn
-			c.mu.RUnlock()
-
-			if conn != nil {
-				pools, err := conn.ListAllStoragePools(libvirt.CONNECT_LIST_STORAGE_POOLS_INACTIVE)
-				if err == nil {
-					allReady := true
-					for i := range pools {
-						p := pools[i]
-						name, _ := p.GetName()
-						autostart, _ := p.GetAutostart()
-						if autostart {
-							// Attempt to start inactive autostart pool (e.g. NFS/USB mount just completed)
-							if err := p.Create(0); err != nil {
-								slog.Debug("libvirt_pool_start_pending", "pool", name, "err", err)
-								allReady = false
-							} else {
-								slog.Info("libvirt_pool_started", "pool", name)
-							}
-						}
-						p.Free()
-					}
-					if allReady {
-						slog.Info("libvirt_wait_pools_complete")
-						return nil
-					}
-				}
-			}
-		}
-
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case t := <-ticker.C:
-			if t.After(deadline) {
-				slog.Warn("libvirt_wait_pools_timeout", "timeout_sec", timeout.Seconds())
-				return nil
-			}
-		}
-	}
 }

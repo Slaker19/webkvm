@@ -1,9 +1,11 @@
 package auth
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -33,8 +35,7 @@ type Manager struct {
 	// care can pass nil.
 	settings SettingsProvider
 	// tokenValidator, if set, is tried as a fallback after JWT
-	// validation fails. It returns (username, role, sessionEpoch, error)
-	// and is implemented by the API-tokens store (see internal/tokens).
+	// validation fails. It is implemented by the API-tokens store (see internal/tokens).
 	tokenValidator TokenValidator
 	// roleLookup, if set, resolves a user's live role on every request so a
 	// demoted admin does not retain powers until their JWT or ticket expires.
@@ -45,16 +46,23 @@ type Manager struct {
 	secureCookies bool
 }
 
-// TokenValidator checks a raw token string and returns the
-// (username, role, sessionEpoch) of its owner. Used by Middleware as a
-// fallback after JWT validation, so API tokens and session JWTs can share
-// the same Authorization: Bearer header.
-//
-// sessionEpoch is the owner's epoch when the token was minted. Middleware
-// replays it into HeaderTokenEpoch so an API token is revoked by the same
-// mechanism as a JWT — and, just as importantly, so a token minted AFTER a
-// revocation is still accepted.
-type TokenValidator func(token string) (username, role string, sessionEpoch int, err error)
+// TokenIdentity is who an API token acts for and what it may do.
+type TokenIdentity struct {
+	Active   func() bool // recheck a stream without updating last use
+	Username string
+	Role     string
+	// SessionEpoch is the owner's epoch when the token was minted. Middleware
+	// replays it into HeaderTokenEpoch so an API token is revoked by the same
+	// mechanism as a JWT, and a token minted after a revocation is accepted.
+	SessionEpoch int
+	// Allows limits the token to some requests; nil means no limit.
+	Allows func(method, path string) bool
+}
+
+// TokenValidator checks a raw token string. Used by Middleware as a fallback
+// after JWT validation, so API tokens and session JWTs can share the same
+// Authorization: Bearer header.
+type TokenValidator func(token string) (TokenIdentity, error)
 
 // SetTokenValidator wires a fallback validator into the middleware.
 func (m *Manager) SetTokenValidator(v TokenValidator) {
@@ -479,14 +487,26 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 			// auth.allow_api_tokens takes effect on the next
 			// request, with no restart required.
 			if m.tokenValidator != nil && m.AllowAPITokens() {
-				if u, role, epoch, tokErr := m.tokenValidator(tokenStr); tokErr == nil {
-					r.Header.Set("X-User", u)
-					r.Header.Set("X-Role", role)
+				if id, tokErr := m.tokenValidator(tokenStr); tokErr == nil {
+					// The same path the router matches on.
+					route := r.URL.RawPath
+					if route == "" {
+						route = path
+					}
+					if id.Allows != nil && !id.Allows(r.Method, route) {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusForbidden)
+						_, _ = io.WriteString(w, `{"error":"this API token is not allowed to do that","code":"token_scope"}`)
+						return
+					}
+					r.Header.Set("X-User", id.Username)
+					r.Header.Set("X-Role", id.Role)
 					// Same contract as the JWT branch below: carry the
 					// epoch the token was minted with so SessionEnforcer
 					// compares like with like.
-					r.Header.Set(HeaderTokenEpoch, strconv.Itoa(epoch))
-					next.ServeHTTP(w, r)
+					r.Header.Set(HeaderTokenEpoch, strconv.Itoa(id.SessionEpoch))
+					check := func() bool { return m.AllowAPITokens() && (id.Active == nil || id.Active()) }
+					next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), streamCheckKey{}, check)))
 					return
 				}
 			}
@@ -530,8 +550,20 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 				return
 			}
 		}
-		next.ServeHTTP(w, r)
+		check := func() bool {
+			return (claims.ExpiresAt == nil || time.Now().Before(claims.ExpiresAt.Time)) && !m.blacklist.IsRevoked(claims.JTI, tokenStr)
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), streamCheckKey{}, check)))
 	})
+}
+
+type streamCheckKey struct{}
+
+// StreamCredentialActive rechecks direct JWT and API token sessions. Console
+// tickets are consumed separately and rely on the live account and VM checks.
+func StreamCredentialActive(r *http.Request) bool {
+	check, _ := r.Context().Value(streamCheckKey{}).(func() bool)
+	return check == nil || check()
 }
 
 // isVNCConsolePath returns true if path is exactly /api/vms/{id}/vnc.

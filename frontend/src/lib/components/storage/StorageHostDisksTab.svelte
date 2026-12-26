@@ -419,9 +419,11 @@
                             : disk.smart.status === 'FAILED'
                               ? 'bg-destructive/15 text-destructive border-destructive/30'
                               : 'bg-muted text-muted-foreground border-border'}"
-                        title={disk.smart.healthy
-                          ? t('storage.smartHealthy')
-                          : t('storage.smartFailureAlert')}
+                        title={disk.smart.status === 'UNKNOWN'
+                          ? t('smart.unknown')
+                          : disk.smart.healthy
+                            ? t('storage.smartHealthy')
+                            : t('storage.smartFailureAlert')}
                       >
                         SMART: {disk.smart.status}
                       </span>

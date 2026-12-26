@@ -41,6 +41,8 @@ type xmlMetaRoot struct {
 	Owner     string   `xml:"owner,omitempty"`
 	Template  bool     `xml:"template,omitempty"`
 	Shared    bool     `xml:"shared,omitempty"`
+	Protected bool     `xml:"protected,omitempty"`
+	ExpiresAt int64    `xml:"expires_at,omitempty"`
 	CiUser    string   `xml:"ci_user,omitempty"`
 	AppInfo   string   `xml:"app_info,omitempty"`
 	UpdatedAt int64    `xml:"updated_at,omitempty"`
@@ -95,6 +97,8 @@ func getDomainVMMeta(dom *libvirt.Domain) (models.VMMeta, error) {
 		OwnerID:   root.Owner,
 		Template:  root.Template,
 		Shared:    root.Shared,
+		Protected: root.Protected,
+		ExpiresAt: root.ExpiresAt,
 		CiUser:    root.CiUser,
 		AppInfo:   root.AppInfo,
 		UpdatedAt: root.UpdatedAt,
@@ -111,6 +115,17 @@ func (c *Connector) SetVMMeta(uuid string, meta models.VMMeta) error {
 	}
 	defer dom.Free()
 
+	body, err := vmMetaXML(meta)
+	if err != nil {
+		return err
+	}
+	xmlStr := xml.Header + body
+	// SetMetadata expects a namespace URI as key and the XML as the value.
+	return dom.SetMetadata(libvirt.DOMAIN_METADATA_ELEMENT, xmlStr, webkvmPrefix, webkvmNamespace, libvirt.DOMAIN_AFFECT_CONFIG)
+}
+
+// vmMetaXML encodes the WebKVM element of a <metadata>.
+func vmMetaXML(meta models.VMMeta) (string, error) {
 	root := xmlMetaRoot{
 		XMLNS:     webkvmNamespace,
 		Alias:     meta.Alias,
@@ -121,21 +136,20 @@ func (c *Connector) SetVMMeta(uuid string, meta models.VMMeta) error {
 		Owner:     meta.OwnerID,
 		Template:  meta.Template,
 		Shared:    meta.Shared,
+		Protected: meta.Protected,
+		ExpiresAt: meta.ExpiresAt,
 		CiUser:    meta.CiUser,
 		AppInfo:   meta.AppInfo,
 		UpdatedAt: meta.UpdatedAt,
 	}
 	var buf bytes.Buffer
-	buf.WriteString(xml.Header)
 	enc := xml.NewEncoder(&buf)
 	enc.Indent("", "  ")
 	if err := enc.Encode(root); err != nil {
-		return fmt.Errorf("encode webkvm metadata: %w", err)
+		return "", fmt.Errorf("encode webkvm metadata: %w", err)
 	}
 
-	xmlStr := buf.String()
-	// SetMetadata expects a namespace URI as key and the XML as the value.
-	return dom.SetMetadata(libvirt.DOMAIN_METADATA_ELEMENT, xmlStr, webkvmPrefix, webkvmNamespace, libvirt.DOMAIN_AFFECT_CONFIG)
+	return buf.String(), nil
 }
 
 // UpdateVMMeta reads the current metadata, applies the given partial
@@ -177,6 +191,12 @@ func (c *Connector) UpdateVMMeta(uuid string, upd models.VMMetaUpdate) (models.V
 	}
 	if upd.Shared != nil {
 		current.Shared = *upd.Shared
+	}
+	if upd.Protected != nil {
+		current.Protected = *upd.Protected
+	}
+	if upd.ExpiresAt != nil {
+		current.ExpiresAt = *upd.ExpiresAt
 	}
 	if upd.CiUser != nil {
 		current.CiUser = *upd.CiUser

@@ -70,12 +70,11 @@ func (h *Handler) evacuationNetworkPreflight(ctx context.Context, src, dst nodes
 			continue
 		}
 		seen[bridge] = true
-		p, ok := store.Get(bridge)
-		if !ok || p.Bridge != bridge {
-			warnings = append(warnings, fmt.Sprintf("network preflight: no profile for bridge %s", bridge))
-			continue
+		// Without a profile there is nothing to compare. The migration itself
+		// looks whether the destination has the network.
+		if p, ok := store.Get(bridge); ok && p.Bridge == bridge {
+			profiles = append(profiles, p)
 		}
-		profiles = append(profiles, p)
 	}
 	if len(profiles) == 0 {
 		return "", warnings

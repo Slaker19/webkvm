@@ -18,10 +18,13 @@ var (
 	sshInvalidUserRe    = regexp.MustCompile(`Invalid user \S+ from (\S+)`)
 	sshPamAuthFailureRe = regexp.MustCompile(`authentication failure;.*rhost=(\S+)`)
 	sshDisconnectedRe   = regexp.MustCompile(`(?:Disconnected from|Connection closed by) authenticating user \S+ (\S+)`)
-	sshPreauthClosedRe  = regexp.MustCompile(`Connection (?:closed|reset) by (\S+) port \d+ \[preauth\]`)
 )
 
 // ExtractSSHFailureIP extracts a client IPv4/IPv6 address from an SSH log line if it represents an auth failure.
+//
+// A connection closed before trying any user ("Connection closed by IP port N
+// [preauth]") is not one: that is what reading the host key looks like, as
+// ssh-keyscan, monitoring and another WebKVM adding this node do.
 func ExtractSSHFailureIP(line string) string {
 	var candidate string
 
@@ -32,8 +35,6 @@ func ExtractSSHFailureIP(line string) string {
 	} else if m := sshPamAuthFailureRe.FindStringSubmatch(line); len(m) > 1 {
 		candidate = m[1]
 	} else if m := sshDisconnectedRe.FindStringSubmatch(line); len(m) > 1 {
-		candidate = m[1]
-	} else if m := sshPreauthClosedRe.FindStringSubmatch(line); len(m) > 1 {
 		candidate = m[1]
 	}
 

@@ -2,6 +2,7 @@ package backupstore
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -20,16 +22,68 @@ import (
 
 // configuredFingerprints extracts the SHA256 host-key fingerprints an
 // operator has pinned for a target. Entries may be bare "SHA256:..."
-// strings or full "ssh-ed25519 SHA256:..." lines (as pasted from
-// ssh-keyscan or a dial error); whitespace/newline separated lists are
-// accepted.
+// strings, "ssh-ed25519 SHA256:..." lines (as shown by a dial error or
+// ssh-keygen -l) or known_hosts lines (as printed by ssh-keyscan);
+// whitespace/newline separated lists are accepted.
 func configuredFingerprints(known []string) map[string]bool {
 	out := make(map[string]bool)
-	for _, entry := range known {
-		for _, tok := range strings.Fields(entry) {
-			if t := strings.TrimSpace(tok); strings.HasPrefix(t, "SHA256:") {
-				out[t] = true
+	for _, line := range pinLines(known) {
+		for _, tok := range strings.Fields(line) {
+			if strings.HasPrefix(tok, "SHA256:") {
+				out[tok] = true
+			} else if key := pinnedKey(line, tok); key != nil {
+				out[ssh.FingerprintSHA256(key)] = true
 			}
+		}
+	}
+	return out
+}
+
+func pinLines(known []string) []string { return strings.Split(strings.Join(known, "\n"), "\n") }
+
+// pinnedKey decodes the key of a known_hosts line. Comments and lines with a
+// marker (@revoked, @cert-authority) do not pin a host key.
+func pinnedKey(line, tok string) ssh.PublicKey {
+	if line = strings.TrimSpace(line); line[0] == '#' || line[0] == '@' || !strings.HasPrefix(tok, "AAAA") {
+		return nil
+	}
+	raw, err := base64.StdEncoding.DecodeString(tok)
+	if err != nil {
+		return nil
+	}
+	key, err := ssh.ParsePublicKey(raw)
+	if err != nil {
+		return nil
+	}
+	return key
+}
+
+// pinnedKeyAlgorithms asks the server first for the key types the operator
+// pinned. A server usually has several host keys and would otherwise present
+// another one, which the pin rejects. Nil keeps the library's order.
+func pinnedKeyAlgorithms(known []string) []string {
+	var first []string
+	for _, line := range pinLines(known) {
+		for _, tok := range strings.Fields(line) {
+			switch tok {
+			case ssh.KeyAlgoED25519, "(ED25519)":
+				first = append(first, ssh.KeyAlgoED25519)
+			case ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521:
+				first = append(first, tok)
+			case "(ECDSA)":
+				first = append(first, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521)
+			case ssh.KeyAlgoRSA, "(RSA)":
+				first = append(first, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA)
+			}
+		}
+	}
+	if len(first) == 0 {
+		return nil
+	}
+	var out []string
+	for _, algo := range slices.Concat(first, ssh.SupportedAlgorithms().HostKeys, []string{ssh.KeyAlgoRSA}) {
+		if !slices.Contains(out, algo) {
+			out = append(out, algo)
 		}
 	}
 	return out
@@ -116,8 +170,9 @@ func dialSFTP(tgt Target) (*sftp.Client, *ssh.Client, error) {
 		// key must match the target's configured fingerprints, or the
 		// dial fails and surfaces the server's fingerprint so the
 		// operator can authorize it explicitly. No trust-on-first-use.
-		HostKeyCallback: hostKeyCallbackFor(tgt),
-		Timeout:         15 * time.Second,
+		HostKeyCallback:   hostKeyCallbackFor(tgt),
+		HostKeyAlgorithms: pinnedKeyAlgorithms(tgt.KnownHosts),
+		Timeout:           15 * time.Second,
 	}
 	addr := fmt.Sprintf("%s:%d", tgt.Host, port)
 	conn, err := ssh.Dial("tcp", addr, cfg)
@@ -303,7 +358,7 @@ func StageFileForRestore(tgt Target, filename string, dataDir string) (localPath
 	if !ValidBackupFilename(filename) {
 		return "", 0, nil, fmt.Errorf("invalid filename %q", filename)
 	}
-	dir := filepath.Join(dataDir, "backup-staging", tgt.ID+"-"+randHex(4))
+	dir := filepath.Join(dataDir, stagingName, tgt.ID+"-"+randHex(4))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", 0, nil, err
 	}
@@ -428,7 +483,7 @@ func stageSFTPFiles(tgt Target, runSuffix string, filenames []string, dataDir st
 	if err != nil {
 		return "", nil, err
 	}
-	staging := filepath.Join(dataDir, "backup-staging", tgt.ID+"-"+randHex(4))
+	staging := filepath.Join(dataDir, stagingName, tgt.ID+"-"+randHex(4))
 	if err := os.MkdirAll(staging, 0o755); err != nil {
 		return "", nil, err
 	}

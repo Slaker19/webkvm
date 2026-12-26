@@ -2,6 +2,7 @@ package api
 
 import (
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -17,6 +18,9 @@ const uploadReadTimeout = 2 * time.Minute
 // JSON payloads in the tree are a firewall ruleset import and a
 // cloud-init snippet, both of which are bounded well below this.
 const defaultMaxBodyBytes int64 = 1 << 20
+
+// maxDrainBytes is the largest ignored body worth reading to close cleanly.
+const maxDrainBytes int64 = 64 << 10
 
 // exemptFromGlobalLimit matches only POST upload routes whose handlers
 // install their own, larger MaxBytesReader.
@@ -50,19 +54,33 @@ func isBulkUploadPath(path string) bool {
 	return false
 }
 
-// uploadBody extends the read deadline only when the handler actually reads
-// the upload; rejected requests keep the server deadline for cleanup.
+// withoutWriteTimeout lets the answer to a request take as long as it needs.
+// The server cuts all the others after its WriteTimeout, which is too short to
+// move whole disks. A client that disappears is still noticed by TCP.
+func withoutWriteTimeout(w http.ResponseWriter) {
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Time{}); err != nil {
+		slog.Warn("write_timeout_not_lifted", "err", err)
+	}
+}
+
+// uploadBody extends the deadlines only when the handler actually reads the
+// upload; rejected requests keep those of the server for cleanup.
 type uploadBody struct {
 	io.ReadCloser
-	controller *http.ResponseController
-	eof        bool
+	w       http.ResponseWriter
+	started bool
+	eof     bool
 }
 
 func (b *uploadBody) Read(p []byte) (int, error) {
 	if b.eof {
 		return 0, io.EOF
 	}
-	_ = b.controller.SetReadDeadline(time.Now().Add(uploadReadTimeout))
+	if !b.started {
+		b.started = true
+		withoutWriteTimeout(b.w) // the answer comes after all of it, and after storing it
+	}
+	_ = http.NewResponseController(b.w).SetReadDeadline(time.Now().Add(uploadReadTimeout))
 	n, err := b.ReadCloser.Read(p)
 	b.eof = err == io.EOF
 	return n, err
@@ -90,12 +108,19 @@ func limitRequestBody(next http.Handler) http.Handler {
 		}
 		if exemptFromGlobalLimit(r) {
 			if r.Method == http.MethodPost && isBulkUploadPath(r.URL.Path) {
-				r.Body = &uploadBody{ReadCloser: r.Body, controller: http.NewResponseController(w)}
+				r.Body = &uploadBody{ReadCloser: r.Body, w: w}
 			}
 			next.ServeHTTP(w, r)
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, defaultMaxBodyBytes)
+		body := http.MaxBytesReader(w, r.Body, defaultMaxBodyBytes)
+		r.Body = body
 		next.ServeHTTP(w, r)
+		// net/http does not read what a handler ignored when the client asked
+		// for "Connection: close" (Python's urllib always does), and closing a
+		// socket with unread data resets it: the client loses the answer.
+		if r.Close && r.ContentLength > 0 && r.ContentLength <= maxDrainBytes {
+			_, _ = io.Copy(io.Discard, body)
+		}
 	})
 }

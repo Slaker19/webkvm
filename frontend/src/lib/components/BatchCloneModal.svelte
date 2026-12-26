@@ -7,18 +7,18 @@
   import Icon from '$lib/components/Icon.svelte';
   import { t } from '$lib/i18n.svelte.js';
 
-  let { vmId, open = false, onClose = () => {}, onSuccess = () => {} } = $props();
+  let { vmId, hasTpm = false, open = false, onClose = () => {}, onSuccess = () => {} } = $props();
 
   let count = $state(2);
   let prefix = $state('clone');
-  let linked = $state(true);
+  let linked = $state(false);
   let autostart = $state(false);
   let cloning = $state(false);
 
   let namesPreview = $derived(
     Array.from(
       { length: Math.min(Math.max(count, 1), 10) },
-      (_, i) => `${prefix || 'clone'}-${i + 1}`
+      (_, i) => `${prefix || 'clone'}-${String(i + 1).padStart(2, '0')}`
     )
   );
 
@@ -73,6 +73,9 @@
       </div>
 
       <div class="space-y-3.5">
+        {#if hasTpm}
+          <p class="text-sm text-warning">{t('vms.cloneTpmWarning')}</p>
+        {/if}
         <div>
           <Label class="text-xs font-semibold">{t('batchClone.countLabel')}</Label>
           <Input type="number" min="1" max="10" bind:value={count} class="mt-1" />

@@ -34,6 +34,47 @@ func NewKVMBackend(lv *libvirt.Connector) *KVMBackend {
 // the Backend interface.
 func (b *KVMBackend) LV() *libvirt.Connector { return b.lv }
 
+var (
+	// ErrPoolDown is returned instead of using a storage pool whose server is
+	// off, or that libvirt is still waiting for. The error says which one.
+	ErrPoolDown = libvirt.ErrPoolDown
+	// ErrStopNeedsStorage is returned, with ErrPoolDown, instead of stopping a VM
+	// whose disks are on a server that is off.
+	ErrStopNeedsStorage = libvirt.ErrStopNeedsStorage
+	// ErrVolumeNotFound is returned when a volume or an ISO does not exist.
+	ErrVolumeNotFound = libvirt.ErrVolumeNotFound
+	// ErrBackingCheckUnavailable is returned when the linked-clone
+	// check could not run at all. The operation is refused rather than
+	// allowed: the check exists to prevent silent destruction of
+	// clones, so not knowing the answer has to block, not permit.
+	ErrBackingCheckUnavailable = libvirt.ErrBackingCheckUnavailable
+	// ErrVolumesFixed is returned when making, removing or resizing the disks of
+	// a pool that only its server can change, such as an iSCSI one.
+	ErrVolumesFixed = libvirt.ErrVolumesFixed
+	// ErrShareLogin is returned for a user and password a share does not accept.
+	ErrShareLogin = libvirt.ErrShareLogin
+	// ErrPoolSourceInUse is returned when making a pool on the storage of another.
+	ErrPoolSourceInUse = libvirt.ErrPoolSourceInUse
+	// Changes a network does not take as it is now.
+	ErrNetworkStopped   = libvirt.ErrNetworkStopped
+	ErrNetworkNotAtBoot = libvirt.ErrNetworkNotAtBoot
+	ErrNetworkOfOMV     = libvirt.ErrNetworkOfOMV
+	ErrNetworkOfHost    = libvirt.ErrNetworkOfHost
+	// ErrVLANUnaware is returned for a VLAN tag on a bridge that ignores it.
+	ErrVLANUnaware = libvirt.ErrVLANUnaware
+	// ErrStartInterrupted is returned when a VM is forced off before its start
+	// ends.
+	ErrStartInterrupted = libvirt.ErrStartInterrupted
+	// ErrNetworkExists is returned when creating a network with a name in use.
+	ErrNetworkExists = libvirt.ErrNetworkExists
+	// ErrBadNetwork is returned for a network with wrong or missing values.
+	ErrBadNetwork = libvirt.ErrBadNetwork
+	// Changes of firmware that a VM does not take.
+	ErrBadFirmware                    = libvirt.ErrBadFirmware
+	ErrSecureBootNeedsUEFI            = libvirt.ErrSecureBootNeedsUEFI
+	ErrDomainMustBeStoppedForFirmware = libvirt.ErrDomainMustBeStoppedForFirmware
+)
+
 // kvmErr translates hypervisor sentinel errors to their neutral
 // compute.* equivalents so handlers can errors.Is() them generically.
 func kvmErr(err error) error {
@@ -67,8 +108,6 @@ func kvmErr(err error) error {
 		return ErrSamePool
 	case errors.Is(err, libvirt.ErrVolumeInUse):
 		return ErrVolumeInUse
-	case errors.Is(err, libvirt.ErrBackingCheckUnavailable):
-		return ErrBackingCheckUnavailable
 	case errors.Is(err, libvirt.ErrVolumeHasDependents):
 		// Wrapped: the libvirt side names the clones that block the
 		// move, which is what tells the operator what to deal with.
@@ -82,6 +121,15 @@ func kvmErr(err error) error {
 			libvirt.ErrInsufficientSpace.Error()+": "))
 	case errors.Is(err, libvirt.ErrMemorySnapshotRequiresRunning):
 		return ErrMemorySnapshotRequiresRunning
+	case errors.Is(err, libvirt.ErrDisksBusy):
+		return ErrDisksBusy
+	case errors.Is(err, libvirt.ErrHasLinkedClones):
+		return fmt.Errorf("%w: %s", ErrHasLinkedClones, strings.TrimPrefix(err.Error(),
+			libvirt.ErrHasLinkedClones.Error()+": "))
+	case errors.Is(err, libvirt.ErrSourceAutostarts):
+		return ErrSourceAutostarts
+	case errors.Is(err, libvirt.ErrHasSnapshotsToMove):
+		return ErrHasSnapshotsToMove
 	case errors.Is(err, libvirt.ErrDeviceStillAttached):
 		return ErrDeviceStillAttached
 	}
@@ -125,7 +173,7 @@ func (b *KVMBackend) RebootDomain(id string) error   { return kvmErr(b.lv.Reboot
 func (b *KVMBackend) SuspendDomain(id string) error  { return kvmErr(b.lv.SuspendDomain(id)) }
 func (b *KVMBackend) ResumeDomain(id string) error   { return kvmErr(b.lv.ResumeDomain(id)) }
 func (b *KVMBackend) SetDomainAutostart(id string, enabled bool) error {
-	return b.lv.SetDomainAutostart(id, enabled)
+	return kvmErr(b.lv.SetDomainAutostart(id, enabled))
 }
 func (b *KVMBackend) GetDomainAutostart(id string) (bool, error) {
 	return b.lv.GetDomainAutostart(id)
@@ -167,7 +215,7 @@ func (b *KVMBackend) AttachDisk(id string, req models.AttachDiskRequest) error {
 	if req.Shift {
 		return fmt.Errorf("%w: shift is only supported for Incus container bind mounts", ErrNotImplemented)
 	}
-	return b.lv.AttachDisk(id, req)
+	return kvmErr(b.lv.AttachDisk(id, req))
 }
 func (b *KVMBackend) DetachDisk(id, target string) error {
 	return kvmErr(b.lv.DetachDisk(id, target))
@@ -256,7 +304,10 @@ func (b *KVMBackend) DeleteSnapshot(domainID, snapID string) (int64, error) {
 	if errors.Is(err, libvirt.ErrSnapshotHasChildren) {
 		return 0, ErrSnapshotHasChildren
 	}
-	return n, err
+	if errors.Is(err, libvirt.ErrSnapshotParentFirst) {
+		return 0, fmt.Errorf("%w%s", ErrSnapshotParentFirst, strings.TrimPrefix(err.Error(), libvirt.ErrSnapshotParentFirst.Error()))
+	}
+	return n, kvmErr(err)
 }
 
 func (b *KVMBackend) SnapshotDiskVolumes(domainID string) ([]models.DiskVolumeRef, error) {
@@ -273,9 +324,9 @@ func (b *KVMBackend) RevertSnapshot(domainID, snapID string) error {
 	if errors.Is(err, libvirt.ErrSnapshotAccessPolicy) {
 		return ErrSnapshotAccessPolicy
 	}
-	return err
+	return kvmErr(err)
 }
-func (b *KVMBackend) ExportSnapshots(domainID string) ([]backupstore.SnapshotBackup, error) {
+func (b *KVMBackend) ExportSnapshots(domainID string) (backupstore.SnapshotSet, error) {
 	return b.lv.ExportSnapshots(domainID)
 }
 
@@ -299,35 +350,16 @@ func (b *KVMBackend) ListStorageVolumes(poolName string) ([]models.StorageVolume
 	return b.lv.ListStorageVolumes(poolName)
 }
 func (b *KVMBackend) GetStorageVolume(poolName, volName string) (models.StorageVolume, error) {
-	v, err := b.lv.GetStorageVolume(poolName, volName)
-	if err != nil {
-		if errors.Is(err, libvirt.ErrVolumeNotFound) {
-			return models.StorageVolume{}, fmt.Errorf("%w: %v", ErrVolumeNotFound, err)
-		}
-		return models.StorageVolume{}, err
-	}
-	return v, nil
+	return b.lv.GetStorageVolume(poolName, volName)
 }
 func (b *KVMBackend) CreateStorageVolume(req models.CreateVolumeRequest) (models.StorageVolume, error) {
 	return b.lv.CreateStorageVolume(req)
 }
 func (b *KVMBackend) ResizeStorageVolume(poolName, volName string, newSizeGB int64) error {
-	if err := b.lv.ResizeStorageVolume(poolName, volName, newSizeGB); err != nil {
-		if errors.Is(err, libvirt.ErrVolumeNotFound) {
-			return fmt.Errorf("%w: %v", ErrVolumeNotFound, err)
-		}
-		return err
-	}
-	return nil
+	return b.lv.ResizeStorageVolume(poolName, volName, newSizeGB)
 }
 func (b *KVMBackend) DeleteStorageVolume(poolName, volName string) error {
-	if err := b.lv.DeleteStorageVolume(poolName, volName); err != nil {
-		if errors.Is(err, libvirt.ErrVolumeNotFound) {
-			return fmt.Errorf("%w: %v", ErrVolumeNotFound, err)
-		}
-		return err
-	}
-	return nil
+	return b.lv.DeleteStorageVolume(poolName, volName)
 }
 func (b *KVMBackend) VolumeExists(poolName, volName string) (bool, error) {
 	return b.lv.VolumeExists(poolName, volName)
@@ -338,6 +370,12 @@ func (b *KVMBackend) StoragePathInUse(poolName, volName, path string) (bool, err
 
 func (b *KVMBackend) FindVolumeAttachments(poolName, volName string) ([]models.VolumeAttachment, error) {
 	return b.lv.FindVolumeAttachments(poolName, volName)
+}
+func (b *KVMBackend) PathAttachments(path string) ([]models.VolumeAttachment, error) {
+	return b.lv.PathAttachments(path)
+}
+func (b *KVMBackend) PoolAttachments(name string) ([]models.VolumeAttachment, error) {
+	return b.lv.PoolAttachments(name)
 }
 func (b *KVMBackend) FindZVolAttachments(zvolName string) ([]models.VolumeAttachment, error) {
 	return b.lv.FindZVolAttachments(zvolName)
@@ -354,22 +392,10 @@ func (b *KVMBackend) GetISOs(poolName string) ([]models.ISOScanResult, error) {
 	return b.lv.GetISOs(poolName)
 }
 func (b *KVMBackend) RenameISO(oldName, newName, poolName string) error {
-	if err := b.lv.RenameISO(oldName, newName, poolName); err != nil {
-		if errors.Is(err, libvirt.ErrVolumeNotFound) {
-			return fmt.Errorf("%w: %v", ErrVolumeNotFound, err)
-		}
-		return err
-	}
-	return nil
+	return b.lv.RenameISO(oldName, newName, poolName)
 }
 func (b *KVMBackend) DeleteISO(name, poolName string) error {
-	if err := b.lv.DeleteISO(name, poolName); err != nil {
-		if errors.Is(err, libvirt.ErrVolumeNotFound) {
-			return fmt.Errorf("%w: %v", ErrVolumeNotFound, err)
-		}
-		return err
-	}
-	return nil
+	return b.lv.DeleteISO(name, poolName)
 }
 func (b *KVMBackend) RemoveUnusedSeedISO(path string) (bool, error) {
 	return b.lv.RemoveUnusedSeedISO(path)
@@ -387,6 +413,7 @@ func (b *KVMBackend) MoveVolume(srcPool, volName, destPool string, opts MoveVolu
 		NewName:    opts.NewName,
 		KeepSource: opts.KeepSource,
 		OnProgress: opts.OnProgress,
+		Commit:     opts.Commit,
 	}))
 }
 func (b *KVMBackend) RefreshCIFSSecretIfNeeded(ctx context.Context, poolName string) (*SecretRef, error) {
@@ -611,18 +638,19 @@ func (b *KVMBackend) GuestSyncTime(id string) error {
 // --- Backup / export / OVA / import ---
 
 func (b *KVMBackend) ExportDomain(ctx context.Context, id string, opts ExportBackupOptions, w io.Writer) (backupstore.ProducerResult, error) {
-	return b.lv.ExportDomain(ctx, id, libvirt.ExportBackupOptions{
+	res, err := b.lv.ExportDomain(ctx, id, libvirt.ExportBackupOptions{
 		Compress:    opts.Compress,
 		ZstdLevel:   opts.ZstdLevel,
 		RepackDisks: opts.RepackDisks,
 	}, w)
+	return res, kvmErr(err)
 }
 func (b *KVMBackend) ExportDomainOVA(ctx context.Context, id string, opts OVAOptions, w io.Writer) error {
-	return b.lv.ExportDomainOVA(ctx, id, libvirt.OVAOptions{
+	return kvmErr(b.lv.ExportDomainOVA(ctx, id, libvirt.OVAOptions{
 		Target:    libvirt.OVATarget(opts.Target),
 		Compress:  libvirt.OVACompress(opts.Compress),
 		ZstdLevel: opts.ZstdLevel,
-	}, w)
+	}, w))
 }
 func (b *KVMBackend) EstimateExportSize(ctx context.Context, id string, compress bool) (int64, error) {
 	return b.lv.EstimateExportSize(ctx, id, compress)
@@ -638,6 +666,7 @@ func (b *KVMBackend) ImportDomain(tarPath, newName, poolName string, opts Import
 		Autostart:   opts.Autostart,
 		SourceSize:  opts.SourceSize,
 		Admin:       opts.Admin,
+		Owner:       opts.Owner,
 		OnProgress:  opts.OnProgress,
 		OnArtifacts: opts.OnArtifacts,
 	})

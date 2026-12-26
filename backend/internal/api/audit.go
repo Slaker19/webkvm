@@ -90,3 +90,8 @@ func (h *Handler) VerifyAudit(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonResp(w, http.StatusOK, audit.Verify(h.audit.Path()))
 }
+
+// AuditForward tells how the forwarding to syslog is going. Admin only.
+func (h *Handler) AuditForward(w http.ResponseWriter, _ *http.Request) {
+	jsonResp(w, http.StatusOK, h.audit.ForwardStatus())
+}

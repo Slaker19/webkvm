@@ -29,3 +29,13 @@ func TestMetaConfig_SharedRoundTrip(t *testing.T) {
 		t.Fatal("una meta vacía debe borrar la clave de configuración")
 	}
 }
+
+func TestMetaConfig_ProtectionAndExpiryRoundTrip(t *testing.T) {
+	for _, want := range []models.VMMeta{{Protected: true}, {ExpiresAt: 1800000000}} {
+		cfg := map[string]string{}
+		applyMetaToConfig(cfg, want)
+		if got := lxdMetaToModel(cfg); got.Protected != want.Protected || got.ExpiresAt != want.ExpiresAt {
+			t.Fatalf("round trip of %+v = %+v (config %v)", want, got, cfg)
+		}
+	}
+}

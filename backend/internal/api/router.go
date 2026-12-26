@@ -177,6 +177,7 @@ func NewRouter(
 		vmScheduler:   vmScheduler,
 
 		workloadStarter: workloadStarter,
+		vmList:          &vmListing{},
 
 		hostSched:     hostSchedStore,
 		hostScheduler: hostScheduler,
@@ -186,6 +187,7 @@ func NewRouter(
 		incusMetrics:  incusMetrics,
 		webauthn:      auth.NewWebAuthnManager(cfg),
 		workloads:     newWorkloadStore(cfg.DataDir),
+		browse:        newBackupBrowser(),
 		StartedAt:     time.Now(),
 	}
 
@@ -608,6 +610,7 @@ func NewRouter(
 		r.Get("/", h.ListAudit)
 		r.Get("/export", h.ExportAudit)
 		r.Get("/verify", h.VerifyAudit)
+		r.Get("/forward", h.AuditForward)
 	})
 
 	// Settings (config store). Restricted to admins.
@@ -816,6 +819,14 @@ func NewRouter(
 		r.Use(auth.RequireRole(modelsRoleAdmin()))
 		r.Get("/api/backup/jobs", h.ListBackupJobs)
 		r.Get("/api/backup/verify-results", h.VerifyResults)
+	})
+	r.Route("/api/backup/browse", func(r chi.Router) {
+		r.Use(auth.RequireRole(modelsRoleAdmin()))
+		r.Post("/", h.OpenBackupBrowse)
+		r.Get("/{sid}", h.GetBackupBrowse)
+		r.Delete("/{sid}", h.CloseBackupBrowse)
+		r.Get("/{sid}/files", h.ListBackupBrowse)
+		r.Get("/{sid}/download", h.DownloadBackupBrowse)
 	})
 	r.Route("/api/firewall/cluster", func(r chi.Router) {
 		r.Use(h.requireClusterHA)

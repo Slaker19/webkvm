@@ -2,8 +2,10 @@ package libvirt
 
 import (
 	"fmt"
+	"log/slog"
 	"regexp"
 	"strings"
+	"time"
 
 	"libvirt.org/go/libvirt"
 )
@@ -18,6 +20,21 @@ func (c *Connector) StartDomain(id string) error {
 		dom.Free()
 		return ErrDomainAlreadyRunning
 	}
+	release, err := c.startWithDisks(dom)
+	if err != nil {
+		dom.Free()
+		return err
+	}
+	defer release()
+	if c.nvramShared(dom) {
+		// QEMU would refuse to run both VMs at the same time.
+		if files, ferr := c.nvramFiles(); ferr == nil {
+			var nerr error
+			if dom, nerr = c.ownNVRAM(dom, files); nerr != nil {
+				slog.Warn("uefi_variables_shared", "vm", id, "err", nerr)
+			}
+		}
+	}
 	newDom, changed, err := c.ensureDomainAppArmorLabel(dom)
 	if err != nil {
 		dom.Free()
@@ -31,7 +48,15 @@ func (c *Connector) StartDomain(id string) error {
 	// Backing files of external snapshots are not relabeled by libvirt on
 	// start, so make the whole chain accessible to QEMU first.
 	c.chownDiskChain(dom)
-	return dom.Create()
+	started := time.Now()
+	if err := dom.Create(); err != nil {
+		uuid, _ := dom.GetUUIDString()
+		if at, ok := c.forcedOff.Load(uuid); ok && at.(time.Time).After(started) {
+			return ErrStartInterrupted
+		}
+		return activationError(err)
+	}
+	return nil
 }
 
 func (c *Connector) ShutdownDomain(id string) error {
@@ -43,6 +68,9 @@ func (c *Connector) ShutdownDomain(id string) error {
 	state, _, err := dom.GetState()
 	if err == nil && state == libvirt.DOMAIN_SHUTOFF {
 		return ErrDomainNotRunning
+	}
+	if err := c.canStop(dom); err != nil {
+		return err
 	}
 	return dom.Shutdown()
 }
@@ -56,6 +84,12 @@ func (c *Connector) ForceOffDomain(id string) error {
 	state, _, err := dom.GetState()
 	if err == nil && (state == libvirt.DOMAIN_SHUTOFF || state == libvirt.DOMAIN_CRASHED) {
 		return nil
+	}
+	if err := c.canStop(dom); err != nil {
+		return err
+	}
+	if uuid, err := dom.GetUUIDString(); err == nil {
+		c.forcedOff.Store(uuid, time.Now())
 	}
 	if err := dom.Destroy(); err != nil {
 		// If Destroy returned an error, verify if the domain is actually already
@@ -99,6 +133,10 @@ func (c *Connector) SuspendDomain(id string) error {
 			return ErrDomainNotRunning
 		}
 	}
+	// QEMU only stops once what the VM is writing is written.
+	if err := c.disksAnswer(dom, false); err != nil {
+		return err
+	}
 	return dom.Suspend()
 }
 
@@ -112,7 +150,10 @@ func (c *Connector) ResumeDomain(id string) error {
 	if err == nil && state != libvirt.DOMAIN_PAUSED {
 		return ErrDomainNotPaused
 	}
-	return dom.Resume()
+	if err := c.disksAnswer(dom, false); err != nil {
+		return err
+	}
+	return activationError(dom.Resume())
 }
 
 func (c *Connector) DeleteDomain(id string) error {
@@ -125,10 +166,18 @@ func (c *Connector) DeleteDomain(id string) error {
 	// A paused or PM-suspended domain is still active: UndefineFlags alone
 	// would turn it into a transient running domain and leave QEMU resident.
 	if active, aerr := dom.IsActive(); aerr == nil && active {
+		if err := c.canStop(dom); err != nil {
+			return err
+		}
 		_ = dom.Destroy()
 	}
 
-	flags := libvirt.DOMAIN_UNDEFINE_MANAGED_SAVE | libvirt.DOMAIN_UNDEFINE_SNAPSHOTS_METADATA | libvirt.DOMAIN_UNDEFINE_NVRAM
+	flags := libvirt.DOMAIN_UNDEFINE_MANAGED_SAVE | libvirt.DOMAIN_UNDEFINE_SNAPSHOTS_METADATA
+	if c.nvramShared(dom) {
+		flags |= libvirt.DOMAIN_UNDEFINE_KEEP_NVRAM
+	} else {
+		flags |= libvirt.DOMAIN_UNDEFINE_NVRAM
+	}
 	return dom.UndefineFlags(flags)
 }
 
@@ -207,7 +256,24 @@ func (c *Connector) SetDomainAutostart(id string, enabled bool) error {
 		return err
 	}
 	defer dom.Free()
+	return c.setAutostart(dom, enabled)
+}
+
+func (c *Connector) setAutostart(dom *libvirt.Domain, enabled bool) error {
+	if enabled {
+		if err := c.checkAutostart(dom); err != nil {
+			return err
+		}
+	}
 	return dom.SetAutostart(enabled)
+}
+
+// checkAutostart refuses to make a VM with linked clones start by itself.
+func (c *Connector) checkAutostart(dom *libvirt.Domain) error {
+	if on, err := dom.GetAutostart(); err == nil && on {
+		return nil
+	}
+	return c.checkLinkedClones(dom, false)
 }
 
 // GetDomainAutostart returns the autostart flag for a domain.

@@ -28,6 +28,8 @@ import (
 	"webkvm/internal/events"
 	"webkvm/internal/incusremote"
 	"webkvm/internal/models"
+	"webkvm/internal/safego"
+	"webkvm/internal/sysutil"
 )
 
 // DefaultSocketPath returns the container daemon unix socket, probing
@@ -67,6 +69,7 @@ type IncusBackend struct {
 	// (setting incus.allowed_profiles). nil means only "default".
 	allowedProfiles func() []string
 	instanceAudit   *instanceAudit
+	askResources    safego.Group[*api.ResourcesStoragePool]
 }
 
 // IncusBackendOption customizes the backend at construction time.
@@ -222,7 +225,7 @@ func (b *IncusBackend) bridgeForNetwork(name string) (string, error) {
 	// libvirt/Incus NAT bridges. The empty path above still requires a
 	// physical bridge, so NAT is never selected silently.
 	if !isLinuxBridge(name) {
-		return "", fmt.Errorf("%w: %q is not a Linux bridge on the host", compute.ErrNoPhysicalBridge, name)
+		return "", fmt.Errorf("network %q is not a Linux bridge on this host", name)
 	}
 	return name, nil
 }
@@ -246,9 +249,12 @@ func incusMainBridge() string {
 }
 
 func isPhysicalBridge(name string) bool {
-	if !isLinuxBridge(name) {
-		return false
-	}
+	return isLinuxBridge(name) && isPhysicalBridgeName(name)
+}
+
+// isPhysicalBridgeName tells whether the name is not one that a virtualization
+// or container service gives to its own bridge.
+func isPhysicalBridgeName(name string) bool {
 	for _, p := range []string{"virbr", "lxdbr", "lxcbr", "incusbr", "docker", "br-"} {
 		if strings.HasPrefix(name, p) {
 			return false
@@ -335,8 +341,9 @@ func waitOperation(op incus.Operation) error {
 	return waitOperationTimeout(op, 90*time.Second)
 }
 
+// waitOperationLong is for whatever moves an image or a whole instance.
 func waitOperationLong(op incus.Operation) error {
-	return waitOperationTimeout(op, 15*time.Minute)
+	return waitOperationTimeout(op, sysutil.DiskTimeout)
 }
 
 func waitOperationTimeout(op incus.Operation, timeout time.Duration) error {
@@ -610,6 +617,8 @@ func instanceToVM(i *api.Instance) models.VM {
 			vm.OwnerID = m.OwnerID
 			vm.Template = m.Template
 			vm.Shared = m.Shared
+			vm.Protected = m.Protected
+			vm.ExpiresAt = m.ExpiresAt
 			if m.CiUser != "" {
 				vm.ProvisionMethod = "cloud-init"
 			}
@@ -785,7 +794,7 @@ func mapLXErr(err error) error {
 
 func lxdCloudInitConfig(cfg cloudinit.Config, networkBridge string) (map[string]string, bool) {
 	out := map[string]string{}
-	if cfg.User == "" && cfg.ProvisionScript == "" && cfg.Hostname == "" && cfg.CustomUserData == "" {
+	if cfg.User == "" && cfg.Password == "" && cfg.SSHKey == "" && cfg.ProvisionScript == "" && cfg.Hostname == "" && cfg.CustomUserData == "" && len(cfg.SnippetData) == 0 {
 		return nil, false
 	}
 	userData := cloudinit.BuildUserData(cfg)
@@ -793,7 +802,7 @@ func lxdCloudInitConfig(cfg cloudinit.Config, networkBridge string) (map[string]
 		out["user.user-data"] = userData
 	}
 	if networkBridge != "" {
-		out["user.network-config"] = "network:\n  version: 2\n  ethernets:\n    eth0:\n      dhcp4: true\n      dhcp6: true\n      optional: true\n    eth1:\n      dhcp4: true\n      dhcp6: true\n      optional: true\n    all-en:\n      match:\n        name: 'en*'\n      dhcp4: true\n      dhcp6: true\n      optional: true\n"
+		out["user.network-config"] = "network:\n  version: 2\n  ethernets:\n    eth0:\n      dhcp4: true\n      dhcp-identifier: mac\n      dhcp6: true\n    eth1:\n      dhcp4: true\n      dhcp-identifier: mac\n      dhcp6: true\n      optional: true\n    all-en:\n      match:\n        name: 'en*'\n      dhcp4: true\n      dhcp-identifier: mac\n      dhcp6: true\n      optional: true\n"
 	}
 	return out, true
 }
@@ -817,16 +826,21 @@ func lxdNetworkConfig(devices map[string]map[string]string, networks []models.Cl
 	}
 	var sb strings.Builder
 	sb.WriteString("network:\n  version: 2\n  ethernets:\n")
-	for _, name := range names {
+	for i, name := range names {
 		cfg, static := byIface[name]
 		if !static && len(networks) == 1 && networks[0].Interface == "" {
 			cfg, static = networks[0], true
 		}
 		if !static || (cfg.IPv4 == "" && cfg.IPv6 == "") {
-			sb.WriteString("    " + name + ":\n      dhcp4: true\n      dhcp6: true\n      optional: true\n")
+			sb.WriteString("    " + name + ":\n      dhcp4: true\n      dhcp-identifier: mac\n      dhcp6: true\n")
+			// The boot waits for the first card. With only optional ones, a
+			// guest with systemd-networkd loses two minutes on each boot.
+			if i > 0 {
+				sb.WriteString("      optional: true\n")
+			}
 			continue
 		}
-		sb.WriteString("    " + name + ":\n      dhcp4: false\n      dhcp6: false\n      optional: true\n")
+		sb.WriteString("    " + name + ":\n      dhcp4: false\n      dhcp6: false\n")
 		var addrs []string
 		if cfg.IPv4 != "" {
 			addrs = append(addrs, cfg.IPv4)

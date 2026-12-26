@@ -14,7 +14,9 @@
   import { fade } from 'svelte/transition';
   import { api, auth } from '$lib/stores/auth.svelte.js';
   import { capabilities, loadCapabilities, supports } from '$lib/stores/capabilities.svelte.js';
-  import { t } from '../lib/i18n.svelte.js';
+  import { t, getLocale } from '../lib/i18n.svelte.js';
+  import { nicModels } from '../lib/utils/nicModels.js';
+  import { expiryState } from '../lib/utils/expiry.js';
   import { vmDiskPools, containerPools, deployablePools, movablePools } from '$lib/purpose.js';
   import { isContainer } from '$lib/utils/computeType.js';
   import { networkOptionLabel } from '$lib/utils/networkLabel.js';
@@ -83,6 +85,7 @@
     CopyPlus,
     Pencil,
     Info,
+    Lock,
     Download,
     KeyRound,
   } from '@lucide/svelte';
@@ -191,13 +194,7 @@
   // QEMU guest-agent telemetry is loaded by VmGuestTab itself (this page
   // used to ask for /guest-info a second time when the tab was opened).
 
-  const networkModels = [
-    { value: 'virtio', label: 'virtio (recommended)' },
-    { value: 'e1000e', label: 'e1000e (Intel, ideal for Windows)' },
-    { value: 'e1000', label: 'e1000 (legacy Intel)' },
-    { value: 'rtl8139', label: 'rtl8139 (Realtek, very compatible)' },
-    { value: 'pcnet', label: 'pcnet (AMD, legacy)' },
-  ];
+  const networkModels = $derived(nicModels(t));
 
   // Add Disk state
   let showAddDisk = $state(false);
@@ -1191,6 +1188,31 @@
     }
   }
 
+  // Deletion protection and expiry live in the same metadata record.
+  let lifecycleSaving = $state(false);
+  async function saveLifecycle(patch, doneMsg) {
+    if (!vmId || lifecycleSaving) return;
+    lifecycleSaving = true;
+    try {
+      const m = await api.updateVMMeta(vmId, patch, vmNode, vmHvSel);
+      vmMeta = m && typeof m === 'object' ? m : { ...vmMeta, ...patch };
+      toast.success(doneMsg);
+    } catch (e) {
+      vmMeta = { ...vmMeta }; // puts the switch back where it was
+      toast.error(e.message);
+    } finally {
+      lifecycleSaving = false;
+    }
+  }
+  const toggleProtected = (next) =>
+    saveLifecycle(
+      { protected: next },
+      next ? t('vmDetail.protectedOn') : t('vmDetail.protectedOff')
+    );
+  const saveExpiry = (at) =>
+    saveLifecycle({ expires_at: at }, at ? t('vmDetail.expirySaved') : t('vmDetail.expiryRemoved'));
+  const vmExpiry = $derived(expiryState(vmMeta?.expires_at || 0));
+
   async function toggleTemplate() {
     if (!vmId || vm.state !== 'shutoff') return;
     actionLoading = 'template';
@@ -1563,7 +1585,7 @@
     try {
       const res = await api.cloneVM(vmId, { name: cName, pool: cPool, linked: cLinked });
       const cloned = await api.waitJob(res.job, {
-        title: `Clonando VM: ${vm?.name || vmId} -> ${cName}`,
+        title: t('taskCenter.cloningVM', { name: `${vm?.name || vmId} → ${cName}` }),
         kind: 'clone',
       });
       showClone = false;
@@ -1603,10 +1625,6 @@
       await api.waitJob(res.id, {
         title: t('vms.movingStorage', { name: vm?.name || vmId, pool: movePool }),
         kind: 'storage',
-        // A cross-device copy of a large disk can run well past the
-        // default 10-minute ceiling; a timeout here would report
-        // failure on a move that is still progressing fine.
-        timeout: 4 * 60 * 60 * 1000,
         onPoll: (job) => {
           moveProgress = { pct: job.progress || 0, stage: job.stage || '' };
         },
@@ -1799,6 +1817,15 @@
           <span class="text-xs text-muted-foreground font-mono truncate shrink-0">({vm.name})</span>
         {/if}
         <StatusBadge state={vm.state} size="sm" class="shrink-0" />
+        {#if isIncusInstance || isContainerVm}
+          {@const member = remoteVm ? null : (nodeLabel ?? vm.node)}
+          <span
+            class="max-w-[16rem] truncate rounded border border-warning/30 bg-warning/10 px-2 py-0.5 text-xs text-warning"
+            title={member ? t('remote.banner.livesMember', { node: member }) : undefined}
+          >
+            Incus{member ? ' · ' + member : ''}
+          </span>
+        {/if}
         {#if vm.pacemaker_node}
           <span
             class="inline-flex shrink-0 items-center rounded border border-border px-2 py-0.5 text-[10px] font-mono text-muted-foreground"
@@ -1821,6 +1848,32 @@
             class="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded bg-accent/10 border border-accent/20 text-accent font-mono truncate shrink-0 max-w-[24rem]"
           >
             {vmIps(vm).join(', ')}
+          </span>
+        {/if}
+        {#if vmMeta?.protected}
+          <span
+            class="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded bg-muted border border-border text-foreground font-medium shrink-0 whitespace-nowrap"
+            title={t('vmDetail.protectedDesc')}
+          >
+            <Lock class="w-3 h-3" aria-hidden="true" />
+            {t('vmDetail.protectedBadge')}
+          </span>
+        {/if}
+        {#if vmExpiry !== 'none'}
+          <span
+            class="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded border font-medium shrink-0 whitespace-nowrap {vmExpiry ===
+            'expired'
+              ? 'bg-destructive/10 border-destructive/30 text-destructive'
+              : vmExpiry === 'soon'
+                ? 'bg-warning/10 border-warning/30 text-warning'
+                : 'bg-muted border-border text-foreground'}"
+          >
+            {t(vmExpiry === 'expired' ? 'vmDetail.expiredBadge' : 'vmDetail.expiresBadge', {
+              date: new Date(vmMeta.expires_at * 1000).toLocaleString(getLocale(), {
+                dateStyle: 'medium',
+                timeStyle: 'short',
+              }),
+            })}
           </span>
         {/if}
         {#if vmMeta?.template}
@@ -1889,7 +1942,7 @@
     </Alert>
   {/if}
 
-  {#if vm && (remoteVm || isIncusInstance)}
+  {#if vm && (remoteVm || (isIncusInstance && loadError))}
     <RemoteNodeBanner
       {vm}
       node={registryNode}
@@ -1965,6 +2018,10 @@
             bind:schedSnapMax
             bind:schedSaving
             {saveSchedule}
+            expiresAt={vmMeta?.expires_at || 0}
+            expirySaving={lifecycleSaving}
+            expiryLocked={vmLocked}
+            {saveExpiry}
           />
         </div>
         {#if !isContainerVm}
@@ -2467,11 +2524,19 @@
               />
             </div>
             {#if auth.canMutate()}
-              <div class="pt-3 mt-2 border-t border-border/70">
+              <div class="pt-3 mt-2 border-t border-border/70 space-y-3">
+                <Switch
+                  checked={!!vmMeta?.protected}
+                  disabled={lifecycleSaving || !vmMeta}
+                  onchange={toggleProtected}
+                  label={t('vmDetail.protected')}
+                  description={t('vmDetail.protectedDesc')}
+                />
                 <Button
                   variant="destructive"
                   onclick={() => doAction('deleteVM')}
-                  disabled={busy || vmLocked}
+                  disabled={busy || vmLocked || !!vmMeta?.protected}
+                  title={vmMeta?.protected ? t('apiErrors.vmProtected') : undefined}
                   class="w-full"
                 >
                   <Trash2 class="w-4 h-4 mr-1.5" />
@@ -3067,6 +3132,9 @@
           <span>{t('vmDetail.cloneRequiresShutoff')}</span>
         </div>
       {/if}
+      {#if vm?.tpm_enabled}
+        <p class="text-sm text-warning">{t('vms.cloneTpmWarning')}</p>
+      {/if}
       <div>
         <label for="clone-name" class="block text-sm font-medium mb-1.5"
           >{t('vmDetail.newName')}</label
@@ -3112,6 +3180,7 @@
 
 <BatchCloneModal
   {vmId}
+  hasTpm={!!vm?.tpm_enabled}
   open={showBatchClone}
   onClose={() => (showBatchClone = false)}
   onSuccess={() => {

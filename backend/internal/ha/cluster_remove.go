@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -242,7 +243,13 @@ func RemoveClusterNode(ctx context.Context, env ClusterEnv, rawTarget string, ra
 	if cibErr != nil || len(strings.TrimSpace(string(cibBytes))) == 0 {
 		return failStep("preflight_no_workloads", CodeClusterUnhealthy, "cannot read Pacemaker CIB configuration", 22, nil)
 	}
-	if rsc := activeResourceOnNode(st, host); rsc != "" {
+	// A DRBD copy that nobody uses is not a workload: the next check decides
+	// whether it can go, and evacuate_node stops it.
+	busy := st
+	busy.Resources = slices.DeleteFunc(slices.Clone(st.Resources), func(r PacemakerResource) bool {
+		return r.Agent == "ocf:linbit:drbd" && (r.Role == "Unpromoted" || r.Role == "Slave")
+	})
+	if rsc := activeResourceOnNode(busy, host); rsc != "" {
 		return failStep("preflight_no_workloads", CodeTargetHasWorkloads, fmt.Sprintf("target node %s still hosts active resource %s; move or disable it first", host, rsc), 22,
 			[]string{"sudo pcs resource move " + rsc, "sudo pcs status"})
 	}
@@ -287,6 +294,7 @@ func RemoveClusterNode(ctx context.Context, env ClusterEnv, rawTarget string, ra
 	setStep("evacuate_node", StepRunning, "")
 	emit(70, "evacuate_node", "verifying target node is evacuated before removal")
 	cur := ProbePacemaker(ctx, env.Runner)
+	putInStandby := false
 	if rsc := activeResourceOnNode(cur, host); rsc != "" {
 		// KNOWN EXCEPTION (documented in docs/HA-RELEASE-NOTES-DRAFT.md, review
 		// before the next release): evacuation uses `pcs node standby`, so
@@ -304,6 +312,7 @@ func RemoveClusterNode(ctx context.Context, env ClusterEnv, rawTarget string, ra
 				"sudo pcs status",
 			})
 		}
+		putInStandby = true
 		evacuated := false
 		for attempt := 0; attempt < opt.VerifyAttempts; attempt++ {
 			if attempt > 0 {
@@ -341,6 +350,9 @@ func RemoveClusterNode(ctx context.Context, env ClusterEnv, rawTarget string, ra
 			detail := fmt.Sprintf("pcs cluster node remove failed: %v", rerr)
 			if t := tail(out); t != "" {
 				detail = fmt.Sprintf("pcs cluster node remove failed: %v: %s", rerr, t)
+			}
+			if putInStandby {
+				detail += ". If abandoning removal and the node is still a member, run sudo pcs node unstandby " + host
 			}
 			return failStep("node_remove", CodeNodeRemoveFailed, detail, 82, []string{
 				"sudo pcs status",
@@ -473,9 +485,19 @@ func checkDRBDRemovalSafety(ctx context.Context, env ClusterEnv, target string, 
 		localHost, _ = env.Hostname()
 	}
 
-	resources := parseDRBDStatus(text)
+	resources := parseDRBDStatus(nameDRBDPeers(ctx, env.Runner, text, localHost))
+	for want := range cibDRBD {
+		if !slices.ContainsFunc(resources, func(r *drbdResource) bool { return r.name == want }) {
+			return "", CodeStorageRedundancyRisk, fmt.Errorf("DRBD resource %s has no copy on this node, so its copies cannot be checked: remove %s from the panel of a node that has one", want, target)
+		}
+	}
 	checked := 0
 	for _, res := range resources {
+		for _, p := range res.peers {
+			if p.name == anonymousPeer {
+				return "", CodeStorageRedundancyRisk, fmt.Errorf("cannot tell which node has the other copy of DRBD resource %s", res.name)
+			}
+		}
 		targetIsReplica := sameHostName(localHost, target)
 		if !targetIsReplica {
 			for _, p := range res.peers {

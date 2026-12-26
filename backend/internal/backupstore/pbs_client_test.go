@@ -12,7 +12,7 @@ func TestPBSClientKeepsSecretsOutOfArgumentsAndErrors(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "args")
 	program := filepath.Join(dir, "client")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$TEST_PBS_LOG\"\nprintf '%s' \"$PBS_PASSWORD\" >&2\nexit 17\n"
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$TEST_PBS_LOG\"\necho connecting >&2\necho \"Error: no datastore for $PBS_PASSWORD\" >&2\nexit 17\n"
 	if err := os.WriteFile(program, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -20,7 +20,7 @@ func TestPBSClientKeepsSecretsOutOfArgumentsAndErrors(t *testing.T) {
 	t.Setenv("TEST_PBS_LOG", logPath)
 	client := pbsClient{repository: "user@pbs@host:store", password: "private-secret"}
 	_, err := client.run(time.Second, "snapshot", "list", "host/webkvm", "--output-format", "json")
-	if err == nil || !strings.Contains(err.Error(), "17") || strings.Contains(err.Error(), client.password) {
+	if err == nil || !strings.Contains(err.Error(), "17") || !strings.HasSuffix(err.Error(), ": no datastore for ***") || strings.Contains(err.Error(), client.password) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	args, err := os.ReadFile(logPath)

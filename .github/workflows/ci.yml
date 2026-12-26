@@ -178,3 +178,11 @@ jobs:
 
       - name: Installer static checks
         run: bash packaging/standalone/test-installer.sh
+
+      - name: Verify the ZimaOS extension and release assets
+        run: |
+          bash packaging/zimaos/test-incus-sysext.sh
+          bash scripts/package-zimaos.sh "$RUNNER_TEMP/zimaos"
+          cd "$RUNNER_TEMP/zimaos"
+          sha256sum webkvm-* webkvm_* > SHA256SUMS
+          WEBKVM_INCUS_VERIFY_ONLY=1 bash webkvm-install-incus-sysext.sh

@@ -41,12 +41,16 @@ type Token struct {
 	// Without it the header is absent, reads as 0, and every API token of
 	// an account whose epoch has ever been bumped is rejected forever —
 	// including tokens issued after the bump.
-	SessionEpoch int       `json:"session_epoch"`
-	Scopes       []string  `json:"scopes"` // future: capability list
-	CreatedAt    time.Time `json:"created_at"`
-	LastUsedAt   time.Time `json:"last_used_at,omitempty"`
-	ExpiresAt    time.Time `json:"expires_at"`
-	Revoked      bool      `json:"revoked,omitempty"`
+	SessionEpoch int      `json:"session_epoch"`
+	Scopes       []string `json:"scopes"` // see scopes.go; empty means no limit
+	// ScopedHash holds the hash of a limited token on disk only, in place of
+	// Hash. A version from before scopes would ignore the limit; without a
+	// Hash it refuses the token instead (rollback, or a node not yet updated).
+	ScopedHash string    `json:"scoped_hash,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+	LastUsedAt time.Time `json:"last_used_at,omitempty"`
+	ExpiresAt  time.Time `json:"expires_at"`
+	Revoked    bool      `json:"revoked,omitempty"`
 }
 
 // IsExpired reports whether the token is past its expiry.
@@ -89,6 +93,9 @@ func (s *Store) load() error {
 		return fmt.Errorf("parse %s: %w", s.path, err)
 	}
 	for _, t := range list {
+		if t.ScopedHash != "" {
+			t.Hash, t.ScopedHash = t.ScopedHash, ""
+		}
 		s.toks[t.ID] = t
 	}
 	return nil
@@ -97,6 +104,11 @@ func (s *Store) load() error {
 func (s *Store) save() error {
 	list := make([]*Token, 0, len(s.toks))
 	for _, t := range s.toks {
+		if len(t.Scopes) > 0 {
+			c := *t
+			c.Hash, c.ScopedHash = "", t.Hash
+			t = &c
+		}
 		list = append(list, t)
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].CreatedAt.After(list[j].CreatedAt) })
@@ -163,7 +175,7 @@ func (s *Store) Validate(plain string) (*Token, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	t, ok := s.toks[id]
-	if !ok || t.Hash != hash {
+	if !ok || t.Hash == "" || t.Hash != hash {
 		return nil, errors.New("invalid token")
 	}
 	if t.Revoked {
@@ -210,7 +222,7 @@ func (s *Store) Revoke(id, username string, isCallerAdmin bool) error {
 	defer s.mu.Unlock()
 	t, ok := s.toks[id]
 	if !ok {
-		return errors.New("token not found")
+		return ErrNotFound
 	}
 	if !isCallerAdmin && username != "" && t.Username != username {
 		return errors.New("not the owner")
@@ -219,14 +231,17 @@ func (s *Store) Revoke(id, username string, isCallerAdmin bool) error {
 	return s.save()
 }
 
-// Delete removes a token entirely. Idempotent. See Revoke for the
+// ErrNotFound is returned for a token that does not exist.
+var ErrNotFound = errors.New("token not found")
+
+// Delete removes a token entirely. See Revoke for the
 // isCallerAdmin contract.
 func (s *Store) Delete(id, username string, isCallerAdmin bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	t, ok := s.toks[id]
 	if !ok {
-		return nil
+		return ErrNotFound
 	}
 	if !isCallerAdmin && username != "" && t.Username != username {
 		return errors.New("not the owner")
@@ -250,4 +265,12 @@ func (s *Store) PurgeExpired() (int, error) {
 		return 0, nil
 	}
 	return n, s.save()
+}
+
+// Active checks a previously authenticated token without recording another use.
+func (s *Store) Active(id string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	t := s.toks[id]
+	return t != nil && !t.Revoked && !t.IsExpired()
 }

@@ -518,7 +518,7 @@ func (h *Handler) mediaUsage(id string) []mediaUsageRef {
 		}
 	}
 	if h.compute != nil {
-		vms, err := h.compute.ListDomains()
+		vms, err := h.listVMs()
 		if err == nil {
 			for i := range vms {
 				// Compare by media id. Every media-library reference ends

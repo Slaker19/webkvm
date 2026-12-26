@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -41,12 +42,24 @@ func (h *Handler) CloneVM(w http.ResponseWriter, r *http.Request) {
 	}
 	src, serr := h.compute.GetDomain(id)
 	if serr != nil {
-		jsonErr(w, http.StatusServiceUnavailable, "cannot verify clone source: "+serr.Error())
+		status := http.StatusServiceUnavailable
+		if isNotFoundError(serr) {
+			status = http.StatusNotFound
+		}
+		jsonErr(w, status, "cannot verify clone source: "+serr.Error())
+		return
+	}
+	if src.State == models.VMStateRunning {
+		jsonErr(w, http.StatusConflict, compute.ErrDomainMustBeStoppedToClone.Error())
 		return
 	}
 	isContainer := isContainerVM(src)
 	if isContainer && req.Linked {
 		jsonErr(w, http.StatusBadRequest, "linked clones are only available for KVM VMs")
+		return
+	}
+	if req.Linked && h.isHAOwned(r, id) { // the cluster would start it by itself
+		h.vmActionErr(w, compute.ErrSourceAutostarts, nil)
 		return
 	}
 	// The clone's disks must land in a pool that holds disks. A clone of
@@ -117,12 +130,7 @@ func (h *Handler) CloneVM(w http.ResponseWriter, r *http.Request) {
 		}
 		// The clone copies the source's metadata wholesale; a copy of a
 		// shared template must not come out shared with every user too.
-		notShared := false
-		upd := models.VMMetaUpdate{Shared: &notShared}
-		if owner != "" {
-			upd.OwnerID = &owner
-		}
-		_, _ = h.compute.UpdateVMMeta(vm.ID, upd)
+		_, _ = h.compute.UpdateVMMeta(vm.ID, importedMetaUpdate(owner))
 		h.audit.Log(auditFor(r, "vm.clone", id, map[string]interface{}{"new_id": vm.ID, "name": req.Name}))
 		return vm, nil
 	})
@@ -153,10 +161,18 @@ func (h *Handler) BatchCloneVM(w http.ResponseWriter, r *http.Request) {
 		Network  string `json:"network"`
 		Linked   bool   `json:"linked"`
 		Start    int    `json:"start"` // default: 1
+		// Autostart starts every clone once created.
+		Autostart bool `json:"autostart"`
 	}
 	if err := decodeBody(r, &req); err != nil {
 		jsonErr(w, http.StatusBadRequest, "invalid request body")
 		return
+	}
+	if req.Autostart {
+		if err := h.requirePermission(r, "control_power"); err != nil {
+			jsonErr(w, http.StatusForbidden, err.Error())
+			return
+		}
 	}
 	if h.rejectDrainingPlacement(w, "") {
 		return
@@ -179,12 +195,24 @@ func (h *Handler) BatchCloneVM(w http.ResponseWriter, r *http.Request) {
 
 	src, serr := h.compute.GetDomain(id)
 	if serr != nil {
-		jsonErr(w, http.StatusServiceUnavailable, "cannot verify clone source: "+serr.Error())
+		status := http.StatusServiceUnavailable
+		if isNotFoundError(serr) {
+			status = http.StatusNotFound
+		}
+		jsonErr(w, status, "cannot verify clone source: "+serr.Error())
+		return
+	}
+	if src.State == models.VMStateRunning {
+		jsonErr(w, http.StatusConflict, compute.ErrDomainMustBeStoppedToClone.Error())
 		return
 	}
 	isContainer := isContainerVM(src)
 	if isContainer && req.Linked {
 		jsonErr(w, http.StatusBadRequest, "linked clones are only available for KVM VMs")
+		return
+	}
+	if req.Linked && h.isHAOwned(r, id) { // the cluster would start it by itself
+		h.vmActionErr(w, compute.ErrSourceAutostarts, nil)
 		return
 	}
 	poolPurpose := compute.PoolPurposeDisk
@@ -264,6 +292,7 @@ func (h *Handler) BatchCloneVM(w http.ResponseWriter, r *http.Request) {
 	jOwner := jobOwner(r)
 	job := submitJob(jOwner, fmt.Sprintf("batch-clone:%s[%d]", req.BaseName, req.Count), func() (any, error) {
 		var cloned []models.VM
+		var stopped error // of the clones that were created but did not start
 		for i := 0; i < req.Count; i++ {
 			instanceName := fmt.Sprintf("%s-%02d", req.BaseName, req.Start+i)
 			cloneReq := models.CloneVMRequest{
@@ -276,13 +305,13 @@ func (h *Handler) BatchCloneVM(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return cloned, fmt.Errorf("failed creating %s: %w", instanceName, err)
 			}
-			notShared := false
-			upd := models.VMMetaUpdate{Shared: &notShared}
-			if owner != "" {
-				upd.OwnerID = &owner
-			}
-			_, _ = h.compute.UpdateVMMeta(vm.ID, upd)
+			_, _ = h.compute.UpdateVMMeta(vm.ID, importedMetaUpdate(owner))
 			cloned = append(cloned, vm)
+			if req.Autostart {
+				if err := h.workloadStarter.Start(vm.ID); err != nil {
+					stopped = errors.Join(stopped, fmt.Errorf("%s was created but did not start: %w", instanceName, err))
+				}
+			}
 		}
 		h.audit.Log(audit.Entry{
 			User:     owner,
@@ -292,7 +321,7 @@ func (h *Handler) BatchCloneVM(w http.ResponseWriter, r *http.Request) {
 			Resource: id,
 			Detail:   map[string]interface{}{"count": req.Count, "base_name": req.BaseName},
 		})
-		return cloned, nil
+		return cloned, stopped
 	})
 
 	jsonResp(w, http.StatusAccepted, map[string]string{"job": job.ID})

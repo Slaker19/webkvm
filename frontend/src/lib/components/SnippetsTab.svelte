@@ -52,7 +52,7 @@
     try {
       snippets = await api.listCloudInitSnippets();
     } catch (err) {
-      toast.error(err.message || 'Error cargando snippets');
+      toast.error(err.message);
     } finally {
       loading = false;
     }
@@ -181,7 +181,7 @@ write_files:
       closeDrawer();
       await load();
     } catch (err) {
-      toast.error(err.message || 'Error guardando snippet');
+      toast.error(err.message);
     } finally {
       saving = false;
     }
@@ -201,7 +201,7 @@ write_files:
           await load();
         } catch (err) {
           confirmState.loading = false;
-          toast.error(err.message || 'Error eliminando snippet');
+          toast.error(err.message);
         }
       },
     });

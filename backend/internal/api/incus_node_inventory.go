@@ -11,6 +11,7 @@ import (
 	"webkvm/internal/incusremote"
 	"webkvm/internal/models"
 	"webkvm/internal/nodes"
+	"webkvm/internal/sysutil"
 )
 
 var errIncusCredentialsUnavailable = errors.New("stored Incus credentials are unavailable")
@@ -56,7 +57,7 @@ const (
 	// backend waits for the server-side operation (image pull, graceful
 	// shutdown), so this must be generous; the request context still cancels
 	// it when the caller disconnects.
-	remoteIncusOperationTimeout = 10 * time.Minute
+	remoteIncusOperationTimeout = sysutil.DiskTimeout
 )
 
 func (h *Handler) connectIncusNode(ctx context.Context, node nodes.Node) (*computeincus.IncusBackend, error) {

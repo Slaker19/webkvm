@@ -1,6 +1,7 @@
 package backupstore
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
@@ -37,7 +38,7 @@ func TestVerifyWrittenPrimary_PurgesCorruptRemoteCopy(t *testing.T) {
 		Type: TargetLocal,
 		Path: remoteDir,
 	}
-	err := verifyWrittenPrimary(nil, tgt, staging, filepath.Base(remote))
+	err := verifyWrittenPrimary(context.Background(), nil, tgt, staging, filepath.Base(remote))
 	if err == nil {
 		t.Fatal("expected checksum mismatch to be detected")
 	}
@@ -61,7 +62,7 @@ func TestVerifyWrittenPrimary_IntactPasses(t *testing.T) {
 	remote := newRunFile(t, remoteDir, "intact bytes")
 
 	tgt := Target{ID: "t_ok", Type: TargetLocal, Path: remoteDir}
-	if err := verifyWrittenPrimary(nil, tgt, staging, filepath.Base(remote)); err != nil {
+	if err := verifyWrittenPrimary(context.Background(), nil, tgt, staging, filepath.Base(remote)); err != nil {
 		t.Fatalf("expected intact copy to pass: %v", err)
 	}
 	if _, statErr := os.Stat(remote); statErr != nil {

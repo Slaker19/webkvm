@@ -134,7 +134,8 @@ func readLocalDRBD(ctx context.Context, runner sysutil.CommandRunner, res string
 		return localDRBD{}
 	}
 	var st localDRBD
-	for _, r := range parseDRBDStatus(string(out)) {
+	local, _ := os.Hostname()
+	for _, r := range parseDRBDStatus(nameDRBDPeers(ctx, runner, string(out), local)) {
 		if r.name != res {
 			continue
 		}

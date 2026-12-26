@@ -67,14 +67,19 @@ func onSystemDisk(poolPath, poolsDir string) bool {
 // succeeded; if defining the new pool then fails, the directory is
 // moved back.
 func (c *Connector) migrateLegacyISOPool() {
-	if c.cfg == nil || c.conn == nil {
+	conn := c.storage()
+	if c.cfg == nil || conn == nil {
 		return // remote/pooled connector: storage layout is the remote node's concern
 	}
 	if config.ISOPoolName == legacyISOPoolName {
 		return // nothing to migrate
 	}
 
-	oldPool, err := c.conn.LookupStoragePoolByName(legacyISOPoolName)
+	old, err := c.poolNow(legacyISOPoolName)
+	if err != nil && !isNoPool(err) {
+		slog.Warn("iso_pool_migration_failed", "step", "read old pool", "err", err)
+		return
+	}
 	if err != nil {
 		// Already migrated, or a fresh install. An earlier build ran
 		// the rename without repointing the domains, leaving every VM
@@ -91,14 +96,12 @@ func (c *Connector) migrateLegacyISOPool() {
 		}
 		return
 	}
-	defer oldPool.Free()
 
 	// A pool under the new name already existing means a previous run
 	// got half way, or the operator made one by hand. Merging two ISO
 	// libraries is not something to guess at, so this reports it and
 	// leaves both alone.
-	if existing, lerr := c.conn.LookupStoragePoolByName(config.ISOPoolName); lerr == nil {
-		existing.Free()
+	if _, lerr := c.poolNow(config.ISOPoolName); !isNoPool(lerr) {
 		slog.Warn("iso_pool_migration_skipped",
 			"reason", "both pools exist",
 			"old", legacyISOPoolName, "new", config.ISOPoolName,
@@ -106,17 +109,8 @@ func (c *Connector) migrateLegacyISOPool() {
 		return
 	}
 
-	xmlDesc, err := oldPool.GetXMLDesc(0)
-	if err != nil {
-		slog.Warn("iso_pool_migration_failed", "step", "read old pool", "err", err)
-		return
-	}
-	oldPath := filepath.Clean(extractPoolPath(xmlDesc))
+	oldPath := filepath.Clean(old.path)
 	newPath := filepath.Clean(c.cfg.ISOPoolPath())
-	if oldPath == "" {
-		slog.Warn("iso_pool_migration_failed", "step", "old pool has no path")
-		return
-	}
 
 	if !onSystemDisk(oldPath, c.cfg.PoolsDir()) {
 		slog.Info("iso_pool_migration_skipped",
@@ -125,11 +119,18 @@ func (c *Connector) migrateLegacyISOPool() {
 		return
 	}
 
+	oldPool, err := conn.LookupStoragePoolByName(legacyISOPoolName)
+	if err != nil {
+		slog.Warn("iso_pool_migration_failed", "step", "read old pool", "err", err)
+		return
+	}
+	defer oldPool.Free()
+	defer c.poolsChanged()
+
 	// Stop the pool before touching its directory: libvirt keeps the
 	// target open, and moving it underneath a running pool leaves the
 	// pool pointing at a path that no longer exists.
-	info, _ := oldPool.GetInfo()
-	wasRunning := info.State == libvirt.STORAGE_POOL_RUNNING
+	wasRunning := old.active
 	if wasRunning {
 		if err := oldPool.Destroy(); err != nil {
 			slog.Warn("iso_pool_migration_failed", "step", "stop old pool", "err", err)
@@ -175,8 +176,7 @@ func (c *Connector) migrateLegacyISOPool() {
 	// defineAndStartAppPool logs its own failures but does not report
 	// them, so confirm the new pool is really there before declaring
 	// the migration done.
-	newPool, err := c.conn.LookupStoragePoolByName(config.ISOPoolName)
-	if err != nil {
+	if _, err := c.poolNow(config.ISOPoolName); err != nil {
 		slog.Error("iso_pool_migration_failed", "step", "define new pool", "err", err,
 			"hint", "restoring the previous layout")
 		if movedDir {
@@ -185,7 +185,6 @@ func (c *Connector) migrateLegacyISOPool() {
 		c.defineAndStartAppPool(legacyISOPoolName, oldPath)
 		return
 	}
-	newPool.Free()
 
 	// Carry the declared purpose across. Without this the new pool
 	// falls back to InferPoolPurpose, and the stale "ISOS" row would

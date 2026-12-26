@@ -125,7 +125,17 @@ func (h *Handler) CreateNetwork(w http.ResponseWriter, r *http.Request) {
 	}
 	net, err := h.compute.CreateNetwork(req)
 	if err != nil {
-		jsonErr(w, http.StatusInternalServerError, err.Error())
+		if errors.Is(err, compute.ErrNetworkOfOMV) {
+			jsonErrCode(w, http.StatusConflict, "network_of_omv", err.Error())
+			return
+		}
+		status := http.StatusInternalServerError
+		if errors.Is(err, compute.ErrNetworkExists) {
+			status = http.StatusConflict
+		} else if errors.Is(err, compute.ErrBadNetwork) {
+			status = http.StatusBadRequest
+		}
+		jsonErr(w, status, err.Error())
 		return
 	}
 	h.audit.Log(auditFor(r, "network.create", req.Name, nil))
@@ -162,6 +172,18 @@ func (h *Handler) UpdateNetwork(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, http.StatusNotFound, err.Error())
 			return
 		}
+		if errors.Is(err, compute.ErrBadNetwork) {
+			jsonErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		for code, refused := range map[string]error{
+			"network_stopped": compute.ErrNetworkStopped, "network_not_at_boot": compute.ErrNetworkNotAtBoot, "network_of_host": compute.ErrNetworkOfHost,
+		} {
+			if errors.Is(err, refused) {
+				jsonErrCode(w, http.StatusConflict, code, err.Error())
+				return
+			}
+		}
 		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -177,7 +199,7 @@ func (h *Handler) DeleteNetwork(w http.ResponseWriter, r *http.Request) {
 	// libvirt.IsManagedNetwork and the check inside
 	// Connector.DeleteNetwork.
 	if compute.IsManagedNetwork(id) {
-		jsonErr(w, http.StatusForbidden, fmt.Sprintf("network %q is managed by webVM and cannot be deleted via the API; remove the underlying Linux bridge manually (or re-run setup-bridge.sh) if you really want it gone", id))
+		jsonErr(w, http.StatusForbidden, fmt.Sprintf("network %q holds the address of this host, so it cannot be deleted from here: the host would be left without network", id))
 		return
 	}
 	if err := h.compute.DeleteNetwork(id); err != nil {

@@ -213,6 +213,7 @@ func TestRetentionFailedRunDoesNotDisplaceGoodRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	tgt.Retention = RetentionPolicy{KeepLast: 5}
+	s.targets[tgt.ID].Retention = tgt.Retention
 	removed, err := ApplyRetention(s, tgt)
 	if err != nil || removed != 1 {
 		t.Fatalf("removed=%d err=%v", removed, err)
@@ -269,6 +270,14 @@ func TestApplyRetention_PrunesOldLocalRuns(t *testing.T) {
 
 	recordFleetRuns(t, s, tgt.ID, recent)
 	tgt.Retention = RetentionPolicy{KeepLast: 1}
+	// The run that asks for this began with that policy; it was edited since.
+	for _, now := range []RetentionPolicy{{}, {KeepLast: 30}} {
+		s.targets[tgt.ID].Retention = now
+		if removed, err := ApplyRetention(s, tgt); err != nil || removed != 0 {
+			t.Fatalf("policy %+v removed %d runs (%v)", now, removed, err)
+		}
+	}
+	s.targets[tgt.ID].Retention = tgt.Retention
 	removed, err := ApplyRetention(s, tgt)
 	if err != nil {
 		t.Fatal(err)

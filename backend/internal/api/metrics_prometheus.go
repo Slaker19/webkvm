@@ -67,7 +67,7 @@ func (h *Handler) authorizeScrape(r *http.Request) scrapeAuth {
 			if cand == "" {
 				continue
 			}
-			if tok, err := h.tokens.Validate(cand); err == nil && tok != nil {
+			if tok, err := h.tokens.Validate(cand); err == nil && tok != nil && tok.Allows(http.MethodGet, "/metrics") {
 				username, epoch, ok = tok.Username, tok.SessionEpoch, true
 				break
 			}
@@ -144,7 +144,7 @@ func (h *Handler) PrometheusMetrics(w http.ResponseWriter, r *http.Request) {
 
 	// 2. VMs and containers
 	if h.compute != nil {
-		vms, err := h.compute.ListDomains()
+		vms, err := h.listVMs()
 		if err == nil {
 			data.VMs = vms
 			if h.metrics != nil {

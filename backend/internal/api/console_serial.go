@@ -57,6 +57,7 @@ func (h *Handler) SerialProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	defer ws.Close()
 	ws.SetReadLimit(1 << 20)
+	defer h.watchSession(r, func() { _ = ws.Close() })()
 
 	// libvirt only allows one active console reader per domain. A
 	// stale session (a second tab, or a browser that dropped without
@@ -344,6 +345,7 @@ func (h *Handler) HostTerminal(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	defer cleanup()
+	defer h.watchSession(r, cleanup)()
 
 	// Optional idle timeout watcher (0 = disabled / never die)
 	if idleTimeoutMin > 0 {

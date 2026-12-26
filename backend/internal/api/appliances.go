@@ -25,6 +25,7 @@ import (
 	"webkvm/internal/config"
 	"webkvm/internal/imgsafe"
 	"webkvm/internal/models"
+	"webkvm/internal/netfile"
 	"webkvm/internal/sysutil"
 	"webkvm/internal/volumes"
 
@@ -58,7 +59,7 @@ func appMetaFor(id string) builtinAppMeta {
 	case "pihole":
 		return builtinAppMeta{App: "Pi-hole", Path: ":80/admin"}
 	case "adguard-home":
-		return builtinAppMeta{App: "AdGuard Home", Path: ":3000"}
+		return builtinAppMeta{App: "AdGuard Home", Path: "/"}
 	case "uptime-kuma":
 		return builtinAppMeta{App: "Uptime Kuma", Path: ":3001"}
 	case "beszel":
@@ -375,6 +376,16 @@ func (h *Handler) DeployAppliance(w http.ResponseWriter, r *http.Request) {
 	// V13-DATA-02: the deploy may target any eligible storage pool (the
 	// frontend offers a selector); see deployPoolName for the defaults.
 	owner, role, _ := audit.FromRequest(r)
+	if app.Format == "iso" {
+		if role != models.RoleAdmin {
+			jsonErr(w, http.StatusForbidden, "ISO installation requires an administrator")
+			return
+		}
+		if !app.Builtin || app.ID != "zimaos" || app.URL != appliances.ZimaURL || app.Compression != "none" || app.BaseImageID != "" || targetType != "vm" || app.DiskGB < 32 || app.RAMMB < 4096 || app.VCPUs < 2 {
+			jsonErr(w, http.StatusBadRequest, "ZimaOS requires its official ISO, a VM, 2 CPUs, 4096 MiB RAM and a 32 GiB disk")
+			return
+		}
+	}
 	poolName := h.deployPoolName(req.Pool, deployingContainer, role)
 
 	// V13-DATA-02 strict RBAC: the requested pool must be in the caller's
@@ -506,6 +517,7 @@ func (h *Handler) DeployAppliance(w http.ResponseWriter, r *http.Request) {
 		if provisionScript == "" && app.IsHelperScript {
 			provisionScript = app.ProvisionScript
 		}
+		provisionScript = appliances.ProvisionForHost(provisionScript, os.Getenv("WEBKVM_ZIMAOS") == "1")
 		var meta *builtinAppMeta
 		if provisionScript != "" {
 			m := appMetaFor(app.ID)
@@ -547,6 +559,10 @@ func (h *Handler) DeployAppliance(w http.ResponseWriter, r *http.Request) {
 			}
 		} else if ciReq.User != "" && ciReq.Password == "" && ciReq.SSHKey == "" {
 			ciReq.Password = cloudinit.GeneratePassword(12)
+		}
+		if err := h.resolveUserData(ciReq); err != nil {
+			jsonErr(w, http.StatusBadRequest, err.Error())
+			return
 		}
 		ciReq.ProvisionScript = provisionScript
 
@@ -632,15 +648,7 @@ func (h *Handler) DeployAppliance(w http.ResponseWriter, r *http.Request) {
 	// so a bad form returns 400 without leaving a queued job zombie (or an
 	// audit entry for a deploy that never starts).
 	if req.CloudInit != nil {
-		if err := (cloudinit.Config{
-			User:           req.CloudInit.User,
-			Password:       req.CloudInit.Password,
-			SSHKey:         req.CloudInit.SSHKey,
-			Hostname:       req.CloudInit.Hostname,
-			CustomUserData: req.CloudInit.CustomUserData,
-			SnippetID:      req.CloudInit.SnippetID,
-			SnippetIDs:     req.CloudInit.SnippetIDs,
-		}).Validate(); err != nil {
+		if err := h.checkCloudInit(*req.CloudInit); err != nil {
 			jsonErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -878,6 +886,7 @@ func (h *Handler) deployApplianceJob(jobID string, app appliances.Appliance, vmN
 	// Resolve the embedded provisioning script for this appliance (used by
 	// app appliances to install the software on first boot).
 	provisionScript, _ := h.appStore.GetProvision(app.ID)
+	provisionScript = appliances.ProvisionForHost(provisionScript, os.Getenv("WEBKVM_ZIMAOS") == "1")
 
 	tmpDir := filepath.Join(h.cfg.DataDir, "appliances")
 	if err := os.MkdirAll(tmpDir, 0o700); err != nil {
@@ -894,19 +903,21 @@ func (h *Handler) deployApplianceJob(jobID string, app appliances.Appliance, vmN
 	finalPath := rawPath
 
 	// 1) Download with the DNS-rebind-safe transport.
-	if err := downloadTo(jobID, effective.URL, rawPath); err != nil {
+	var installISO string
+	if effective.Format == "iso" {
+		installISO, err = h.prepareZimaInstaller(jobID, stage, effective.DiskGB)
+		if err != nil {
+			updateJob(jobID, 0, "error", "prepare ZimaOS: "+err.Error())
+			return
+		}
+		effective.Format = "qcow2"
+	} else if err := downloadTo(jobID, effective.URL, rawPath); err != nil {
 		updateJob(jobID, 0, "error", err.Error())
 		return
 	}
-	// The catalog SizeBytes is the COMPRESSED download size: validate the
-	// archive here, while it is still on disk (it is removed after
-	// decompression). A 3x-of-compressed check against the decompressed
-	// image is why OPNsense/IPFire/FreeBSD/OpenWrt deploys never finished
-	// — bz2/xz/gz routinely compress 3-6x.
-	if rawFi, rerr := os.Stat(rawPath); rerr == nil && effective.SizeBytes > 0 && rawFi.Size() > effective.SizeBytes*2 {
-		updateJob(jobID, 99, "error", fmt.Sprintf("downloaded archive size (%d) far exceeds expected compressed (%d)", rawFi.Size(), effective.SizeBytes))
-		return
-	}
+	// The size of the catalog is only informative: it names "latest" images, which
+	// grow. Comparing with it made Rocky 8 and AlmaLinux 8 fail every time, once
+	// downloaded. downloadTo has a limit of its own.
 
 	// 2) Decompress. Supported: gz, xz, bz2.
 	switch effective.Compression {
@@ -941,7 +952,7 @@ func (h *Handler) deployApplianceJob(jobID string, app appliances.Appliance, vmN
 		updateJob(jobID, 99, "error", "stat downloaded image: "+err.Error())
 		return
 	}
-	if fi.Size() < 5<<20 { // minimum ~5 MiB
+	if installISO == "" && fi.Size() < 5<<20 { // minimum ~5 MiB
 		updateJob(jobID, 99, "error", fmt.Sprintf("downloaded image too small (%d bytes)", fi.Size()))
 		return
 	}
@@ -1061,12 +1072,19 @@ func (h *Handler) deployApplianceJob(jobID string, app appliances.Appliance, vmN
 		// libvirt's default). The wizard's "Start at boot" switch.
 		Autostart: autostart,
 	}
+	if installISO != "" {
+		req.ISO = installISO
+		req.Firmware = "uefi"
+		req.Chipset = "q35"
+		req.BootOrder = "cdrom"
+	}
 	if cloudInit != nil && app.CloudInitSupported {
 		req.CloudInit = cloudInit
 	}
 	if !assertStillOurs("before create VM") {
 		return
 	}
+	defer h.workloadStarter.Creating(vmName)()
 	vm, err := h.compute.CreateDomain(req)
 	if err != nil {
 		updateJob(jobID, 99, "error", "create VM: "+err.Error())
@@ -1335,38 +1353,11 @@ func stageApplianceImage(src, poolPath string) (string, error) {
 		_ = os.RemoveAll(dir)
 		return "", err
 	}
-	if err := copyApplianceImage(src, staged); err != nil {
+	if err := netfile.CopyFile(src, staged); err != nil {
 		_ = os.RemoveAll(dir)
 		return "", err
 	}
 	return staged, nil
-}
-
-func copyApplianceImage(src, staged string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	srcInfo, err := in.Stat()
-	if err != nil {
-		return err
-	}
-	out, err := os.OpenFile(staged, os.O_WRONLY|os.O_CREATE|os.O_EXCL, srcInfo.Mode().Perm())
-	if err != nil {
-		return err
-	}
-	if _, err = io.Copy(out, in); err == nil {
-		err = out.Sync()
-	}
-	if closeErr := out.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		_ = os.Remove(staged)
-		return err
-	}
-	return nil
 }
 
 // renameApplianceImage may use a hard link on filesystems that do not

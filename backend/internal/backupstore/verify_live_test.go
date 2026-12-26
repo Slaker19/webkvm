@@ -63,7 +63,7 @@ func TestVerifyCorruption_AgainstMinIO(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := verifyWrittenPrimary(s, tgt, staging, fname); err != nil {
+	if err := verifyWrittenPrimary(context.Background(), s, tgt, staging, fname); err != nil {
 		t.Fatalf("intact remote should verify: %v", err)
 	}
 
@@ -78,7 +78,7 @@ func TestVerifyCorruption_AgainstMinIO(t *testing.T) {
 	}
 
 	// verifyWrittenPrimary must now fail AND purge the poisoned object.
-	err = verifyWrittenPrimary(s, tgt, staging, fname)
+	err = verifyWrittenPrimary(context.Background(), s, tgt, staging, fname)
 	if err == nil {
 		t.Fatal("expected corrupted remote to fail verification")
 	}

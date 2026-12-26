@@ -116,7 +116,7 @@ func codeOf(err error) string {
 	if ce, ok := err.(coder); ok && ce.Code() != "" {
 		return ce.Code()
 	}
-	return ""
+	return diskConflictCode(err)
 }
 
 func updateJobFull(id string, progress float64, status string, text string, bytesDone, bytesTotal, speedBps, etaSeconds int64) {

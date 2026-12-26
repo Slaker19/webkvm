@@ -59,6 +59,9 @@ func (h *Handler) UpdateVMMeta(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if !h.checkLifecycleMeta(w, r, id, upd) {
+		return
+	}
 	unlock, err := h.lockSnapshotPolicy(id)
 	if err != nil {
 		h.vmActionErr(w, err, nil)
@@ -106,6 +109,12 @@ func (h *Handler) UpdateVMMeta(w http.ResponseWriter, r *http.Request) {
 		h.pruneVMCoverFiles(id, *upd.Cover)
 	}
 	h.audit.Log(auditFor(r, "vm.meta_update", id, nil))
+	if upd.Protected != nil {
+		h.audit.Log(auditFor(r, "vm.protection_set", id, map[string]any{"protected": *upd.Protected}))
+	}
+	if upd.ExpiresAt != nil {
+		h.audit.Log(auditFor(r, "vm.expiry_set", id, map[string]any{"expires_at": *upd.ExpiresAt}))
+	}
 	if sharedReq != nil {
 		action := "vm.template_unshared"
 		if *sharedReq {
@@ -453,7 +462,7 @@ func (h *Handler) ListAllTags(w http.ResponseWriter, r *http.Request) {
 		jsonResp(w, http.StatusOK, map[string]any{"tags": []string{}})
 		return
 	}
-	vms, err := h.compute.ListDomains()
+	vms, err := h.listVMs()
 	if err != nil {
 		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return

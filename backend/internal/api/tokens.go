@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -73,13 +74,12 @@ func (h *Handler) CreateToken(w http.ResponseWriter, r *http.Request) {
 	}
 	username := r.Header.Get("X-User")
 	role := r.Header.Get("X-Role")
-	for _, sc := range req.Scopes {
-		if sc != "*" && sc != "" {
-			jsonErr(w, http.StatusBadRequest, "granular token scopes are not supported: tokens inherit the user's full role and permissions")
-			return
-		}
+	scopes, err := tokens.NormalizeScopes(req.Scopes)
+	if err != nil {
+		jsonErrCode(w, http.StatusBadRequest, "invalid_scope", err.Error())
+		return
 	}
-	if slices.Contains(req.Scopes, "*") && role != models.RoleAdmin {
+	if slices.Contains(scopes, tokens.ScopeAll) && role != models.RoleAdmin {
 		jsonErr(w, http.StatusForbidden, "scope '*' requires admin role")
 		return
 	}
@@ -92,13 +92,13 @@ func (h *Handler) CreateToken(w http.ResponseWriter, r *http.Request) {
 			epoch = e
 		}
 	}
-	tok, plain, err := h.tokens.Create(req.Name, username, role, req.Scopes, ttl, epoch)
+	tok, plain, err := h.tokens.Create(req.Name, username, role, scopes, ttl, epoch)
 	if err != nil {
 		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if h.audit != nil {
-		h.audit.Log(auditFor(r, "token.create", tok.ID, map[string]any{"name": req.Name}))
+		h.audit.Log(auditFor(r, "token.create", tok.ID, map[string]any{"name": req.Name, "scopes": scopes}))
 	}
 	jsonResp(w, http.StatusCreated, TokenCreateResponse{Token: tok, Plain: plain})
 }
@@ -136,7 +136,11 @@ func (h *Handler) DeleteToken(w http.ResponseWriter, r *http.Request) {
 	username := r.Header.Get("X-User")
 	role := r.Header.Get("X-Role")
 	if err := h.tokens.Delete(id, username, role == "admin"); err != nil {
-		jsonErr(w, http.StatusForbidden, err.Error())
+		status := http.StatusForbidden
+		if errors.Is(err, tokens.ErrNotFound) {
+			status = http.StatusNotFound
+		}
+		jsonErr(w, status, err.Error())
 		return
 	}
 	if h.audit != nil {

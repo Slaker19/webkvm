@@ -123,82 +123,83 @@
     </div>
   </div>
 
-  <div
-    class="rounded-xl border border-border/60 bg-muted/20 px-4 py-3 grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2 text-sm"
-  >
-    <div class="flex items-center justify-between gap-3 py-1 border-b border-border/40">
-      <span class="text-xs text-muted-foreground shrink-0">{t('vmDetail.typeLabel')}</span>
-      <span
-        class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] uppercase tracking-wider font-semibold {isContainerVm
-          ? 'border-warning/30 bg-warning/10 text-warning'
-          : 'border-accent/30 bg-accent/10 text-accent'}"
-      >
-        {isContainerVm ? 'Incus' : 'KVM'}
-      </span>
+  {#if !isContainerVm || vm?.os_type}
+    <div
+      class="rounded-xl border border-border/60 bg-muted/20 px-4 py-3 grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2 text-sm"
+    >
+      {#if !isContainerVm && vm?.hypervisor !== 'incus'}
+        <div class="flex items-center justify-between gap-3 py-1 border-b border-border/40">
+          <span class="text-xs text-muted-foreground shrink-0">{t('vmDetail.typeLabel')}</span>
+          <span
+            class="px-2 py-0.5 rounded-md border text-[10px] tracking-wider font-semibold border-accent/30 bg-accent/10 text-accent"
+            >KVM</span
+          >
+        </div>
+      {/if}
+      {#if vm?.os_type}
+        <div class="flex items-center justify-between gap-3 py-1 border-b border-border/40">
+          <span class="text-xs text-muted-foreground shrink-0">{t('vmDetail.os')}</span>
+          <span class="truncate font-medium text-foreground/90"
+            >{vm.os_type}{vm.os_version ? ' ' + vm.os_version : ''}</span
+          >
+        </div>
+      {/if}
+      {#if !isContainerVm}
+        <div class="flex items-center justify-between gap-3 py-1 border-b border-border/40">
+          <span class="text-xs text-muted-foreground shrink-0">{t('vmDetail.chipset')}</span>
+          <span class="font-mono text-xs text-foreground/90">{vm?.chipset || '—'}</span>
+        </div>
+        <div class="flex items-center justify-between gap-3 py-1 border-b border-border/40">
+          <span class="text-xs text-muted-foreground shrink-0">{t('vmDetail.secureBoot')}</span>
+          <span
+            class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border {vm?.secure_boot
+              ? 'border-success/30 bg-success/10 text-success'
+              : 'border-border/70 bg-muted/50 text-muted-foreground'}"
+          >
+            {vm?.secure_boot ? t('common.yes') : t('common.no')}
+          </span>
+        </div>
+        <div class="flex items-center justify-between gap-3 py-1 border-b border-border/40">
+          <span class="text-xs text-muted-foreground shrink-0">{t('vmDetail.tpm')}</span>
+          <span
+            class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border {vm?.tpm_enabled
+              ? 'border-success/30 bg-success/10 text-success'
+              : 'border-border/70 bg-muted/50 text-muted-foreground'}"
+          >
+            {vm?.tpm_enabled ? t('common.yes') : t('common.no')}
+          </span>
+        </div>
+        <div class="flex items-center justify-between gap-3 py-1 border-b border-border/40">
+          <span class="text-xs text-muted-foreground shrink-0">{t('vmDetail.bios')}</span>
+          <span class="font-mono text-xs capitalize text-foreground/90">{vm?.firmware || '?'}</span>
+        </div>
+        <div class="flex items-center justify-between gap-3 py-1 border-b border-border/40">
+          <span class="text-xs text-muted-foreground shrink-0">{t('vmDetail.cpuMode')}</span>
+          <span class="font-mono text-xs text-foreground/90"
+            >{vm?.cpu_mode || 'host-passthrough'}</span
+          >
+        </div>
+        <div class="flex items-center justify-between gap-3 py-1 border-b border-border/40">
+          <span class="text-xs text-muted-foreground shrink-0">{t('vmDetail.video')}</span>
+          <span class="font-mono text-xs text-foreground/90">{vm?.video_model || 'virtio'}</span>
+        </div>
+        <div class="flex items-center justify-between gap-3 py-1 sm:col-span-2">
+          <span class="text-xs text-muted-foreground shrink-0">{t('vmDetail.boot')}</span>
+          <select
+            bind:value={bootDevice}
+            onchange={() =>
+              api
+                .setBootDevice(vmId, bootDevice)
+                .then(() => load?.())
+                .catch((e) => toast.error(e.message))}
+            class="input !py-1 !text-xs w-auto"
+          >
+            <option value="hd">{t('vmDetail.hardDisk')}</option>
+            <option value="cdrom">{t('vmDetail.cdrom')}</option>
+            <option value="network">{t('vmDetail.network')}</option>
+          </select>
+        </div>
+      {/if}
     </div>
-    {#if vm?.os_type}
-      <div class="flex items-center justify-between gap-3 py-1 border-b border-border/40">
-        <span class="text-xs text-muted-foreground shrink-0">{t('vmDetail.os')}</span>
-        <span class="truncate font-medium text-foreground/90"
-          >{vm.os_type}{vm.os_version ? ' ' + vm.os_version : ''}</span
-        >
-      </div>
-    {/if}
-    {#if !isContainerVm}
-      <div class="flex items-center justify-between gap-3 py-1 border-b border-border/40">
-        <span class="text-xs text-muted-foreground shrink-0">{t('vmDetail.chipset')}</span>
-        <span class="font-mono text-xs text-foreground/90">{vm?.chipset || '—'}</span>
-      </div>
-      <div class="flex items-center justify-between gap-3 py-1 border-b border-border/40">
-        <span class="text-xs text-muted-foreground shrink-0">{t('vmDetail.secureBoot')}</span>
-        <span
-          class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border {vm?.secure_boot
-            ? 'border-success/30 bg-success/10 text-success'
-            : 'border-border/70 bg-muted/50 text-muted-foreground'}"
-        >
-          {vm?.secure_boot ? t('common.yes') : t('common.no')}
-        </span>
-      </div>
-      <div class="flex items-center justify-between gap-3 py-1 border-b border-border/40">
-        <span class="text-xs text-muted-foreground shrink-0">{t('vmDetail.tpm')}</span>
-        <span
-          class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border {vm?.tpm_enabled
-            ? 'border-success/30 bg-success/10 text-success'
-            : 'border-border/70 bg-muted/50 text-muted-foreground'}"
-        >
-          {vm?.tpm_enabled ? t('common.yes') : t('common.no')}
-        </span>
-      </div>
-      <div class="flex items-center justify-between gap-3 py-1 border-b border-border/40">
-        <span class="text-xs text-muted-foreground shrink-0">{t('vmDetail.bios')}</span>
-        <span class="font-mono text-xs capitalize text-foreground/90">{vm?.firmware || '?'}</span>
-      </div>
-      <div class="flex items-center justify-between gap-3 py-1 border-b border-border/40">
-        <span class="text-xs text-muted-foreground shrink-0">{t('vmDetail.cpuMode')}</span>
-        <span class="font-mono text-xs text-foreground/90"
-          >{vm?.cpu_mode || 'host-passthrough'}</span
-        >
-      </div>
-      <div class="flex items-center justify-between gap-3 py-1 border-b border-border/40">
-        <span class="text-xs text-muted-foreground shrink-0">{t('vmDetail.video')}</span>
-        <span class="font-mono text-xs text-foreground/90">{vm?.video_model || 'virtio'}</span>
-      </div>
-      <div class="flex items-center justify-between gap-3 py-1 sm:col-span-2">
-        <span class="text-xs text-muted-foreground shrink-0">{t('vmDetail.boot')}</span>
-        <select
-          bind:value={bootDevice}
-          onchange={() =>
-            api
-              .setBootDevice(vmId, bootDevice)
-              .then(() => load?.())
-              .catch((e) => toast.error(e.message))}
-          class="input !py-1 !text-xs w-auto"
-        >
-          <option value="hd">{t('vmDetail.hardDisk')}</option>
-          <option value="cdrom">{t('vmDetail.cdrom')}</option>
-          <option value="network">{t('vmDetail.network')}</option>
-        </select>
-      </div>
-    {/if}
-  </div>
+  {/if}
 </BlockCard>

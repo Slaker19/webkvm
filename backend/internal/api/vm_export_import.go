@@ -18,6 +18,7 @@ import (
 	"webkvm/internal/compute"
 	"webkvm/internal/config"
 	"webkvm/internal/models"
+	"webkvm/internal/netfile"
 	"webkvm/internal/safego"
 	"webkvm/internal/vzdump"
 )
@@ -37,7 +38,7 @@ func (h *Handler) ExportVM(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusNotFound, err.Error())
 		return
 	}
-	if vm.State == models.VMStateRunning && vm.Hypervisor != "incus" {
+	if vm.State != models.VMStateShutoff && vm.Hypervisor != "incus" {
 		jsonErr(w, http.StatusConflict, "VM must be shut off before exporting")
 		return
 	}
@@ -51,6 +52,7 @@ func (h *Handler) ExportVM(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	withoutWriteTimeout(w)
 	format := strings.ToLower(r.URL.Query().Get("format"))
 	target := strings.ToLower(r.URL.Query().Get("target"))
 	if format == "" {
@@ -100,7 +102,6 @@ func (h *Handler) exportBackup(w http.ResponseWriter, r *http.Request, id string
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.%s"`, id, ext))
 	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
 
 	opts := compute.ExportBackupOptions{
 		Compress:    compress,
@@ -202,7 +203,6 @@ func (h *Handler) exportOVA(w http.ResponseWriter, r *http.Request, id, target s
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.%s.ova"`, id, ovaTarget))
 	w.Header().Set("X-Export-Target", string(ovaTarget))
 	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
 
 	opts := compute.OVAOptions{
 		Target:    ovaTarget,
@@ -214,42 +214,46 @@ func (h *Handler) exportOVA(w http.ResponseWriter, r *http.Request, id, target s
 	})
 }
 
+// streamLibvirtWrite sends what producer writes. A failure must not look like a
+// complete download: before the first byte it is an error response, and later it
+// cuts the connection.
 func (h *Handler) streamLibvirtWrite(w http.ResponseWriter, r *http.Request, producer func(io.Writer) error) {
 	flusher, _ := w.(http.Flusher)
 	pr, pw := io.Pipe()
-	errCh := make(chan error, 1)
 	go func() {
+		err := errors.New("export stopped unexpectedly")
+		defer func() { _ = pw.CloseWithError(err) }()
 		defer safego.Recover("vm_stream")
-		defer close(errCh)
-		defer pw.Close()
-		if err := producer(pw); err != nil {
-			_ = pw.CloseWithError(err)
-			errCh <- err
-			return
-		}
-		errCh <- nil
+		err = producer(pw)
 	}()
 
 	buf := make([]byte, 64*1024)
+	sent := false
 	for {
 		n, rerr := pr.Read(buf)
 		if n > 0 {
+			sent = true
 			if _, werr := w.Write(buf[:n]); werr != nil {
 				_ = pr.CloseWithError(werr)
-				break
+				return
 			}
 			if flusher != nil {
 				flusher.Flush()
 			}
 		}
+		if rerr == io.EOF {
+			return
+		}
 		if rerr != nil {
-			if rerr != io.EOF {
-				slog.Warn("export_stream_truncated", "err", rerr)
+			slog.Warn("export_stream_truncated", "err", rerr)
+			if sent {
+				panic(http.ErrAbortHandler)
 			}
-			break
+			w.Header().Del("Content-Disposition")
+			jsonErr(w, http.StatusInternalServerError, rerr.Error())
+			return
 		}
 	}
-	<-errCh
 }
 
 func (h *Handler) ImportVM(w http.ResponseWriter, r *http.Request) {
@@ -266,7 +270,7 @@ func (h *Handler) importArchive(w http.ResponseWriter, r *http.Request, requireO
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, 100<<30)       // 100GB upload cap
+	r.Body = http.MaxBytesReader(w, r.Body, 500<<30)       // 500GB upload cap
 	if err := r.ParseMultipartForm(32 << 20); err != nil { // 32MB in-memory buffer before disk spill
 		jsonErr(w, http.StatusBadRequest, "invalid multipart: "+err.Error())
 		return
@@ -395,31 +399,14 @@ func (h *Handler) importArchive(w http.ResponseWriter, r *http.Request, requireO
 		return
 	}
 	tmpPath := tmp.Name()
-	defer tmp.Close()
 	defer os.Remove(tmpPath)
 
-	if _, err := io.Copy(tmp, file); err != nil {
+	if _, err := netfile.Save(tmp, file); err != nil {
 		h.audit.Log(auditFor(r, "vm.import_failed", "unknown", map[string]interface{}{
 			"filename": hdr.Filename,
 			"error":    "save upload: " + err.Error(),
 		}))
 		jsonErr(w, http.StatusInternalServerError, "save upload: "+err.Error())
-		return
-	}
-	if err := tmp.Sync(); err != nil {
-		h.audit.Log(auditFor(r, "vm.import_failed", "unknown", map[string]interface{}{
-			"filename": hdr.Filename,
-			"error":    "sync upload: " + err.Error(),
-		}))
-		jsonErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if err := tmp.Close(); err != nil {
-		h.audit.Log(auditFor(r, "vm.import_failed", "unknown", map[string]interface{}{
-			"filename": hdr.Filename,
-			"error":    "close upload: " + err.Error(),
-		}))
-		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
@@ -451,6 +438,8 @@ func (h *Handler) importArchive(w http.ResponseWriter, r *http.Request, requireO
 		}
 	}
 
+	owner, _, _ := audit.FromRequest(r)
+	importOpts.Owner = owner
 	var artifactPool string
 	var artifactNames []string
 	var cleanup func() error
@@ -479,7 +468,6 @@ func (h *Handler) importArchive(w http.ResponseWriter, r *http.Request, requireO
 		return
 	}
 
-	owner, _, _ := audit.FromRequest(r)
 	setOwner := func() {
 		if _, merr := h.compute.UpdateVMMeta(uuid, importedMetaUpdate(owner)); merr != nil {
 			slog.Warn("import_meta_reset_failed", "id", uuid, "err", merr)
@@ -637,9 +625,11 @@ func (h *Handler) importLocalArchive(sourcePath, sourceFilename string, sourceSi
 	return uuid, resolvedName, warnings, format, nil
 }
 
+// importedMetaUpdate resets the metadata a new instance must not inherit from
+// the one it was copied from: sharing, deletion protection and expiry.
 func importedMetaUpdate(owner string) models.VMMetaUpdate {
-	notShared := false
-	upd := models.VMMetaUpdate{Shared: &notShared}
+	off, never := false, int64(0)
+	upd := models.VMMetaUpdate{Shared: &off, Protected: &off, ExpiresAt: &never}
 	if owner != "" {
 		upd.OwnerID = &owner
 	}

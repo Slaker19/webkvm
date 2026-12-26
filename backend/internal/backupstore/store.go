@@ -12,6 +12,7 @@
 package backupstore
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -21,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -28,6 +30,9 @@ import (
 	"unicode"
 
 	"github.com/robfig/cron/v3"
+
+	"webkvm/internal/backupcrypt"
+	"webkvm/internal/diskstate"
 )
 
 // TargetType categorizes a backup destination.
@@ -57,12 +62,15 @@ type TargetOptions struct {
 	AuthID        string
 	BackupID      string
 	EncryptionKey string
-	Host          string
-	Port          int
-	Username      string
-	Password      string // stored in the secrets file, never serialized
-	SSHKeyPath    string // optional absolute path to an SSH private key on the host
-	ClearSecret   bool   // when true, removes the stored secret (explicit clear)
+	// ClearEncryption stops encrypting new archives; the passphrase stays
+	// available to open the existing ones.
+	ClearEncryption bool
+	Host            string
+	Port            int
+	Username        string
+	Password        string // stored in the secrets file, never serialized
+	SSHKeyPath      string // optional absolute path to an SSH private key on the host
+	ClearSecret     bool   // when true, removes the stored secret (explicit clear)
 	// SourceDir, for TargetNFS/TargetSMB, is the REMOTE export path
 	// (NFS) or share name (SMB) on Host — Path stays the local
 	// mountpoint. When Host is set for these types, WebKVM mounts the
@@ -146,6 +154,42 @@ type TargetSecret struct {
 	// S3 credential material.
 	AccessKey string `json:"access_key,omitempty"`
 	SecretKey string `json:"secret_key,omitempty"`
+	// PreviousKeys are the passphrases this target used before, newest
+	// first: archives written with them must stay restorable.
+	PreviousKeys []string `json:"previous_encryption_keys,omitempty"`
+}
+
+func (s TargetSecret) empty() bool {
+	return s.Password == "" && s.EncryptionKey == "" && s.SSHKeyPath == "" &&
+		s.AccessKey == "" && s.SecretKey == "" && len(s.PreviousKeys) == 0
+}
+
+// withEncryption carries the passphrases of prev over to s and applies the
+// requested change. For PBS, which encrypts by itself, they are key files.
+func (s TargetSecret) withEncryption(prev TargetSecret, passphrase string, clear bool) TargetSecret {
+	s.EncryptionKey, s.PreviousKeys = prev.EncryptionKey, prev.PreviousKeys
+	next := firstNonEmpty(passphrase, prev.EncryptionKey)
+	if clear {
+		next = ""
+	}
+	if next != prev.EncryptionKey {
+		s.EncryptionKey = next
+		old := make([]string, 0, len(prev.PreviousKeys)+1)
+		for _, k := range append([]string{prev.EncryptionKey}, prev.PreviousKeys...) {
+			if k != "" && k != next {
+				old = append(old, k)
+			}
+		}
+		s.PreviousKeys = old
+	}
+	return s
+}
+
+func validatePassphrase(t TargetType, passphrase string) error {
+	if t != TargetPBS && passphrase != "" && len(passphrase) < backupcrypt.MinPassphrase {
+		return fmt.Errorf("the encryption passphrase needs at least %d characters", backupcrypt.MinPassphrase)
+	}
+	return nil
 }
 
 // Target describes one backup destination.
@@ -186,6 +230,9 @@ type Target struct {
 	// populated from the Store's secrets file and is never
 	// serialized to the API (json:"-").
 	Secret TargetSecret `json:"-"`
+	// Encrypted tells the API whether new archives are encrypted. Computed
+	// from Secret on every read.
+	Encrypted bool `json:"encrypted,omitempty"`
 	// KnownHosts is the strict SFTP host-key allowlist (V13-BCK-05).
 	// When empty, every SFTP connection to this target is refused and
 	// the dial error surfaces the presented fingerprint so the operator
@@ -301,11 +348,16 @@ type Job struct {
 	Filenames []string  `json:"filenames,omitempty"`
 	Files     []JobFile `json:"files,omitempty"`
 	Status    string    `json:"status"` // running | success | error
-	Error     string    `json:"error,omitempty"`
+	// Refine error without breaking clients that poll for success or error.
+	Outcome string `json:"outcome,omitempty"` // partial | cancelled
+	Error   string `json:"error,omitempty"`
 	// Progress 0-100 and a human-readable Message are updated
 	// while the job runs so the UI can render a live progress bar.
 	Progress int    `json:"progress,omitempty"`
 	Message  string `json:"message,omitempty"`
+	// Notes are facts about the run that hold after it ends, such as what a
+	// successful backup does not include. The UI translates Code.
+	Notes []JobNote `json:"notes,omitempty"`
 	// Stage is a stable phase code (preparing, compress_vm, config,
 	// uploading, restore_copying, done, failed...) the UI translates
 	// into the active locale instead of showing backend text. StageVars
@@ -341,7 +393,11 @@ type JobFile struct {
 // Store is the on-disk + in-memory registry for targets, schedules, and jobs.
 type Store struct {
 	mu        sync.RWMutex
-	targetIO  sync.Map // target ID -> *sync.Mutex, serializes writes, restores and pruning
+	targetIO  sync.Map   // target ID -> *sync.Mutex, serializes writes, restores and pruning
+	targetUse sync.Map   // target ID -> *sync.RWMutex, held while anything uses the target
+	mountMu   sync.Mutex // one share is mounted or unmounted at a time
+	runUseMu  sync.Mutex
+	runUse    map[string]int // target ID/run suffix -> how many read it, or -1 while it is deleted
 	dataDir   string
 	targets   map[string]*Target
 	schedules map[string]*Schedule
@@ -357,19 +413,20 @@ type Store struct {
 	verified   map[string]verifiedInfo
 }
 
-// LockTarget protects a target's files and chain catalog as one operation.
-func (s *Store) LockTarget(id string) func() {
-	value, _ := s.targetIO.LoadOrStore(id, &sync.Mutex{})
-	mu := value.(*sync.Mutex)
-	mu.Lock()
-	return mu.Unlock
-}
-
 func (s *Store) RemoveBackupRun(tgt Target, suffix string) (int, error) {
-	defer s.LockTarget(tgt.ID)()
+	unlock, err := s.TryLockTarget(tgt.ID)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	if err := s.checkBackupRunUnused(tgt, suffix); err != nil {
 		return 0, err
 	}
+	done, err := s.claimRun(tgt.ID, suffix)
+	if err != nil {
+		return 0, err
+	}
+	defer done()
 	removed, err := DeleteBackupRun(tgt, suffix)
 	if err == nil && removed > 0 {
 		err = s.forgetRunScopes(tgt.ID, []string{suffix})
@@ -378,11 +435,20 @@ func (s *Store) RemoveBackupRun(tgt Target, suffix string) (int, error) {
 }
 
 func (s *Store) RemoveBackupFile(tgt Target, filename string) error {
-	defer s.LockTarget(tgt.ID)()
+	unlock, err := s.TryLockTarget(tgt.ID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if suffix := runSuffixFromFilename(filename); suffix != "" {
 		if err := s.checkBackupRunUnused(tgt, suffix); err != nil {
 			return err
 		}
+		done, err := s.claimRun(tgt.ID, suffix)
+		if err != nil {
+			return err
+		}
+		defer done()
 	}
 	return DeleteBackupFile(tgt, filename)
 }
@@ -508,7 +574,17 @@ func (s *Store) load() error {
 			return err
 		}
 		if err := json.Unmarshal(data, ptr); err != nil {
-			return fmt.Errorf("parse %s: %w", path, err)
+			err = fmt.Errorf("parse %s: %w", path, err)
+			if name != "jobs.json" {
+				return err
+			}
+			// Only the history. The panel starts without it rather than not at all.
+			aside := fmt.Sprintf("%s.corrupt-%d", path, time.Now().UnixNano())
+			if rerr := os.Rename(path, aside); rerr != nil {
+				return errors.Join(err, rerr)
+			}
+			slog.Default().Error("backup_history_unreadable", "err", err, "kept_as", aside)
+			continue
 		}
 		switch v := ptr.(type) {
 		case *fileTargets:
@@ -618,8 +694,19 @@ func saveJSON(path string, v any) error {
 	if err != nil {
 		return err
 	}
+	return replaceFile(path, data)
+}
+
+// replaceFile puts data in the place of a file. After a power cut there is the old
+// one or the new one, never an empty one.
+func replaceFile(path string, data []byte) error {
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)
@@ -834,7 +921,7 @@ func (s *Store) ListTargets() []Target {
 	for _, t := range s.targets {
 		c := *t
 		if sec, ok := s.secrets[t.ID]; ok {
-			c.Secret = sec
+			c.Secret, c.Encrypted = sec, sec.EncryptionKey != ""
 		}
 		out = append(out, c)
 	}
@@ -851,7 +938,7 @@ func (s *Store) GetTarget(id string) (Target, bool) {
 	}
 	c := *t
 	if sec, ok := s.secrets[id]; ok {
-		c.Secret = sec
+		c.Secret, c.Encrypted = sec, sec.EncryptionKey != ""
 	}
 	return c, true
 }
@@ -884,6 +971,12 @@ func (s *Store) CreateTargetOpts(name, path string, ttype TargetType, vmFilter s
 		// S3 treats Path as an optional object-key prefix; every other
 		// type requires a real location.
 		return Target{}, errors.New("path is required")
+	}
+	switch ttype {
+	case "", TargetLocal, TargetNFS, TargetSMB:
+		if err := pathAnswers(path); err != nil {
+			return Target{}, err
+		}
 	}
 	switch ttype {
 	case TargetPBS:
@@ -957,6 +1050,10 @@ func (s *Store) CreateTargetOpts(name, path string, ttype TargetType, vmFilter s
 		return Target{}, errors.New("vm_filter=tags requires at least one vm_tag")
 	}
 
+	if err := validatePassphrase(ttype, opts.EncryptionKey); err != nil {
+		return Target{}, err
+	}
+
 	// Self-managed NFS/SMB mount, done OUTSIDE the store lock: a slow or
 	// unreachable remote server must not block every other backup
 	// operation while systemd attempts the mount. The ID is generated
@@ -966,15 +1063,18 @@ func (s *Store) CreateTargetOpts(name, path string, ttype TargetType, vmFilter s
 	// late collision unwinds the mount.
 	var selfManagedID string
 	if (ttype == TargetNFS || ttype == TargetSMB) && opts.Host != "" {
-		selfManagedID = newID("t")
-		var mountErr error
-		if ttype == TargetNFS {
-			mountErr = mountNFSTarget(opts.Host, opts.SourceDir, path)
-		} else {
-			mountErr = mountSMBTarget(selfManagedID, opts.Host, opts.SourceDir, path, opts.Username, opts.Password)
+		s.mountMu.Lock()
+		defer s.mountMu.Unlock()
+		if err := s.nameFree(name); err != nil {
+			return Target{}, err
 		}
-		if mountErr != nil {
-			return Target{}, fmt.Errorf("%s mount: %w", ttype, mountErr)
+		if err := pathFree(path); err != nil {
+			return Target{}, err
+		}
+		selfManagedID = newID("t")
+		share := Target{ID: selfManagedID, Type: ttype, Path: path, Host: opts.Host, SourceDir: opts.SourceDir, Username: opts.Username}
+		if err := mountShare(share, opts.Password); err != nil {
+			return Target{}, fmt.Errorf("%s mount: %w", ttype, err)
 		}
 	}
 
@@ -1056,15 +1156,15 @@ func (s *Store) CreateTargetOpts(name, path string, ttype TargetType, vmFilter s
 			return Target{}, err
 		}
 	case TargetSFTP:
-		if opts.Password != "" || opts.SSHKeyPath != "" {
-			s.secrets[id] = TargetSecret{Password: opts.Password, SSHKeyPath: opts.SSHKeyPath}
+		if opts.Password != "" || opts.SSHKeyPath != "" || opts.EncryptionKey != "" {
+			s.secrets[id] = TargetSecret{Password: opts.Password, SSHKeyPath: opts.SSHKeyPath, EncryptionKey: opts.EncryptionKey}
 			if err := s.saveSecrets(); err != nil {
 				delete(s.targets, id)
 				return Target{}, err
 			}
 		}
 	case TargetS3:
-		s.secrets[id] = TargetSecret{AccessKey: opts.AccessKey, SecretKey: opts.SecretKey}
+		s.secrets[id] = TargetSecret{AccessKey: opts.AccessKey, SecretKey: opts.SecretKey, EncryptionKey: opts.EncryptionKey}
 		if err := s.saveSecrets(); err != nil {
 			delete(s.targets, id)
 			return Target{}, err
@@ -1076,6 +1176,13 @@ func (s *Store) CreateTargetOpts(name, path string, ttype TargetType, vmFilter s
 			// secrets store just keeps this target consistent with how
 			// every other credentialed target type is represented.
 			s.secrets[id] = TargetSecret{Password: opts.Password}
+		}
+		if opts.EncryptionKey != "" {
+			sec := s.secrets[id]
+			sec.EncryptionKey = opts.EncryptionKey
+			s.secrets[id] = sec
+		}
+		if !s.secrets[id].empty() {
 			if err := s.saveSecrets(); err != nil {
 				delete(s.targets, id)
 				unwindMount()
@@ -1093,6 +1200,14 @@ func (s *Store) CreateTargetOpts(name, path string, ttype TargetType, vmFilter s
 			return Target{}, fmt.Errorf("create path: %w", err)
 		}
 	default:
+		if opts.EncryptionKey != "" {
+			s.secrets[id] = TargetSecret{EncryptionKey: opts.EncryptionKey}
+			if err := s.saveSecrets(); err != nil {
+				delete(s.targets, id)
+				unwindMount()
+				return Target{}, err
+			}
+		}
 		if strings.Contains(path, "..") {
 			delete(s.targets, id)
 			unwindMount()
@@ -1109,7 +1224,9 @@ func (s *Store) CreateTargetOpts(name, path string, ttype TargetType, vmFilter s
 		unwindMount()
 		return Target{}, err
 	}
-	return *t, nil
+	created := *t
+	created.Encrypted = s.secrets[id].EncryptionKey != ""
+	return created, nil
 }
 
 // normalizeVMFilter canonicalizes the filter string. Empty maps to
@@ -1151,12 +1268,66 @@ func (s *Store) UpdateTarget(
 	enabled *bool,
 	opts *TargetOptions,
 ) (Target, error) {
+	// The web sends every field. A path that stays must not be looked at: the
+	// edit may be because its server is off.
+	if now, ok := s.GetTarget(id); ok {
+		if ttype != nil && *ttype == now.Type {
+			ttype = nil
+		}
+		if path != nil && *path == now.Path && ttype == nil {
+			path = nil
+		}
+	}
+	done, err := s.remountShare(id, path, ttype, opts)
+	if err != nil {
+		return Target{}, err
+	}
+	if t, ok := s.GetTarget(id); ok && path != nil {
+		if ttype != nil {
+			t.Type = *ttype
+		}
+		if !t.isRemote() {
+			if err := pathAnswers(*path); err != nil {
+				done(err)
+				return Target{}, err
+			}
+		}
+	}
+	t, err := s.updateTarget(id, name, path, ttype, vmFilter, vmIDs, enabled, opts)
+	done(err)
+	return t, err
+}
+
+func (s *Store) updateTarget(
+	id string,
+	name, path *string,
+	ttype *TargetType,
+	vmFilter *string,
+	vmIDs *[]string,
+	enabled *bool,
+	opts *TargetOptions,
+) (_ Target, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	t, ok := s.targets[id]
 	if !ok {
 		return Target{}, ErrTargetNotFound
 	}
+	// A change that is refused halfway leaves nothing behind.
+	before := *t
+	secret, hadSecret := s.secrets[id]
+	defer func() {
+		if err == nil {
+			return
+		}
+		*t = before
+		if delete(s.secrets, id); hadSecret {
+			s.secrets[id] = secret
+		}
+		if saveErr := s.saveSecrets(); saveErr != nil {
+			slog.Error("backup_target_secrets_restore_failed", "target", id, "err", saveErr)
+		}
+	}()
 	candidate := *t
 	if opts != nil && opts.VolumeUUID != nil {
 		candidate.VolumeUUID = *opts.VolumeUUID
@@ -1178,6 +1349,11 @@ func (s *Store) UpdateTarget(
 	next := *t
 	if ttype != nil {
 		next.Type = *ttype
+	}
+	if opts != nil {
+		if err := validatePassphrase(next.Type, opts.EncryptionKey); err != nil {
+			return Target{}, err
+		}
 	}
 	if next.Type == TargetPBS {
 		if opts != nil {
@@ -1208,6 +1384,8 @@ func (s *Store) UpdateTarget(
 			t.Path = *path
 		}
 	}
+	// A passphrase is no key for PBS, nor the other way round.
+	newKeys := (t.Type == TargetPBS) != (next.Type == TargetPBS)
 	if ttype != nil {
 		t.Type = *ttype
 	}
@@ -1220,6 +1398,9 @@ func (s *Store) UpdateTarget(
 		}
 		if opts.Username != "" {
 			t.Username = opts.Username
+		}
+		if opts.SourceDir != "" {
+			t.SourceDir = opts.SourceDir
 		}
 		if opts.Compression != "" {
 			t.Compression = normalizeCompression(opts.Compression)
@@ -1249,7 +1430,7 @@ func (s *Store) UpdateTarget(
 		var secret TargetSecret
 		switch t.Type {
 		case TargetPBS:
-			secret = TargetSecret{Password: firstNonEmpty(opts.Password, existing.Password), EncryptionKey: firstNonEmpty(opts.EncryptionKey, existing.EncryptionKey)}
+			secret.Password = firstNonEmpty(opts.Password, existing.Password)
 		case TargetSFTP:
 			secret = TargetSecret{
 				Password:   firstNonEmpty(opts.Password, existing.Password),
@@ -1260,13 +1441,21 @@ func (s *Store) UpdateTarget(
 				AccessKey: firstNonEmpty(opts.AccessKey, existing.AccessKey),
 				SecretKey: firstNonEmpty(opts.SecretKey, existing.SecretKey),
 			}
+		case TargetSMB:
+			secret.Password = firstNonEmpty(opts.Password, existing.Password)
+		default:
+			secret.Password = existing.Password
 		}
 		if opts.ClearSecret {
+			secret = TargetSecret{} // the credentials, never the passphrases
+		}
+		secret = secret.withEncryption(existing, opts.EncryptionKey, opts.ClearEncryption || newKeys && opts.EncryptionKey == "")
+		if opts.ClearSecret && secret.empty() {
 			delete(s.secrets, id)
 			if err := s.saveSecrets(); err != nil {
 				return Target{}, err
 			}
-		} else if secret != (TargetSecret{}) {
+		} else if !secret.empty() {
 			s.secrets[id] = secret
 			if err := s.saveSecrets(); err != nil {
 				return Target{}, err
@@ -1317,27 +1506,143 @@ func (s *Store) UpdateTarget(
 	if err := s.saveTargets(); err != nil {
 		return Target{}, err
 	}
-	return *t, nil
+	updated := *t
+	updated.Encrypted = s.secrets[id].EncryptionKey != ""
+	return updated, nil
+}
+
+func (s *Store) nameFree(name string) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, t := range s.targets {
+		if t.Name == name {
+			return fmt.Errorf("target %q already exists", name)
+		}
+	}
+	return nil
+}
+
+// pathFree refuses to mount a share where something else is mounted. The unit
+// is named after the path: it would replace the one of what is there, and
+// undoing it would unmount that.
+func pathFree(path string) error {
+	path = filepath.Clean(path)
+	if _, unit := mountUnitFile(path); unit || hostMounts.Mounted(path) {
+		return fmt.Errorf("%w: %s", diskstate.ErrMountExists, path)
+	}
+	return nil
+}
+
+// remountShare applies the changes to a share that WebKVM mounts, which live
+// in its systemd unit and not in the store. If the new one cannot be mounted
+// the old one comes back. The caller ends with done, which also undoes the
+// change after an error.
+func (s *Store) remountShare(id string, path *string, ttype *TargetType, opts *TargetOptions) (done func(error), err error) {
+	done = func(error) {}
+	s.mu.RLock()
+	t, ok := s.targets[id]
+	if !ok {
+		s.mu.RUnlock()
+		return done, ErrTargetNotFound
+	}
+	old, oldPassword := *t, s.secrets[id].Password
+	s.mu.RUnlock()
+
+	next, password := old, oldPassword
+	if path != nil {
+		next.Path = *path
+	}
+	if ttype != nil {
+		next.Type = *ttype
+	}
+	if opts != nil {
+		next.Host = cmp.Or(opts.Host, old.Host)
+		next.SourceDir = cmp.Or(opts.SourceDir, old.SourceDir)
+		next.Username = cmp.Or(opts.Username, old.Username)
+		password = cmp.Or(opts.Password, oldPassword)
+	}
+	same := next.Type == old.Type && filepath.Clean(next.Path) == filepath.Clean(old.Path) && next.Host == old.Host &&
+		next.SourceDir == old.SourceDir && next.Username == old.Username && password == oldPassword
+	if same || !old.isShare() && !next.isShare() {
+		return done, nil
+	}
+
+	unlock, ok := s.tryChangeTarget(id)
+	if !ok {
+		return done, ErrTargetBusy
+	}
+	s.mountMu.Lock()
+	release := func() { s.mountMu.Unlock(); unlock() }
+	defer func() {
+		if err != nil {
+			release()
+		}
+	}()
+	if next.isShare() && (!old.isShare() || filepath.Clean(next.Path) != filepath.Clean(old.Path)) {
+		if err := pathAnswers(next.Path); err != nil {
+			return done, err
+		}
+		if err := ValidateTargetPath(next.Path, s.dataDir); err != nil {
+			return done, err
+		}
+		if err := pathFree(next.Path); err != nil {
+			return done, err
+		}
+	}
+	swap := func(from, to Target, password string) error {
+		if from.isShare() {
+			if err := unmountShare(from); err != nil {
+				return err
+			}
+		}
+		if !to.isShare() {
+			return nil
+		}
+		if err := mountShare(to, password); err != nil {
+			return fmt.Errorf("%s mount: %w", to.Type, err)
+		}
+		return nil
+	}
+	if err := swap(old, next, password); err != nil {
+		if old.isShare() && !hostMounts.Mounted(filepath.Clean(old.Path)) {
+			if back := mountShare(old, oldPassword); back != nil {
+				return done, fmt.Errorf("%w; the previous share could not be mounted again either: %v", err, back)
+			}
+		}
+		return done, err
+	}
+	return func(failed error) {
+		defer release()
+		if failed != nil {
+			if err := swap(next, old, oldPassword); err != nil {
+				slog.Error("backup_target_remount_failed", "target", id, "err", err)
+			}
+		}
+	}, nil
 }
 
 func (s *Store) DeleteTarget(id string) error {
 	if id == "default" {
 		return errors.New("cannot delete the default target")
 	}
+	unlock, ok := s.tryChangeTarget(id)
+	if !ok {
+		return ErrTargetBusy
+	}
+	defer unlock()
+	// Outside the store lock: it takes a moment.
+	if t, ok := s.GetTarget(id); ok && t.isShare() {
+		s.mountMu.Lock()
+		err := unmountShare(t)
+		s.mountMu.Unlock()
+		if err != nil {
+			return err
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	t, ok := s.targets[id]
-	if !ok {
+	if _, ok := s.targets[id]; !ok {
 		return nil
-	}
-	// Tear down a self-managed NFS/SMB mount (net_mount.go) alongside
-	// the target itself, the same way DeletePool does for storage
-	// pools. A no-op for a plain local target, or an nfs/smb target the
-	// operator mounted by hand before this feature existed.
-	if (t.Type == TargetNFS || t.Type == TargetSMB) && isSelfManagedMount(t.Path) {
-		if err := unmountTarget(id, t.Path); err != nil {
-			slog.Warn("backup_target_unmount_failed", "target", id, "err", err)
-		}
 	}
 	delete(s.targets, id)
 	delete(s.secrets, id)
@@ -1345,6 +1650,25 @@ func (s *Store) DeleteTarget(id string) error {
 		return err
 	}
 	return s.saveSecrets()
+}
+
+// ForgetVM takes a deleted VM out of the targets that name it. A target that
+// chose no other VM keeps it: it would copy none, and say that all went well.
+func (s *Store) ForgetVM(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := false
+	for _, t := range s.targets {
+		if !slices.Contains(t.VMIDs, id) || t.VMFilter == "include" && len(t.VMIDs) == 1 {
+			continue
+		}
+		t.VMIDs = slices.DeleteFunc(slices.Clone(t.VMIDs), func(v string) bool { return v == id })
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return s.saveTargets()
 }
 
 // DeleteBackupFile removes a single archive from the target's path.
@@ -1791,11 +2115,41 @@ func (s *Store) RecordJob(j Job) (Job, error) {
 func (s *Store) UpdateJob(j Job) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.jobs[j.ID]; !ok {
+	old, ok := s.jobs[j.ID]
+	if !ok {
 		return errors.New("job not found")
+	}
+	if len(j.Notes) < len(old.Notes) { // added by addJobNote since j was read
+		j.Notes = old.Notes
 	}
 	s.jobs[j.ID] = &j
 	return s.saveJobs()
+}
+
+// JobNote is one entry of Job.Notes.
+type JobNote struct {
+	Code   string `json:"code"`
+	VMID   string `json:"vm_id,omitempty"`
+	Detail string `json:"detail,omitempty"`
+}
+
+func (s *Store) addJobNote(id string, n JobNote) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if j := s.jobs[id]; j != nil {
+		c := *j
+		c.Notes = append(slices.Clone(c.Notes), n)
+		s.jobs[id] = &c // saved with the next update
+	}
+}
+
+func (s *Store) jobNotes(id string) []JobNote {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if j := s.jobs[id]; j != nil {
+		return slices.Clone(j.Notes)
+	}
+	return nil
 }
 
 func newID(prefix string) string {

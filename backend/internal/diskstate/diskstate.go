@@ -31,12 +31,17 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
+
+	"webkvm/internal/netfile"
+	"webkvm/internal/sysutil"
 )
 
 // Source identifies where an intent-to-mount declaration came from, so
@@ -135,7 +140,7 @@ type Resolver struct {
 	DevDiskDir    string // default /dev/disk
 	// Systemd lists automount/mount units. Nil uses systemctl.
 	Systemd func(ctx context.Context) ([]SystemdUnit, error)
-	// Libvirt lists storage pool target paths. Nil uses virsh.
+	// Libvirt lists storage pool target paths. Nil uses PoolFolders or virsh.
 	Libvirt func(ctx context.Context) (map[string]string, error)
 }
 
@@ -147,6 +152,10 @@ type SystemdUnit struct {
 	Where  string // /mnt/storage-sdc
 	Active bool   // unit is loaded and armed (not necessarily mounted)
 }
+
+// PoolFolders, if set, returns the folder of each storage pool. virsh waits
+// while libvirt has one blocked by a server that is off.
+var PoolFolders func() (map[string]string, error)
 
 // New returns a Resolver bound to the live host.
 func New() *Resolver { return &Resolver{} }
@@ -268,17 +277,22 @@ func (t Table) deviceProviding(path string) string {
 	return best
 }
 
-// scanMountInfo parses /proc/self/mountinfo. Preferred over
-// /proc/mounts because the mount source is in a fixed field position
-// even when the mountpoint contains escaped spaces.
-func (r *Resolver) scanMountInfo() map[string][]string {
-	out := make(map[string][]string)
+// ErrMountExists refuses to mount a share over another mount.
+var ErrMountExists = errors.New("something else is already mounted there, or has a systemd unit to do it")
+
+type mountEntry struct{ point, fsType, source string }
+
+// mounts parses /proc/self/mountinfo. Preferred over /proc/mounts because the
+// mount source is in a fixed field position even when the mountpoint contains
+// escaped spaces.
+func (r *Resolver) mounts() ([]mountEntry, error) {
 	f, err := os.Open(r.mountInfoPath())
 	if err != nil {
-		return out
+		return nil, err
 	}
 	defer f.Close()
 
+	var out []mountEntry
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for sc.Scan() {
@@ -294,17 +308,71 @@ func (r *Resolver) scanMountInfo() map[string][]string {
 		if sep < 0 || len(fields) < sep+3 || sep < 5 {
 			continue
 		}
-		mountPoint := unescapeOctal(fields[4])
-		source := unescapeOctal(fields[sep+2])
-		if !strings.HasPrefix(source, "/dev/") {
+		out = append(out, mountEntry{unescapeOctal(fields[4]), fields[sep+1], unescapeOctal(fields[sep+2])})
+	}
+	return out, sc.Err()
+}
+
+func (r *Resolver) scanMountInfo() map[string][]string {
+	out := make(map[string][]string)
+	entries, _ := r.mounts()
+	for _, m := range entries {
+		if !strings.HasPrefix(m.source, "/dev/") {
 			continue
 		}
-		dev := canonicalDevice(source)
-		if !contains(out[dev], mountPoint) {
-			out[dev] = append(out[dev], mountPoint)
+		dev := canonicalDevice(m.source)
+		if !contains(out[dev], m.point) {
+			out[dev] = append(out[dev], m.point)
 		}
 	}
 	return out
+}
+
+// Mounted reports whether a file system is mounted at path. The trigger of an
+// automount does not count, and a table that cannot be read says yes.
+func (r *Resolver) Mounted(path string) bool {
+	entries, err := r.mounts()
+	if err != nil {
+		return true
+	}
+	for _, m := range entries {
+		if m.point == path && m.fsType != "autofs" {
+			return true
+		}
+	}
+	return false
+}
+
+// detachWait is how long a mount may take to be gone. The tests shorten it.
+var detachWait = 10 * time.Second
+
+// Detach takes a mount off the host at once: "systemctl stop" and libvirt wait
+// for a server that does not answer. Those that have files open there can go on
+// using them, unless the server is off: then what they wait for fails now.
+// systemd runs the command because WebKVM has its own view of the mounts.
+func (r *Resolver) Detach(path string) error {
+	if !r.Mounted(path) {
+		return nil
+	}
+	how := "-l"
+	if netfile.Answers(path, time.Second) != nil {
+		how = "-lf"
+	}
+	out, err := sysutil.DefaultRunner.RunWithTimeout("systemd-run", 30*time.Second,
+		"--quiet", "--collect", "--no-block", "umount", how, "--", path)
+	if err != nil {
+		return fmt.Errorf("unmount %s: %w (%s)", path, err, strings.TrimSpace(string(out)))
+	}
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for limit := time.After(detachWait); r.Mounted(path); {
+		select {
+		case <-tick.C:
+		case <-limit:
+			return fmt.Errorf("unmount %s: it is still mounted", path)
+		}
+	}
+	return nil
 }
 
 var fstabFieldRE = regexp.MustCompile(`\s+`)
@@ -385,8 +453,10 @@ func canonicalDevice(path string) string {
 	if path == "" {
 		return ""
 	}
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		return resolved
+	if netfile.Answers(path, time.Second) == nil {
+		if resolved, err := filepath.EvalSymlinks(path); err == nil {
+			return resolved
+		}
 	}
 	return filepath.Clean(path)
 }
@@ -480,6 +550,10 @@ func (r *Resolver) scanLibvirt(ctx context.Context) map[string]string {
 		if err != nil {
 			return nil
 		}
+		return pools
+	}
+	if PoolFolders != nil {
+		pools, _ := PoolFolders()
 		return pools
 	}
 

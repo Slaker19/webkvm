@@ -200,7 +200,10 @@ printf '<hacluster password>\n' | sudo pcs host auth "$(hostname)" -u hacluster
 
 Since 0.1.21 the authentication step parks the placeholder for you (keeping a
 `.webkvm-backup` copy) and bootstraps the local `known-hosts` entry, so fresh
-nodes need none of the above.
+nodes need none of the above. Since 0.1.24 the empty CIB that the first start of
+the Pacemaker package leaves in `/var/lib/pacemaker/cib` is moved aside too (as
+`cib.xml.webkvm-backup`); before, it made the plan stop with `cluster_exists`. A
+CIB with nodes or resources is never touched.
 If the plan blocks with `self_resolution` because cloud-init left the hostname on
 `127.0.1.1`, the plan step shows a **Fix this node's hostname** button (or, via
 the API):
@@ -488,11 +491,9 @@ need the module on. Validation status: the per-workload HA flow was validated
 **live** on the v0.1.12 lab cluster (three Ubuntu VMs, Pacemaker with quorum)
 via the product API — readiness, fencing evidence, workload adoption, enable,
 move, failcount recovery, maintenance mode and guards passed 10/10
-. Still **not tested live**: the cluster
-creation wizard end-to-end, `pcs stonith sbd enable`, "Test fencing" from the
-UI, enabling HA on a real **KVM VM through the UI** (the live pass used the
-API with Incus workloads), bulk operations, snapshots with disks and node
-migration.
+. On 2026-12-25 it was validated with a real **KVM VM** on DRBD (Debian 13,
+through the API): enable, crash the node, move, pause, stop and restore. Bulk
+operations and `cib-push --config` are still **not tested live**.
 
 ### 8.1 Enable and disable in the UI
 
@@ -516,6 +517,7 @@ Eligibility reasons and fixes:
 |---|---|
 | `disk_not_on_replicated_storage` | Move disks to a replicated/shared pool (DRBD, LINSTOR, Ceph) |
 | `xml_not_on_replicated_storage` | Keep the VM definition on the cluster's replicated file system |
+| `cd_not_on_replicated_storage` | Eject the CD (for example, the cloud-init one): its ISO exists on one node only |
 | `drbd_not_uptodate` | Wait for the resync or fix the degraded node |
 | `pool_not_shared` | Use a pool every node sees (Incus: driver `linstor`, `ceph` or `cephfs`) |
 | `local_devices` | Detach USB/PCI/local-disk devices |
@@ -630,9 +632,9 @@ Restore by hand runs every command in a root shell of the host (not through
 inside the service namespace), unmount it there first:
 `nsenter -t $(systemctl show -p MainPID --value webkvm) -m umount <mnt>`.
 
-**Not tested live**: the capture and the Restore button were tested only with
-fakes (internal lab report); the 8.22 fixes (host mount namespace,
-`drbd_peers_down`, definition link) are also untested live.
+Tested live on 2026-12-25 through the API: the capture, the `drbd_peers_down`
+refusal with no changes until the other replica is up, and the restore, with the
+VM running and its data.
 
 A workload under HA owns its power state in Pacemaker: use Move, not Migrate;
 the API answers `409 pacemaker_managed` to the normal power buttons.
@@ -702,6 +704,104 @@ are ever deleted.
 | `POST /nodes/{name}/standby`, `.../unstandby` | Node maintenance with quorum guards |
 
 Workload keys: `kvm:<name>`, `incus:<project>/<name>`.
+
+### 8.6 Put the panel in HA and prepare a KVM VM
+
+HA for a KVM VM needs the panel itself in HA: without it,
+`control_plane_unhealthy` blocks the switch. The panel gets a virtual IP, and
+Pacemaker runs it on one node with its data on a DRBD volume. WebKVM does not
+set this up for you. These are root commands, and the panel is down while the
+data is copied.
+
+The example uses a DRBD resource `wkdata` (`/dev/drbd8`), with a copy on two
+nodes and already formatted as ext4.
+
+**Before you start, take the files of the VMs on those nodes out of
+`/opt/webkvm`.** When the panel moves to another node, Pacemaker kills every
+process that has something open on that volume, and the VM with it. This goes for
+the disks and ISOs of the default pools (`/opt/webkvm/pools`) and for the
+cloud-init CD. Move the disks to a pool in another folder and eject the CDs, also
+on the VMs that you create later. To see which ones use them:
+
+```bash
+for vm in $(virsh list --all --name); do
+  virsh domblklist "$vm" | grep -q ' /opt/webkvm/' && echo "$vm"
+done
+```
+
+Only the data of one node is kept. What the others have in `/opt/webkvm` (disks,
+users, settings) is no longer used.
+
+1. In **Nodes**, register every node of the cluster, the first one too. With the
+   panel in HA, the node that serves it changes.
+2. Check that the nodes with a copy have the WebKVM agents:
+   `ls /usr/lib/ocf/resource.d/webkvm` must show `webkvm` and `incus`. WebKVM
+   writes them when it starts with the module installed.
+3. Stop the panel on **every node with a copy**. The unit stays disabled: from
+   now on Pacemaker starts it.
+
+   ```bash
+   systemctl disable --now webkvm
+   ```
+
+4. On the node whose data you want to keep, copy it to the volume:
+
+   ```bash
+   drbdadm primary wkdata
+   mkdir -p /mnt/wkdata && mount /dev/drbd8 /mnt/wkdata
+   rsync -aHAX /opt/webkvm/ /mnt/wkdata/
+   umount /mnt/wkdata && drbdadm secondary wkdata
+   ```
+
+5. On every node with a copy, move the local data away and leave an empty mount
+   point. Keep `/opt/webkvm.local` until you have checked the result:
+
+   ```bash
+   mv /opt/webkvm /opt/webkvm.local && mkdir -m 755 /opt/webkvm
+   ```
+
+6. On one node, create the resources. `clone-max` is the number of nodes with a
+   copy, and the last line is repeated for each node without one:
+
+   ```bash
+   pcs resource create webkvm-data ocf:linbit:drbd drbd_resource=wkdata \
+     promotable promoted-max=1 promoted-node-max=1 clone-max=2 clone-node-max=1 notify=true
+   pcs resource create webkvm-fs ocf:heartbeat:Filesystem device=/dev/drbd8 \
+     directory=/opt/webkvm fstype=ext4 --group webkvm-cp
+   pcs resource create webkvm-vip ocf:heartbeat:IPaddr2 ip=VIP cidr_netmask=24 --group webkvm-cp
+   pcs resource create webkvm-app ocf:webkvm:webkvm --group webkvm-cp
+   pcs resource meta webkvm-cp resource-stickiness=100
+   pcs constraint colocation add webkvm-cp with Promoted webkvm-data-clone score=INFINITY
+   pcs constraint order promote webkvm-data-clone then start webkvm-cp
+   pcs constraint location webkvm-data-clone avoids NODE_WITHOUT_COPY
+   ```
+
+7. Log in at `https://VIP:8080`. The "HA workloads" panel must no longer show
+   `control_plane_unhealthy`.
+
+The group is called `webkvm-cp`; if you use another name, set it in
+`ha.cp_group`. VM disks do not go on this volume: each VM needs its own DRBD
+resource.
+
+**Prepare the VM.** Mount the VM's DRBD volume (for example on `/srv/ha`),
+create a directory pool there and put all its disks in it. Then:
+
+1. Shut the VM down and eject the cloud-init CD, which exists on one node only
+   (`cd_not_on_replicated_storage`).
+2. Move its definition to the volume:
+
+   ```bash
+   mv /etc/libvirt/qemu/web.xml /srv/ha/web.xml
+   ln -s /srv/ha/web.xml /etc/libvirt/qemu/web.xml
+   ```
+
+3. Turn on "High availability" on the VM. WebKVM only uses the nodes that have a
+   copy of the volume; moving the VM to another one answers
+   `409 node_not_allowed`.
+
+Validated live on 2026-12-25 with three Debian 13 nodes and DRBD 8.4 on two of
+them: after crashing the active node, the panel was back in 23 s and the VM in
+32 s, with its data.
 
 ## 9. Validation results
 
@@ -1210,7 +1310,14 @@ No HA code paths changed in this patch (`git diff v0.1.23..v0.1.23-fix01 -- back
 
 ### 10.19 Scope of v0.1.24 (2026-12-18)
 
-No HA code paths changed in this release (`git diff v0.1.23-fix01..v0.1.24 -- backend/internal/ha` is empty). The release adds account/team sync status and mixed-version reporting, a migration CPU preflight endpoint and dialog warning, explicit unsupported status for native container backup verification, and security CI updates. The v0.1.23 scope above and the v0.1.21 cut still apply.
+- Notifications for node down or back, loss of quorum, fencing, failover, a workload that will not start and DRBD problems, while the Cluster/HA module is on.
+- Installing Pacemaker on new Debian and Ubuntu nodes leaves an empty cluster behind, and forming the real one failed with `cluster_exists`. The installer and the wizard now set aside those default `corosync.conf` and CIB files; a cluster with resources or more nodes is never touched.
+- HA for a KVM VM works when its DRBD volume is on fewer nodes than the cluster: only the nodes with a copy are used.
+- Removing a node checks its DRBD copies on DRBD 8.4 too, which does not name the other node.
+- The OCF agents are written on every installation, not only by the packages.
+- Fencing did not change.
+
+Validated on a real three-node Debian 13 cluster (Pacemaker, SBD, DRBD 8.4): formation from scratch, a node lost to its watchdog and the takeover of its workload, the panel in HA with a virtual IP, and a KVM VM under HA (8.6). The v0.1.21 cut above still applies.
 
 ## 11. Troubleshooting
 
@@ -1331,7 +1438,7 @@ incus cluster restore node-c
 ### 12.6 The `ocf:webkvm:incus` agent
 
 The OCF agent `ocf:webkvm:incus` (`/usr/lib/ocf/resource.d/webkvm/incus`,
-shipped by the package) runs one Incus instance as a Pacemaker resource.
+installed by WebKVM) runs one Incus instance as a Pacemaker resource.
 `start` brings the instance up on the local member, cold-moving it first
 (`incus move --target`) when it is stopped elsewhere or its member is offline;
 `stop` shuts it down gracefully and forces only after `stop_timeout`; `monitor`
@@ -1343,11 +1450,8 @@ Prerequisites: remote pool (`validate-all` rejects local drivers),
 agent relies on Pacemaker having fenced the old node before `start` runs
 elsewhere).
 
-Manual install on a node (packages already do this):
-
-```bash
-sudo install -m0755 incus /usr/lib/ocf/resource.d/webkvm/incus
-```
+The packages ship it, and WebKVM writes it on any installation as soon as the
+node has the cluster packages.
 
 Test it **only on a throw-away test instance** (ocf-tester starts and stops it
 repeatedly):
@@ -1365,7 +1469,7 @@ another member that is online (or whose state cannot be read), `start` fails
 with rc 1 and nothing is touched. It only moves `STOPPED` or `ERROR` instances
 (`ERROR` is what a member lost after fencing shows). If the Incus daemon is
 unreachable, `monitor` and `stop` fail and Pacemaker fences the node. The
-offline harness is `sh packaging/ocf/test/run.sh` (66 scenarios, simulated).
+offline harness is `sh packaging/ocf/test/run.sh` (67 scenarios, simulated).
 
 ### 12.7 Boot after a fence
 

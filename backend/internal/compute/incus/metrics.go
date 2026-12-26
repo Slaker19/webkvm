@@ -7,6 +7,7 @@ import (
 
 	"webkvm/internal/events"
 	"webkvm/internal/models"
+	"webkvm/internal/safego"
 
 	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
@@ -127,10 +128,14 @@ type MetricsCollector struct {
 	interval time.Duration
 	capacity int
 
-	mu   sync.Mutex
-	vms  map[string]*metricsState
-	sink SampleSink
+	mu     sync.Mutex
+	vms    map[string]*metricsState
+	sink   SampleSink
+	states safego.Group[*api.InstanceState]
 }
+
+// stateWait is how long Incus may take to describe an instance.
+const stateWait = 10 * time.Second
 
 // SampleSink is invoked with every sampled metric set (same contract as
 // the libvirt collector, so history + alerts share the sink).
@@ -197,7 +202,8 @@ func (m *MetricsCollector) sampleOnce() {
 			continue
 		}
 		st := m.upsertState(inst.Name)
-		state, err := m.fetch.State(inst.Name)
+		// One whose storage does not answer must not leave the others without figures.
+		state, err := m.states.Ask(inst.Name, stateWait, func() (*api.InstanceState, error) { return m.fetch.State(inst.Name) })
 		if err != nil {
 			continue
 		}

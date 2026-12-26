@@ -13,6 +13,7 @@
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
   import { Pencil } from '@lucide/svelte';
+  import { nicModels } from '$lib/utils/nicModels.js';
   import { networkOptionLabel } from '$lib/utils/networkLabel.js';
   import {
     ramIssue,
@@ -123,6 +124,8 @@
   let eTPMVersion = $state('2.0');
   let eWatchdog = $state(false);
   let eFirmware = $state('uefi');
+  // The firmware of a VM in use does not change.
+  let firmwareLocked = $derived(!['shutoff', 'crashed'].includes(vm?.state));
   let eOSType = $state('');
   let eOSVersion = $state('');
   let eBootOrder = $state('disk');
@@ -133,13 +136,7 @@
   let incusProfiles = $state([]);
   let editSaving = $state(false);
 
-  const networkModels = [
-    { value: 'virtio', label: 'virtio (recommended)' },
-    { value: 'e1000e', label: 'e1000e (Intel, ideal for Windows)' },
-    { value: 'e1000', label: 'e1000 (legacy Intel)' },
-    { value: 'rtl8139', label: 'rtl8139 (Realtek, very compatible)' },
-    { value: 'pcnet', label: 'pcnet (AMD, legacy)' },
-  ];
+  const networkModels = $derived(nicModels(t));
 
   const audioModels = $derived([
     { value: 'none', label: t('vmCreate.audioModelNone') },
@@ -177,8 +174,8 @@
     eNetwork = vm.networks?.[0]?.network || vmNetworks[0]?.name || 'default';
     eNetworkModel = vm.networks?.[0]?.model || 'virtio';
     eChipset = vm.chipset || 'q35';
-    eSecureBoot = vm.secure_boot;
-    eTPM = vm.tpm_enabled;
+    eSecureBoot = !!vm.secure_boot;
+    eTPM = !!vm.tpm_enabled;
     eTPMVersion = vm.tpm_version || '2.0';
     eWatchdog = vm.watchdog_enabled || false;
     eFirmware = vm.chipset === 'i440fx' ? 'seabios' : vm.firmware || 'seabios';
@@ -595,7 +592,7 @@
 
           <SettingRow
             label={t('vmDetail.ramLabel')}
-            helper={vm?.status === 'running'
+            helper={vm?.state === 'running'
               ? `${t('vmCreate.ramHelper')} • ${t('vmDetail.liveBallooningActive')}`
               : t('vmCreate.ramHelper')}
             error={eRamError}
@@ -809,8 +806,8 @@
               disabled
               class="input max-w-xs opacity-60"
             >
-              <option value="q35">Q35 (PCIe / Moderno)</option>
-              <option value="i440fx">i440fx (PCI / Legacy)</option>
+              <option value="q35">Q35 (PCIe)</option>
+              <option value="i440fx">i440fx (PCI)</option>
             </select>
           </SettingRow>
 
@@ -818,13 +815,15 @@
             label={t('vmDetail.firmwareLabel')}
             helper={eChipset === 'i440fx'
               ? t('vmDetail.i440fxRequiresSeabios')
-              : t('vmDetail.firmwareHelperDesc')}
+              : firmwareLocked
+                ? t('vmDetail.firmwareLocked')
+                : t('vmDetail.firmwareHelperDesc')}
           >
             <select
               id="edit-firmware"
               bind:value={eFirmware}
-              disabled={eChipset === 'i440fx'}
-              class="input max-w-xs {eChipset === 'i440fx' ? 'opacity-60' : ''}"
+              disabled={eChipset === 'i440fx' || firmwareLocked}
+              class="input max-w-xs {eChipset === 'i440fx' || firmwareLocked ? 'opacity-60' : ''}"
             >
               <option value="uefi">{t('vmDetail.uefiRecommended')}</option>
               <option value="seabios">{t('vmDetail.biosTraditional')}</option>
@@ -834,9 +833,15 @@
           {#if eFirmware === 'uefi'}
             <SettingRow
               label={t('vmDetail.secureBootLabel')}
-              helper={t('vmCreate.secureBootHelper')}
+              helper={firmwareLocked
+                ? t('vmDetail.firmwareLocked')
+                : t('vmCreate.secureBootHelper')}
             >
-              <Switch bind:checked={eSecureBoot} ariaLabel={t('vmDetail.secureBootLabel')} />
+              <Switch
+                bind:checked={eSecureBoot}
+                disabled={firmwareLocked}
+                ariaLabel={t('vmDetail.secureBootLabel')}
+              />
             </SettingRow>
 
             <SettingRow label={t('vmDetail.tpm2')} helper={t('vmCreate.tpmHelper')}>

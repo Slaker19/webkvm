@@ -5,6 +5,7 @@
   import { toast } from '$lib/components/ui/toast';
   import { api } from '$lib/stores/auth.svelte.js';
   import { t } from '$lib/i18n.svelte.js';
+  import { onOpen } from '$lib/utils/onOpen.svelte.js';
   import { purposeList } from '$lib/purpose.js';
 
   let {
@@ -18,12 +19,13 @@
   let retagCurrent = $state('');
   let saving = $state(false);
 
-  $effect(() => {
-    if (open && pool) {
+  onOpen(
+    () => open && pool?.name,
+    () => {
       retagCurrent = purposeList(pool)[0] || 'disk';
       retagPurpose = retagCurrent;
     }
-  });
+  );
 
   async function save() {
     if (saving || retagPurpose === retagCurrent || !pool) return;

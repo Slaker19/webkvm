@@ -13,6 +13,7 @@ const fx = vi.hoisted(() => ({
   createBackupTarget: vi.fn(),
   updateBackupTarget: vi.fn(),
   testBackupTarget: vi.fn(),
+  restoreAsVM: vi.fn(),
   listVMs: vi.fn(),
   listGroups: vi.fn(),
   listPools: vi.fn(),
@@ -33,6 +34,7 @@ vi.mock('$lib/stores/auth.svelte.js', () => ({
       createBackupTarget: (...args) => fx.createBackupTarget(...args),
       updateBackupTarget: (...args) => fx.updateBackupTarget(...args),
       testBackupTarget: (...args) => fx.testBackupTarget(...args),
+      restoreAsVM: (...args) => fx.restoreAsVM(...args),
       listVMs: (...args) => fx.listVMs(...args),
       listGroups: (...args) => fx.listGroups(...args),
       listPools: (...args) => fx.listPools(...args),
@@ -265,7 +267,7 @@ describe('Backup PBS target UI', () => {
     expect(testPayload.password).toBe('s3cr3t');
     expect(testPayload.encryption_key).toBe('enc-key-val');
     expect(testPayload.enabled).toBe(true);
-    expect(document.body.textContent).toContain('PBS reachable');
+    expect(document.body.textContent).toContain('Connected: the target can be used.');
 
     const submitBtn = Array.from(document.body.querySelectorAll('button')).find(
       (b) => b.textContent.trim() === 'Create Target' && b.closest('[role="dialog"]')
@@ -282,6 +284,118 @@ describe('Backup PBS target UI', () => {
     expect(createPayload.backup_id).toBe('host-1');
     expect(createPayload.password).toBe('s3cr3t');
     expect(createPayload.encryption_key).toBe('enc-key-val');
+  });
+
+  it('asks which instance to restore from a run with several', async () => {
+    fx.listBackupTargets.mockResolvedValue({
+      targets: [{ id: 'pbs-1', name: 'pbs', type: 'pbs', repository: 'r', enabled: true }],
+    });
+    fx.listBackupsOnTarget.mockResolvedValue({
+      backups: [{ filename: 'webkvm-pbs-20261210T010000.000000000Z-abc123.pxar', size: 1 }],
+    });
+    fx.listVMs.mockResolvedValue([{ id: 'uuid-1', name: 'web' }]);
+    const several = new Error('multiple VM archives');
+    several.data = { code: 'restore_pick_vm', choices: ['uuid-1', 'db'] };
+    fx.restoreAsVM.mockRejectedValueOnce(several).mockResolvedValueOnce({ job_id: 'j1' });
+    await mountComp(Backup);
+    findButtonByText(target, 'Files').click();
+    await settle();
+    Array.from(target.querySelectorAll('button'))
+      .find((b) => b.textContent.trim() === 'Restore')
+      .click();
+    await settle();
+    const submit = () =>
+      Array.from(document.body.querySelectorAll('[role="dialog"] button'))
+        .filter((b) => /Restore/.test(b.textContent))
+        .at(-1)
+        .click();
+    submit();
+    await settle();
+    expect('vm' in fx.restoreAsVM.mock.calls[0][1]).toBe(false);
+    const pick = document.body.querySelector('#restore-pick');
+    expect(Array.from(pick.options).map((o) => o.textContent)).toEqual(['web', 'db']);
+    expect(document.body.querySelector('#restore-name').value).toBe('web-restored');
+    setSelect(pick, 'db');
+    await settle();
+    submit();
+    await settle();
+    expect(fx.restoreAsVM.mock.calls[1][1]).toMatchObject({ vm: 'db', name: 'db-restored' });
+  });
+
+  it('shows the deleted instances of a target and lets them go', async () => {
+    fx.listVMs.mockResolvedValue([{ id: 'vm-1', name: 'web', state: 'running' }]);
+    fx.listBackupTargets.mockResolvedValue({
+      targets: [
+        {
+          id: 't1',
+          name: 'Local',
+          type: 'local',
+          path: '/b',
+          enabled: true,
+          vm_filter: 'include',
+          vm_ids: ['vm-1', 'gone-2'],
+        },
+      ],
+    });
+    await mountComp(Backup);
+    findButtonByText(document.body, 'Edit').click();
+    await settle();
+    const row = [...document.body.querySelectorAll('label')].find((l) =>
+      l.textContent.includes('It no longer exists')
+    );
+    expect(row.textContent).toContain('gone-2');
+    row.querySelector('input').click();
+    await settle();
+    expect(document.body.textContent).not.toContain('It no longer exists');
+    findButtonByText(document.body, 'Save').click();
+    await settle();
+    expect(fx.updateBackupTarget.mock.calls.at(-1)[1].vm_ids).toEqual(['vm-1']);
+  });
+
+  it('encrypts a target with a passphrase and switches it off explicitly', async () => {
+    const base = { id: 't1', name: 'nas', type: 'local', path: '/mnt/nas', enabled: true };
+    fx.listBackupTargets.mockResolvedValue({ targets: [{ ...base, encrypted: true }] });
+    await mountComp(Backup);
+    expect(document.body.textContent).toContain('Encrypted');
+
+    const box = () => document.body.querySelector('[data-testid="target-encryption"]');
+    const submit = async () => {
+      Array.from(document.body.querySelectorAll('[role="dialog"] button'))
+        .find((b) => /Save|Create Target/.test(b.textContent))
+        .click();
+      await settle();
+    };
+    const openEdit = async () => {
+      findButtonByText(document.body, 'Edit').click();
+      await settle();
+    };
+
+    // Editing without typing keeps the stored passphrase.
+    await openEdit();
+    expect(box().querySelector('input[type="checkbox"]').checked).toBe(true);
+    await submit();
+    let sent = fx.updateBackupTarget.mock.calls.at(-1)[1];
+    expect('encryption_key' in sent).toBe(false);
+    expect('clear_encryption' in sent).toBe(false);
+
+    // A short passphrase never leaves the form.
+    await openEdit();
+    setInput(box().querySelector('#add-tgt-passphrase'), 'short');
+    const before = fx.updateBackupTarget.mock.calls.length;
+    await submit();
+    expect(fx.updateBackupTarget.mock.calls.length).toBe(before);
+    setInput(box().querySelector('#add-tgt-passphrase'), 'a long passphrase');
+    await submit();
+    sent = fx.updateBackupTarget.mock.calls.at(-1)[1];
+    expect(sent.encryption_key).toBe('a long passphrase');
+
+    await openEdit();
+    box().querySelector('input[type="checkbox"]').click();
+    await settle();
+    await submit();
+    sent = fx.updateBackupTarget.mock.calls.at(-1)[1];
+    expect(sent.clear_encryption).toBe(true);
+    expect('encryption_key' in sent).toBe(false);
   });
 
   it('validates repository and backup_id on PBS targets, renders repository on cards, masks secrets on edit, and disables verify in Files', async () => {

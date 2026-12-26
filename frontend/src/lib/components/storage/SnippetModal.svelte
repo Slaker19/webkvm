@@ -7,6 +7,7 @@
   import { toast } from '$lib/components/ui/toast';
   import { api } from '$lib/stores/auth.svelte.js';
   import { t } from '$lib/i18n.svelte.js';
+  import { onOpen } from '$lib/utils/onOpen.svelte.js';
 
   let {
     open = $bindable(false),
@@ -28,8 +29,9 @@
     content: '',
   });
 
-  $effect(() => {
-    if (open) {
+  onOpen(
+    () => open,
+    () => {
       previewingRender = false;
       previewRenderResult = '';
       if (initialForm) {
@@ -52,7 +54,7 @@
         };
       }
     }
-  });
+  );
 
   function copySnippetContent(content) {
     if (!content) return;

@@ -174,10 +174,23 @@ func (h *Handler) DeleteSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer unlock()
+	withoutWriteTimeout(w) // merging a big disk takes hours
 	allocated, err := h.compute.DeleteSnapshot(id, sid)
 	if err != nil {
+		if isSnapshotNotFound(err) {
+			jsonErr(w, http.StatusNotFound, "snapshot not found")
+			return
+		}
 		if errors.Is(err, compute.ErrSnapshotHasChildren) {
-			jsonErr(w, http.StatusConflict, "this snapshot has newer snapshots; delete the newest ones first")
+			jsonErrCode(w, http.StatusConflict, "snapshot_has_children", "this snapshot cannot be deleted while it has newer snapshots; delete the newest ones first")
+			return
+		}
+		if errors.Is(err, compute.ErrSnapshotParentFirst) {
+			jsonErrCode(w, http.StatusConflict, "snapshot_parent_first", err.Error())
+			return
+		}
+		if errors.Is(err, compute.ErrVolumeHasDependents) {
+			jsonErrCode(w, http.StatusConflict, "snapshot_has_dependents", "other disks depend on this snapshot: "+strings.TrimPrefix(err.Error(), compute.ErrVolumeHasDependents.Error()+": "))
 			return
 		}
 		if errors.Is(err, compute.ErrInvalidInput) {
@@ -218,9 +231,25 @@ func (h *Handler) RevertSnapshot(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusForbidden, err.Error())
 		return
 	}
+	// The snapshot carries the metadata of its day. Protection and expiry
+	// are decisions about the VM now, so they survive the revert.
+	before, metaErr := h.compute.GetVMMeta(id)
+	if metaErr != nil {
+		h.vmActionErr(w, metaErr, nil)
+		return
+	}
+	withoutWriteTimeout(w) // some pools copy the whole snapshot back
 	if err := h.compute.RevertSnapshot(id, sid); err != nil {
+		if isSnapshotNotFound(err) {
+			jsonErr(w, http.StatusNotFound, "snapshot not found")
+			return
+		}
 		if errors.Is(err, compute.ErrSnapshotAccessPolicy) {
 			jsonErr(w, http.StatusConflict, err.Error())
+			return
+		}
+		if isDiskOnlySnapshotRunningErr(err) {
+			jsonErr(w, http.StatusConflict, "cannot revert a disk-only snapshot while the VM is running; shut it off first")
 			return
 		}
 		if isDiskOnlySnapshotRevertErr(err) {
@@ -230,8 +259,24 @@ func (h *Handler) RevertSnapshot(w http.ResponseWriter, r *http.Request) {
 		h.vmActionErr(w, err, nil)
 		return
 	}
+	if after, err := h.compute.GetVMMeta(id); err != nil || after.Protected != before.Protected || after.ExpiresAt != before.ExpiresAt {
+		if _, err := h.compute.UpdateVMMeta(id, models.VMMetaUpdate{Protected: &before.Protected, ExpiresAt: &before.ExpiresAt}); err != nil {
+			h.logError("snapshot_revert_meta_restore_failed", err, id)
+		}
+	}
 	h.audit.Log(auditFor(r, "vm.snapshot_revert", id, map[string]interface{}{"snap": sid}))
 	jsonResp(w, http.StatusOK, map[string]string{"status": "reverted"})
+}
+
+func isSnapshotNotFound(err error) bool {
+	return strings.Contains(strings.ToLower(err.Error()), "domain snapshot not found")
+}
+
+func isDiskOnlySnapshotRunningErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "requires the vm to be shut off")
 }
 
 func isDiskOnlySnapshotRevertErr(err error) bool {

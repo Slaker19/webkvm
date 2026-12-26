@@ -1,11 +1,16 @@
 package libvirt
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
+
+	"webkvm/internal/sysutil"
 )
 
 // WebKVM's own SMB/CIFS mounting for AUTHENTICATED shares.
@@ -28,7 +33,12 @@ import (
 // the password at all. A CIFS pool with NO credentials (anonymous/guest
 // share) still goes through libvirt's native netfs+cifs pool untouched,
 // which works fine since there's no auth to carry.
-const smbCredentialsDir = "/etc/webkvm"
+var smbCredentialsDir = "/etc/webkvm"
+
+var unitDir = "/etc/systemd/system"
+
+// smbCreateMu lets one pool with its own SMB mount be created at a time.
+var smbCreateMu sync.Mutex
 
 // smbCredentialsPath builds the root-only credentials file path for a
 // self-managed SMB pool mount. poolName is validated by validPoolName in
@@ -46,11 +56,29 @@ func smbCredentialsPath(poolName string) string {
 // escaped form of its own target path, and hand-rolling systemd's
 // escaping rules is more fragile than just asking the real binary.
 func smbMountUnitName(mountpoint string) (string, error) {
-	out, err := exec.Command("systemd-escape", "--path", "--suffix=mount", mountpoint).Output()
+	if name, ok := smbUnitNames.Load(mountpoint); ok {
+		return name.(string), nil
+	}
+	out, err := sysutil.DefaultRunner.RunWithTimeout("systemd-escape", 10*time.Second, "--path", "--suffix=mount", mountpoint)
 	if err != nil {
 		return "", fmt.Errorf("systemd-escape: %w", err)
 	}
-	return strings.TrimSpace(string(out)), nil
+	name := strings.TrimSpace(string(out))
+	smbUnitNames.Store(mountpoint, name)
+	return name, nil
+}
+
+// smbUnitNames keeps the answers of systemd-escape, which only depend on the path.
+var smbUnitNames sync.Map
+
+// ownSMBUnit returns our unit that mounts an SMB share at path, if there is one.
+func ownSMBUnit(path string) (name string, ok bool) {
+	name, err := smbMountUnitName(path)
+	if err != nil {
+		return "", false
+	}
+	unit, err := os.ReadFile(filepath.Join(unitDir, name)) // lgtm[go/path-injection] - systemd-escape's own output
+	return name, err == nil && isSMBUnit(string(unit))
 }
 
 func validateNoControlChars(values ...string) error {
@@ -85,8 +113,7 @@ func mountSMBShare(poolName, host, shareDir, mountpoint, user, pass string) erro
 		return fmt.Errorf("create credentials dir: %w", err)
 	}
 	credPath := smbCredentialsPath(poolName)
-	credContent := fmt.Sprintf("username=%s\npassword=%s\n", user, pass)
-	if err := os.WriteFile(credPath, []byte(credContent), 0600); err != nil { // lgtm[go/path-injection] - credPath validated, see smbCredentialsPath's comment
+	if err := os.WriteFile(credPath, []byte(smbLogin(user, pass)), 0600); err != nil { // lgtm[go/path-injection] - credPath validated, see smbCredentialsPath's comment
 		return fmt.Errorf("write credentials: %w", err)
 	}
 
@@ -95,7 +122,7 @@ func mountSMBShare(poolName, host, shareDir, mountpoint, user, pass string) erro
 		os.Remove(credPath)
 		return err
 	}
-	unitPath := filepath.Join("/etc/systemd/system", unitName) // lgtm[go/path-injection] - unitName is systemd-escape's own output, see smbMountUnitName's comment
+	unitPath := filepath.Join(unitDir, unitName) // lgtm[go/path-injection] - unitName is systemd-escape's own output, see smbMountUnitName's comment
 	share := strings.TrimPrefix(shareDir, "/")
 	unitContent := fmt.Sprintf(`[Unit]
 Description=WebKVM SMB mount for pool %s
@@ -115,19 +142,67 @@ WantedBy=multi-user.target
 		return fmt.Errorf("write mount unit: %w", err)
 	}
 
-	if out, err := exec.Command("systemctl", "daemon-reload").CombinedOutput(); err != nil {
+	if out, err := systemctl("daemon-reload"); err != nil {
 		os.Remove(unitPath)
 		os.Remove(credPath)
 		return fmt.Errorf("daemon-reload: %v (%s)", err, strings.TrimSpace(string(out)))
 	}
-	if out, err := exec.Command("systemctl", "enable", "--now", unitName).CombinedOutput(); err != nil {
-		exec.Command("systemctl", "disable", unitName).Run() //nolint:errcheck
+	if out, err := systemctl("enable", "--now", unitName); err != nil {
+		_, _ = systemctl("disable", unitName)
 		os.Remove(unitPath)
 		os.Remove(credPath)
-		exec.Command("systemctl", "daemon-reload").Run() //nolint:errcheck
+		_, _ = systemctl("daemon-reload")
 		return fmt.Errorf("mount failed: %v (%s)", err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// changeSMBLogin mounts the share of a pool again with another user and password,
+// or as it was if those do not work.
+func changeSMBLogin(ctx context.Context, ref poolRef, user, pass string) error {
+	if err := validateNoControlChars(user, pass); err != nil {
+		return err
+	}
+	unit, host, err := smbMount(ref)
+	if err != nil {
+		return err
+	}
+	if err := serverAnswers(ctx, "cifs", host, ""); err != nil {
+		return err
+	}
+	login := smbCredentialsPath(ref.name)
+	old, err := os.ReadFile(login) // lgtm[go/path-injection] - see smbCredentialsPath's comment
+	if err != nil {
+		return err
+	}
+	mount := func(content []byte) error {
+		if err := hostMounts.Detach(filepath.Clean(ref.path)); err != nil {
+			return err
+		}
+		if err := os.WriteFile(login, content, 0600); err != nil { // lgtm[go/path-injection] - see smbCredentialsPath's comment
+			return err
+		}
+		if out, err := systemctl("start", unit); err != nil {
+			return fmt.Errorf("%w (%s)", err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+	if err := mount([]byte(smbLogin(user, pass))); err != nil {
+		if back := mount(old); back != nil {
+			slog.Warn("smb_remount_failed", "pool", ref.name, "err", back)
+		}
+		return fmt.Errorf("%w: %w", ErrShareLogin, err)
+	}
+	return nil
+}
+
+func smbLogin(user, pass string) string {
+	return fmt.Sprintf("username=%s\npassword=%s\n", user, pass)
+}
+
+// systemctl waits for systemd, which gives a mount a minute and a half.
+func systemctl(args ...string) ([]byte, error) {
+	return sysutil.DefaultRunner.RunWithTimeout("systemctl", 2*time.Minute, args...)
 }
 
 // unmountSMBShare tears down a self-managed SMB mount, if one exists
@@ -140,7 +215,7 @@ func unmountSMBShare(poolName, mountpoint string) error {
 	if err != nil {
 		return err
 	}
-	unitPath := filepath.Join("/etc/systemd/system", unitName) // lgtm[go/path-injection] - unitName is systemd-escape's own output, see smbMountUnitName's comment
+	unitPath := filepath.Join(unitDir, unitName) // lgtm[go/path-injection] - unitName is systemd-escape's own output, see smbMountUnitName's comment
 	if _, err := os.Stat(unitPath); os.IsNotExist(err) {
 		return nil // not one of ours
 	}
@@ -149,20 +224,23 @@ func unmountSMBShare(poolName, mountpoint string) error {
 	// mountpoint, hiding whatever the directory really contains while
 	// every access fails with "unit to trigger not loaded".
 	automountName := strings.TrimSuffix(unitName, ".mount") + ".automount"
-	exec.Command("systemctl", "disable", "--now", automountName).Run() //nolint:errcheck
-	exec.Command("systemctl", "disable", "--now", unitName).Run()      //nolint:errcheck
-	os.Remove(filepath.Join("/etc/systemd/system", automountName))     // lgtm[go/path-injection] - derived from systemd-escape output
+	_, _ = systemctl("disable", "--now", automountName)
+	if err := hostMounts.Detach(filepath.Clean(mountpoint)); err != nil {
+		return err
+	}
+	_, _ = systemctl("disable", "--now", unitName)
+	os.Remove(filepath.Join(unitDir, automountName)) // lgtm[go/path-injection] - derived from systemd-escape output
 	os.Remove(unitPath)
 	if credPath := smbCredentialsPath(poolName); credPath != "" {
 		os.Remove(credPath)
 	}
-	exec.Command("systemctl", "daemon-reload").Run() //nolint:errcheck
+	_, _ = systemctl("daemon-reload")
 	return nil
 }
 
-// isSelfManagedSMBMount reports whether mountpoint has one of our own
-// systemd .mount units — used by DeletePool to decide whether to tear
-// one down alongside the libvirt pool definition.
+// isSelfManagedSMBMount reports whether mountpoint is an SMB share mounted by
+// our own systemd unit, which DeletePool tears down with the pool. The disks
+// that WebKVM mounts have units with the same names, and those stay.
 // An orphaned .automount with no .mount counts too, so DeletePool can
 // clear that broken state instead of leaving an armed trigger behind.
 func isSelfManagedSMBMount(mountpoint string) bool {
@@ -170,10 +248,22 @@ func isSelfManagedSMBMount(mountpoint string) bool {
 	if err != nil {
 		return false
 	}
-	if _, err := os.Stat(filepath.Join("/etc/systemd/system", unitName)); err == nil { // lgtm[go/path-injection] - unitName is systemd-escape's own output, see smbMountUnitName's comment
-		return true
+	if unit, err := os.ReadFile(filepath.Join(unitDir, unitName)); err == nil { // lgtm[go/path-injection] - unitName is systemd-escape's own output, see smbMountUnitName's comment
+		return isSMBUnit(string(unit))
 	}
 	automountName := strings.TrimSuffix(unitName, ".mount") + ".automount"
-	_, err = os.Stat(filepath.Join("/etc/systemd/system", automountName)) // lgtm[go/path-injection] - derived from systemd-escape output
+	_, err = os.Stat(filepath.Join(unitDir, automountName)) // lgtm[go/path-injection] - derived from systemd-escape output
 	return err == nil
 }
+
+// hasMountUnit reports whether /etc has a unit that mounts something at path.
+func hasMountUnit(path string) bool {
+	unitName, err := smbMountUnitName(path)
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(filepath.Join(unitDir, unitName))
+	return err == nil
+}
+
+func isSMBUnit(unit string) bool { return strings.Contains(unit, "\nType=cifs\n") }

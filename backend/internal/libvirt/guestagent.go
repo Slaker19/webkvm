@@ -36,6 +36,12 @@ func buildGuestExec(path string, args []string, captureOutput bool) (string, err
 	return string(b), nil
 }
 
+// reprovisionScript runs the four stages of a boot. Only the first one, --local,
+// reads the seed ISO. Without it cloud-init finds no configuration, keeps the old
+// password and replaces a fixed address with DHCP.
+const reprovisionScript = `{ cloud-init clean --logs; cloud-init init --local; cloud-init init; ` +
+	`cloud-init modules --mode=config; cloud-init modules --mode=final; } >/var/log/webkvm-cloudinit.log 2>&1`
+
 // RunCloudInitReprovision fires a best-effort guest-exec that clears
 // cloud-init's "already ran" state and re-executes it, so a freshly
 // re-seeded NoCloud ISO (new instance-id) actually takes effect on a
@@ -47,11 +53,7 @@ func buildGuestExec(path string, args []string, captureOutput bool) (string, err
 // Windows guests don't run cloud-init; callers should skip this for
 // non-Linux VMs.
 func (c *Connector) RunCloudInitReprovision(id string) error {
-	cmdStr := `cloud-init clean --logs >/tmp/webkvm-cireprovision.log 2>&1; ` +
-		`cloud-init init >>/tmp/webkvm-cireprovision.log 2>&1; ` +
-		`cloud-init modules --mode=config >>/tmp/webkvm-cireprovision.log 2>&1; ` +
-		`cloud-init modules --mode=final >>/tmp/webkvm-cireprovision.log 2>&1`
-	qcmd, err := buildGuestExec("/bin/bash", []string{"-c", cmdStr}, false)
+	qcmd, err := buildGuestExec("/bin/sh", []string{"-c", reprovisionScript}, false)
 	if err != nil {
 		return err
 	}

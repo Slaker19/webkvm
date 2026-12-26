@@ -70,7 +70,7 @@ Ejecuta el instalador desatendido como root en tu servidor:
 curl -fsSL https://raw.githubusercontent.com/Slaker19/webkvm/main/scripts/install-webkvm.sh | sudo bash
 ```
 
-El instalador detecta automáticamente el gestor de paquetes (`apt`, `dnf`, `pacman`), instala los componentes de virtualización necesarios (`qemu-kvm`, `libvirt-daemon-system`), configura la red dual (Bridge LAN + NAT Aislado), genera los certificados TLS y activa el servicio `webkvm.service` en systemd.
+El instalador detecta automáticamente el gestor de paquetes (`apt`, `dnf`, `pacman`), instala los componentes de virtualización necesarios (`qemu-kvm`, `libvirt-daemon-system`), ofrece configurar un puente y una red NAT de forma opcional, genera los certificados TLS y activa el servicio `webkvm.service` en systemd.
 
 **Acceso al panel**:
 - URL: `https://<IP-DEL-SERVIDOR>:8080` (o `https://localhost:8080` si es local).

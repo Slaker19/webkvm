@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# nfpm postinstall — runs on fresh install AND upgrade.
+# nfpm postinstall (posttrans in the rpm) — runs on fresh install AND upgrade.
 #
 # Fresh install (no config.json yet) seeds AND wires the host:
 #   1. /opt/webkvm (+logs) and a minimal config.json (bind 0.0.0.0:8080).
@@ -8,11 +8,13 @@
 #   2. libvirt daemon enabled+started (idempotent; re-runs on upgrade too).
 #   3. self-signed TLS cert generated + persisted (fresh only, never
 #      overwrite an existing pair).
-#   4. Incus best-effort init (fresh only, never fatal).
+#   4. Incus best-effort init (fresh only, never fatal), without a network.
+# No network is made: that is up to the admin, in the panel or with
+# setup-network.sh.
 # Upgrade: data/config/certs are NEVER touched; nothing is re-seeded.
 #
 # Security design rules:
-#   - fixed strings only: no user input, no $1 handling, no eval, no curl.
+#   - fixed strings only: no user input, no eval, no curl.
 #   - every optional step ends in `|| true` + warning: a quirky environment
 #     must NEVER leave dpkg in a half-configured (broken) state.
 #   - secrets: the admin password is created by the backend on first boot;
@@ -28,11 +30,12 @@ KEY="${CERT_DIR}/webkvm.key"
 HELPER="/usr/share/webkvm/setup-network.sh"
 
 # json_set <file> <key> <value>: set values.<key> only when absent (no
-# clobber), atomically via tmp+replace. Never fatal.
+# clobber), atomically via tmp+replace. true and false are not text. Never fatal.
 json_set() {
   python3 - "$1" "$2" "$3" <<'PY' 2>/dev/null || { echo "warning: could not persist $2" >&2; return 0; }
 import json, pathlib, sys
 path, key, value = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+value = {"true": True, "false": False}.get(value, value)
 try:
     d = json.loads(path.read_text())
 except Exception:
@@ -55,8 +58,73 @@ lan_ip() {
   ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}' | head -1
 }
 
+# A standby has no mounted data directory. Check before seeding anything.
+unit_state="$(systemctl is-enabled webkvm.service 2>/dev/null || true)"
+case "$unit_state" in
+  masked|masked-runtime) exit 0 ;;
+  disabled)
+    if [[ -n "${2:-}" || "${1:-}" == upgrade || "${1:-}" =~ ^[2-9][0-9]*$ || -f "$CONFIG" ]]; then
+      echo "webkvm.service remains disabled after upgrade"
+      exit 0
+    fi ;;
+esac
+if command -v cibadmin >/dev/null && cibadmin --query --xpath '//primitive[@provider="webkvm" and @type="webkvm"]' >/dev/null 2>&1; then
+  echo "Pacemaker manages WebKVM. Follow the HA upgrade procedure."
+  exit 0
+fi
+
 FRESH=0
 install -d -m 0755 "${DATA_DIR}" "${DATA_DIR}/logs" /etc/webkvm
+# enable_libvirt enables libvirt the way the distribution does: as one daemon, or
+# as one per driver. They exclude each other: with both enabled, each start of one
+# stops the other, also with VMs running. If the other is in use, it stays until
+# the next boot. The same function is in all the installers.
+enable_libvirt() {
+  lv_one="libvirtd.service libvirtd.socket"
+  lv_split="virtqemud.service virtqemud.socket virtstoraged.socket virtnetworkd.socket virtnodedevd.socket virtsecretd.socket virtnwfilterd.socket virtinterfaced.socket virtproxyd.socket"
+  # --no-pager: 'systemctl cat' can die with SIGPIPE without a terminal.
+  lv_has() { systemctl --no-pager cat "$1" >/dev/null 2>&1; }
+  lv_on() { systemctl is-enabled --quiet "$1" 2>/dev/null; }
+  lv_use="${lv_one}" lv_other="${lv_split}"
+  if ! lv_has libvirtd.service; then
+    lv_has virtqemud.service || return 1
+    lv_use="${lv_split}" lv_other=""
+  elif lv_on virtqemud.socket && ! lv_on libvirtd.service && ! lv_on libvirtd.socket; then
+    lv_use="${lv_split}" lv_other="${lv_one}"
+  elif lv_on virtqemud.socket || { ! lv_on libvirtd.service && ! lv_on libvirtd.socket; }; then
+    # shellcheck disable=SC2086 # two folders
+    if lv_has virtqemud.socket && grep -Eqrs '^enable +virtqemud\.socket' ${LIBVIRT_PRESETS:-/etc/systemd/system-preset /usr/lib/systemd/system-preset}; then
+      lv_use="${lv_split}" lv_other="${lv_one}"
+    fi
+  fi
+  lv_now="--now"
+  for lv_unit in ${lv_other}; do
+    if systemctl is-active --quiet "${lv_unit}"; then lv_now=""; fi
+    if lv_on "${lv_unit}"; then systemctl disable "${lv_unit}" >/dev/null 2>&1 || true; fi
+  done
+  lv_failed=0
+  for lv_unit in virtlogd.socket virtlockd.socket ${lv_use}; do
+    lv_has "${lv_unit}" || continue
+    # shellcheck disable=SC2086 # empty when there is nothing to start
+    systemctl enable ${lv_now} "${lv_unit}" >/dev/null 2>&1 || case "${lv_unit}" in libvirtd.service|virtqemud.socket) lv_failed=1 ;; esac
+  done
+  return "${lv_failed}"
+}
+
+# shut_guests_down has the VMs shut down in order when the host does. Debian and
+# Ubuntu do it by themselves; Fedora and Arch leave that off, and the host cuts
+# the power to its VMs. A host where it was set up stays as it is. The same
+# function is in all the installers.
+shut_guests_down() {
+  systemctl --no-pager cat libvirt-guests.service >/dev/null 2>&1 || return 0
+  if systemctl is-enabled --quiet libvirt-guests.service 2>/dev/null; then return 0; fi
+  lv_conf="$(systemctl show -p EnvironmentFiles --value libvirt-guests.service 2>/dev/null | sed -n '1s/ (.*//p')"
+  if [ -z "${lv_conf}" ] || [ -e "${lv_conf}" ]; then return 0; fi
+  # Which ones start with the host is up to the autostart of each one.
+  printf '%s\n' '# Written by WebKVM.' ON_BOOT=ignore ON_SHUTDOWN=shutdown PARALLEL_SHUTDOWN=10 SHUTDOWN_TIMEOUT=120 >"${lv_conf}" || return 1
+  systemctl enable --now libvirt-guests.service >/dev/null 2>&1
+}
+
 if [ ! -f "${CONFIG}" ]; then
   FRESH=1
   python3 - "${CONFIG}" <<'PY' 2>/dev/null || echo "warning: could not seed ${CONFIG}" >&2
@@ -72,21 +140,8 @@ fi
 
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   # --- libvirt: enable+start (idempotent; mirrors standalone/install.sh) ---
-  LIBVIRT_SVC=""
-  if systemctl --no-pager cat libvirtd.service >/dev/null 2>&1; then
-    LIBVIRT_SVC="libvirtd.service"
-  elif systemctl --no-pager cat virtqemud.service >/dev/null 2>&1; then
-    LIBVIRT_SVC="virtqemud.service"
-  fi
-  if [ -n "${LIBVIRT_SVC}" ]; then
-    systemctl enable --now "${LIBVIRT_SVC}" >/dev/null 2>&1 \
-      || echo "warning: could not enable ${LIBVIRT_SVC}; VMs will not work until libvirt runs" >&2
-    for unit in virtqemud.socket virtstoraged.socket virtnetworkd.socket virtlogd.socket virtnodedevd.socket; do
-      systemctl enable --now "${unit}" >/dev/null 2>&1 || true
-    done
-  else
-    echo "warning: no libvirtd/virtqemud unit found; VMs will not work until libvirt runs" >&2
-  fi
+  enable_libvirt || echo "warning: could not enable libvirt; VMs will not work until it runs" >&2
+  shut_guests_down || echo "warning: the VMs of this host will not be shut down in order when it is: enable libvirt-guests.service" >&2
 
   if [ "${FRESH}" -eq 1 ]; then
     # --- self-signed TLS cert (fresh only, never overwrite) ---
@@ -118,18 +173,35 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
 
     # --- Incus best-effort (fresh only, never fatal) ---
     if command -v incus >/dev/null 2>&1; then
-      systemctl enable --now incus >/dev/null 2>&1 || true
       # Unprivileged containers need a root subuid/subgid range; append
       # only when the exact line is missing (never duplicate, never edit).
-      if ! grep -qs "^root:1000000:1000000000" /etc/subuid 2>/dev/null; then
-        printf '%s\n' "root:1000000:1000000000" >> /etc/subuid 2>/dev/null || true
-        printf '%s\n' "root:1000000:1000000000" >> /etc/subgid 2>/dev/null || true
+      # Incus reads them when it starts.
+      IDMAP=0
+      for f in /etc/subuid /etc/subgid; do
+        grep -qs "^root:1000000:1000000000" "${f}" && continue
+        if printf '%s\n' "root:1000000:1000000000" >> "${f}" 2>/dev/null; then IDMAP=1; fi
+      done
+      systemctl enable --now incus >/dev/null 2>&1 || true
+      [ "${IDMAP}" -eq 0 ] || systemctl restart incus >/dev/null 2>&1 || true
+      # A storage pool and the default profile, so that containers can be made.
+      # No network: --auto would make incusbr0, and nobody asked for it.
+      if [ -z "$(incus storage list -f csv 2>/dev/null)" ]; then
+        incus admin init --preseed >/dev/null 2>&1 <<'YAML' || echo "warning: incus is installed but could not be set up; run 'incus admin init' by hand" >&2
+storage_pools:
+- name: default
+  driver: dir
+profiles:
+- name: default
+  devices:
+    root:
+      path: /
+      pool: default
+      type: disk
+YAML
       fi
-      if ! incus admin init --auto >/dev/null 2>&1 && ! incus info >/dev/null 2>&1; then
-        echo "warning: incus is installed but 'incus admin init --auto' failed; containers need manual init" >&2
-      else
-        incus profile set default security.nesting=true >/dev/null 2>&1 || true
-      fi
+      incus profile set default security.nesting=true >/dev/null 2>&1 || true
+      # The panel offers containers only where this is on.
+      if incus info >/dev/null 2>&1; then json_set "${CONFIG}" "server.incus_enabled" true; fi
     fi
   fi
 
@@ -150,21 +222,38 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     TLS_NOTE=" (self-signed certificate)"
   fi
   LIBVIRT_STATE="inactive"
-  if [ -n "${LIBVIRT_SVC}" ] && systemctl is-active --quiet "${LIBVIRT_SVC}" 2>/dev/null; then
-    LIBVIRT_STATE="active (${LIBVIRT_SVC})"
-  fi
+  for unit in libvirtd.service libvirtd.socket virtqemud.service virtqemud.socket; do
+    if systemctl is-active --quiet "${unit}" 2>/dev/null; then LIBVIRT_STATE="active (${unit})"; break; fi
+  done
   INCUS_STATE="absent"
   if command -v incus >/dev/null 2>&1; then
     if incus info >/dev/null 2>&1; then INCUS_STATE="ready"; else INCUS_STATE="needs-init"; fi
   fi
   echo "webkvm installed — UI at ${SCHEME}://${LIP}:8080${TLS_NOTE}"
   echo "  libvirt: ${LIBVIRT_STATE} | incus: ${INCUS_STATE}"
-  echo "  initial admin password: ${DATA_DIR}/admin-password.initial (created on first boot — save it, then delete the file)"
+  # The file goes away with the first password change.
+  if [ "${FRESH}" -eq 1 ] || [ -e "${DATA_DIR}/admin-password.initial" ]; then
+    echo "  initial admin password: ${DATA_DIR}/admin-password.initial (created on first boot — save it, then delete the file)"
+  fi
   echo "  service: systemctl status webkvm | logs: journalctl -u webkvm -f"
-  echo "Next steps for fully working VMs:"
-  echo "  1) Host network: sudo ${HELPER}   (preview first: WEBKVM_DETECT_ONLY=1 sudo ${HELPER}; help: sudo ${HELPER} --help)"
-  echo "  2) Open TCP 8080 in the host firewall if needed (ufw / firewalld)"
+  [ "${FRESH}" -eq 0 ] || echo "If the host has a firewall (ufw / firewalld), open TCP 8080 in it."
+  # Not for a host that already has a bridge for its VMs.
+  BRIDGES=""
+  for br in /sys/class/net/*/bridge; do
+    br="$(basename "$(dirname "${br}")")"
+    case "${br}" in '*'|virbr*|docker*|br-*|incusbr*|lxdbr*|lxcbr*|podman*|cni*) ;; *) BRIDGES="${BRIDGES} ${br}" ;; esac
+  done
+  if [ -z "${BRIDGES}" ]; then
+    echo "The VMs need a network, which is never made for you. Use Networks in the panel, or:"
+    echo "  sudo ${HELPER} --bridge --apply   the VMs get addresses of your LAN (moves the address of this host to a bridge)"
+    echo "  sudo ${HELPER} --nat               a network inside this host, with its own DHCP"
+    if virsh -c qemu:///system net-list --name 2>/dev/null | grep -qx default; then
+      echo "The network 'default' (virbr0) is of libvirt. If you do not want it:"
+      echo "  sudo virsh net-autostart --disable default; sudo virsh net-destroy default"
+    fi
+    echo "On OpenMediaVault, make the bridge in its web: Network > Interfaces."
+  fi
 else
   echo "webkvm installed (no systemd detected — start /usr/local/bin/webkvm manually with DATA_DIR=${DATA_DIR})"
-  echo "Then wire the host yourself: enable libvirtd, provide server.tls_cert/server.tls_key for HTTPS, run ${HELPER} for VM networking."
+  echo "Then wire the host yourself: enable libvirtd, provide server.tls_cert/server.tls_key for HTTPS, run ${HELPER} --help for VM networking."
 fi

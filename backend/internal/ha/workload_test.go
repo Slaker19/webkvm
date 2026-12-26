@@ -225,6 +225,45 @@ func TestPlanEnableKVM(t *testing.T) {
 	}
 }
 
+// The DRBD agent refuses more clones than hosts in the resource, and a node
+// without a copy of the disk cannot run the VM.
+func TestPlanKVMOnTheNodesWithACopy(t *testing.T) {
+	spec := kvmSpec()
+	spec.AllowedNodes, spec.PreferredNode, spec.Replicas = nil, "", []string{"ha1", "ha2"}
+	p, err := PlanEnableKVM(spec, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(p.Display("/tmp/x"), "\n")
+	for _, want := range []string{
+		" clone-max=2 ",
+		"constraint location add webkvm-loc-ha-kvm-web-1-grp-ha3 ha-kvm-web-1-grp ha3 score=-INFINITY",
+		"constraint location add webkvm-loc-ha-kvm-web-1-data-clone-ha3 ha-kvm-web-1-data-clone ha3 score=-INFINITY",
+	} {
+		if !strings.Contains(all, want) {
+			t.Errorf("missing %q in:\n%s", want, all)
+		}
+	}
+	for name, change := range map[string]func(*KVMSpec){
+		"a node without a copy": func(s *KVMSpec) { s.AllowedNodes = []string{"ha3"} },
+		"only one node":         func(s *KVMSpec) { s.Replicas = []string{"ha1", "backup.example"} },
+	} {
+		bad := spec
+		change(&bad)
+		if _, err := PlanEnableKVM(bad, true); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	spec.Replicas = []string{"ha1.lan", "ha2.lan"}
+	if _, err := PlanEnableKVM(spec, true); err != nil {
+		t.Fatal(err)
+	}
+	spec.Replicas = []string{"ha1", "ha2", "ha3"}
+	if p, err = PlanEnableKVM(spec, true); err != nil || strings.Contains(strings.Join(p.Display("/tmp/x"), "\n"), "constraint location") {
+		t.Errorf("three copies need no constraint: %v", err)
+	}
+}
+
 func TestPlanValidation(t *testing.T) {
 	bad := []func(*KVMSpec){
 		func(s *KVMSpec) { s.Name = "a b" },
@@ -512,6 +551,18 @@ func TestClearFailcountAndPlacement(t *testing.T) {
 	}
 	if _, err := ApplyPlacement(context.Background(), f, key, []string{"nope"}, "", "", t.TempDir()); err == nil {
 		t.Error("unknown node accepted")
+	}
+	// ha3 has no copy of the disk.
+	const ban = `<rsc_location id="webkvm-loc-ha-kvm-web-1-data-clone-ha3" rsc="ha-kvm-web-1-data-clone" node="ha3" score="-INFINITY"/>`
+	f = &fakePCS{cib: strings.Replace(labCIB, "<constraints>", "<constraints>"+ban, 1), status: labStatus}
+	if _, err := ApplyPlacement(context.Background(), f, key, []string{"ha1", "ha3"}, "", "", t.TempDir()); err == nil {
+		t.Error("a node without the disk was accepted")
+	}
+	if _, err := ApplyPlacement(context.Background(), f, key, nil, "", "", t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if !f.has("location add webkvm-loc-ha-kvm-web-1-grp-ha3 ha-kvm-web-1-grp ha3 score=-INFINITY") || f.has("constraint remove webkvm-loc-ha-kvm-web-1-data-clone-ha3") {
+		t.Errorf("any node has to mean any node with the disk: %v", f.cmds)
 	}
 }
 

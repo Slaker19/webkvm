@@ -4,7 +4,10 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -47,6 +50,51 @@ func peerPCSDPorts(ctx context.Context, env ClusterEnv, nodes []ClusterNode) (bo
 		return false, "pcsd does not answer on TCP " + pcsdDialPort + " for: " + strings.Join(bad, ", ")
 	}
 	return true, fmt.Sprintf("pcsd answers on TCP %s on all %d nodes (corosync UDP 5405 is not verifiable from here)", pcsdDialPort, len(nodes))
+}
+
+// dynamicAddresses returns the nodes whose address comes from DHCP. corosync.conf
+// names the nodes by address: if the router gives one of them another, that node
+// is out of the cluster. A node that cannot be asked is not in the list.
+func dynamicAddresses(ctx context.Context, env ClusterEnv, nodes []ClusterNode) []string {
+	var local []netip.Addr
+	if env.LocalIPs != nil {
+		local = env.LocalIPs()
+	}
+	found := make([]string, len(nodes))
+	var wg sync.WaitGroup
+	for i, n := range nodes {
+		addr, err := netip.ParseAddr(strings.TrimSpace(n.Address))
+		if err != nil {
+			continue
+		}
+		wg.Go(func() {
+			var out string
+			if slices.Contains(local, addr) {
+				b, _ := env.run(ctx, 5*time.Second, "ip", "-o", "addr", "show")
+				out = string(b)
+			} else if env.RemoteRun != nil {
+				cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				defer cancel()
+				out, _ = env.RemoteRun(cctx, n.Name, "ip -o addr show")
+			}
+			if isDynamic(out, addr) {
+				found[i] = fmt.Sprintf("%s (%s)", n.Name, addr)
+			}
+		})
+	}
+	wg.Wait()
+	return slices.DeleteFunc(found, func(s string) bool { return s == "" })
+}
+
+// isDynamic reports whether `ip -o addr show` has an address with an expiry date.
+func isDynamic(out string, addr netip.Addr) bool {
+	for line := range strings.Lines(out) {
+		fields := strings.Fields(line)
+		if len(fields) > 3 && strings.HasPrefix(fields[3], addr.String()+"/") {
+			return slices.Contains(fields, "dynamic")
+		}
+	}
+	return false
 }
 
 // validatedPCSVersion reports whether the installed pcs has repository evidence.

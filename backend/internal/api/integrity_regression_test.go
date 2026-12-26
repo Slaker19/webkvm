@@ -21,10 +21,11 @@ import (
 type regressionPool struct {
 	compute.Backend
 	unreadable bool
+	poolType   string
 }
 
-func (*regressionPool) ListStoragePools() ([]models.StoragePool, error) {
-	return []models.StoragePool{{Name: "shared", State: "running"}}, nil
+func (b *regressionPool) ListStoragePools() ([]models.StoragePool, error) {
+	return []models.StoragePool{{Name: "shared", State: "active", Type: b.poolType}}, nil
 }
 func (b *regressionPool) ListStorageVolumes(string) ([]models.StorageVolume, error) {
 	if b.unreadable {
@@ -47,6 +48,12 @@ func TestRegressionEmptyPool(t *testing.T) {
 		t.Fatal("inventory error removed ownership")
 	}
 	b.unreadable = false
+	b.poolType = "dir"
+	h.migrateVolumeOwnership()
+	if _, exists := v.Get("shared", "last.qcow2"); !exists {
+		t.Fatal("an empty mount point removed ownership")
+	}
+	b.poolType = "netfs"
 	h.migrateVolumeOwnership()
 	if _, exists := v.Get("shared", "last.qcow2"); exists {
 		t.Fatal("last deleted volume still registered after successful empty scan")

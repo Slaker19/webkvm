@@ -23,7 +23,7 @@ func TryReflink(dst, src *os.File) error {
 }
 
 // CopyFileFast copies src to dst using io.Copy on non-Linux platforms.
-func CopyFileFast(src, dst string) error {
+func CopyFileFast(src, dst string) (err error) {
 	if strings.Contains(src, "..") || strings.Contains(dst, "..") {
 		return fmt.Errorf("invalid path: traversal not allowed")
 	}
@@ -42,7 +42,12 @@ func CopyFileFast(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	defer out.Close()
+	defer func() {
+		_ = out.Close()
+		if err != nil {
+			_ = os.Remove(dst)
+		}
+	}()
 
 	if _, err = io.Copy(out, in); err != nil {
 		return err

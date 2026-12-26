@@ -5,10 +5,11 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"strings"
+
+	"webkvm/internal/sysutil"
 )
 
 // runDir is the tmpfs root under which throwaway NFS browse mounts are
@@ -39,7 +40,9 @@ func browseNFS(ctx context.Context, req Request) ([]Entry, error) {
 	defer os.Remove(tmp)
 	// Lazy-unmount safety net in case the explicit umount below is never
 	// reached (panic, early return) — never leaves a stray live mount.
-	defer func() { _ = exec.Command("umount", "-l", tmp).Run() }()
+	defer func() {
+		_, _ = sysutil.DefaultRunner.RunWithTimeout("umount", DefaultTimeout, "-l", tmp)
+	}()
 
 	ctx, cancel := context.WithTimeout(ctx, DefaultTimeout)
 	defer cancel()
@@ -51,7 +54,7 @@ func browseNFS(ctx context.Context, req Request) ([]Entry, error) {
 	// call, so the context deadline alone cannot be relied on to bound
 	// this against an unreachable/firewalled server.
 	mountArgs := []string{"-t", "nfs", "-o", "ro,soft,timeo=50,retrans=1", what, tmp}
-	out, err := exec.CommandContext(ctx, "mount", mountArgs...).CombinedOutput()
+	out, err := sysutil.DefaultRunner.Run(ctx, "mount", mountArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("mount %s: %v (%s)", what, err, strings.TrimSpace(string(out)))
 	}
@@ -62,7 +65,7 @@ func browseNFS(ctx context.Context, req Request) ([]Entry, error) {
 	}
 	entries, readErr := os.ReadDir(listDir)
 
-	umountOut, umErr := exec.CommandContext(ctx, "umount", tmp).CombinedOutput()
+	umountOut, umErr := sysutil.DefaultRunner.Run(ctx, "umount", tmp)
 	if umErr != nil {
 		// Non-fatal for the caller if the listing already succeeded — the
 		// deferred lazy unmount above is the real safety net.

@@ -166,6 +166,18 @@ func TestParseJSON_FailingATA(t *testing.T) {
 	}
 }
 
+// Real answer of smartctl 7.4 for a virtual disk: no smart_status at all.
+func TestParseJSON_NoVerdict(t *testing.T) {
+	info, err := ParseJSON("/dev/sda", []byte(`{"device":{"protocol":"SCSI"},"scsi_model_name":"QEMU QEMU HARDDISK","smart_support":{"available":false},"temperature":{"current":0}}`))
+	if err != nil || info.Available || info.Status != "UNKNOWN" || info.Model != "QEMU QEMU HARDDISK" {
+		t.Fatalf("got %+v, %v", info, err)
+	}
+	info, err = ParseJSON("/dev/sdb", []byte(`{"ata_smart_attributes":{"table":[{"id":197,"raw":{"value":3}}]}}`))
+	if err != nil || !info.Available || info.Status != "WARNING" || info.PendingSectors != 3 {
+		t.Fatalf("telemetry without a verdict: %+v, %v", info, err)
+	}
+}
+
 func TestValidateDevice(t *testing.T) {
 	valid := []string{"/dev/sda", "sdb", "/dev/nvme0n1", "nvme1n2"}
 	for _, v := range valid {

@@ -21,7 +21,7 @@ func TestEvacuationNetworkPreflight(t *testing.T) {
 br0 1 PVID Egress Untagged`, skipped: "network vlan 20 missing on dst-node"},
 		{name: "bridge missing continues", profile: true, links: "1: other: <UP> mtu 1500\n    bridge vlan_filtering 1\n", output: `[]`, skipped: "network bridge br0 missing on dst-node"},
 		{name: "mtu mismatch continues", profile: true, links: "1: br0: <UP> mtu 9000\n    bridge vlan_filtering 1\n", output: `[{"ifname":"br0","vlans":[{"vlan":20}]}]`, skipped: "network bridge br0 mtu mismatch on dst-node (expected 1500, got 9000)"},
-		{name: "no profile", warning: "network preflight: no profile for bridge br0"},
+		{name: "no profile"},
 		{name: "ssh failure", profile: true, sshError: true, warning: "network preflight: cannot inspect dst-node"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -72,6 +72,9 @@ br0 1 PVID Egress Untagged`, skipped: "network vlan 20 missing on dst-node"},
 				}
 			} else if len(rec.Migrated) != 2 {
 				t.Fatalf("unexpected result: %+v", rec)
+			}
+			if tc.name == "no profile" && len(rec.Migrated[0].Warnings) != 0 {
+				t.Fatalf("a warning about nothing: %+v", rec.Migrated)
 			}
 			if tc.warning != "" && (len(rec.Migrated[0].Warnings) == 0 || !strings.Contains(rec.Migrated[0].Warnings[0], tc.warning)) {
 				t.Fatalf("warning missing: %+v", rec.Migrated)

@@ -6,6 +6,7 @@
    */
   import { api } from '$lib/stores/auth.svelte.js';
   import { t } from '$lib/i18n.svelte.js';
+  import { onOpen } from '$lib/utils/onOpen.svelte.js';
   import { toast } from '$lib/components/ui/toast';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import {
@@ -25,6 +26,7 @@
   let busy = $state(false);
   let error = $state('');
   let cpuBlocked = $state(false);
+  let networkMissing = $state('');
   let preflightSeq = 0;
   let lastPreflightKey = '';
 
@@ -62,28 +64,43 @@
     selectedNode?.status === 'offline' || !!selectedNode?.draining
   );
   const canSubmit = $derived(
-    !!target && !offlineBlocked && !offlineNeedsStop && !targetUnavailable && !cpuBlocked && !busy
+    !!target &&
+      !offlineBlocked &&
+      !offlineNeedsStop &&
+      !targetUnavailable &&
+      !cpuBlocked &&
+      !networkMissing &&
+      !busy
   );
   const preflightKey = $derived.by(() => {
-    if (!open || !target || !selectedNode || !live || accel3dBlocked) return '';
+    if (!open || !target || !selectedNode || (live && accel3dBlocked)) return '';
     const sourceNode = isRemoteVm(vm) ? vm.node || '' : '';
     const destArg =
       selectedNode.type === 'local' || selectedNode.id === 'local' ? 'local' : selectedNode.name;
     return `${vm?.id || ''}|${sourceNode}|${destArg}|${live}|${effectiveShared}`;
   });
 
-  $effect(() => {
-    if (open) {
-      if (!targets.some((n) => n.name === target)) target = targets[0]?.name || '';
-      live = isRunning;
-      sharedStorage = alreadyShared;
-      moveToShared = canMoveToShared;
-      if (!sharedPools.some((p) => p.name === targetSharedPool)) {
-        targetSharedPool = sharedPools[0]?.name || '';
-      }
+  onOpen(
+    () => open,
+    () => {
       error = '';
       cpuBlocked = false;
+      networkMissing = '';
       lastPreflightKey = '';
+    }
+  );
+
+  $effect(() => {
+    if (!open) return;
+    live = isRunning;
+    sharedStorage = alreadyShared;
+    moveToShared = canMoveToShared;
+  });
+
+  $effect(() => {
+    if (!targets.some((n) => n.name === target)) target = targets[0]?.name || '';
+    if (!sharedPools.some((p) => p.name === targetSharedPool)) {
+      targetSharedPool = sharedPools[0]?.name || '';
     }
   });
 
@@ -97,6 +114,7 @@
   async function runPreflight() {
     const seq = ++preflightSeq;
     cpuBlocked = false;
+    networkMissing = '';
     if (!selectedNode) return;
     const sourceNode = isRemoteVm(vm) ? vm.node || '' : '';
     const destArg =
@@ -107,6 +125,8 @@
       if (seq !== preflightSeq) return;
       if (e?.code === 'migration_dest_cpu_incompatible') {
         cpuBlocked = true;
+      } else if (e?.code === 'migration_dest_network_missing') {
+        networkMissing = remoteErrorText(t, e);
       }
     }
   }
@@ -126,7 +146,6 @@
           await api.waitJob(job.id, {
             title: t('vms.movingStorage', { name: vm.name || vm.id, pool: targetSharedPool }),
             kind: 'storage',
-            timeout: 4 * 60 * 60 * 1000,
           });
         }
       }
@@ -153,6 +172,7 @@
   description={t('remote.migrate.desc', { name: vm?.alias || vm?.name || '' })}
   confirmLabel={t('remote.migrate.submit')}
   loading={busy}
+  confirmDisabled={!canSubmit}
   onConfirm={submit}
 >
   <div class="space-y-3 text-sm" data-testid="migrate-dialog">
@@ -248,6 +268,11 @@
       {#if cpuBlocked}
         <p class="text-warning" role="status" data-testid="migrate-cpu-warning">
           {t('remote.migrate.cpuIncompatible')}
+        </p>
+      {/if}
+      {#if networkMissing}
+        <p class="text-warning" role="status" data-testid="migrate-network-warning">
+          {networkMissing}
         </p>
       {/if}
 

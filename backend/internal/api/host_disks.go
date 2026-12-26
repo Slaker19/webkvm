@@ -1,10 +1,12 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -21,6 +23,7 @@ import (
 	"webkvm/internal/mdraid"
 	"webkvm/internal/models"
 	"webkvm/internal/smart"
+	"webkvm/internal/sysutil"
 	"webkvm/internal/zvol"
 
 	"github.com/go-chi/chi/v5"
@@ -98,11 +101,21 @@ var errDiskProbeUnavailable = errors.New("disk safety probe unavailable")
 // diskGuardErr writes the right status for a guard failure: 503 when
 // the probe itself failed (fail-closed), 403/409 for a known refusal.
 func diskGuardErr(w http.ResponseWriter, err error) {
-	if errors.Is(err, errDiskProbeUnavailable) {
+	var inUse *diskInUseError
+	switch {
+	case errors.Is(err, errDiskProbeUnavailable):
 		jsonErr(w, http.StatusServiceUnavailable, err.Error())
-		return
+	case errors.Is(err, errNotMounted):
+		jsonErr(w, http.StatusNotFound, err.Error())
+	case errors.As(err, &inUse) && len(inUse.vms) > 0:
+		jsonResp(w, http.StatusConflict, map[string]any{
+			"error": err.Error(), "code": "disk_used_by_vms", "path": inUse.path, "vms": inUse.vms,
+		})
+	case inUse != nil:
+		jsonResp(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "disk_in_use", "path": inUse.path})
+	default:
+		jsonErr(w, http.StatusConflict, err.Error())
 	}
-	jsonErr(w, http.StatusConflict, err.Error())
 }
 
 type lsblkOutput struct {
@@ -110,6 +123,7 @@ type lsblkOutput struct {
 }
 
 type lsblkDevice struct {
+	Parent      string        `json:"pkname"`
 	Name        string        `json:"name"`
 	Path        string        `json:"path"`
 	Size        any           `json:"size"`
@@ -330,7 +344,7 @@ func (h *Handler) ListHostDisks(w http.ResponseWriter, r *http.Request) {
 
 		// Check top-level mountpoints
 		for _, m := range dev.MountPoints {
-			if isProtectedSystemMount(m) {
+			if h.isSystemMount(m) {
 				isSystem = true
 			}
 		}
@@ -347,7 +361,7 @@ func (h *Handler) ListHostDisks(w http.ResponseWriter, r *http.Request) {
 				partPaths = append(partPaths, child.Path)
 			}
 			for _, m := range child.MountPoints {
-				if isProtectedSystemMount(m) {
+				if h.isSystemMount(m) {
 					isSystem = true
 				}
 			}
@@ -466,7 +480,9 @@ func (h *Handler) ListHostDisks(w http.ResponseWriter, r *http.Request) {
 	// Probe SMART telemetry concurrently across all disks to minimize response latency
 	var smartWG sync.WaitGroup
 	for i := range disks {
-		if disks[i].Type == "disk" {
+		// The disks of an iSCSI server have no SMART data, and smartctl cannot
+		// even be killed while the server is off.
+		if disks[i].Type == "disk" && disks[i].Transport != "iscsi" {
 			smartWG.Add(1)
 			go func(idx int) {
 				defer smartWG.Done()
@@ -1187,36 +1203,44 @@ func (h *Handler) findExistingFilesystem(ctx context.Context, diskPath, preferre
 	return "", "", fmt.Errorf("no existing filesystem found on %s; format the disk first or pass an explicit device", diskPath)
 }
 
-// mountedPaths returns every non-empty mountpoint currently active for
-// diskPath itself and, if diskPath is a whole disk, for each of its
-// partitions. Returns (nil, nil) if lsblk can't describe the device —
-// callers should not block on that, since the operation that follows
-// will fail with a clearer error anyway.
-func (h *Handler) mountedPaths(ctx context.Context, diskPath string) ([]string, error) {
-	cmd := exec.CommandContext(ctx, "lsblk", "-J", "-b", "-o", "NAME,PATH,MOUNTPOINTS", diskPath)
-	out, err := cmd.Output()
+// diskTree describes a disk and everything on top of it: its partitions and
+// the volumes built on them. It fails closed: a probe that could not run must
+// not be read as "nothing is mounted" by the guards of the destructive
+// operations.
+func diskTree(ctx context.Context, diskPath string) ([]lsblkDevice, error) {
+	out, err := sysutil.DefaultRunner.Run(ctx, "lsblk", "-J", "-b", "-o", "NAME,PATH,TYPE,MOUNTPOINTS,PKNAME", diskPath)
 	if err != nil {
-		// Fail CLOSED: a probe that could not run must not be read as
-		// "nothing is mounted". These guards protect against wiping a
-		// live disk; returning nil here (the old behaviour) turned a
-		// transient lsblk failure into permission to destroy data.
-		return nil, fmt.Errorf("%w: lsblk failed, cannot verify disk is unmounted: %v", errDiskProbeUnavailable, err)
+		return nil, fmt.Errorf("%w: lsblk failed for %s: %v", errDiskProbeUnavailable, diskPath, err)
 	}
+	// The runner mixes in the warnings of lsblk, which come before the JSON.
+	_, body, _ := bytes.Cut(out, []byte("{"))
 	var raw lsblkOutput
-	if err := json.Unmarshal(out, &raw); err != nil {
-		return nil, fmt.Errorf("%w: could not parse lsblk output, cannot verify disk is unmounted: %v", errDiskProbeUnavailable, err)
+	if err := json.NewDecoder(io.MultiReader(strings.NewReader("{"), bytes.NewReader(body))).Decode(&raw); err != nil {
+		return nil, fmt.Errorf("%w: could not parse the lsblk output for %s: %v", errDiskProbeUnavailable, diskPath, err)
 	}
-	var mounts []string
-	var collectMounts func(devs []lsblkDevice)
-	collectMounts = func(devs []lsblkDevice) {
+	var devices []lsblkDevice
+	var collect func(devs []lsblkDevice)
+	collect = func(devs []lsblkDevice) {
 		for _, dev := range devs {
-			mounts = append(mounts, nonEmpty(dev.MountPoints)...)
-			if len(dev.Children) > 0 {
-				collectMounts(dev.Children)
-			}
+			devices = append(devices, dev)
+			collect(dev.Children)
 		}
 	}
-	collectMounts(raw.Blockdevices)
+	collect(raw.Blockdevices)
+	return devices, nil
+}
+
+// mountedPaths returns every mountpoint active for diskPath itself and, if it
+// is a whole disk, for each of its partitions.
+func (h *Handler) mountedPaths(ctx context.Context, diskPath string) ([]string, error) {
+	devices, err := diskTree(ctx, diskPath)
+	if err != nil {
+		return nil, err
+	}
+	var mounts []string
+	for _, dev := range devices {
+		mounts = append(mounts, nonEmpty(dev.MountPoints)...)
+	}
 	return mounts, nil
 }
 
@@ -1268,7 +1292,7 @@ func (h *Handler) assertDeviceNotMountedElsewhere(ctx context.Context, device, a
 	}
 	if m, conflict := firstConflictingMount(mounts, allowedMountPoint); conflict {
 		if allowedMountPoint == "" {
-			return fmt.Errorf("refusing operation: %s is currently mounted at %s; unmount it (or delete the existing storage pool) before wiping/formatting", device, m)
+			return fmt.Errorf("refusing operation: %s is currently mounted at %s; unmount it before wiping/formatting", device, m)
 		}
 		return fmt.Errorf("refusing to mount %s at %s: it is already mounted at %s — use the existing storage pool instead of creating a duplicate mount", device, allowedMountPoint, m)
 	}
@@ -1280,7 +1304,7 @@ func (h *Handler) assertDeviceNotMountedElsewhere(ctx context.Context, device, a
 // fstab entry or libvirt pool claims the device even though nothing is
 // mounted right now.
 func (h *Handler) assertNoDeclaredMount(ctx context.Context, device, allowedMountPoint string) error {
-	state := diskstate.New().Resolve(ctx).ForDisk(device, h.partitionPaths(ctx, device))
+	state := hostMounts.Resolve(ctx).ForDisk(device, h.partitionPaths(ctx, device))
 	if !state.Configured {
 		return nil
 	}
@@ -1310,117 +1334,40 @@ func onlyMountPoint(mounts []string, allowed string) bool {
 // Returns nil on failure: the caller's own lsblk probe already failed
 // closed by that point.
 func (h *Handler) partitionPaths(ctx context.Context, diskPath string) []string {
-	out, err := exec.CommandContext(ctx, "lsblk", "-J", "-b", "-o", "NAME,PATH,TYPE", diskPath).Output()
-	if err != nil {
-		return nil
-	}
-	var raw lsblkOutput
-	if json.Unmarshal(out, &raw) != nil {
-		return nil
-	}
+	devices, _ := diskTree(ctx, diskPath)
 	var paths []string
-	var collectPaths func(devs []lsblkDevice)
-	collectPaths = func(devs []lsblkDevice) {
-		for _, dev := range devs {
-			if dev.Path != "" && dev.Path != diskPath {
-				paths = append(paths, dev.Path)
-			}
-			if len(dev.Children) > 0 {
-				collectPaths(dev.Children)
-			}
+	for _, dev := range devices {
+		if dev.Path != "" && dev.Path != diskPath {
+			paths = append(paths, dev.Path)
 		}
 	}
-	collectPaths(raw.Blockdevices)
 	return paths
 }
 
 // assertDiskNotMounted refuses destructive operations (wipe, format)
 // against diskPath if it, or any of its partitions, is mounted
-// anywhere at all.
+// anywhere at all or in use in any other way.
 func (h *Handler) assertDiskNotMounted(ctx context.Context, diskPath string) error {
-	return h.assertDeviceNotMountedElsewhere(ctx, diskPath, "")
+	if err := h.assertDeviceNotMountedElsewhere(ctx, diskPath, ""); err != nil {
+		return err
+	}
+	return h.assertDiskUnused(ctx, diskPath)
 }
 
 func (h *Handler) assertNotSystemDisk(ctx context.Context, diskPath string) error {
-	cmd := exec.CommandContext(ctx, "lsblk", "-J", "-b", "-o", "NAME,PATH,MOUNTPOINTS", diskPath)
-	out, err := cmd.Output()
+	devices, err := diskTree(ctx, diskPath)
 	if err != nil {
-		// Fail CLOSED: without lsblk we cannot prove this is not the OS
-		// disk, so refuse rather than risk wiping the running system.
-		return fmt.Errorf("%w: lsblk failed, cannot verify disk is not the system disk: %v", errDiskProbeUnavailable, err)
+		return err
 	}
-	var raw lsblkOutput
-	if err := json.Unmarshal(out, &raw); err != nil {
-		return fmt.Errorf("%w: could not parse lsblk output, cannot verify disk is not the system disk: %v", errDiskProbeUnavailable, err)
-	}
-
-	isSystemMount := isProtectedSystemMount
-
-	var checkTree func(devs []lsblkDevice) error
-	checkTree = func(devs []lsblkDevice) error {
-		for _, dev := range devs {
-			for _, m := range dev.MountPoints {
-				if isSystemMount(m) {
-					return fmt.Errorf("refusing operation: %s contains system device %s mounted at %s", diskPath, dev.Path, m)
-				}
-			}
-			if len(dev.Children) > 0 {
-				if err := checkTree(dev.Children); err != nil {
-					return err
-				}
+	for _, dev := range devices {
+		for _, m := range dev.MountPoints {
+			if h.isSystemMount(m) {
+				return fmt.Errorf("refusing operation: %s contains system device %s mounted at %s", diskPath, dev.Path, m)
 			}
 		}
-		return nil
 	}
-
-	return checkTree(raw.Blockdevices)
+	return nil
 }
-
-func (h *Handler) unmountDeviceAndChildren(ctx context.Context, devPath string) ([]string, error) {
-	if err := h.assertNotSystemDisk(ctx, devPath); err != nil {
-		return nil, err
-	}
-	mounts, err := h.mountedPaths(ctx, devPath)
-	if err != nil {
-		return nil, err
-	}
-	var unmounted []string
-	for _, m := range mounts {
-		if m == "" || isProtectedSystemMount(m) || m == "/sys" || m == "/proc" || m == "/dev" {
-			return nil, fmt.Errorf("refusing to unmount system mount point %s", m)
-		}
-		unitNameOut, _ := exec.CommandContext(ctx, "systemd-escape", "--path", "--suffix=mount", m).Output()
-		unitName := strings.TrimSpace(string(unitNameOut))
-		if unitName != "" {
-			automountName := strings.TrimSuffix(unitName, ".mount") + ".automount"
-			_ = exec.CommandContext(ctx, "systemctl", "stop", automountName).Run()
-			_ = exec.CommandContext(ctx, "systemctl", "disable", automountName).Run()
-			_ = exec.CommandContext(ctx, "systemctl", "stop", unitName).Run()
-			_ = exec.CommandContext(ctx, "systemctl", "disable", unitName).Run()
-			_ = os.Remove(filepath.Join("/etc/systemd/system", automountName))
-			_ = os.Remove(filepath.Join("/etc/systemd/system", unitName))
-			_ = exec.CommandContext(ctx, "systemctl", "daemon-reload").Run()
-		}
-		if out, uerr := exec.CommandContext(ctx, "umount", "-f", m).CombinedOutput(); uerr != nil {
-			errStr := strings.ToLower(string(out))
-			if strings.Contains(errStr, "not mounted") || strings.Contains(errStr, "no mount point specified") {
-				unmounted = append(unmounted, m)
-				continue
-			}
-			if _, lerr := exec.CommandContext(ctx, "umount", "-l", m).CombinedOutput(); lerr != nil {
-				lerrStr := strings.ToLower(string(out))
-				if !strings.Contains(lerrStr, "not mounted") {
-					return unmounted, fmt.Errorf("failed to unmount %s: %s (%v)", m, strings.TrimSpace(string(out)), uerr)
-				}
-			}
-		}
-		unmounted = append(unmounted, m)
-	}
-	return unmounted, nil
-}
-
-// UnmountHostDisk unmounts a host disk, partition, or mount point.
-// Restricted to administrators.
 
 // isProtectedSystemMount refuses unmounting anything the host needs to keep
 // running. /var holds WebKVM state, pools and containers; /usr and /root
@@ -1436,75 +1383,6 @@ func isProtectedSystemMount(m string) bool {
 		}
 	}
 	return false
-}
-
-func (h *Handler) UnmountHostDisk(w http.ResponseWriter, r *http.Request) {
-	var req models.UnmountHostDiskRequest
-	if err := decodeBody(r, &req); err != nil {
-		jsonErr(w, http.StatusBadRequest, "invalid request body")
-		return
-	}
-	targetPath := strings.TrimSpace(req.Path)
-	mountPoint := strings.TrimSpace(req.MountPoint)
-	if targetPath == "" && mountPoint == "" {
-		jsonErr(w, http.StatusBadRequest, "path or mount_point is required")
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	defer cancel()
-
-	var unmounted []string
-	if targetPath != "" {
-		res, err := h.unmountDeviceAndChildren(ctx, targetPath)
-		if err != nil {
-			jsonErr(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		unmounted = append(unmounted, res...)
-	}
-	if mountPoint != "" {
-		if isProtectedSystemMount(mountPoint) {
-			jsonErr(w, http.StatusForbidden, "refusing to unmount system mount point "+mountPoint)
-			return
-		}
-		unitNameOut, _ := exec.CommandContext(ctx, "systemd-escape", "--path", "--suffix=mount", mountPoint).Output()
-		unitName := strings.TrimSpace(string(unitNameOut))
-		if unitName != "" {
-			automountName := strings.TrimSuffix(unitName, ".mount") + ".automount"
-			_ = exec.CommandContext(ctx, "systemctl", "stop", automountName).Run()
-			_ = exec.CommandContext(ctx, "systemctl", "disable", automountName).Run()
-			_ = exec.CommandContext(ctx, "systemctl", "stop", unitName).Run()
-			_ = exec.CommandContext(ctx, "systemctl", "disable", unitName).Run()
-			_ = os.Remove(filepath.Join("/etc/systemd/system", automountName))
-			_ = os.Remove(filepath.Join("/etc/systemd/system", unitName))
-			_ = exec.CommandContext(ctx, "systemctl", "daemon-reload").Run()
-		}
-		if out, uerr := exec.CommandContext(ctx, "umount", "-f", mountPoint).CombinedOutput(); uerr != nil {
-			errStr := strings.ToLower(string(out))
-			if !strings.Contains(errStr, "not mounted") && !strings.Contains(errStr, "no mount point specified") {
-				if _, lerr := exec.CommandContext(ctx, "umount", "-l", mountPoint).CombinedOutput(); lerr != nil {
-					lerrStr := strings.ToLower(string(out))
-					if !strings.Contains(lerrStr, "not mounted") {
-						jsonErr(w, http.StatusInternalServerError, fmt.Sprintf("failed to unmount %s: %s (%v)", mountPoint, strings.TrimSpace(string(out)), uerr))
-						return
-					}
-				}
-			}
-		}
-		unmounted = append(unmounted, mountPoint)
-	}
-
-	h.audit.Log(auditFor(r, "host.disk_unmount", targetPath, map[string]any{
-		"path":        targetPath,
-		"mount_point": mountPoint,
-		"unmounted":   unmounted,
-	}))
-
-	jsonResp(w, http.StatusOK, map[string]any{
-		"status":    "unmounted",
-		"unmounted": unmounted,
-	})
 }
 
 func parseSize(v any) int64 {
@@ -1634,32 +1512,26 @@ func (h *Handler) CreateHostZPool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	for _, dev := range req.Devices {
+	for i, dev := range req.Devices {
 		dev = strings.TrimSpace(dev)
 		if !safeDiskPathRE.MatchString(dev) {
 			jsonErr(w, http.StatusBadRequest, "invalid or unsafe disk path: "+dev)
 			return
 		}
-		if err := h.assertNotSystemDisk(r.Context(), dev); err != nil {
-			diskGuardErr(w, err)
-			return
-		}
-		if req.AutoUnmount {
-			_, _ = h.unmountDeviceAndChildren(r.Context(), dev)
-		} else {
-			if err := h.assertDiskNotMounted(r.Context(), dev); err != nil {
-				diskGuardErr(w, err)
-				return
-			}
-		}
+		req.Devices[i] = dev
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
 
+	if err := h.freeDisks(ctx, req.Devices, req.AutoUnmount); err != nil {
+		diskGuardErr(w, err)
+		return
+	}
+
 	// Wipe existing signatures on target devices
 	for _, dev := range req.Devices {
-		_ = exec.CommandContext(ctx, "wipefs", "-a", "-f", dev).Run()
+		_, _ = sysutil.DefaultRunner.Run(ctx, "wipefs", "-a", "-f", dev)
 	}
 
 	if err := zvol.CreatePoolOpts(ctx, req.Name, req.Topology, req.Devices, req.Ashift, req.Compression, req.MountPoint); err != nil {
@@ -1759,32 +1631,26 @@ func (h *Handler) CreateHostRAID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	for _, dev := range req.Devices {
+	for i, dev := range req.Devices {
 		dev = strings.TrimSpace(dev)
 		if !safeDiskPathRE.MatchString(dev) {
 			jsonErr(w, http.StatusBadRequest, "invalid or unsafe disk path: "+dev)
 			return
 		}
-		if err := h.assertNotSystemDisk(r.Context(), dev); err != nil {
-			diskGuardErr(w, err)
-			return
-		}
-		if req.AutoUnmount {
-			_, _ = h.unmountDeviceAndChildren(r.Context(), dev)
-		} else {
-			if err := h.assertDiskNotMounted(r.Context(), dev); err != nil {
-				diskGuardErr(w, err)
-				return
-			}
-		}
+		req.Devices[i] = dev
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
 
+	if err := h.freeDisks(ctx, req.Devices, req.AutoUnmount); err != nil {
+		diskGuardErr(w, err)
+		return
+	}
+
 	// Wipe existing signatures
 	for _, dev := range req.Devices {
-		_ = exec.CommandContext(ctx, "wipefs", "-a", "-f", dev).Run()
+		_, _ = sysutil.DefaultRunner.Run(ctx, "wipefs", "-a", "-f", dev)
 	}
 
 	mdDev, err := mdraid.Create(ctx, req.Name, req.Level, req.Devices)
@@ -1963,6 +1829,10 @@ func (h *Handler) StopHostRAID(w http.ResponseWriter, r *http.Request) {
 	device = strings.TrimPrefix(device, "/")
 	device = strings.TrimPrefix(device, "dev/")
 	device = "/dev/" + device
+	if !strings.HasPrefix(device, "/dev/md") || !safeDiskPathRE.MatchString(device) {
+		jsonErr(w, http.StatusBadRequest, "invalid RAID device: "+device)
+		return
+	}
 
 	destroy := r.URL.Query().Get("destroy") == "true" || r.URL.Query().Get("force") == "true"
 
@@ -1970,7 +1840,12 @@ func (h *Handler) StopHostRAID(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	if destroy {
-		_, _ = h.unmountDeviceAndChildren(ctx, device)
+		// lsblk does not describe an array that is not running. mdadm refuses
+		// to stop one in use.
+		if _, err := h.unmountDisk(ctx, device); err != nil && !errors.Is(err, errDiskProbeUnavailable) {
+			diskGuardErr(w, err)
+			return
+		}
 		members, err := mdraid.Destroy(ctx, device, true)
 		if err != nil {
 			jsonErr(w, http.StatusInternalServerError, err.Error())

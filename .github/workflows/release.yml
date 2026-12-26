@@ -54,6 +54,8 @@ jobs:
              "$(git rev-parse --verify "$GITHUB_SHA^{commit}")" == "$COMMIT" ]] ||
             { echo "::error::selected tag and triggering SHA must identify the checkout"; exit 1; }
           printf 'TAG=%s\nVERSION=%s\nCOMMIT=%s\n' "$TAG" "${TAG#v}" "$COMMIT" >> "$GITHUB_ENV"
+          # Timestamps come from the commit so a re-run gives the same bytes.
+          printf 'SOURCE_DATE_EPOCH=%s\n' "$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
 
       # Fail before anything is published when the HA runbook does not record
       # this release's live validation. A failed step here means the tag exists
@@ -103,7 +105,7 @@ jobs:
           fi
           echo "embedded dist hash verified: $a"
           cd backend
-          BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          BUILD_TIME=$(date -u -d "@$SOURCE_DATE_EPOCH" +%Y-%m-%dT%H:%M:%SZ)
           CGO_ENABLED=1 go build -tags libvirt_dlopen -trimpath -buildvcs=false \
             -ldflags "-s -w -X 'main.Version=$VERSION' -X 'main.BuildTime=$BUILD_TIME' -X 'main.Commit=$COMMIT'" \
             -o webkvm ./cmd/server/
@@ -114,24 +116,7 @@ jobs:
       - name: Assemble dist (tarball + raw binaries + .deb/.rpm) + SHA256SUMS
         run: |
           mkdir -p dist
-          tar -czf "dist/webkvm-$VERSION.tar.gz" \
-            backend/webkvm \
-            backend/webkvm-cli \
-            install.sh \
-            LICENSE CHANGELOG.md CHANGELOG.es.md \
-            packaging/standalone/install.sh \
-            packaging/standalone/uninstall.sh \
-            packaging/standalone/update.sh \
-            packaging/nfpm/webkvm.default \
-            packaging/nfpm/postinstall.sh \
-            packaging/ocf \
-            scripts/setup-network.sh scripts/setup-bridge.sh \
-            scripts/webkvm.service \
-            scripts/Caddyfile scripts/generate-self-signed.sh \
-            scripts/install-caddy-systemd.sh scripts/install-webkvm.sh \
-            scripts/install-ha-stack.sh \
-            scripts/smoke.sh \
-            Makefile
+          bash scripts/make-release-tarball.sh "dist/webkvm-$VERSION.tar.gz"
           # Raw binaries for update.sh (it installs a binary, not a tarball).
           cp backend/webkvm "dist/webkvm-$VERSION-linux_amd64"
           cp backend/webkvm-cli "dist/webkvm-cli-$VERSION-linux_amd64"
@@ -158,8 +143,13 @@ jobs:
             nfpm package --config packaging/nfpm.deb.yaml --packager deb --target dist/
           VERSION_RPM="$VERSION_RPM" VERSION_RPM_RELEASE="$VERSION_RPM_RELEASE" \
             nfpm package --config packaging/nfpm.rpm.yaml --packager rpm --target dist/
+          # PKGBUILD for this exact tarball. The copy in the repository cannot
+          # carry the hash: the binary embeds the commit that would contain it.
+          bash scripts/render-pkgbuild.sh "$VERSION" "dist/webkvm-$VERSION.tar.gz" dist/PKGBUILD
+          cp packaging/arch/webkvm-bin.install dist/webkvm-bin.install
+          bash scripts/package-zimaos.sh dist
           # NOTE: the .deb sorts as webkvm_* (underscore); the glob must cover both.
-          (cd dist && sha256sum webkvm-* webkvm_* > SHA256SUMS)
+          (cd dist && sha256sum webkvm-* webkvm_* PKGBUILD > SHA256SUMS)
           echo "== artifacts =="
           ls -l dist/
           cat dist/SHA256SUMS

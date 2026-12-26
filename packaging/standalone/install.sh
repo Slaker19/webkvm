@@ -6,12 +6,8 @@
 # (dnf/yum), Arch & derivatives (pacman).
 #
 # Usage: sudo ./install.sh [flags]
-#   --yes, -y, --unattended   Never touch a TTY: accept every default
-#                             below (or whatever other flags/env vars you
-#                             also pass) without asking a single question.
-#                             Unattended runs default NETWORK_MODE to
-#                             "both" (physical bridge + NAT) instead of
-#                             the interactive default (bridge only).
+#   --yes, -y, --unattended   Ask nothing: take the default of everything
+#                             that no other flag or variable sets.
 #   --dry-run                 Run all preflight checks and print what
 #                             WOULD be installed; performs no system
 #                             changes.
@@ -19,19 +15,20 @@
 #   --bind=ADDR                Bind address (default: 0.0.0.0).
 #   --https=yes|no             Self-signed HTTPS (default: yes).
 #   --domain=NAME               Optional cert SAN domain (default: none).
-#   --network=bridge|nat|both|none   Instance networking (default: bridge
-#                             interactively, both when --yes/unattended).
-#                             Bridge-only mode does NOT create the isolated
-#                             vmbr1 + dnsmasq; set WEBKVM_NAT_BRIDGE=1 to
-#                             create them anyway (--network=both does too).
+#   --network=none|bridge|nat|both   Network to make for the instances
+#                             (default: none; they are also made later in
+#                             the panel). bridge: vmbr0 on the network card.
+#                             nat: vmbr1, a private network in this host.
+#                             On OpenMediaVault, vmbr0 and br0 are never
+#                             made here: its web has to make the bridge.
 #   --incus=yes|no             Install + enable Incus containers (default:
 #                             yes).
 #   --prefix=PATH               Install prefix (default: /usr/local).
 #   --data-dir=PATH             Data directory (default: /opt/webkvm).
 #   --admin-password=PASS       Initial admin password for first boot.
-#   --bridge-dhcp                Bridge gets its address via DHCP instead
-#                             of pinning the current lease as static.
-#   --bridge-static=CIDR         Static IP (CIDR) for the bridge.
+#   --bridge-dhcp               vmbr0 asks for its address by DHCP instead
+#                             of keeping the current one as static.
+#   --bridge-static=CIDR        Static address (CIDR) for vmbr0.
 #   --gateway=IP / --dns=IPs     Explicit gateway/DNS for --bridge-static.
 # Every flag has an equivalent WEBKVM_* / NETWORK_MODE / BRIDGE_* env var
 # (flags simply set these before the rest of the script runs); env vars
@@ -49,11 +46,13 @@
 #   5. Optionally generates a self-signed TLS certificate (SAN includes
 #      localhost, hostname.local, the LAN IP and an optional domain) and
 #      persists server.tls_* so the backend serves HTTPS directly.
-#   6. Optionally wires the libvirt default NAT network and/or a macvlan
-#      bridge (br0) to the real LAN via scripts/setup-network.sh.
+#   6. Makes the network of the instances, only if it was asked for
+#      (scripts/setup-network.sh).
 #   7. Health-checks the running service and prints a summary.
 #
-# Interactive when run on a TTY; uses defaults when piped (one-liner).
+# Asks in the terminal, also when it comes through a pipe (curl … | sudo bash),
+# shows what it is going to do and waits for a yes. Without a terminal it takes
+# the defaults, like --yes.
 # Every input is overridable via WEBKVM_* / NETWORK_MODE / BRIDGE_* env vars.
 set -Eeuo pipefail
 
@@ -116,7 +115,7 @@ BRIDGE_STATIC_DNS="${BRIDGE_STATIC_DNS:-}"
 # package is missing it warns and continues KVM-only (non-fatal).
 # WEBKVM_INCUS_ENABLED=1 alone just wires the opt-in env var into the unit
 # (Incus must already be present).
-WEBKVM_INSTALL_INCUS="${WEBKVM_INSTALL_INCUS:-1}"
+WEBKVM_INSTALL_INCUS="${WEBKVM_INSTALL_INCUS:-}"
 WEBKVM_INCUS_ENABLED="${WEBKVM_INCUS_ENABLED:-0}"
 
 SERVICE="${WEBKVM_SERVICE:-webkvm.service}"
@@ -141,12 +140,17 @@ ROLLBACK_ARMED=0
 INSTALL_SUCCEEDED=0
 PKG=""
 RUNTIME_PACKAGES=()
-NONINTERACTIVE=0
-STRICT_NONINTERACTIVE=0
-[[ -t 0 ]] || NONINTERACTIVE=1
-if [[ "${WEBKVM_NONINTERACTIVE:-0}" == "1" ]]; then
-  NONINTERACTIVE=1
-  STRICT_NONINTERACTIVE=1
+OMV_NEEDS_BRIDGE=0
+LOG_FILE="${WEBKVM_INSTALL_LOG:-/var/log/webkvm-install.log}"
+LOG_PID=""
+# Where the answers come from; empty when nothing is asked.
+TERMINAL=""
+if [[ "${WEBKVM_NONINTERACTIVE:-0}" != "1" && "${DRY_RUN}" == 0 ]]; then
+  if [[ -t 0 ]]; then
+    TERMINAL="/dev/stdin"
+  elif [[ -t 1 ]] && { : </dev/tty; } 2>/dev/null; then
+    TERMINAL="/dev/tty"
+  fi
 fi
 # Never let apt prompt (daemon restarts, GRUB, …) freeze an unattended run.
 if command -v apt-get >/dev/null 2>&1; then
@@ -172,6 +176,11 @@ rollback_on_failure() {
     systemctl daemon-reload 2>/dev/null || true
     systemctl restart "${SERVICE}" 2>/dev/null || true
   fi
+  if [[ -n "${LOG_PID}" ]]; then
+    # The last lines, before the prompt of the shell.
+    exec >&- 2>&-
+    for _ in {1..20}; do kill -0 "${LOG_PID}" 2>/dev/null || break; sleep 0.1; done
+  fi
   exit "${rc}"
 }
 trap rollback_on_failure EXIT
@@ -179,60 +188,83 @@ trap rollback_on_failure EXIT
 log() { printf '[webkvm] %s\n' "$*"; }
 die() { printf '[webkvm] ERROR: %s\n' "$*" >&2; exit 1; }
 warn() { printf '[webkvm] WARNING: %s\n' "$*" >&2; }
-confirm() { # confirm VAR "question" default
-  local var="$1" q="$2" dflt="${3:-}"
-  if [[ -n "${!var:-}" ]]; then return; fi
-  if [[ "${NONINTERACTIVE}" == 1 ]]; then
-    # Strict unattended (WEBKVM_NONINTERACTIVE=1): never touch /dev/tty.
-    if [[ "${STRICT_NONINTERACTIVE}" == 0 && -t 1 && -c /dev/tty ]]; then
-      local ans
-      read -r -p "  ${q} [${dflt}]: " ans < /dev/tty > /dev/tty
-      [[ -z "${ans}" ]] && ans="${dflt}"
-      printf -v "${var}" '%s' "${ans}"
-      return
-    fi
-    if [[ -n "${dflt}" ]]; then printf -v "${var}" '%s' "${dflt}"; fi
-    return
+interactive() { [[ -n "${TERMINAL}" ]]; }
+
+# answer reads a line into REPLY.
+answer() { read -r -p "$1" REPLY <"${TERMINAL}" || die "no answer; use --yes to install without questions"; }
+
+# ask VAR "question" default [check]: asks for a value unless VAR has one. check
+# is a function that prints what is wrong with a value.
+ask() {
+  local var="$1" question="$2" default="$3" check="${4:-}" wrong=""
+  if [[ -n "${!var:-}" ]] || ! interactive; then
+    [[ -n "${!var:-}" ]] || printf -v "${var}" '%s' "${default}"
+    [[ -z "${check}" ]] || wrong="$("${check}" "${!var}")"
+    [[ -z "${wrong}" ]] || die "${wrong}"
+    return 0
   fi
-  local ans
-  read -r -p "  ${q} [${dflt}]: " ans
-  [[ -z "${ans}" ]] && ans="${dflt}"
-  printf -v "${var}" '%s' "${ans}"
-}
-prompt_select() { # prompt_select VAR "question" "opt1|label" "opt2|label" default
-  local var="$1" q="$2"; shift 2
-  local default="${*: -1}"
-  local -a opts_raw=("${@:1:$#-1}")
-  if [[ -n "${!var:-}" ]]; then return; fi
-  if [[ "${NONINTERACTIVE}" == 1 ]]; then
-    if [[ "${STRICT_NONINTERACTIVE}" == 0 && -t 1 && -c /dev/tty ]]; then
-      # fall through to interactive prompt via /dev/tty
-      :
-    else
-      printf -v "${var}" '%s' "${default}"
-      return
-    fi
-  fi
-  echo "  ${q}"
-  local i=1 opts=() key
-  for opt in "${opts_raw[@]}"; do
-    key="${opt%%|*}"
-    echo "    ${i}) ${opt#*|}"
-    opts[$i]="${key}"
-    i=$((i+1))
+  while :; do
+    answer "  ${question}${default:+ [${default}]}: "
+    REPLY="${REPLY:-${default}}"
+    [[ -z "${check}" ]] || wrong="$("${check}" "${REPLY}")"
+    [[ -n "${wrong}" ]] || break
+    echo "  ! ${wrong}"
   done
-  local ans
-  if [[ "${NONINTERACTIVE}" == 1 && "${STRICT_NONINTERACTIVE}" == 0 && -t 1 && -c /dev/tty ]]; then
-    read -r -p "  Choose [1-${#opts[@]}] (default ${default}): " ans < /dev/tty > /dev/tty
-  else
-    read -r -p "  Choose [1-${#opts[@]}] (default ${default}): " ans
+  printf -v "${var}" '%s' "${REPLY}"
+}
+
+# choose VAR "question" default "value|text"...: the same with a list.
+choose() {
+  local var="$1" question="$2" default="$3" i=0 opt first=1
+  shift 3
+  if [[ -n "${!var:-}" ]] || ! interactive; then
+    [[ -n "${!var:-}" ]] || printf -v "${var}" '%s' "${default}"
+    return 0
   fi
-  [[ -z "${ans}" ]] && ans="${default}"
-  if [[ "${ans}" =~ ^[0-9]+$ ]] && [[ -n "${opts[${ans}]:-}" ]]; then
-    printf -v "${var}" '%s' "${opts[${ans}]}"
-  else
-    printf -v "${var}" '%s' "${ans}"
+  echo "  ${question}"
+  for opt in "$@"; do
+    i=$((i + 1))
+    [[ "${opt%%|*}" != "${default}" ]] || first="${i}"
+    echo "    ${i}) ${opt#*|}"
+  done
+  while :; do
+    answer "  Choose 1-$# [${first}]: "
+    REPLY="${REPLY:-${first}}"
+    if [[ "${REPLY}" =~ ^[0-9]+$ ]] && ((10#${REPLY} >= 1 && 10#${REPLY} <= $#)); then
+      opt="${!REPLY}"
+      printf -v "${var}" '%s' "${opt%%|*}"
+      return 0
+    fi
+    echo "  ! a number from 1 to $#"
+  done
+}
+
+yes_no() { # yes_no "question" y|n
+  local hint="[Y/n]"
+  [[ "$2" == y ]] || hint="[y/N]"
+  while :; do
+    answer "  $1 ${hint} "
+    case "${REPLY:-$2}" in
+      [yYsS]*) return 0 ;;
+      [nN]*) return 1 ;;
+    esac
+  done
+}
+
+check_port() {
+  if ! [[ "$1" =~ ^[0-9]{1,5}$ ]] || ((10#$1 < 1 || 10#$1 > 65535)); then
+    echo "the port is a number from 1 to 65535"
+  elif command -v ss >/dev/null 2>&1 && ss -ltnH 2>/dev/null | grep -q ":$1 " && ! systemctl is-active --quiet webkvm 2>/dev/null; then
+    echo "another program of this host uses the port $1"
   fi
+}
+check_address() { [[ "$1" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ || "$1" =~ ^[0-9a-fA-F:]*:[0-9a-fA-F:.]*$ ]] || echo "'$1' is not an address"; }
+check_cidr() { [[ -z "$1" || "$1" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/([0-9]|[12][0-9]|3[0-2])$ ]] || echo "write the address with its prefix, like 192.168.1.10/24"; }
+
+# setting prints a value of the settings of an installation that is there.
+setting() {
+  [[ -f "${CONFIG_PATH}" ]] && command -v python3 >/dev/null 2>&1 || return 0
+  python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("values", {}).get(sys.argv[2], ""))' "${CONFIG_PATH}" "$1" 2>/dev/null || true
 }
 
 # ── Preflight ──────────────────────────────────────────────────────────
@@ -266,7 +298,9 @@ preflight() {
   fi
   local mem_kib avail_kib
   mem_kib="$(awk '/MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)"
-  [[ "${mem_kib}" =~ ^[0-9]+$ && "${mem_kib}" -ge 2097152 ]] || die "at least 2 GiB RAM is required (found $((mem_kib/1024)) MiB)"
+  # MemTotal leaves out what the kernel and firmware reserve: a 2 GB machine
+  # reads as 1.9 GiB or less.
+  [[ "${mem_kib}" =~ ^[0-9]+$ && "${mem_kib}" -ge 1843200 ]] || die "a machine with at least 2 GB of RAM is required (found $((mem_kib/1024)) MiB)"
   avail_kib="$(df -Pk "$(dirname "${DATA_DIR}")" 2>/dev/null | awk 'NR==2 {print $4}')"
   if [[ "${avail_kib:-}" =~ ^[0-9]+$ ]]; then
     [[ "${avail_kib}" -ge 5242880 ]] || die "at least 5 GiB free space is required on ${DATA_DIR} (found $((avail_kib/1024)) MiB)"
@@ -335,6 +369,22 @@ pkg_available() {
     pacman) pacman -Si "$p" >/dev/null 2>&1 ;;
   esac
 }
+# wait_for_packages lets the updates of a machine that has just booted end: they
+# lock the package manager, for minutes on a new cloud VM.
+wait_for_packages() {
+  local said=0 end=$((SECONDS + ${WEBKVM_PKG_WAIT:-900})) from_cloud_init=0
+  # cloud-init may be what runs this, and would never end.
+  if grep -qs cloud-final /proc/self/cgroup; then from_cloud_init=1; fi
+  # Not the ones in containers, which this machine also sees.
+  while pgrep --ns $$ --nslist pid -x 'apt|apt-get|dpkg|dnf|dnf5|dnf-3|yum|rpm|pacman' >/dev/null 2>&1 ||
+    [[ "${from_cloud_init}" == 0 && "$(timeout 10 cloud-init status 2>/dev/null)" == *running* ]]; do
+    [[ "${said}" == 1 ]] || log "waiting for the updates of the system to end..."
+    said=1
+    [[ "${SECONDS}" -lt "${end}" ]] || { log "warning: they have not ended; continuing anyway"; return 0; }
+    sleep 3
+  done
+}
+
 pkg_install() {
   # Retry package installs: mirror timeouts (pacman/dnf/apt) are transient,
   # so a failed transaction is retried a couple of times before aborting.
@@ -344,7 +394,7 @@ pkg_install() {
     local ok=0
     for attempt in $(seq 1 "${attempts}"); do
       if case "${PKG}" in
-        apt) apt-get install -y --no-install-recommends "$p" ;;
+        apt) apt-get install -y -o DPkg::Lock::Timeout=300 --no-install-recommends "$p" ;;
         dnf) "${YUM_BIN:-dnf}" install -y "$p" ;;
         pacman) pacman -S --needed --noconfirm "$p" ;;
       esac; then
@@ -502,9 +552,9 @@ install_incus() {
   if ! pkg_available "${pkg}"; then
     if pkg_available lxd; then
       pkg="lxd"; svc="lxd"
-      log "paquete 'incus' no disponible; usando 'lxd' legacy"
+      log "package 'incus' is not available; using the older 'lxd'"
     else
-      log "ADVERTENCIA: no hay paquete 'incus' (ni 'lxd') en ${PKG}. Instala Incus o LXD manualmente según la wiki de tu distribución; WebKVM continúa en modo KVM-only."
+      log "warning: ${PKG} has no 'incus' or 'lxd' package. Install one by hand, following your distribution; WebKVM goes on with VMs only."
       return 0
     fi
   fi
@@ -529,59 +579,269 @@ install_incus() {
   if [[ "${idmap_changed}" == "1" ]]; then
     systemctl restart "${svc}" >/dev/null 2>&1 || true
   fi
-  # Minimal init: storage pool + default profile so `incus launch` and the
-  # WebKVM container module work immediately (setup-network.sh then points
-  # the default profile NIC at the physical bridge vmbr0).
-  if command -v "${pkg}" >/dev/null 2>&1; then
-    "${pkg}" admin init --auto >/dev/null 2>&1 || true
-    "${pkg}" profile set default security.nesting=true >/dev/null 2>&1 || true
-    log "Incus inicializado (incus admin init --auto, security.nesting=true)"
+  # A storage pool and the default profile, so that containers can be made. No
+  # network: --auto would make incusbr0, and nobody asked for it.
+  local -a init=(incus admin init) client=(incus)
+  if [[ "${pkg}" == "lxd" ]]; then init=(lxd init); client=(lxc); fi
+  if command -v "${client[0]}" >/dev/null 2>&1; then
+    if [[ -z "$("${client[@]}" storage list -f csv 2>/dev/null)" ]]; then
+      "${init[@]}" --preseed >/dev/null 2>&1 <<'YAML' || warn "${pkg} is installed but could not be set up; run '${init[*]}' by hand"
+storage_pools:
+- name: default
+  driver: dir
+profiles:
+- name: default
+  devices:
+    root:
+      path: /
+      pool: default
+      type: disk
+YAML
+    fi
+    "${client[@]}" profile set default security.nesting=true >/dev/null 2>&1 || true
   fi
-  log "Incus/LXD instalado vía paquete nativo (${pkg}, ${PKG})"
+  log "containers installed (${pkg}, ${PKG})"
 }
 
-# ── Interactive settings ───────────────────────────────────────────────
-prompt_settings() {
+# ── Networks ───────────────────────────────────────────────────────────
+# The installer makes a network only when it is asked to. OpenMediaVault
+# manages the networks of its host and undoes what others change in them, so
+# there the bridge has to come from its web. The same functions are in
+# scripts/setup-network.sh.
+omv_detected() {
+    [ -f /etc/openmediavault/config.xml ] || dpkg -s openmediavault >/dev/null 2>&1
+}
+# omv_bridge prints the bridge that OpenMediaVault has made, if there is one.
+omv_bridge() {
+    local path name
+    for path in /sys/class/net/*/bridge; do
+        [ -d "${path}" ] || continue
+        name="$(basename "$(dirname "${path}")")"
+        if grep -qs "<devicename>${name}</devicename>" /etc/openmediavault/config.xml ||
+            grep -qsw "${name}" /etc/netplan/*openmediavault*.yaml; then
+            echo "${name}"
+            return 0
+        fi
+    done
+    return 1
+}
+omv_how_to() {
+    local card="$1" address="$2"
+    echo "  OpenMediaVault manages the networks of this host, so vmbr0 or br0 is not made"
+    echo "  from here: make the bridge in the web of OpenMediaVault, in Network > Interfaces."
+    echo "    1. Delete the entry of the card${card:+ ${card}}, and do not apply the changes yet: a"
+    echo "       bridge only takes a card without an entry of its own."
+    echo "    2. Create > Bridge. Choose the card, and in IPv4 give the bridge the address"
+    echo "       that this host has now${address:+, ${address}}."
+    echo "    3. Save, and apply the changes. OpenMediaVault calls the bridge br0."
+    echo "  WebKVM sees the bridge by itself: there is nothing to install again."
+}
+
+# lan_card prints the network card with the default route. A VPN is not one.
+lan_card() {
+    local dev first=""
+    for dev in $(ip -4 route show default 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") print $(i + 1)}'); do
+        [ -n "${first}" ] || first="${dev}"
+        if [ -e "/sys/class/net/${dev}/device" ] || [ -d "/sys/class/net/${dev}/bonding" ] ||
+            [ -d "/sys/class/net/${dev}/bridge" ] || [ -e "/proc/net/vlan/${dev}" ]; then
+            echo "${dev}"
+            return 0
+        fi
+    done
+    [ -z "${first}" ] || echo "${first}"
+}
+# host_bridge prints the bridge that has a network card of this host in it.
+host_bridge() {
+    local br port
+    for br in "${BRIDGE_NAME:-vmbr0}" vmbr0 br0 "$(lan_card)"; do
+        [ -n "${br}" ] && [ -d "/sys/class/net/${br}/bridge" ] || continue
+        [ "${br}" != "$(lan_card)" ] || { echo "${br}"; return 0; }
+        for port in "/sys/class/net/${br}/brif/"*; do
+            port="${port##*/}"
+            if [ -e "/sys/class/net/${port}/device" ] || [ -d "/sys/class/net/${port}/bonding" ] ||
+                [ -e "/proc/net/vlan/${port}" ]; then
+                echo "${br}"
+                return 0
+            fi
+        done
+    done
+}
+# is_wifi: an access point only takes frames from the address of the card, so a
+# WiFi card cannot be in a bridge.
+is_wifi() { [ -d "/sys/class/net/$1/wireless" ] || [ -e "/sys/class/net/$1/phy80211" ]; }
+address_of() { [[ -z "$1" ]] || ip -4 -o addr show dev "$1" scope global 2>/dev/null | awk '{print $4; exit}'; }
+
+choose_network() {
+  local card address here
+  card="$(lan_card)"; address="$(address_of "${card}")"; here="$(host_bridge)"
+  case "${NETWORK_MODE}" in
+    bridge) [[ "${WEBKVM_NAT_BRIDGE:-0}" != 1 ]] || NETWORK_MODE="both" ;;
+    "") [[ -z "${BRIDGE_DHCP}${BRIDGE_STATIC_IP}" ]] || die "--bridge-dhcp and --bridge-static need --network=bridge or --network=both" ;;
+    none | nat | both) ;;
+    *) die "--network is none, bridge, nat or both, not '${NETWORK_MODE}'" ;;
+  esac
+  if omv_detected; then
+    if here="$(omv_bridge)"; then
+      ! interactive || echo "  OpenMediaVault has the bridge ${here}: the instances can use it as it is."
+      choose NETWORK_MODE "Make another network for the instances?" none \
+        "none|No, ${here} is enough" \
+        "nat|vmbr1: private, inside this host, with a way out to the internet"
+    else
+      if interactive && [[ -z "${NETWORK_MODE}" ]]; then omv_how_to "${card}" "${address}"; fi
+      choose NETWORK_MODE "Make a network for the instances now?" none \
+        "none|No, I will make the bridge in OpenMediaVault" \
+        "nat|vmbr1: private, inside this host, with a way out to the internet"
+      [[ "${NETWORK_MODE}" == "nat" ]] || OMV_NEEDS_BRIDGE=1
+      if [[ "${NETWORK_MODE}" == "bridge" || "${NETWORK_MODE}" == "both" ]]; then
+        if [[ "${NETWORK_MODE}" == "both" ]]; then NETWORK_MODE="nat"; else NETWORK_MODE="none"; fi
+        warn "this host has OpenMediaVault:"
+        omv_how_to "${card}" "${address}"
+      fi
+    fi
+    return 0
+  fi
+  if [[ -n "${here}" ]]; then
+    ! interactive || echo "  This host has the bridge ${here}: the instances can use it as it is."
+    choose NETWORK_MODE "Make another network for the instances?" none \
+      "none|No, ${here} is enough" \
+      "nat|vmbr1: private, inside this host, with a way out to the internet"
+    return 0
+  fi
+  if [[ -n "${card}" ]] && is_wifi "${card}"; then
+    ! interactive || echo "  ${card} is a WiFi card, and those cannot be in a bridge."
+    choose NETWORK_MODE "Make a network for the instances now?" none \
+      "none|No, I will make it later in the panel, under Networks" \
+      "nat|vmbr1: private, inside this host, with a way out to the internet"
+    [[ "${NETWORK_MODE}" != "bridge" && "${NETWORK_MODE}" != "both" ]] ||
+      die "${card} is a WiFi card, and those cannot be in a bridge: use --network=nat, or a cable"
+    return 0
+  fi
+  choose NETWORK_MODE "Make a network for the instances now?" none \
+    "none|No, I will make it later in the panel, under Networks" \
+    "bridge|vmbr0 on the card ${card:-of this host}: the instances are in your LAN, like this host" \
+    "nat|vmbr1: private, inside this host, with a way out to the internet" \
+    "both|Both of them"
+  [[ "${NETWORK_MODE}" == "bridge" || "${NETWORK_MODE}" == "both" ]] || return 0
+  if interactive && [[ -z "${BRIDGE_DHCP}${BRIDGE_STATIC_IP}" ]]; then
+    local how=""
+    choose how "The address of this host moves from the card to vmbr0. Which one will it have?" keep \
+      "keep|The one it has now${address:+, ${address}}, as static" \
+      "dhcp|The one that the router gives by DHCP" \
+      "other|Another one"
+    BRIDGE_DHCP="false"
+    case "${how}" in
+      dhcp) BRIDGE_DHCP="true" ;;
+      other)
+        ask BRIDGE_STATIC_IP "Address and prefix" "${address}" check_cidr
+        ask BRIDGE_STATIC_GW "Gateway" "$(ip -4 route show default 2>/dev/null | awk '{print $3; exit}')" check_address
+        ask BRIDGE_STATIC_DNS "DNS servers, with commas" "1.1.1.1,8.8.8.8"
+        ;;
+    esac
+  fi
+}
+
+# network_plan tells what choose_network left.
+network_plan() {
+  local card; card="$(lan_card)"
+  case "${NETWORK_MODE}" in
+    bridge | both)
+      if [[ -n "$(host_bridge)" ]]; then echo "the bridge $(host_bridge), which is there already"
+      else
+        echo "vmbr0 on the card ${card}. The connection of this host can drop for some seconds, and the network goes back to how it was if the router does not answer"
+      fi ;;
+  esac
+  case "${NETWORK_MODE}" in
+    nat | both) echo "vmbr1, private, 100.0.0.0/24" ;;
+    none)
+      if [[ "${OMV_NEEDS_BRIDGE}" == 1 ]]; then echo "none: the bridge has to be made in the web of OpenMediaVault"
+      elif [[ -n "$(host_bridge)" ]]; then echo "none is made; $(host_bridge) is there already"
+      else echo "none; you make them in the panel, under Networks"; fi ;;
+  esac
+}
+
+# ── Settings ───────────────────────────────────────────────────────────
+show_host() {
+  local card address
+  card="$(lan_card)"; address="$(address_of "${card}")"
   echo ""
-  confirm DEFAULT_PORT "Backend HTTP/HTTPS port" "8080"
+  bold "This host"
+  echo "  System:        ${PRETTY_NAME:-${ID:-unknown}}"
+  echo "  Memory:        $(awk '/MemTotal:/ {printf "%.1f GB", $2 / 1048576}' /proc/meminfo)"
+  echo "  Address:       ${address:-unknown}${card:+ on ${card}}"
+  if omv_detected; then echo "  OpenMediaVault: yes, it manages the networks of this host"; fi
+  if [[ -x "${BIN}" ]]; then echo "  WebKVM:        installed already; its data and settings stay"; fi
+}
+
+prompt_settings() {
+  local again=0
+  [[ ! -s "${CONFIG_PATH}" ]] || again=1
+  if interactive; then show_host; echo ""; bold "Panel"; fi
+  if [[ "${again}" == 1 ]]; then
+    # The settings that are there win anyway.
+    DEFAULT_PORT="${DEFAULT_PORT:-$(setting server.port)}"
+    DEFAULT_BIND="${DEFAULT_BIND:-$(setting server.bind_addr)}"
+    TLS_DOMAIN="${TLS_DOMAIN:-$(setting server.tls_domain)}"
+    if [[ -z "${HTTPS}" && -n "$(setting server.tls_cert)" ]]; then HTTPS="yes"; fi
+  fi
+  ask DEFAULT_PORT "Port of the panel" "8080" check_port
   # All interfaces by default: the installer enables HTTPS by default, and
   # the backend refuses a plaintext non-loopback listener unless the
   # operator sets WEBKVM_ALLOW_INSECURE_HTTP=1.
-  confirm DEFAULT_BIND "Bind address (127.0.0.1 = local only; 0.0.0.0 = all interfaces)" "0.0.0.0"
-  # Pregunta clara: SSL (IP o dominio) vs solo IP (HTTP). Cubre el caso
-  prompt_select HTTPS "How do you want to access WebKVM?" "no|IP only (plain HTTP)" "yes|With SSL — self-signed certificate (works for IP and domain names, recommended)" "yes"
+  choose DEFAULT_BIND "Where will you open the panel from?" "0.0.0.0" \
+    "0.0.0.0|Any computer of the network" \
+    "127.0.0.1|Only this host (or an SSH tunnel, or a proxy in this host)"
+  choose HTTPS "How will you open it?" yes \
+    "yes|HTTPS, with a certificate made now (recommended)" \
+    "no|HTTP, without encryption"
+  [[ "${HTTPS}" == "yes" || "${HTTPS}" == "no" ]] || die "--https is yes or no, not '${HTTPS}'"
   if [[ "${HTTPS}" == "yes" ]]; then
-    confirm TLS_DOMAIN "Certificate domain (optional — e.g. webkvm.example.com; empty = IP/hostname only, SAN covers LAN IP too)" ""
+    ask TLS_DOMAIN "Domain for the certificate, if you have one (enter = none)" ""
   fi
-  # Physical shared-L2 bridge (vmbr0/br0 attached to the physical NIC) is the
-  # interactive default: KVM and Incus share the real LAN and get IPs from
-  # the router via DHCP (Proxmox-style). Unattended runs (--yes /
-  # WEBKVM_NONINTERACTIVE=1) default to "both" instead — bridge alone would
-  # silently skip the isolated NAT network an unattended admin can't opt
-  # into afterwards without re-running the installer; NAT alone would
-  # silently skip the shared-LAN bridge most standalone deployments need.
-  # An explicit --network=/NETWORK_MODE= always wins over either default.
-  local net_default="bridge"
-  [[ "${NONINTERACTIVE}" == 1 ]] && net_default="both"
-  prompt_select NETWORK_MODE "How should instances reach the network?" "bridge|Physical bridge vmbr0 (shared L2 — required, recommended)" "nat|NAT (explicit opt-in, isolated)" "both|Both (explicit opt-in)" "${net_default}"
-  if [[ "${NETWORK_MODE}" == "both" || "${NETWORK_MODE}" == "bridge" ]]; then
-    if [[ -z "${BRIDGE_DHCP}" && -z "${BRIDGE_STATIC_IP}" && "${NONINTERACTIVE}" == 0 ]]; then
-      local ans
-      read -r -p "  Bridge IP: pin current as STATIC (recommended) or DHCP? [static/dhcp] (default static): " ans
-      if [[ "${ans}" == "dhcp" ]]; then
-        BRIDGE_DHCP="true"
-      else
-        # static: setup-network.sh auto-detects the current address and pins
-        # it on the bridge (DHCP lease → static); optional explicit values.
-        BRIDGE_DHCP="false"
-        read -r -p "  Static IP (CIDR) [enter = pin current DHCP lease]: " BRIDGE_STATIC_IP
-        if [[ -n "${BRIDGE_STATIC_IP}" ]]; then
-          read -r -p "  Gateway: " BRIDGE_STATIC_GW
-          read -r -p "  DNS (comma-separated): " BRIDGE_STATIC_DNS
-        fi
-      fi
-    fi
+  if interactive && [[ -z "${WEBKVM_ADMIN_PASSWORD:-}" && ! -s "${DATA_DIR}/users.json" ]]; then
+    ask_admin_password
   fi
+  if interactive; then echo ""; bold "Containers"; fi
+  if [[ -z "${WEBKVM_INSTALL_INCUS}" ]] && interactive; then
+    if yes_no "Install Incus as well, for containers? VMs do not need it." y; then WEBKVM_INSTALL_INCUS=1; else WEBKVM_INSTALL_INCUS=0; fi
+  fi
+  WEBKVM_INSTALL_INCUS="${WEBKVM_INSTALL_INCUS:-1}"
+  if interactive; then echo ""; bold "Networks"; fi
+  choose_network
+}
+
+# weak_password prints what the panel would not like in a password.
+weak_password() {
+  local kinds=0 kind
+  [[ "${#1}" -ge 12 && "${#1}" -le 128 ]] || { echo "from 12 to 128 characters"; return 0; }
+  for kind in '[a-z]' '[A-Z]' '[0-9]' '[^a-zA-Z0-9]'; do if [[ "$1" =~ ${kind} ]]; then kinds=$((kinds + 1)); fi; done
+  [[ "${#1}" -ge 16 || "${kinds}" -ge 3 ]] || echo "with less than 16 characters, use three of: small letters, capitals, digits, symbols"
+}
+ask_admin_password() {
+  local first second wrong
+  while :; do
+    read -rs -p "  First password for the user admin (enter = a random one; the panel asks to change it): " first <"${TERMINAL}" || die "no answer"
+    echo ""
+    [[ -n "${first}" ]] || return 0
+    wrong="$(weak_password "${first}")"
+    if [[ -n "${wrong}" ]]; then echo "  ! ${wrong}"; continue; fi
+    read -rs -p "  Again: " second <"${TERMINAL}" || die "no answer"
+    echo ""
+    if [[ "${first}" == "${second}" ]]; then break; fi
+    echo "  ! they are not the same"
+  done
+  WEBKVM_ADMIN_PASSWORD="${first}"
+}
+
+show_plan() {
+  local proto=http line label="Networks:    "
+  [[ "${HTTPS}" != "yes" ]] || proto=https
+  echo ""
+  bold "What is going to be done"
+  echo "  Panel:         ${proto}, port ${DEFAULT_PORT}, on ${DEFAULT_BIND}${TLS_DOMAIN:+, domain ${TLS_DOMAIN}}"
+  if [[ "${WEBKVM_INSTALL_INCUS}" == 1 ]]; then echo "  Containers:    Incus"; else echo "  Containers:    no"; fi
+  while IFS= read -r line; do echo "  ${label}  ${line}"; label="             "; done < <(network_plan)
+  echo "  Packages:      libvirt, QEMU and what they need, with ${PKG}"
+  echo "  Program, data: ${BIN}, ${DATA_DIR}"
 }
 
 # ── Self-signed certificate ────────────────────────────────────────────
@@ -607,6 +867,14 @@ gen_self_signed() {
   fi
   [[ -n "${lan_ip}" ]] && san="${san},IP:${lan_ip}"
   [[ -n "${TLS_DOMAIN}" ]] && san="${san},DNS:${TLS_DOMAIN}"
+  # Installing again keeps the certificate that people have trusted.
+  local crt="${CERT_DIR}/webkvm.crt"
+  if [[ -s "${crt}" && -s "${CERT_DIR}/webkvm.key" ]] && openssl x509 -in "${crt}" -noout -checkend 86400 >/dev/null 2>&1 &&
+     { [[ -z "${lan_ip}" ]] || openssl x509 -in "${crt}" -noout -checkip "${lan_ip}" 2>/dev/null | grep -q "does match"; } &&
+     { [[ -z "${TLS_DOMAIN}" ]] || openssl x509 -in "${crt}" -noout -checkhost "${TLS_DOMAIN}" 2>/dev/null | grep -q "does match"; }; then
+    log "keeping the current certificate"
+    return 0
+  fi
   log "generating self-signed certificate (SAN=${san})..."
   openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
     -keyout "${CERT_DIR}/webkvm.key" -out "${CERT_DIR}/webkvm.crt" \
@@ -630,6 +898,19 @@ tmp = pathlib.Path(path + ".tmp")
 tmp.write_text(json.dumps(d, indent=2) + "\n")
 tmp.chmod(0o600)
 tmp.replace(path)
+PY
+}
+
+# own_certificate reports whether the settings have a certificate that is not the
+# one made here.
+own_certificate() {
+  [[ -f "${CONFIG_PATH}" ]] && python3 - "${CONFIG_PATH}" "${CERT_DIR}/webkvm.crt" <<'PY'
+import json
+import os
+import sys
+values = json.load(open(sys.argv[1])).get("values", {})
+cert, key = values.get("server.tls_cert") or "", values.get("server.tls_key") or ""
+sys.exit(0 if cert != sys.argv[2] and os.path.isfile(cert) and os.path.isfile(key) else 1)
 PY
 }
 
@@ -663,36 +944,36 @@ echo ""
 
 preflight
 setup_package_map
+prompt_settings
 
 if [[ "${DRY_RUN}" == 1 ]]; then
   echo ""
-  log "── DRY-RUN (no se ha instalado nada) ────────────"
-  log "familia de paquetes : ${PKG}"
+  log "── DRY-RUN (nothing was installed) ────────────"
+  log "package family : ${PKG}"
   log "runtime packages that would be installed:"
   local_pkg=""
   for local_pkg in "${RUNTIME_PACKAGES[@]}"; do log "  · ${local_pkg}"; done
   if [[ "${WEBKVM_INSTALL_INCUS}" == "1" ]]; then
-    log "Incus (contenedores)  : instalación automática (WEBKVM_INSTALL_INCUS=1) + WEBKVM_INCUS_ENABLED=1"
+    log "containers     : Incus would be installed (WEBKVM_INSTALL_INCUS=1) and enabled"
   elif [[ "${WEBKVM_INCUS_ENABLED}" == "1" ]]; then
-    log "Incus (contenedores)  : opt-in activado (WEBKVM_INCUS_ENABLED=1); asume LXD ya instalado"
+    log "containers     : enabled (WEBKVM_INCUS_ENABLED=1); Incus or LXD must be installed already"
   fi
-  log "binario destino     : ${BIN}"
-  log "servicio            : ${SERVICE} (enable --now)"
-  log "datos               : ${DATA_DIR}"
+  log "networks       : $(network_plan | paste -sd ';' - | sed 's/;/; /g')"
+  log "binary         : ${BIN}"
+  log "service        : ${SERVICE} (enable --now)"
+  log "data           : ${DATA_DIR}"
   if [[ -x "${WEBKVM_BINARY:-}" ]]; then
-    log "fuente binario      : ${WEBKVM_BINARY} (local)"
+    log "binary source  : ${WEBKVM_BINARY} (local)"
   elif [[ -x "${REPO_DIR}/backend/webkvm" ]]; then
-    log "fuente binario      : ${REPO_DIR}/backend/webkvm (repo checkout)"
+    log "binary source  : ${REPO_DIR}/backend/webkvm (repo checkout)"
   elif [[ -n "${BIN_URL}" && -n "${BIN_SHA256}" ]]; then
-    log "fuente binario      : descarga desde BIN_URL"
+    log "binary source  : download from WEBKVM_BINARY_URL"
   else
-    log "fuente binario      : release tarball oficial (webkvm-*.tar.gz) de GitHub Releases (extracción automática del binario)"
+    log "binary source  : release tarball (webkvm-*.tar.gz) from GitHub"
   fi
-  log "dry-run OK — sistema intacto."
+  log "dry-run OK — nothing was changed."
   exit 0
 fi
-
-prompt_settings
 
 # Values are interpolated into a systemd unit. Reject whitespace / control
 # chars / malformed paths rather than producing an ambiguous unit file.
@@ -712,32 +993,105 @@ case "${DEFAULT_BIND}" in
     ;;
 esac
 
-export DEBIAN_FRONTEND=noninteractive
-
-# Port already bound? Fail EARLY with a clear message instead of a
-# confusing rollback after packages were installed.
-if command -v ss >/dev/null 2>&1 && ss -ltnH 2>/dev/null | grep -q ":${DEFAULT_PORT} "; then
-  if ! systemctl is-active --quiet webkvm 2>/dev/null; then
-    die "port ${DEFAULT_PORT} is already in use by another process; free it or choose another port with WEBKVM_PORT"
-  fi
+show_plan
+# The HA agent owns service start and stop, including on standby nodes.
+case "$(systemctl is-enabled "${SERVICE}" 2>/dev/null || true)" in
+  disabled|masked|masked-runtime) die "${SERVICE} is disabled or masked. For HA follow the control-plane upgrade procedure." ;;
+esac
+if command -v cibadmin >/dev/null && cibadmin --query --xpath '//primitive[@provider="webkvm" and @type="webkvm"]' >/dev/null 2>&1; then
+  die "Pacemaker manages WebKVM. Follow the control-plane upgrade procedure."
 fi
 
+if interactive && ! yes_no "Go on?" y; then
+  log "nothing was changed"
+  exit 0
+fi
+
+# From here on it goes to the log as well. And a connection that drops, as when
+# the address of this host moves to a bridge, does not leave the work half done.
+if { : >>"${LOG_FILE}"; } 2>/dev/null; then
+  { date; show_plan; } >>"${LOG_FILE}"
+  trap '' HUP
+  exec > >(exec tee -ia "${LOG_FILE}") 2>&1
+  LOG_PID=$!
+fi
+
+export DEBIAN_FRONTEND=noninteractive
+
 log "installing runtime dependencies (${PKG})"
+wait_for_packages
 pkg_update || log "warning: could not refresh the package index; continuing anyway"
+FACTORY_NETWORK=0
+if [[ -e /etc/libvirt/qemu/networks/default.xml ]]; then FACTORY_NETWORK=1; fi
 pkg_install "${RUNTIME_PACKAGES[@]}" || die "runtime dependencies could not be installed"
 
 # v2.1.0: optional LXD daemon for the container module (opt-in).
 install_incus
 
-# --no-pager: 'systemctl cat' can die with SIGPIPE (rc=141) in
-# non-TTY contexts, falsely reading as "unit not found".
-if systemctl --no-pager cat libvirtd.service >/dev/null 2>&1; then
-  systemctl enable --now libvirtd.service
-elif systemctl --no-pager cat virtqemud.service >/dev/null 2>&1; then
-  systemctl enable --now virtqemud.service
-else
-  die "libvirt daemon service was not found after installation"
-fi
+# enable_libvirt enables libvirt the way the distribution does: as one daemon, or
+# as one per driver. They exclude each other: with both enabled, each start of one
+# stops the other, also with VMs running. If the other is in use, it stays until
+# the next boot. The same function is in all the installers.
+enable_libvirt() {
+  lv_one="libvirtd.service libvirtd.socket"
+  lv_split="virtqemud.service virtqemud.socket virtstoraged.socket virtnetworkd.socket virtnodedevd.socket virtsecretd.socket virtnwfilterd.socket virtinterfaced.socket virtproxyd.socket"
+  # --no-pager: 'systemctl cat' can die with SIGPIPE without a terminal.
+  lv_has() { systemctl --no-pager cat "$1" >/dev/null 2>&1; }
+  lv_on() { systemctl is-enabled --quiet "$1" 2>/dev/null; }
+  lv_use="${lv_one}" lv_other="${lv_split}"
+  if ! lv_has libvirtd.service; then
+    lv_has virtqemud.service || return 1
+    lv_use="${lv_split}" lv_other=""
+  elif lv_on virtqemud.socket && ! lv_on libvirtd.service && ! lv_on libvirtd.socket; then
+    lv_use="${lv_split}" lv_other="${lv_one}"
+  elif lv_on virtqemud.socket || { ! lv_on libvirtd.service && ! lv_on libvirtd.socket; }; then
+    # shellcheck disable=SC2086 # two folders
+    if lv_has virtqemud.socket && grep -Eqrs '^enable +virtqemud\.socket' ${LIBVIRT_PRESETS:-/etc/systemd/system-preset /usr/lib/systemd/system-preset}; then
+      lv_use="${lv_split}" lv_other="${lv_one}"
+    fi
+  fi
+  lv_now="--now"
+  for lv_unit in ${lv_other}; do
+    if systemctl is-active --quiet "${lv_unit}"; then lv_now=""; fi
+    if lv_on "${lv_unit}"; then systemctl disable "${lv_unit}" >/dev/null 2>&1 || true; fi
+  done
+  lv_failed=0
+  for lv_unit in virtlogd.socket virtlockd.socket ${lv_use}; do
+    lv_has "${lv_unit}" || continue
+    # shellcheck disable=SC2086 # empty when there is nothing to start
+    systemctl enable ${lv_now} "${lv_unit}" >/dev/null 2>&1 || case "${lv_unit}" in libvirtd.service|virtqemud.socket) lv_failed=1 ;; esac
+  done
+  return "${lv_failed}"
+}
+
+# shut_guests_down has the VMs shut down in order when the host does. Debian and
+# Ubuntu do it by themselves; Fedora and Arch leave that off, and the host cuts
+# the power to its VMs. A host where it was set up stays as it is. The same
+# function is in all the installers.
+shut_guests_down() {
+  systemctl --no-pager cat libvirt-guests.service >/dev/null 2>&1 || return 0
+  if systemctl is-enabled --quiet libvirt-guests.service 2>/dev/null; then return 0; fi
+  lv_conf="$(systemctl show -p EnvironmentFiles --value libvirt-guests.service 2>/dev/null | sed -n '1s/ (.*//p')"
+  if [ -z "${lv_conf}" ] || [ -e "${lv_conf}" ]; then return 0; fi
+  # Which ones start with the host is up to the autostart of each one.
+  printf '%s\n' '# Written by WebKVM.' ON_BOOT=ignore ON_SHUTDOWN=shutdown PARALLEL_SHUTDOWN=10 SHUTDOWN_TIMEOUT=120 >"${lv_conf}" || return 1
+  systemctl enable --now libvirt-guests.service >/dev/null 2>&1
+}
+
+# no_factory_network stops the network "default" (virbr0) that the packages of
+# libvirt bring and start with the host: nobody asked for it, and WebKVM does not
+# use it. $1 is 1 when it was there before installing, and then it stays as it is.
+# The same function is in both installers.
+no_factory_network() {
+  [ "$1" != 1 ] || return 0
+  virsh -c qemu:///system net-info default >/dev/null 2>&1 || return 0
+  virsh -c qemu:///system net-autostart --disable default >/dev/null 2>&1 || true
+  virsh -c qemu:///system net-destroy default >/dev/null 2>&1 || true
+}
+
+enable_libvirt || die "libvirt could not be started after installation"
+no_factory_network "${FACTORY_NETWORK}"
+shut_guests_down || warn "the VMs of this host will not be shut down in order when it is: enable libvirt-guests.service"
 # Create the configuration directory for features that write under /etc.
 install -d -m 0755 "${DATA_DIR}" "${DATA_DIR}/logs" "${DATA_DIR}/source" "${CERT_DIR}" /etc/webkvm
 [[ -f "${CONFIG_PATH}" ]] && CONFIG_EXISTED=1
@@ -958,7 +1312,7 @@ install -D -m 0644 /dev/stdin "${SERVICE_PATH}" <<EOF
 [Unit]
 Description=WebKVM (standalone)
 After=libvirtd.service virtqemud.service virtstoraged.service virtnetworkd.service virtlogd.service network-online.target local-fs.target remote-fs.target
-Wants=libvirtd.service virtqemud.service virtstoraged.service virtnetworkd.service virtlogd.service network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
@@ -1003,16 +1357,6 @@ ReadWritePaths=${DATA_DIR} -/var/lib/libvirt /var/tmp -/etc/webkvm /etc/systemd/
 WantedBy=multi-user.target
 EOF
 
-for unit in virtqemud.socket virtstoraged.socket virtnetworkd.socket virtlogd.socket virtnodedevd.socket; do
-  # --no-pager: see the libvirtd/virtqemud detection above — 'systemctl cat'
-  # can die with SIGPIPE (rc=141) in non-TTY contexts (the default for a
-  # piped one-liner install), which reads as "unit not found" and silently
-  # skips enabling a socket that actually exists.
-  if systemctl --no-pager cat "${unit}" >/dev/null 2>&1; then
-    systemctl enable --now "${unit}"
-  fi
-done
-
 # ── Persist settings BEFORE the first start ────────────────────────────
 # The backend reads server.bind_addr / server.port / server.tls_* from
 # config.json and overrides the systemd unit env. Writing them before the
@@ -1051,9 +1395,13 @@ fi
 
 # ── HTTPS ──────────────────────────────────────────────────────────────
 if [[ "${HTTPS}" == "yes" ]]; then
-  gen_self_signed
-  persist_setting "server.tls_cert" "${CERT_DIR}/webkvm.crt"
-  persist_setting "server.tls_key" "${CERT_DIR}/webkvm.key"
+  if own_certificate; then
+    log "keeping the certificate set in the settings"
+  else
+    gen_self_signed
+    persist_setting "server.tls_cert" "${CERT_DIR}/webkvm.crt"
+    persist_setting "server.tls_key" "${CERT_DIR}/webkvm.key"
+  fi
   if [[ -n "${TLS_DOMAIN}" ]]; then
     persist_setting "server.tls_domain" "${TLS_DOMAIN}"
   fi
@@ -1071,7 +1419,7 @@ systemctl daemon-reload
 systemctl enable "${SERVICE}"
 systemctl restart "${SERVICE}"
 
-# ── Networks: NAT + bridge to the real LAN ─────────────────────────────
+# ── Networks, if they were asked for ───────────────────────────────────
 if [[ -x "${SETUP_NETWORK}" && -n "${NETWORK_MODE}" && "${NETWORK_MODE}" != "none" ]]; then
   log "wiring networks (mode=${NETWORK_MODE})..."
   args=()
@@ -1081,19 +1429,16 @@ if [[ -x "${SETUP_NETWORK}" && -n "${NETWORK_MODE}" && "${NETWORK_MODE}" != "non
     both) args+=(--both) ;;
   esac
   if [[ "${NETWORK_MODE}" == "both" || "${NETWORK_MODE}" == "bridge" ]]; then
-    # Automatic: setup-network.sh DETECTS DHCP vs static and, when DHCP, pins
-    # the current lease as STATIC on the bridge (vmbr0 keeps the same IP).
-    # Apply the bridge automatically (the admin explicitly chose bridge mode);
-    # pass through explicit static values and the pin toggle if provided.
-    export BRIDGE_APPLY=1 BRIDGE_STATIC_IP BRIDGE_STATIC_GW BRIDGE_STATIC_DNS
-    export WEBKVM_PIN_STATIC="${WEBKVM_PIN_STATIC:-1}"
-    if [ -n "${BRIDGE_STATIC_IP}" ]; then
-      export BRIDGE_DHCP=false
-    fi
+    # Without an address, vmbr0 keeps the one that the card has now.
+    args+=(--apply)
+    export BRIDGE_STATIC_IP BRIDGE_STATIC_GW BRIDGE_STATIC_DNS
+    if [[ "${BRIDGE_DHCP}" == "true" && -z "${BRIDGE_STATIC_IP}" ]]; then args+=(--dhcp); fi
   fi
-  bash "${SETUP_NETWORK}" "${args[@]}" || {
-    die "WebKVM requires a PHYSICAL Linux bridge (vmbr0/br0) attached to your physical NIC — shared Layer-2, IPs from your router via DHCP (Proxmox-style). See the instructions above; NAT is not used."
-  }
+  # WebKVM works without them: what failed can be done again from the panel.
+  if ! bash "${SETUP_NETWORK}" "${args[@]}"; then
+    warn "the network could not be made; the reason is above. WebKVM is installed: make it in the panel, under Networks"
+    NETWORK_MODE="failed"
+  fi
 fi
 
 # ── Firewall: open the web UI port when a firewall is active ──────────
@@ -1180,7 +1525,7 @@ if [[ "${CONFIG_EXISTED}" == 0 && "${DEFAULT_BIND}" == "127.0.0.1" ]]; then
   echo "           (bound to 127.0.0.1 only: use an SSH tunnel or a TLS reverse proxy, or set server.bind_addr to expose it on the LAN)"
 fi
 if [[ "${HTTPS}" == "yes" ]]; then
-  echo "  Certificate: ${CERT_DIR}/webkvm.crt  (download it from the UI at /api/system/cert and trust it to remove the warning)"
+  own_certificate || echo "  Certificate: ${CERT_DIR}/webkvm.crt  (download it from the UI at /api/system/cert and trust it to remove the warning)"
   if [[ -n "${TLS_DOMAIN}" ]]; then
     echo "  Domain:   ${TLS_DOMAIN} (Let's Encrypt automatic — fallback to self-signed if unreachable)"
   fi
@@ -1189,12 +1534,23 @@ if [[ -f "${DATA_DIR}/admin-password.initial" ]]; then
   echo "  Admin password: stored in ${DATA_DIR}/admin-password.initial (root-only, 0600); it is deleted after the first password change"
 fi
 echo ""
-  echo "  Networks:"
-  echo "    - vmbr0: physical bridge on the real LAN (shared Layer-2, IPs from the router)"
-  if [[ "${NETWORK_MODE}" == "both" || "${WEBKVM_NAT_BRIDGE:-0}" == "1" ]]; then
-    echo "    - vmbr1: NAT bridge (100.0.0.0/24) — isolated tenants with internet via MASQUERADE"
-  fi
-  echo ""
+echo "  Networks:"
+case "${NETWORK_MODE}" in
+  bridge | both) echo "    - $(host_bridge): in your LAN; the instances get their address from the router" ;;
+  failed) echo "    - they could not be made: see above" ;;
+esac
+case "${NETWORK_MODE}" in
+  nat | both) echo "    - vmbr1: private, 100.0.0.0/24, with a way out to the internet" ;;
+  none)
+    if [[ "${OMV_NEEDS_BRIDGE}" == 1 ]]; then
+      omv_how_to "$(lan_card)" "$(address_of "$(lan_card)")"
+    elif [[ -n "$(host_bridge)" ]]; then
+      echo "    - $(host_bridge) was there already: the instances can use it"
+    else
+      echo "    - none yet. Make one in the panel, under Networks, before the first instance"
+    fi ;;
+esac
+echo ""
 echo "  Commands:"
 echo "    systemctl status webkvm   # service status"
 echo "    journalctl -u webkvm -f   # follow logs"

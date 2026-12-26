@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"webkvm/internal/backupstore"
 	"webkvm/internal/compute"
 	"webkvm/internal/config"
+	"webkvm/internal/diskstate"
 	"webkvm/internal/models"
 	"webkvm/internal/safego"
 	"webkvm/internal/vzdump"
@@ -27,6 +29,7 @@ import (
 // --- Targets ---
 
 type backupTargetCreateRequest struct {
+	ID            string   `json:"id"` // only to test a target that exists
 	Mode          string   `json:"mode"`
 	Repository    string   `json:"repository"`
 	Namespace     string   `json:"namespace"`
@@ -99,7 +102,7 @@ func (h *Handler) CreateBackupTarget(w http.ResponseWriter, r *http.Request) {
 			Fingerprint:   req.Fingerprint,
 			AuthID:        req.AuthID,
 			BackupID:      req.BackupID,
-			EncryptionKey: req.EncryptionKey,
+			EncryptionKey: strings.TrimSpace(req.EncryptionKey),
 			VMTags:        req.VMTags,
 			Host:          req.Host,
 			Port:          req.Port,
@@ -118,6 +121,10 @@ func (h *Handler) CreateBackupTarget(w http.ResponseWriter, r *http.Request) {
 			Compression: req.Compression,
 			ZstdLevel:   req.ZstdLevel,
 		})
+	if errors.Is(err, diskstate.ErrMountExists) {
+		jsonErrCode(w, http.StatusConflict, "mount_exists", err.Error())
+		return
+	}
 	if err != nil {
 		jsonErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -147,37 +154,39 @@ func (h *Handler) UpdateBackupTarget(w http.ResponseWriter, r *http.Request) {
 	// secret; only a non-empty, unmasked value overwrites it. Clearing
 	// a credential is an explicit ClearSecret=true decision.
 	var req struct {
-		Mode          *string                      `json:"mode"`
-		Repository    *string                      `json:"repository"`
-		Namespace     *string                      `json:"namespace"`
-		Fingerprint   *string                      `json:"fingerprint"`
-		AuthID        *string                      `json:"auth_id"`
-		BackupID      *string                      `json:"backup_id"`
-		EncryptionKey *string                      `json:"encryption_key"`
-		Name          *string                      `json:"name"`
-		Path          *string                      `json:"path"`
-		Type          *string                      `json:"type"`
-		VMFilter      *string                      `json:"vm_filter"`
-		VMIDs         *[]string                    `json:"vm_ids"`
-		VMTags        *[]string                    `json:"vm_tags"`
-		Enabled       *bool                        `json:"enabled"`
-		Host          *string                      `json:"host"`
-		Port          *int                         `json:"port"`
-		Username      *string                      `json:"username"`
-		Password      *string                      `json:"password"`
-		SSHKeyPath    *string                      `json:"ssh_key_path"`
-		Bucket        *string                      `json:"bucket"`
-		Region        *string                      `json:"region"`
-		Endpoint      *string                      `json:"endpoint"`
-		AccessKey     *string                      `json:"access_key"`
-		SecretKey     *string                      `json:"secret_key"`
-		KnownHosts    *[]string                    `json:"known_hosts"`
-		VolumeUUID    *string                      `json:"volume_uuid"`
-		VerifyOnWrite *bool                        `json:"verify_on_write"`
-		ClearSecret   *bool                        `json:"clear_secret"`
-		Retention     *backupstore.RetentionPolicy `json:"retention"`
-		Compression   *string                      `json:"compression"`
-		ZstdLevel     *int                         `json:"zstd_level"`
+		Mode            *string                      `json:"mode"`
+		Repository      *string                      `json:"repository"`
+		Namespace       *string                      `json:"namespace"`
+		Fingerprint     *string                      `json:"fingerprint"`
+		AuthID          *string                      `json:"auth_id"`
+		BackupID        *string                      `json:"backup_id"`
+		EncryptionKey   *string                      `json:"encryption_key"`
+		ClearEncryption *bool                        `json:"clear_encryption"`
+		Name            *string                      `json:"name"`
+		Path            *string                      `json:"path"`
+		Type            *string                      `json:"type"`
+		VMFilter        *string                      `json:"vm_filter"`
+		VMIDs           *[]string                    `json:"vm_ids"`
+		VMTags          *[]string                    `json:"vm_tags"`
+		Enabled         *bool                        `json:"enabled"`
+		Host            *string                      `json:"host"`
+		SourceDir       *string                      `json:"source_dir"`
+		Port            *int                         `json:"port"`
+		Username        *string                      `json:"username"`
+		Password        *string                      `json:"password"`
+		SSHKeyPath      *string                      `json:"ssh_key_path"`
+		Bucket          *string                      `json:"bucket"`
+		Region          *string                      `json:"region"`
+		Endpoint        *string                      `json:"endpoint"`
+		AccessKey       *string                      `json:"access_key"`
+		SecretKey       *string                      `json:"secret_key"`
+		KnownHosts      *[]string                    `json:"known_hosts"`
+		VolumeUUID      *string                      `json:"volume_uuid"`
+		VerifyOnWrite   *bool                        `json:"verify_on_write"`
+		ClearSecret     *bool                        `json:"clear_secret"`
+		Retention       *backupstore.RetentionPolicy `json:"retention"`
+		Compression     *string                      `json:"compression"`
+		ZstdLevel       *int                         `json:"zstd_level"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
@@ -204,11 +213,11 @@ func (h *Handler) UpdateBackupTarget(w http.ResponseWriter, r *http.Request) {
 	}
 	clearSecret := req.ClearSecret != nil && *req.ClearSecret
 	var opts *backupstore.TargetOptions
-	if req.Host != nil || req.Port != nil || req.Username != nil || req.Password != nil || req.SSHKeyPath != nil ||
+	if req.Host != nil || req.SourceDir != nil || req.Port != nil || req.Username != nil || req.Password != nil || req.SSHKeyPath != nil ||
 		req.Bucket != nil || req.Region != nil || req.Endpoint != nil || req.AccessKey != nil || req.SecretKey != nil ||
 		req.VolumeUUID != nil || req.KnownHosts != nil || req.VerifyOnWrite != nil || req.Retention != nil || clearSecret || req.VMTags != nil ||
 		req.Compression != nil || req.ZstdLevel != nil || req.Repository != nil || req.Namespace != nil ||
-		req.Fingerprint != nil || req.AuthID != nil || req.BackupID != nil || req.EncryptionKey != nil {
+		req.Fingerprint != nil || req.AuthID != nil || req.BackupID != nil || req.EncryptionKey != nil || req.ClearEncryption != nil {
 		o := backupstore.TargetOptions{VolumeUUID: req.VolumeUUID, ClearSecret: clearSecret}
 		o.Repository, o.Namespace, o.Fingerprint, o.AuthID, o.BackupID = current.Repository, current.Namespace, current.Fingerprint, current.AuthID, current.BackupID
 		if req.Repository != nil {
@@ -227,8 +236,12 @@ func (h *Handler) UpdateBackupTarget(w http.ResponseWriter, r *http.Request) {
 			o.BackupID = *req.BackupID
 		}
 		o.EncryptionKey = resolvedSecret(req.EncryptionKey, existing.EncryptionKey)
+		o.ClearEncryption = req.ClearEncryption != nil && *req.ClearEncryption
 		if req.Host != nil {
-			o.Host = *req.Host
+			o.Host = strings.TrimSpace(*req.Host)
+		}
+		if req.SourceDir != nil {
+			o.SourceDir = strings.TrimSpace(*req.SourceDir)
 		}
 		if req.Port != nil {
 			o.Port = *req.Port
@@ -272,6 +285,9 @@ func (h *Handler) UpdateBackupTarget(w http.ResponseWriter, r *http.Request) {
 		}
 		opts = &o
 	}
+	if h.browse != nil && opts != nil {
+		h.browse.closeTarget(id)
+	}
 	t, err := h.backupStore.UpdateTarget(id, req.Name, req.Path, ttype, req.VMFilter, req.VMIDs, req.Enabled, opts)
 	if err != nil {
 		status, code := backupErrorStatus(err)
@@ -279,7 +295,7 @@ func (h *Handler) UpdateBackupTarget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.audit != nil {
-		h.audit.Log(auditFor(r, "backup.target.update", id, nil))
+		h.audit.Log(auditFor(r, "backup.target.update", id, map[string]any{"encrypted": t.Encrypted}))
 	}
 	jsonResp(w, http.StatusOK, t)
 }
@@ -319,7 +335,13 @@ func (h *Handler) DeleteBackupTarget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chiURLParam(r, "id")
-	if err := h.backupStore.DeleteTarget(id); err != nil {
+	if h.browse != nil {
+		h.browse.closeTarget(id)
+	}
+	if err := h.backupStore.DeleteTarget(id); errors.Is(err, backupstore.ErrTargetBusy) {
+		jsonErrCode(w, http.StatusConflict, "target_busy", err.Error())
+		return
+	} else if err != nil {
 		jsonErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -338,6 +360,8 @@ type backupScheduleCreateRequest struct {
 	Mode     string `json:"mode,omitempty"`
 	// Verify restores each successful run once and boots it.
 	Verify bool `json:"verify,omitempty"`
+	// Enabled false leaves the schedule made and off.
+	Enabled *bool `json:"enabled,omitempty"`
 }
 
 func (h *Handler) ListBackupSchedules(w http.ResponseWriter, r *http.Request) {
@@ -367,6 +391,15 @@ func (h *Handler) CreateBackupSchedule(w http.ResponseWriter, r *http.Request) {
 		if sc2, verr := h.backupStore.SetScheduleVerify(sc.ID, true); verr == nil {
 			sc = sc2
 		}
+	}
+	if req.Enabled != nil && !*req.Enabled {
+		off, err := h.backupStore.UpdateSchedule(sc.ID, nil, nil, nil, req.Enabled, nil)
+		if err != nil {
+			_ = h.backupStore.DeleteSchedule(sc.ID)
+			jsonErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		sc = off
 	}
 	if h.backupRunner != nil {
 		h.backupRunner.Reload()
@@ -473,11 +506,11 @@ func (h *Handler) ListBackupsOnTarget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chiURLParam(r, "id")
-	t, ok := h.backupStore.GetTarget(id)
+	t, release, ok := h.useTarget(w, id)
 	if !ok {
-		jsonErr(w, http.StatusNotFound, "target not found")
 		return
 	}
+	defer release()
 	files, err := backupstore.ListBackupsOnTarget(t)
 	if err != nil {
 		jsonErr(w, http.StatusInternalServerError, err.Error())
@@ -541,6 +574,18 @@ func (h *Handler) BackupNow(w http.ResponseWriter, r *http.Request) {
 	jsonResp(w, http.StatusAccepted, map[string]any{"job": job})
 }
 
+// useTarget returns a target that nobody can edit or delete until release is
+// called. When ok is false the request has been answered.
+func (h *Handler) useTarget(w http.ResponseWriter, id string) (t backupstore.Target, release func(), ok bool) {
+	t, release, err := h.backupStore.UseTarget(id)
+	if err != nil {
+		status, code := backupErrorStatus(err)
+		jsonErrCode(w, status, code, err.Error())
+		return t, nil, false
+	}
+	return t, release, true
+}
+
 // backupErrorStatus turns a runner/store error into the right
 // HTTP status and a stable "code" string the UI can switch on.
 // Centralised so every backup endpoint (BackupNow, RestoreBackup,
@@ -551,6 +596,12 @@ func backupErrorStatus(err error) (int, string) {
 		return http.StatusNotFound, "target_not_found"
 	case errors.Is(err, backupstore.ErrTargetDisabled):
 		return http.StatusConflict, "target_disabled"
+	case errors.Is(err, backupstore.ErrTargetBusy):
+		return http.StatusConflict, "target_busy"
+	case errors.Is(err, diskstate.ErrMountExists):
+		return http.StatusConflict, "mount_exists"
+	case errors.Is(err, backupstore.ErrShareDown):
+		return http.StatusServiceUnavailable, "share_down"
 	case errors.Is(err, backupstore.ErrScheduleNotFound):
 		return http.StatusNotFound, "schedule_not_found"
 	case errors.Is(err, backupstore.ErrInvalidCron):
@@ -591,13 +642,13 @@ func (h *Handler) VerifyBackup(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "invalid filename")
 		return
 	}
-	t, ok := h.backupStore.GetTarget(id)
+	t, release, ok := h.useTarget(w, id)
 	if !ok {
-		jsonErr(w, http.StatusNotFound, "target not found")
 		return
 	}
 	go func() {
 		defer safego.Recover("backup_verify")
+		defer release()
 		if err := h.backupStore.VerifyAndRecordBackup(t, filename); err != nil {
 			slog.Warn("backup verification failed", "target", t.ID, "filename", filename, "err", err)
 		}
@@ -613,11 +664,11 @@ func (h *Handler) ReconcileBackupTarget(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	id := chiURLParam(r, "id")
-	tgt, ok := h.backupStore.GetTarget(id)
+	tgt, release, ok := h.useTarget(w, id)
 	if !ok {
-		jsonErr(w, http.StatusNotFound, "target not found")
 		return
 	}
+	defer release()
 	apply := r.URL.Query().Get("apply") == "true" || r.URL.Query().Get("apply") == "1"
 	report, err := h.backupStore.Reconcile(tgt, apply)
 	if err != nil {
@@ -635,11 +686,11 @@ func (h *Handler) PruneBackupTarget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
-	tgt, ok := h.backupStore.GetTarget(id)
+	tgt, release, ok := h.useTarget(w, id)
 	if !ok {
-		jsonErr(w, http.StatusNotFound, "target not found")
 		return
 	}
+	defer release()
 	if !tgt.Retention.Enabled() {
 		jsonErr(w, http.StatusBadRequest, "no retention policy configured on this target")
 		return
@@ -702,7 +753,13 @@ func (h *Handler) DeleteBackupChain(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusNotFound, "target not found")
 		return
 	}
-	defer h.backupStore.LockTarget(tgt.ID)()
+	unlock, err := h.backupStore.TryLockTarget(tgt.ID)
+	if err != nil {
+		status, code := backupErrorStatus(err)
+		jsonErrCode(w, status, code, err.Error())
+		return
+	}
+	defer unlock()
 	cs := backupstore.NewChainStore(h.cfg.DataDir, tgt.ID)
 
 	// Delete libvirt checkpoints first to release dirty bitmaps.
@@ -806,11 +863,16 @@ func (h *Handler) RestoreBackup(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "filename, run, files, config, or checkpoint is required")
 		return
 	}
-	t, ok := h.backupStore.GetTarget(id)
+	t, release, ok := h.useTarget(w, id)
 	if !ok {
-		jsonErr(w, http.StatusNotFound, "target not found")
 		return
 	}
+	started := false
+	defer func() {
+		if !started {
+			release()
+		}
+	}()
 
 	// op runs the restore with a progress callback. Bulk restores
 	// (a whole run, the config snapshot, explicit files) can take
@@ -887,8 +949,10 @@ func (h *Handler) RestoreBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	started = true
 	go func() {
 		defer safego.Recover("backup_op")
+		defer release()
 		defer h.backupStore.FailJobOnPanic(job.ID)
 		// j is a copy so the response's serialization of `job`
 		// doesn't race with the goroutine's mutations.
@@ -945,6 +1009,7 @@ func (h *Handler) RestoreBackup(w http.ResponseWriter, r *http.Request) {
 //
 //	{
 //	  "filename": "webkvm-host-20260626T152618-...-7be64cc4-....tar.zst",
+//	  "vm":       "7be64cc4-...",         // only PBS: which VM of the run
 //	  "name":     "ubuntu-1-restored",   // optional; default derived
 //	  "pool":     "webkvm-disks"          // optional; default config.DiskPoolName
 //	}
@@ -961,7 +1026,7 @@ func (h *Handler) RestoreBackup(w http.ResponseWriter, r *http.Request) {
 // semantics (moved to the legacy code path) and a new endpoint
 // with import-like semantics was added.
 func selectPBSVMArchive(files []string, suffix, name string) (string, error) {
-	var candidates []string
+	var candidates, names []string
 	for _, file := range files {
 		if !backupstore.ValidBackupFilename(file) || backupstore.RunSuffixFromFilename(file) != suffix {
 			continue
@@ -981,7 +1046,7 @@ func selectPBSVMArchive(files []string, suffix, name string) (string, error) {
 		if vm == "config" || (name != "" && vm != name) {
 			continue
 		}
-		candidates = append(candidates, file)
+		candidates, names = append(candidates, file), append(names, vm)
 	}
 	if len(candidates) == 1 {
 		return candidates[0], nil
@@ -989,7 +1054,34 @@ func selectPBSVMArchive(files []string, suffix, name string) (string, error) {
 	if len(candidates) == 0 {
 		return "", errors.New("no matching VM archive in PBS run")
 	}
-	return "", errors.New("multiple VM archives in PBS run; specify the VM name")
+	return "", &pbsSeveralVMsError{names}
+}
+
+// restorePBSArchive picks the instance to restore. Its new name also selects it
+// when a run holds several, as it did before the vm field existed.
+func restorePBSArchive(files []string, suffix, vm, newName string) (string, error) {
+	file, err := selectPBSVMArchive(files, suffix, vm)
+	var several *pbsSeveralVMsError
+	if errors.As(err, &several) && slices.Contains(several.names, newName) {
+		return selectPBSVMArchive(files, suffix, newName)
+	}
+	return file, err
+}
+
+func pbsPickErr(w http.ResponseWriter, err error) {
+	var several *pbsSeveralVMsError
+	if errors.As(err, &several) {
+		jsonResp(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "restore_pick_vm", "choices": several.names})
+		return
+	}
+	jsonErr(w, http.StatusBadRequest, err.Error())
+}
+
+// pbsSeveralVMsError lists the instances of a PBS run that holds more than one.
+type pbsSeveralVMsError struct{ names []string }
+
+func (e *pbsSeveralVMsError) Error() string {
+	return "multiple VM archives in PBS run; specify the VM name"
 }
 
 func (h *Handler) RestoreAsVM(w http.ResponseWriter, r *http.Request) {
@@ -1004,6 +1096,7 @@ func (h *Handler) RestoreAsVM(w http.ResponseWriter, r *http.Request) {
 	id := chiURLParam(r, "id")
 	var req struct {
 		Filename  string `json:"filename"`
+		VM        string `json:"vm"` // which one, when the backup holds several
 		Name      string `json:"name"`
 		Pool      string `json:"pool"`
 		Network   string `json:"network"`
@@ -1051,11 +1144,17 @@ func (h *Handler) RestoreAsVM(w http.ResponseWriter, r *http.Request) {
 		RAMMB:     req.RAMMB,
 		Autostart: req.Autostart,
 	}
-	t, ok := h.backupStore.GetTarget(id)
+	t, release, ok := h.useTarget(w, id)
 	if !ok {
-		jsonErr(w, http.StatusNotFound, "target not found")
 		return
 	}
+	cleanup := release
+	cleanupInHandler := true
+	defer func() {
+		if cleanupInHandler {
+			cleanup()
+		}
+	}()
 	// ValidBackupFilename also enforces the regex shape, so a
 	// caller can't pass "../../etc/passwd" and have us open
 	// something outside the target's directory.
@@ -1063,43 +1162,56 @@ func (h *Handler) RestoreAsVM(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "invalid filename format")
 		return
 	}
+	doneRun, err := h.backupStore.UseRun(t.ID, req.Filename)
+	if err != nil {
+		status, code := backupErrorStatus(err)
+		jsonErrCode(w, status, code, err.Error())
+		return
+	}
+	releaseTarget := release
+	release = func() { doneRun(); releaseTarget() }
+	cleanup = release
+	withoutWriteTimeout(w) // a remote backup is downloaded before answering
 	sourcePath := filepath.Join(t.Path, req.Filename)
 	sourceFilename := req.Filename
-	cleanup := func() {}
+	staged := func(remove func()) func() { return func() { remove(); release() } }
 	if t.Type == backupstore.TargetPBS {
 		suffix := backupstore.RunSuffixFromFilename(req.Filename)
 		if suffix == "" {
 			jsonErr(w, http.StatusBadRequest, "invalid PBS backup filename")
 			return
 		}
+		// Ask which VM before downloading the run, if its job is still known.
+		for _, j := range h.backupStore.ListJobs(0) {
+			if j.TargetID == t.ID && j.RunSuffix == suffix && len(j.Filenames) > 0 {
+				if _, err := restorePBSArchive(j.Filenames, suffix, req.VM, req.Name); err != nil {
+					pbsPickErr(w, err)
+					return
+				}
+			}
+		}
 		dir, picks, remove, err := backupstore.StagePBSRun(t, suffix, h.cfg.DataDir)
 		if err != nil {
 			jsonErr(w, http.StatusInternalServerError, "stage PBS backup: "+err.Error())
 			return
 		}
-		sourceFilename, err = selectPBSVMArchive(picks, suffix, req.Name)
+		sourceFilename, err = restorePBSArchive(picks, suffix, req.VM, req.Name)
 		if err != nil {
 			remove()
-			jsonErr(w, http.StatusBadRequest, err.Error())
+			pbsPickErr(w, err)
 			return
 		}
 		sourcePath = filepath.Join(dir, sourceFilename)
-		cleanup = remove
+		cleanup = staged(remove)
 	} else if t.Type == backupstore.TargetSFTP || t.Type == backupstore.TargetS3 {
-		staged, _, remove, err := backupstore.StageFileForRestore(t, req.Filename, h.cfg.DataDir)
+		local, _, remove, err := backupstore.StageFileForRestore(t, req.Filename, h.cfg.DataDir)
 		if err != nil {
 			jsonErr(w, http.StatusInternalServerError, "stage remote backup: "+err.Error())
 			return
 		}
-		sourcePath = staged
-		cleanup = remove
+		sourcePath = local
+		cleanup = staged(remove)
 	}
-	cleanupInHandler := true
-	defer func() {
-		if cleanupInHandler {
-			cleanup()
-		}
-	}()
 	fi, err := os.Stat(sourcePath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -1207,6 +1319,11 @@ func (h *Handler) RestoreAsVM(w http.ResponseWriter, r *http.Request) {
 		var warnings []string
 		ierr := h.backupStore.CheckRestoreChecksum(t.ID, sourceFilename, sourcePath)
 		if ierr == nil {
+			var removePlain func()
+			sourcePath, removePlain, ierr = backupstore.PlainArchive(t, sourcePath, h.dataDir())
+			defer removePlain()
+		}
+		if ierr == nil {
 			ierr = backupstore.CheckRestoreArchive(sourcePath, sourceFilename)
 		}
 		if ierr == nil {
@@ -1241,6 +1358,9 @@ func (h *Handler) RestoreAsVM(w http.ResponseWriter, r *http.Request) {
 		j.StageVars = nil
 		j.VMID = uuid
 		j.VMName = resolvedName
+		for _, warning := range warnings {
+			j.Notes = append(j.Notes, backupstore.JobNote{Code: "restore_warning", VMID: uuid, Detail: warning})
+		}
 		j.EndedAt = time.Now().UTC()
 		_ = h.backupStore.UpdateJob(j)
 		if h.audit != nil {
@@ -1267,7 +1387,8 @@ func (h *Handler) RestoreAsVM(w http.ResponseWriter, r *http.Request) {
 // reachable and writable WITHOUT saving it. The body is the same as
 // CreateBackupTarget. For local/NFS/SMB targets it probes the path;
 // for SFTP it actually dials the remote host. Used by the "Test"
-// button in the Add Target dialog.
+// button in the Add Target dialog. A share that WebKVM mounts is mounted
+// somewhere else for a moment.
 func (h *Handler) TestBackupTarget(w http.ResponseWriter, r *http.Request) {
 	if h.backupStore == nil {
 		jsonErr(w, http.StatusServiceUnavailable, "backup store not initialized")
@@ -1278,7 +1399,26 @@ func (h *Handler) TestBackupTarget(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
 		return
 	}
+	// The form of an existing target does not know its secrets.
+	if cur, ok := h.backupStore.GetTarget(req.ID); ok {
+		req.Password = resolvedSecret(&req.Password, cur.Secret.Password)
+		req.SSHKeyPath = resolvedSecret(&req.SSHKeyPath, cur.Secret.SSHKeyPath)
+		req.AccessKey = resolvedSecret(&req.AccessKey, cur.Secret.AccessKey)
+		req.SecretKey = resolvedSecret(&req.SecretKey, cur.Secret.SecretKey)
+		req.EncryptionKey = resolvedSecret(&req.EncryptionKey, cur.Secret.EncryptionKey)
+	}
 	ttype := backupstore.TargetType(req.Type)
+	if share := ttype == backupstore.TargetNFS || ttype == backupstore.TargetSMB; share && strings.TrimSpace(req.Host) != "" {
+		msg, err := backupstore.TestShare(backupstore.Target{
+			Type: ttype, Host: strings.TrimSpace(req.Host), SourceDir: strings.TrimSpace(req.SourceDir),
+			Username: req.Username, Secret: backupstore.TargetSecret{Password: req.Password},
+		})
+		if err != nil {
+			msg = err.Error()
+		}
+		jsonResp(w, http.StatusOK, map[string]any{"ok": err == nil, "message": msg})
+		return
+	}
 	if ttype == backupstore.TargetPBS {
 		t := backupstore.Target{Repository: req.Repository, Namespace: req.Namespace, Fingerprint: req.Fingerprint, AuthID: req.AuthID, BackupID: req.BackupID, Secret: backupstore.TargetSecret{Password: req.Password, EncryptionKey: req.EncryptionKey}}
 		msg, err := backupstore.TestPBS(t)
@@ -1363,12 +1503,16 @@ func (h *Handler) DeleteBackupRun(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "run suffix is required")
 		return
 	}
-	t, ok := h.backupStore.GetTarget(id)
+	t, release, ok := h.useTarget(w, id)
 	if !ok {
-		jsonErr(w, http.StatusNotFound, "target not found")
 		return
 	}
+	defer release()
 	removed, err := h.backupStore.RemoveBackupRun(t, suffix)
+	if errors.Is(err, backupstore.ErrTargetBusy) {
+		jsonErrCode(w, http.StatusConflict, "target_busy", err.Error())
+		return
+	}
 	if err != nil {
 		jsonErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -1387,12 +1531,18 @@ func (h *Handler) DeleteBackupConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chiURLParam(r, "id")
-	t, ok := h.backupStore.GetTarget(id)
+	t, release, ok := h.useTarget(w, id)
 	if !ok {
-		jsonErr(w, http.StatusNotFound, "target not found")
 		return
 	}
-	defer h.backupStore.LockTarget(t.ID)()
+	defer release()
+	unlock, err := h.backupStore.TryLockTarget(t.ID)
+	if err != nil {
+		status, code := backupErrorStatus(err)
+		jsonErrCode(w, status, code, err.Error())
+		return
+	}
+	defer unlock()
 	if err := backupstore.DeleteBackupConfig(t); err != nil {
 		if os.IsNotExist(err) {
 			jsonErr(w, http.StatusNotFound, "config snapshot not found")
@@ -1419,12 +1569,16 @@ func (h *Handler) DeleteBackupFile(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "filename is required")
 		return
 	}
-	t, ok := h.backupStore.GetTarget(id)
+	t, release, ok := h.useTarget(w, id)
 	if !ok {
-		jsonErr(w, http.StatusNotFound, "target not found")
 		return
 	}
+	defer release()
 	if err := h.backupStore.RemoveBackupFile(t, filename); err != nil {
+		if errors.Is(err, backupstore.ErrTargetBusy) {
+			jsonErrCode(w, http.StatusConflict, "target_busy", err.Error())
+			return
+		}
 		// 404 for missing file is more useful to the UI than 500:
 		// the file may have been deleted from another tab, and
 		// the user just wants a quiet refresh.

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -12,7 +11,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
-	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -25,6 +23,7 @@ import (
 	"webkvm/internal/compute/incus"
 	"webkvm/internal/config"
 	"webkvm/internal/configstore"
+	"webkvm/internal/diskstate"
 	"webkvm/internal/events"
 	"webkvm/internal/firewall"
 	"webkvm/internal/ha"
@@ -35,12 +34,15 @@ import (
 	"webkvm/internal/logging"
 	metrics2 "webkvm/internal/metrics"
 	"webkvm/internal/models"
+	"webkvm/internal/netfile"
 	"webkvm/internal/netguard"
 	"webkvm/internal/netstore"
 	"webkvm/internal/nodes"
 	"webkvm/internal/notify"
 	"webkvm/internal/oidc"
+	"webkvm/internal/safego"
 	"webkvm/internal/smart"
+	"webkvm/internal/sysutil"
 	"webkvm/internal/tokens"
 	"webkvm/internal/user"
 	"webkvm/internal/vmsched"
@@ -77,6 +79,11 @@ func tuneRuntimeMemory() {
 }
 
 func main() {
+	// WebKVM starts itself like this to write a file on a share.
+	if len(os.Args) > 1 && os.Args[1] == netfile.Arg {
+		os.Exit(netfile.Main(os.Args[2:]))
+	}
+
 	// version / --version: print the build-time -ldflags version (the
 	// binary is distributed pre-built, not compiled by the installer —
 	// see install.sh) and exit immediately, before any config/libvirt
@@ -306,70 +313,29 @@ func main() {
 		libvirtStartDelay = v
 	}
 
-	if libvirtStartDelay > 0 {
-		logger.Info("libvirt_startup_delay_enabled", "delay_sec", libvirtStartDelay)
-		waitDeadline := time.Now().Add(time.Duration(libvirtStartDelay) * time.Second)
-		for {
-			if err := lv.Open(); err == nil {
-				break
+	// A storage server that is off can hold libvirt back: the web comes up all
+	// the same, and what is missing is prepared in the background.
+	defer lv.Close()
+	diskstate.PoolFolders = lv.PoolFolders
+	startDelay := time.Duration(libvirtStartDelay) * time.Second
+	prepared := make(chan struct{})   // libvirt has what WebKVM needs, or the server stops
+	goAhead := make(chan struct{}, 1) // libvirt is not there
+	go func() {
+		defer close(prepared)
+		defer safego.Recover("prepare_libvirt")
+		lv.Prepare(eventCtx, startDelay, func() {
+			select {
+			case goAhead <- struct{}{}:
+			default:
 			}
-			if time.Now().After(waitDeadline) {
-				break
-			}
-			time.Sleep(500 * time.Millisecond)
-		}
-	} else {
-		_ = lv.Open()
-	}
-
-	if !lv.IsConnected() {
-		logger.Warn("libvirt_connect_failed", "uri", cfg.LibvirtURI)
+		})
+	}()
+	select {
+	case <-prepared:
+	case <-goAhead:
 		logger.Warn("running_in_offline_mode", "note", "VM operations will fail until libvirt is available")
-		// Retry in background with exponential backoff so the backend
-		// recovers automatically when libvirtd becomes available.
-		go retryLibvirtConnect(eventCtx, logger, lv, cfg)
-	} else {
-		logger.Info("libvirt_connected", "uri", cfg.LibvirtURI)
-		defer lv.Close()
-		if libvirtStartDelay > 0 {
-			waitCtx, waitCancel := context.WithTimeout(eventCtx, time.Duration(libvirtStartDelay)*time.Second)
-			_ = lv.WaitForPools(waitCtx, time.Duration(libvirtStartDelay)*time.Second)
-			waitCancel()
-		}
-		lv.EnsureDefaults()
-		// Sweep stale import leftovers (orphan .tmp uploads and OVA
-		// work dirs) from previous runs. The normal import path
-		// cleans up after itself via defer, but a crash or OOM kill
-		// leaves files behind. Anything older than 1 hour is safe
-		// to remove because a successful import finishes in
-		// minutes and any retry would create a new temp file.
-		stats, err := lv.CleanupStaleImports(1 * time.Hour)
-		if err != nil {
-			logger.Warn("stale_import_cleanup_failed", "err", err)
-		} else if stats.TmpFiles > 0 || stats.OvaDirs > 0 {
-			logger.Info("janitor_cleanup_done",
-				"tmp_files", stats.TmpFiles,
-				"ova_dirs", stats.OvaDirs,
-				"bytes_freed", stats.BytesFree,
-				"mb_freed", stats.BytesFree/1024/1024)
-		}
-
-		// CIFS and iSCSI CHAP secret mappings: hydrate the in-memory map from disk
-		// and warn about any secret we know about that's no longer
-		// in libvirt (e.g. after a libvirtd reinstall). Neither
-		// step is fatal — operators can recover via the API.
-		if err := libvirt.LoadCIFSSecrets(lv); err != nil {
-			logger.Warn("cifs_secrets_load_failed", "err", err.Error())
-		}
-		if err := libvirt.VerifyCIFSSecretsConsistency(eventCtx, lv); err != nil {
-			logger.Warn("cifs_secrets_inconsistent", "err", err.Error())
-		}
-		if err := libvirt.LoadCHAPSecrets(lv); err != nil {
-			logger.Warn("chap_secrets_load_failed", "err", err.Error())
-		}
-		if err := libvirt.VerifyCHAPSecretsConsistency(eventCtx, lv); err != nil {
-			logger.Warn("chap_secrets_inconsistent", "err", err.Error())
-		}
+	case <-time.After(startDelay + 10*time.Second):
+		logger.Warn("libvirt_still_preparing", "note", "going on without waiting for it")
 	}
 
 	// Auth manager with the settings store wired in. The store is
@@ -429,10 +395,10 @@ func main() {
 		logger.Error("tokens_store_init_failed", "err", err)
 		os.Exit(1)
 	}
-	authMgr.SetTokenValidator(func(plain string) (string, string, int, error) {
+	authMgr.SetTokenValidator(func(plain string) (auth.TokenIdentity, error) {
 		t, err := tokensStore.Validate(plain)
 		if err != nil {
-			return "", "", 0, err
+			return auth.TokenIdentity{}, err
 		}
 		// The live role from the user store is mandatory: a token minted
 		// while its owner was an admin must not keep admin powers after a
@@ -440,9 +406,9 @@ func main() {
 		// back to the stored role.
 		u, uErr := userStore.Get(t.Username)
 		if uErr != nil {
-			return "", "", 0, uErr
+			return auth.TokenIdentity{}, uErr
 		}
-		return t.Username, u.Role, t.SessionEpoch, nil
+		return auth.TokenIdentity{Username: t.Username, Role: u.Role, SessionEpoch: t.SessionEpoch, Allows: t.Allows, Active: func() bool { return tokensStore.Active(t.ID) }}, nil
 	})
 	// Sweep expired tokens every hour. Best-effort.
 	go func() {
@@ -471,6 +437,8 @@ func main() {
 	// log on shutdown so the last acknowledged entries are never lost to
 	// a buffered write.
 	defer auditLogger.Close()
+	go auditLogger.Forward(eventCtx, func() string { return settingsStore.GetString("audit.syslog_url") },
+		filepath.Join(cfg.DataDir, "audit-forward.json"))
 
 	// Job sweeper: purge finished ISO/appliance jobs older
 	// than 24h on a 5-minute ticker. queued/running jobs are never
@@ -495,6 +463,7 @@ func main() {
 	libvirtPool := libvirt.NewPool(api.ClusterSSHConnURI(sshKeyStore, func() nodes.Transport {
 		return nodes.ParseTransport(settingsStore.GetString("cluster.libvirt_transport"))
 	}))
+	libvirtPool.SetShell(func(n nodes.Node) (libvirt.Shell, error) { return nodes.NewSSHDialer(sshKeyStore, n) })
 	libvirt.SetDefaultPool(libvirtPool)
 	defer libvirtPool.Close()
 
@@ -567,6 +536,7 @@ func main() {
 		logger.Error("backupstore_init_failed", "err", err)
 		os.Exit(1)
 	}
+	liveBackup := libvirtbackup.NewLive(sysutil.DefaultRunner)
 	backupRunner := backupstore.NewRunnerWithIncremental(
 		backupStore,
 		cfg.DataDir,
@@ -598,7 +568,7 @@ func main() {
 		// overlay volumes for each in-scope VM, used to
 		// populate the snapshots/ entries in the per-VM
 		// archive. Optional; nil skips snapshot data.
-		func(id string) ([]backupstore.SnapshotBackup, error) {
+		func(id string) (backupstore.SnapshotSet, error) {
 			return computeBackend.ExportSnapshots(id)
 		},
 		// VMExportSource streams the native LXD export for
@@ -613,8 +583,8 @@ func main() {
 			return res.TotalBytes, xerr
 		},
 		// VMBeginBackup starts a push-mode libvirt backup
-		// (incremental). Wired to libvirtbackup.BeginBackup.
-		libvirtbackup.BeginBackup,
+		// (incremental).
+		liveBackup.Run,
 		// VMListCheckpoints returns checkpoint names for a domain.
 		libvirtbackup.ListCheckpoints,
 		// VMDeleteCheckpoint removes a checkpoint and its bitmap.
@@ -623,6 +593,21 @@ func main() {
 	)
 	backupRunner.SetGuestFSFreeze(func(id string, freeze bool) (int, error) {
 		return lv.FSFreeze(id, freeze)
+	})
+	backupRunner.SetKVMHost(lv)
+	backupRunner.SetLiveCopier(liveBackup, func() {
+		pools, err := lv.ListStoragePools()
+		if err != nil {
+			logger.Warn("backup_leftovers_unchecked", "err", err)
+			return
+		}
+		dirs := make([]string, 0, len(pools))
+		for _, p := range pools {
+			if filepath.IsAbs(p.Path) {
+				dirs = append(dirs, p.Path)
+			}
+		}
+		liveBackup.RemoveLeftovers(dirs)
 	})
 	go backupRunner.Start(eventCtx)
 	logger.Info("backupstore_loaded", "targets", len(backupStore.ListTargets()), "schedules", len(backupStore.ListSchedules()))
@@ -674,6 +659,9 @@ func main() {
 					return nil, err
 				}
 				for _, vm := range vms {
+					if vm.ExpiresAt > 0 && time.Now().Unix() >= vm.ExpiresAt {
+						continue // WebKVM itself shut it down
+					}
 					// Only VMs flagged to autostart count as
 					// "unexpectedly down" — reporting every stopped VM
 					// meant a machine deliberately shut off fired a
@@ -789,6 +777,19 @@ func main() {
 		logger.Info("notify_ready")
 	}
 
+	go func() {
+		<-prepared
+		lv.KeepPools(eventCtx, 4*time.Second, func(pool string, down error) {
+			switch {
+			case notifier == nil:
+			case down != nil:
+				notifier.Record("warning", "Storage pool "+pool+" does not answer", down.Error())
+			default:
+				notifier.Record("info", "Storage pool "+pool+" is back", "Its files can be used again.")
+			}
+		})
+	}()
+
 	// V13-C-04: metric alert state machine (PENDING -> FIRING with
 	// cooldown). Fed by the collector sink, evaluates every sample.
 	alerter := metrics2.NewAlertEngine(cfg.DataDir, notifier, hub)
@@ -812,28 +813,35 @@ func main() {
 	if lv != nil {
 		ipResolver = lv.GetDomainIP
 	}
-	fwMgr := firewall.NewManager(fwStore, ipResolver, cfg.Port, logger)
-	// The reverse proxy lives in server.trusted_cidrs; merge it into the
-	// management networks so 22/8080 stay reachable through NPM.
-	fwMgr.SetManagementCIDRs(settingsStore.GetList("server.trusted_cidrs"))
-	// V13-C-01: host firewall store + Safe Apply. The confirmed host
-	// ruleset is loaded and applied at startup so it survives restarts
-	// and never drifts.
-	fwHostStore := firewall.NewHostStore(cfg.DataDir)
-	if ferr := fwHostStore.Load(); ferr != nil {
-		logger.Warn("firewall_host_load_failed", "err", ferr)
-	}
-	fwMgr.SetHostStore(fwHostStore)
-	// Safe-Apply window follows the firewall.confirm_window_secs
-	// setting live (clamped server-side even though the schema
-	// validates the range too).
-	fwMgr.SetConfirmWindowProvider(func() time.Duration {
-		secs := settingsStore.GetInt("firewall.confirm_window_secs")
-		if secs < 10 || secs > 300 {
-			secs = 30
+	zimaHost := os.Getenv("WEBKVM_ZIMAOS") == "1"
+	var fwMgr *firewall.Manager
+	var fwHostStore *firewall.HostStore
+	if !zimaHost {
+		fwMgr = firewall.NewManager(fwStore, ipResolver, cfg.Port, logger)
+		// The reverse proxy lives in server.trusted_cidrs; merge it into the
+		// management networks so 22/8080 stay reachable through NPM.
+		fwMgr.SetManagementCIDRs(settingsStore.GetList("server.trusted_cidrs"))
+		// V13-C-01: host firewall store + Safe Apply. The confirmed host
+		// ruleset is loaded and applied at startup so it survives restarts
+		// and never drifts.
+		fwHostStore = firewall.NewHostStore(cfg.DataDir)
+		if ferr := fwHostStore.Load(); ferr != nil {
+			logger.Warn("firewall_host_load_failed", "err", ferr)
 		}
-		return time.Duration(secs) * time.Second
-	})
+		fwMgr.SetHostStore(fwHostStore)
+		// Safe-Apply window follows the firewall.confirm_window_secs
+		// setting live (clamped server-side even though the schema
+		// validates the range too).
+		fwMgr.SetConfirmWindowProvider(func() time.Duration {
+			secs := settingsStore.GetInt("firewall.confirm_window_secs")
+			if secs < 10 || secs > 300 {
+				secs = 30
+			}
+			return time.Duration(secs) * time.Second
+		})
+	} else {
+		logger.Info("firewall_disabled_on_zimaos")
+	}
 
 	// Networking (nat/isolated/direct): persisted record of which kind
 	// each WebKVM-created bridge is, and the wiring so a "nat" bridge's
@@ -847,26 +855,40 @@ func main() {
 	}
 	libvirt.SetNetStore(netStore)
 	libvirt.SetNATChecker(firewall.HasNATRuleForBridge)
-	libvirt.SetFirewallReapply(func() error {
-		_, err := fwMgr.Apply()
-		return err
-	})
-	if netStore != nil {
-		fwMgr.SetNATProvider(func() []firewall.NATBridge {
-			var out []firewall.NATBridge
-			for _, rec := range netStore.All() {
-				if rec.Kind == "nat" && rec.CIDR != "" {
-					out = append(out, firewall.NATBridge{Name: rec.Name, CIDR: rec.CIDR})
+	if fwMgr != nil {
+		libvirt.SetFirewallReapply(func() error {
+			_, err := fwMgr.Apply()
+			return err
+		})
+		if netStore != nil {
+			fwMgr.SetNATProvider(func() []firewall.NATBridge {
+				// The installer may make its NAT network after WebKVM starts.
+				libvirt.AdoptInstallerNetwork()
+				var out []firewall.NATBridge
+				for _, rec := range netStore.All() {
+					if rec.Kind == "nat" && rec.CIDR != "" {
+						out = append(out, firewall.NATBridge{Name: rec.Name, CIDR: rec.CIDR})
+					}
 				}
+				return out
+			})
+		}
+		fwMgr.SetGuestNets(func() []firewall.GuestNet {
+			var out []firewall.GuestNet
+			for _, n := range libvirt.GuestNetworks() {
+				out = append(out, firewall.GuestNet{Name: n.Name, NAT: n.Kind == "nat", DHCP: n.DHCP})
 			}
 			return out
 		})
 	}
 
-	if _, ferr := fwMgr.Apply(); ferr != nil {
-		logger.Warn("firewall_apply_failed", "err", ferr)
-	} else {
-		logger.Info("firewall_ready")
+	if !zimaHost {
+		libvirt.KeepNetworks()
+		if _, ferr := fwMgr.Apply(); ferr != nil {
+			logger.Warn("firewall_apply_failed", "err", ferr)
+		} else {
+			logger.Info("firewall_ready")
+		}
 	}
 
 	// V1.4-Fase 0: the ComputeBackend seam. KVM is the only backend; the
@@ -919,9 +941,11 @@ func main() {
 				alerter.Evaluate(vmID, at, m)
 			})
 			// Ensure dedicated Incus container pool exists.
-			if err := incusBackend.EnsureIncusPool(context.Background(), cfg); err != nil {
+			poolCtx, poolCancel := context.WithTimeout(eventCtx, 20*time.Second)
+			if err := incusBackend.EnsureIncusPool(poolCtx, cfg); err != nil {
 				logger.Warn("incus_pool_ensure_failed", "err", err)
 			}
+			poolCancel()
 		}
 	}
 
@@ -981,54 +1005,8 @@ func main() {
 			return be.ShutdownDomain(vmID)
 		}
 		return fmt.Errorf("unknown action %q", action)
-	}, func(nodeID, vmID string, maxKeep int) error {
-		be, err := schedCompute(nodeID)
-		if err != nil {
-			return err
-		}
-		snapName := "auto-" + time.Now().Format("20060102-150405")
-		_, err = be.CreateSnapshot(vmID, models.CreateSnapshotRequest{
-			Name:        snapName,
-			Description: "Automated snapshot by scheduler",
-		})
-		if err != nil {
-			return err
-		}
-		if maxKeep > 0 {
-			snaps, err := be.ListSnapshots(vmID)
-			if err == nil {
-				var autoSnaps []models.Snapshot
-				for _, s := range snaps {
-					if strings.HasPrefix(s.Name, "auto-") {
-						autoSnaps = append(autoSnaps, s)
-					}
-				}
-				sort.Slice(autoSnaps, func(i, j int) bool {
-					return autoSnaps[i].CreationTime < autoSnaps[j].CreationTime
-				})
-				if len(autoSnaps) > maxKeep {
-					toDelete := len(autoSnaps) - maxKeep
-					warned := false
-					for i := 0; i < toDelete; i++ {
-						targetID := autoSnaps[i].ID
-						if targetID == "" {
-							targetID = autoSnaps[i].Name
-						}
-						if _, err := be.DeleteSnapshot(vmID, targetID); err != nil {
-							if errors.Is(err, compute.ErrSnapshotHasChildren) {
-								if !warned {
-									logger.Warn("auto_snapshot_retention_blocked", "vm", vmID, "reason", "external chain cannot be trimmed without blockcommit")
-									warned = true
-								}
-							} else {
-								logger.Warn("auto_snapshot_delete_failed", "vm", vmID, "snapshot", targetID, "err", err)
-							}
-						}
-					}
-				}
-			}
-		}
-		return nil
+	}, func(nodeID string) (vmsched.Snapshotter, error) {
+		return schedCompute(nodeID)
 	}, logger)
 	vmScheduler.Start()
 	logger.Info("vmsched_ready")
@@ -1056,9 +1034,21 @@ func main() {
 		if n := jail.ReapplyBans(); n > 0 {
 			logger.Info("jail_bans_restored", "count", n)
 		}
+		if fwMgr != nil {
+			fwMgr.SetBanProvider(func() []firewall.Ban {
+				var out []firewall.Ban
+				for _, b := range jail.ListBanned() {
+					out = append(out, firewall.Ban{IP: b.IP, Until: b.ExpiresAt, WebOnly: b.Jail == "webkvm"})
+				}
+				return out
+			})
+		}
 		go ha.WatchClusterJail(eventCtx, "/etc/corosync/corosync.conf", jail, func(err error) {
 			logger.Warn("jail_cluster_sync_failed", "err", err)
 		})
+	}
+	if !zimaHost {
+		go fwMgr.WatchAddresses(eventCtx, 5*time.Second)
 	}
 	if notifier != nil {
 		jail.SetAlertFunc(func(level, subject, msg string) {
@@ -1070,6 +1060,16 @@ func main() {
 	(&ha.FencingCollector{DataDir: cfg.DataDir, Logger: logger,
 		Enabled: func() bool { return settingsStore.GetBool("modules.cluster_ha") }}).Start(eventCtx)
 
+	if notifier != nil {
+		watcher := &ha.ClusterWatcher{
+			DataDir: cfg.DataDir, Self: nodes.LocalHostname(), Logger: logger,
+			Enabled: func() bool { return settingsStore.GetBool("modules.cluster_ha") },
+			CPGroup: func() string { return settingsStore.GetString("ha.cp_group") },
+			Notify:  func(level, subject, message string) { notifier.Record(level, subject, message) },
+		}
+		go watcher.Run(eventCtx, 30*time.Second)
+	}
+
 	go jail.Janitor(eventCtx)
 	go jail.StartSSHWatcher(eventCtx)
 
@@ -1077,7 +1077,11 @@ func main() {
 	var smartAlertFn smart.AlertFunc
 	if notifier != nil {
 		smartAlertFn = func(level, subject, msg string) {
-			notifier.Record(level, subject, msg)
+			// Failures are reported by the alert engine (StorageHealth above);
+			// from here they would arrive twice.
+			if level != "critical" {
+				notifier.Record(level, subject, msg)
+			}
 		}
 	}
 	smartWatcher := smart.NewWatcher(24*time.Hour, smartAlertFn, logger)
@@ -1117,6 +1121,12 @@ func main() {
 	} else if len(changed) > 0 {
 		logger.Info("mount_units_reconciled", "units", changed)
 	}
+
+	go api.RunVMExpiry(eventCtx, computeBackend, settingsStore, func(level, subject, message string) {
+		if notifier != nil {
+			notifier.Record(level, subject, message)
+		}
+	})
 
 	router := api.NewRouter(cfg, lv, computeBackend, authMgr, globalRateLimiter, loginLimiter, jail, userStore, hub, metrics, hostMetrics, auditLogger, settingsStore, tokensStore, nodesReg, backupStore, backupRunner, notifier, fwStore, fwMgr, vmSchedStore, vmScheduler, workloadStarter, hostSchedStore, hostScheduler, metricHist, alerter, incusMetrics)
 
@@ -1292,57 +1302,6 @@ func main() {
 		logger.Warn("ratelimit_flush_failed", "err", err)
 	}
 	logger.Info("server_stopped")
-}
-
-// retryLibvirtConnect attempts to establish the libvirt connection in the
-// background with exponential backoff (10s → 20s → 40s → 60s cap). Once
-// connected it runs EnsureDefaults, stale-import cleanup, and CIFS secret
-// loading — the same initialisation the main path performs when the initial
-// lv.Open() succeeds. Stops when ctx is cancelled (server shutdown).
-func retryLibvirtConnect(ctx context.Context, logger *slog.Logger, lv *libvirt.Connector, cfg *config.Config) {
-	backoff := 10 * time.Second
-	maxBackoff := 60 * time.Second
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(backoff):
-			if err := lv.Open(); err != nil {
-				logger.Warn("libvirt_retry_failed", "backoff", backoff.String(), "err", err)
-				backoff *= 2
-				if backoff > maxBackoff {
-					backoff = maxBackoff
-				}
-				continue
-			}
-			logger.Info("libvirt_reconnected", "uri", cfg.LibvirtURI)
-			lv.EnsureDefaults()
-
-			stats, err := lv.CleanupStaleImports(1 * time.Hour)
-			if err != nil {
-				logger.Warn("stale_import_cleanup_failed", "err", err)
-			} else if stats.TmpFiles > 0 || stats.OvaDirs > 0 {
-				logger.Info("janitor_cleanup_done",
-					"tmp_files", stats.TmpFiles,
-					"ova_dirs", stats.OvaDirs,
-					"bytes_freed", stats.BytesFree,
-					"mb_freed", stats.BytesFree/1024/1024)
-			}
-			if err := libvirt.LoadCIFSSecrets(lv); err != nil {
-				logger.Warn("cifs_secrets_load_failed", "err", err.Error())
-			}
-			if err := libvirt.VerifyCIFSSecretsConsistency(ctx, lv); err != nil {
-				logger.Warn("cifs_secrets_inconsistent", "err", err.Error())
-			}
-			if err := libvirt.LoadCHAPSecrets(lv); err != nil {
-				logger.Warn("chap_secrets_load_failed", "err", err.Error())
-			}
-			if err := libvirt.VerifyCHAPSecretsConsistency(ctx, lv); err != nil {
-				logger.Warn("chap_secrets_inconsistent", "err", err.Error())
-			}
-			return
-		}
-	}
 }
 
 // perIPLimitExempt returns the netguard exemption for the per-IP

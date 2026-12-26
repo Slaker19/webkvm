@@ -24,6 +24,8 @@ import (
 	"webkvm/internal/backupstore"
 	"webkvm/internal/compute"
 	"webkvm/internal/logging"
+	"webkvm/internal/models"
+	"webkvm/internal/netfile"
 	"webkvm/internal/safego"
 	"webkvm/internal/sysutil"
 )
@@ -140,6 +142,27 @@ type PoolDiskInfo struct {
 	UsedPct    float64 `json:"used_pct"`
 }
 
+func statusPoolUsage(pools []models.StoragePool, statPath func(string, time.Duration) (netfile.Info, error)) (result []PoolDiskInfo) {
+	// A disconnected mount can block statfs indefinitely. Share one budget
+	// across all pools and never probe a pool already known to be down.
+	deadline := time.Now().Add(400 * time.Millisecond)
+	for _, p := range pools {
+		info := PoolDiskInfo{Name: p.Name, Path: p.Path}
+		if left := time.Until(deadline); left > 0 && p.Path != "" && p.State != "unavailable" {
+			if stat, err := statPath(p.Path, left); err == nil {
+				info.TotalBytes = stat.Total()
+				info.FreeBytes = min(stat.Free(), info.TotalBytes)
+				info.UsedBytes = info.TotalBytes - info.FreeBytes
+				if info.TotalBytes > 0 {
+					info.UsedPct = float64(info.UsedBytes) * 100 / float64(info.TotalBytes)
+				}
+			}
+		}
+		result = append(result, info)
+	}
+	return result
+}
+
 func (h *Handler) SystemStatus(w http.ResponseWriter, r *http.Request) {
 	hostname, err := os.Hostname()
 	if err != nil {
@@ -170,19 +193,7 @@ func (h *Handler) SystemStatus(w http.ResponseWriter, r *http.Request) {
 
 	// Pool disk usage.
 	pools, _ := h.compute.ListStoragePools()
-	for _, p := range pools {
-		info := PoolDiskInfo{Name: p.Name, Path: p.Path}
-		var stat syscall.Statfs_t
-		if err := syscall.Statfs(p.Path, &stat); err == nil {
-			info.TotalBytes = stat.Blocks * uint64(stat.Bsize)
-			info.FreeBytes = stat.Bavail * uint64(stat.Bsize)
-			info.UsedBytes = info.TotalBytes - info.FreeBytes
-			if info.TotalBytes > 0 {
-				info.UsedPct = float64(info.UsedBytes) * 100 / float64(info.TotalBytes)
-			}
-		}
-		si.Pools = append(si.Pools, info)
-	}
+	si.Pools = statusPoolUsage(pools, netfile.Stat)
 
 	// Update check (best-effort, short timeout).
 	si.checkUpdate(r.Context(), http.DefaultClient, h.cfg.RepoDir)
@@ -528,7 +539,7 @@ func (h *Handler) backupMountCandidate() string {
 // by invoking /usr/local/bin/webkvm-backup.sh. The script writes a
 // JSON line to stdout describing the result; we parse it and
 // return it to the caller. Long-running: a 50GB /opt/webkvm can
-// take 5-10 minutes, so we use a 30-minute timeout.
+// take 5-10 minutes.
 //
 // Requires root (the script writes to /mnt/webkvm-backup, which
 // is mounted as root). Admin-only via the route middleware.
@@ -537,7 +548,8 @@ func (h *Handler) SystemBackup(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusForbidden, "backup requires the backend to run as root")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
+	withoutWriteTimeout(w)
+	ctx, cancel := context.WithTimeout(r.Context(), sysutil.DiskTimeout)
 	defer cancel()
 
 	out, err := backupRunner(ctx, h.backupMountCandidate())
@@ -744,6 +756,7 @@ func (h *Handler) ApplyLiveSettings(w http.ResponseWriter, r *http.Request) {
 			"metrics.prometheus_enabled", "metrics.allow_unauthenticated",
 			"incus.allowed_profiles",
 			"alerts.webhook_secret",
+			"audit.syslog_url",
 			"ha.fence_pve_enabled", "ha.fence_pve_endpoint", "ha.fence_pve_token_id",
 			"ha.fence_pve_token_secret", "ha.fence_pve_node", "ha.fence_pve_host_map",
 			"ha.fence_pve_insecure_tls",

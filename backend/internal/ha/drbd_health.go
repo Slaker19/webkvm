@@ -69,8 +69,51 @@ func ProbeDRBD(ctx context.Context, runner sysutil.CommandRunner, localNode stri
 	if err != nil {
 		return DRBDHealth{Healthy: true, Issues: []DRBDIssue{}}
 	}
-	issues := ParseDRBDConnections(string(out), localNode)
+	issues := ParseDRBDConnections(nameDRBDPeers(ctx, runner, string(out), localNode), localNode)
+	if anonymousPeerRE.Match(out) {
+		// DRBD 8.4: a resource has one connection, and drbdadm refuses RES:PEER.
+		for _, issue := range issues {
+			for i := range issue.RepairSteps {
+				cmd, _, _ := strings.Cut(issue.RepairSteps[i].Command, issue.Resource+":")
+				if cmd != issue.RepairSteps[i].Command {
+					cmd += issue.Resource
+				}
+				issue.RepairSteps[i].Command, issue.RepairCommands[i] = cmd, cmd
+			}
+		}
+	}
 	return DRBDHealth{Healthy: len(issues) == 0, Issues: issues}
+}
+
+const anonymousPeer = "peer"
+
+var anonymousPeerRE = regexp.MustCompile(`(?m)^(\s+)` + anonymousPeer + `( connection:.*)$`)
+
+// nameDRBDPeers puts the name of the other node in the output of `drbdsetup
+// status`. DRBD 8.4, the one in the Debian and Ubuntu kernels, calls it "peer".
+func nameDRBDPeers(ctx context.Context, runner sysutil.CommandRunner, text, local string) string {
+	lines := strings.Split(text, "\n")
+	res := ""
+	for i, line := range lines {
+		if f := strings.Fields(line); len(f) > 0 && strings.HasPrefix(line, f[0]) {
+			res = f[0]
+			continue
+		}
+		m := anonymousPeerRE.FindStringSubmatch(line)
+		if m == nil || !drbdResourceRE.MatchString(res) {
+			continue
+		}
+		var others []string
+		for _, host := range drbdHosts(ctx, runner, res) {
+			if !sameHostName(host, local) {
+				others = append(others, host)
+			}
+		}
+		if len(others) == 1 {
+			lines[i] = m[1] + others[0] + m[2]
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 type drbdPeer struct {

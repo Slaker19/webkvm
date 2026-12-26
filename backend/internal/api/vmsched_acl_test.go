@@ -71,9 +71,7 @@ func setupSchedHandler(t *testing.T, be *fakeSchedBackend, perms *models.UserPer
 	schedStore := vmsched.NewStore(dir)
 	scheduler := vmsched.NewScheduler(schedStore, func(nodeID, vmID, action string) error {
 		return nil
-	}, func(nodeID, vmID string, maxKeep int) error {
-		return nil
-	}, nil)
+	}, nil, nil)
 
 	h := &Handler{
 		userStore: us,

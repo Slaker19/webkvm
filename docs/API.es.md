@@ -27,16 +27,11 @@ WebKVM admite tres mecanismos de autenticación según el tipo de cliente:
 
 ### 1. Autenticación y Cuentas
 
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:7c200bd3a61ef4f0d62191a2f88535453c3bc5c54927f3bf4398187a85addc78 -->
-
 #### `POST /api/auth/login`
 Inicia sesión y genera las cookies o el token JWT.
 
 El inicio de sesión con contraseña y los pasos finales de MFA y de llave de acceso requieren `Content-Type: application/json`. Los clientes de navegador usan el mismo origen que el servidor o un origen HTTP(S) exacto configurado en `CORS_ORIGIN`; los comodines no autorizan el inicio de sesión. Los clientes de línea de comandos pueden omitir la cabecera `Origin`.
 
-<!-- /coderabbit-ai-generated:v1 -->
 - **Cuerpo de la Petición**:
   ```json
   {
@@ -125,11 +120,11 @@ Crea una nueva máquina virtual KVM o un contenedor Incus.
   - Mover entre hipervisores (un pool de libvirt ⇄ un pool de Incus) se rechaza por diseño: exporta y vuelve a importar.
 
 #### Metadatos de la Instancia
-- `PUT /api/vms/{id}/meta` — Actualiza alias, notas, portada, grupos, propietario y las marcas `template` / `shared`.
+- `PUT /api/vms/{id}/meta` — Actualiza alias, notas, portada, grupos, propietario y las marcas `template` / `shared`. `protected` (bool) rechaza el borrado con `409 vm_protected`; `expires_at` (segundos Unix, `0` = nunca) apaga la instancia en ese momento.
   - `"shared": true` en una plantilla la hace visible e instanciable por **todos** los usuarios, saltándose el alcance por propietario, grupo y etiquetas. **Solo administradores.** Cada instanciación copia el disco completo de la plantilla. Los clones nunca heredan la marca.
 
 #### Hardware y Dispositivos
-- `GET /api/vms/{id}` — Detalle completo de la instancia; `PATCH /api/vms/{id}` actualiza vCPU, RAM, modelo/topología de CPU, firmware y ajustes de disco.
+- `GET /api/vms/{id}` — Detalle completo de la instancia; `PATCH /api/vms/{id}` actualiza vCPU, RAM, modelo/topología de CPU, firmware y ajustes de disco. `firmware` y `secure_boot` necesitan la VM apagada (409 `firmware_running`), y Secure Boot necesita UEFI con el chipset Q35 (400 `secure_boot_needs_uefi`).
 - `GET`/`POST /api/vms/{id}/boot` — Leer o fijar el dispositivo de arranque (solo `disk`, `cdrom` o `network`; cualquier otro valor se rechaza).
 - `GET`/`POST`/`DELETE /api/vms/{id}/networks[/{mac}]` — Listar, añadir, editar (`PATCH`) o quitar interfaces de red. `GET /api/vms/{id}/vlan-support` indica si el bridge subyacente acepta etiquetas VLAN.
 - `POST /api/vms/{id}/usb` y `DELETE /api/vms/{id}/usb/{vendorId}/{productId}` — Conectar y desconectar un dispositivo USB del host. **Solo administradores.**
@@ -282,6 +277,7 @@ de **Safe-Apply** que no te puede dejar fuera.
 
 - `GET`/`POST /api/backup/targets` — Listar o crear un destino (carpeta local, montaje NFS/SMB, SFTP, S3 o `pbs` para Proxmox Backup Server).
   - **Destinos `pbs`**: aceptan `repository` (`user@realm@host:datastore`), los campos opcionales `namespace`, `fingerprint`, `auth_id` y `backup_id` (por defecto `webkvm`), además de `password` y `encryption_key` de solo escritura (nunca se devuelven en `GET`). Requiere `proxmox-backup-client` en el host; sube archivos `.pxar` desde el staging de la ejecución, los restaura por snapshot y borra snapshots sueltos con `snapshot forget` (nunca un prune de grupo). No soporta modo incremental (se rechaza con `400`) y la verificación la ejecuta el servidor PBS (`GET /api/backup/targets/{id}/verify` devuelve `400`).
+  - **Resto de destinos**: `encryption_key` (solo escritura, 12 caracteres o más) cifra los archivos; `clear_encryption: true` deja de hacerlo. La respuesta solo dice `encrypted`.
 - `PUT`/`DELETE /api/backup/targets/{id}` — Actualizar o eliminar un destino; `DELETE /api/backup/targets/{id}/config` borra solo su archivo de configuración almacenado.
 - `POST /api/backup/targets/test` — Validar conectividad y permisos de escritura antes de guardar (para `pbs`, comprueba el acceso al repositorio con `proxmox-backup-client`).
 - `POST /api/backup/targets/{id}/run` — Lanzar una copia; devuelve el identificador del trabajo.
@@ -291,6 +287,8 @@ de **Safe-Apply** que no te puede dejar fuera.
 - `POST /api/backup/targets/{id}/restore-as-vm` — Reimportar un archivo como una VM nueva.
 - `DELETE /api/backup/targets/{id}/runs/{suffix}` — Borrar una ejecución completa.
 - `GET`/`POST /api/backup/schedules`, `PUT`/`DELETE /api/backup/schedules/{id}` — Programaciones cron con retención conservar-últimos / conservar-días.
+- `POST /api/backup/browse` — `{target_id, filename, vm?}` abre una copia para leer ficheros; responde `202` con el `id` de la sesión. Consulta `GET /api/backup/browse/{id}` hasta que `state` sea `ready` (o `failed`, con un `code`).
+- `GET /api/backup/browse/{id}/files?path=/etc` lista una carpeta y `GET …/download?path=` envía un fichero, o una carpeta como `.tar`; `DELETE /api/backup/browse/{id}` la cierra. Dos copias abiertas como máximo, cerradas tras 30 minutos sin uso.
 - `GET /api/backup/jobs` y `GET /api/vms/{id}/backup/jobs` — Historial de ejecuciones, global o por instancia.
 - `POST /api/vms/{id}/backup` — Copiar una única instancia a un destino concreto; `GET /api/vms/{id}/backup/targets` lista los destinos válidos.
 
@@ -307,7 +305,7 @@ copia de configuración.
 - `GET /api/users/{username}/usage` y `GET /api/users/me/usage` — Consumo actual frente a la cuota (número de VMs, vCPU, RAM, disco).
 - `PUT /api/users/me/password` — Cambiar la propia contraseña; aplica la política de contraseñas y limpia la marca `must_change_password`.
 - `GET`/`POST`/`PUT`/`DELETE /api/groups[/{name}]` — Gestionar los grupos usados para el alcance de las ACL.
-- `GET`/`POST /api/tokens` — Listar o emitir tokens de API (`wvmb_…`, se devuelven una sola vez, se guardan como hash SHA-256, caducidad de 30 días por defecto).
+- `GET`/`POST /api/tokens` — Listar o emitir tokens de API (`wvmb_…`, se devuelven una sola vez, se guardan como hash SHA-256, caducidad de 30 días por defecto). `scopes` limita el token a uno o varios de `read`, `metrics`, `power`, `vms`, `backup`; sin él puede todo lo que puede su dueño. Lo que quede fuera responde `403 token_scope`.
 - `POST /api/tokens/{id}/revoke` y `DELETE /api/tokens/{id}` — Revocar de inmediato (se persiste en `revoked.json`) o borrar el registro.
 
 Las cuotas cubren vCPU/RAM de las instancias **en ejecución** y el disco de
@@ -322,6 +320,7 @@ de pool por diseño.
 - `GET`/`POST /api/cloudinit/snippets` — Listar o crear snippets de user-data reutilizables.
 - `GET`/`PUT`/`DELETE /api/cloudinit/snippets/{id}` — Gestionar un snippet.
 - `POST /api/cloudinit/preview` — Renderizar el user-data NoCloud final de un conjunto de valores sin crear nada.
+- Al crear una instancia, `snippet_ids` y `custom_user_data` se combinan con el documento de WebKVM: las listas se suman y, en lo demás, manda lo último. Un `#cloud-config` que no sea YAML válido devuelve `400` antes de crear nada.
 
 ---
 
@@ -346,7 +345,7 @@ de pool por diseño.
 - `GET`/`PUT /api/settings` — Leer o escribir la configuración del servidor; `GET /api/settings/schema` describe cada campo, `POST /api/settings/apply-live` aplica lo que puede cambiar sin reiniciar y `POST /api/settings/reset` restaura los valores por defecto.
 - `GET`/`PUT /api/notify/config`, `GET /api/notify/events`, `POST /api/notify/test` — Canales de notificación por webhook/SMTP, lista de eventos suscribibles y envío de prueba.
 - `GET`/`POST`/`PUT`/`DELETE /api/nodes[/{id}]` — Registro de nodos remotos para vistas multi-host.
-- `GET /api/audit` — Registros de auditoría paginados y más recientes primero, sobre el log activo y los rotados; `GET /api/audit/export` los exporta para archivado. **Solo administradores.**
+- `GET /api/audit` — Registros de auditoría paginados y más recientes primero, sobre el log activo y los rotados; `GET /api/audit/export` los exporta para archivado. `GET /api/audit/forward` dice cómo va la copia a syslog (`audit.syslog_url`). **Solo administradores.**
 - `GET /api/alerts/active`, `GET /api/tags`, `GET /api/jobs/{id}` — Alertas activas, lista global de etiquetas y consulta genérica de trabajos.
 
 ---

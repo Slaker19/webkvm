@@ -5,6 +5,7 @@
   import Spinner from '$lib/components/Spinner.svelte';
   import ProgressBar from '$lib/components/ProgressBar.svelte';
   import { t } from '$lib/i18n.svelte.js';
+  import { onOpen } from '$lib/utils/onOpen.svelte.js';
 
   let {
     open = $bindable(false),
@@ -20,24 +21,31 @@
   let file = $state(null);
   let name = $state('');
   let pool = $state('');
-  let network = $state('');
+  let network = $state(null); // '' is the one that the file says, null that nobody has chosen
   let netMode = $state('keep');
   let netIp = $state('');
   let netGw = $state('');
   let keepMac = $state(false);
 
-  $effect(() => {
-    if (open) {
+  onOpen(
+    () => open,
+    () => {
       file = null;
       name = '';
-      pool = pools[0]?.name || '';
-      network = networks[0]?.name || '';
+      pool = '';
+      network = null;
     }
+  );
+
+  $effect(() => {
+    if (!pools.some((p) => p.name === pool)) pool = pools[0]?.name || '';
+    if (networks.length && network !== '' && !networks.some((n) => n.name === network))
+      network = networks[0].name;
   });
 
   function handleSubmit() {
     if (!file || importing) return;
-    onImport({ file, name, pool, network, netMode, netIp, netGw, keepMac });
+    onImport({ file, name, pool, network: network || '', netMode, netIp, netGw, keepMac });
   }
 </script>
 

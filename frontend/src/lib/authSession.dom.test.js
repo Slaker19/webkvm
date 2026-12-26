@@ -35,6 +35,78 @@ afterEach(() => {
 
 const lastReason = () => nav.calls.at(-1)?.opts?.query?.reason ?? null;
 
+describe('request time limit', () => {
+  afterEach(() => vi.useRealTimers());
+
+  // A server that accepts the connection and never answers.
+  const hang = () =>
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        (_url, { signal }) =>
+          new Promise((_resolve, reject) => {
+            signal.addEventListener('abort', () => reject(new DOMException('x', 'AbortError')));
+          })
+      )
+    );
+
+  it('gives up on a read, and leaves a long change alone', async () => {
+    vi.useFakeTimers();
+    hang();
+    const outcome = (promise) => {
+      const state = { error: null };
+      promise.catch((err) => (state.error = err));
+      return state;
+    };
+    const read = outcome(api.listNodes());
+    const change = outcome(api.createToken('x', 1));
+    const slowRead = outcome(api.verifyBackup('t', 'f'));
+    const disks = [
+      api.deleteSnapshot('vm', 's'),
+      api.migrateVM('vm', 'a', 'b'),
+      api.restoreAsVM('t', {}),
+      api.exportToPveSource({}),
+      api.systemBackup(),
+    ].map(outcome);
+    await vi.advanceTimersByTimeAsync(121_000);
+    expect(read.error).toMatchObject({ code: 'timeout', status: 0 });
+    expect(change.error).toBeNull();
+    expect(slowRead.error).toBeNull();
+    await vi.advanceTimersByTimeAsync(31 * 60_000);
+    expect(change.error).toMatchObject({ code: 'timeout' });
+    expect(slowRead.error).toMatchObject({ code: 'timeout' });
+    await vi.advanceTimersByTimeAsync(12 * 60 * 60_000);
+    expect(disks.map((d) => d.error)).toEqual(disks.map(() => null));
+  });
+
+  it('follows a job for as long as it runs', async () => {
+    vi.useFakeTimers();
+    const started = Date.now();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        json(200, { id: 'j', status: Date.now() - started < 5 * 60 * 60_000 ? 'running' : 'done' })
+      )
+    );
+    let ended = false;
+    const job = api.waitJob('j', { delay: 60_000 }).then(() => (ended = true));
+    await vi.advanceTimersByTimeAsync(4 * 60 * 60_000);
+    expect(ended).toBe(false);
+    await vi.advanceTimersByTimeAsync(2 * 60 * 60_000);
+    await job;
+  });
+
+  it('clears its timer once the server answers', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => json(200, { nodes: [] }))
+    );
+    await api.listNodes();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
 describe('401 handling', () => {
   it('routes VM detail requests to the node in the current detail URL', async () => {
     window.location.hash = '#/vms/vm-1?tab=history&node=arch';
@@ -131,6 +203,57 @@ describe('401 handling', () => {
     await settle();
     expect(auth.status).toBe('out');
     expect(lastReason()).toBe(null);
+  });
+
+  it('revalidate picks up a role changed on the server', async () => {
+    auth.setSession('ana', 'admin');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => json(200, { username: 'ana', role: 'viewer', avatar: '' }))
+    );
+    await auth.revalidate();
+    expect(auth.role).toBe('viewer');
+    expect(auth.isAdmin()).toBe(false);
+    expect(localStorage.getItem('role')).toBe('viewer');
+    expect(auth.status).toBe('in');
+  });
+
+  it('revalidate keeps the session when the server is unreachable', async () => {
+    auth.setSession('ana', 'admin');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.reject(new TypeError('network down')))
+    );
+    await auth.revalidate();
+    expect(auth.role).toBe('admin');
+    expect(auth.status).toBe('in');
+  });
+
+  it('revalidate signs out a revoked session', async () => {
+    auth.setSession('ana', 'admin');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => json(401, { error: 'session revoked, please log in again' }))
+    );
+    await auth.revalidate();
+    await settle();
+    expect(auth.status).toBe('out');
+    expect(lastReason()).toBe('session_expired');
+  });
+
+  it('a late revalidate answer does not bring back a closed session', async () => {
+    auth.setSession('ana', 'admin');
+    let answer;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => new Promise((resolve) => (answer = resolve)))
+    );
+    const pending = auth.revalidate();
+    auth.onUnauthorized();
+    answer(await json(200, { username: 'ana', role: 'admin' }));
+    await pending;
+    expect(auth.status).toBe('out');
+    expect(auth.user).toBe('');
   });
 
   it('waitJob resolves on both done and completed status', async () => {

@@ -7,6 +7,7 @@
   import Icon from '$lib/components/Icon.svelte';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
+  import { expiryState, localInputToUnix, unixToLocalInput } from '$lib/utils/expiry.js';
   import RemoteUnsupportedNotice from '$lib/components/RemoteUnsupportedNotice.svelte';
 
   let {
@@ -21,7 +22,17 @@
     unsupported = false,
     node = null,
     nodeName = '',
+    // expiresAt: unix seconds, 0 = never. saveExpiry(seconds) persists it.
+    expiresAt = 0,
+    expirySaving = false,
+    expiryLocked = false,
+    saveExpiry = () => {},
   } = $props();
+
+  let expiryInput = $derived(unixToLocalInput(expiresAt));
+  const expirySeconds = $derived(localInputToUnix(expiryInput));
+  const expired = $derived(expiryState(expiresAt) === 'expired');
+  const nowInput = unixToLocalInput(Math.floor(Date.now() / 1000));
 </script>
 
 <BlockCard bid="schedule" title={t('vmDetail.scheduleTitle')} anchor="schedule">
@@ -138,5 +149,47 @@
     <Button size="sm" onclick={saveSchedule} disabled={schedSaving}>
       {#if schedSaving}<Spinner size="xs" color="text-white" />{:else}{t('common.save')}{/if}
     </Button>
+
+    <div class="mt-6 pt-4 border-t border-border space-y-2" data-testid="vm-expiry">
+      <label
+        for="vm-expiry-input"
+        class="flex items-center gap-2 text-xs font-semibold text-foreground"
+      >
+        <Icon
+          name="calendarClock"
+          size={14}
+          class={expired ? 'text-destructive' : 'text-warning'}
+        />
+        {t('vmDetail.expiryTitle')}
+      </label>
+      <p class="text-xs text-muted-foreground">
+        {expiryLocked ? t('apiErrors.expiryHaManaged') : t('vmDetail.expiryHint')}
+      </p>
+      <div class="flex flex-wrap items-center gap-2">
+        <Input
+          id="vm-expiry-input"
+          type="datetime-local"
+          min={nowInput}
+          bind:value={expiryInput}
+          disabled={expirySaving || expiryLocked}
+          class="!h-8 w-auto tnum text-xs"
+        />
+        <Button
+          size="sm"
+          onclick={() => saveExpiry(expirySeconds)}
+          disabled={expirySaving || expiryLocked || !expirySeconds || expirySeconds === expiresAt}
+        >
+          {t('common.save')}
+        </Button>
+        {#if expiresAt > 0}
+          <Button size="sm" variant="outline" onclick={() => saveExpiry(0)} disabled={expirySaving}>
+            {t('vmDetail.expiryRemove')}
+          </Button>
+        {/if}
+      </div>
+      {#if expired}
+        <p class="text-xs text-destructive" role="status">{t('vmDetail.expiryPassed')}</p>
+      {/if}
+    </div>
   {/if}
 </BlockCard>

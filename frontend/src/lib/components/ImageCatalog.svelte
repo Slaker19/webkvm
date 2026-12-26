@@ -42,7 +42,7 @@
 
   function formatRam(mb) {
     if (!mb) return '2 GB';
-    return mb >= 1024 ? `${(mb / 1024).toFixed(0)} GB` : `${mb} MB`;
+    return mb >= 1024 ? `${+(mb / 1024).toFixed(1)} GB` : `${mb} MB`;
   }
 
   function resetFilters() {

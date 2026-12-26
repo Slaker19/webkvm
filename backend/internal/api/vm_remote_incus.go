@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strings"
 
-	"webkvm/internal/cloudinit"
 	"webkvm/internal/compute"
 	"webkvm/internal/models"
 	"webkvm/internal/nodes"
@@ -37,11 +36,11 @@ func (h *Handler) createRemoteIncusVM(w http.ResponseWriter, r *http.Request, re
 			jsonErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if err := (cloudinit.Config{
-			User: req.CloudInit.User, Password: req.CloudInit.Password,
-			SSHKey: req.CloudInit.SSHKey, Hostname: req.CloudInit.Hostname,
-			CustomUserData: req.CloudInit.CustomUserData, SnippetID: req.CloudInit.SnippetID,
-		}).Validate(); err != nil {
+		err := h.checkCloudInit(*req.CloudInit)
+		if err == nil {
+			err = h.resolveUserData(req.CloudInit)
+		}
+		if err != nil {
 			jsonErr(w, http.StatusBadRequest, err.Error())
 			return
 		}

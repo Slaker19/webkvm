@@ -23,6 +23,10 @@ const (
 	ptyPasswordPrompt        = "Password:"
 )
 
+// DiskTimeout bounds the work on a whole disk (copy, convert, archive). It is
+// there for what hangs: several terabytes take many hours.
+const DiskTimeout = 24 * time.Hour
+
 // CommandRunner abstracts host command execution for testability and safety.
 type CommandRunner interface {
 	Run(ctx context.Context, name string, args ...string) ([]byte, error)
@@ -60,14 +64,54 @@ func (r *OSCommandRunner) Run(ctx context.Context, name string, args ...string) 
 	// All callers pass a hard-coded command
 	// name and separate argv entries; this wrapper never invokes a shell.
 	cmd := exec.CommandContext(ctx, name, args...)
-	return cmd.CombinedOutput()
+	return atMost(ctx, cmd, cmd.CombinedOutput)
+}
+
+// Stdout runs a command and returns only its standard output, for those whose
+// output is parsed.
+func Stdout(ctx context.Context, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	return atMost(ctx, cmd, cmd.Output)
+}
+
+// killWait is how long a command that was killed may take to be gone.
+const killWait = 3 * time.Second
+
+// atMost runs cmd and, once ctx is done, does not wait for it: a process that
+// needs a server that is off may not even die when it is killed.
+func atMost(ctx context.Context, cmd *exec.Cmd, run func() ([]byte, error)) ([]byte, error) {
+	cmd.WaitDelay = killWait
+	type result struct {
+		out []byte
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, err := run()
+		done <- result{out, err}
+	}()
+	select {
+	case r := <-done:
+		return r.out, r.err
+	case <-ctx.Done():
+	}
+	var r result
+	select {
+	case r = <-done:
+	case <-time.After(2 * killWait):
+		r.err = fmt.Errorf("%s: %w", cmd.Path, ctx.Err())
+	}
+	if cause := context.Cause(ctx); r.err != nil && !errors.Is(cause, ctx.Err()) {
+		r.err = cause
+	}
+	return r.out, r.err
 }
 
 // RunInput runs a command with a byte slice connected to stdin.
 func (r *OSCommandRunner) RunInput(ctx context.Context, name string, input []byte, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Stdin = bytes.NewReader(input)
-	return cmd.CombinedOutput()
+	return atMost(ctx, cmd, cmd.CombinedOutput)
 }
 
 // RunPTY runs a command inside an isolated pseudo-terminal so getpass.getpass()

@@ -79,6 +79,10 @@ func (h *Handler) listAllVolumes(w http.ResponseWriter, r *http.Request) {
 // pool_inactive (409), pool_not_found (404) or volumes_unavailable (502).
 func (h *Handler) writeVolumeListError(w http.ResponseWriter, pool string, err error) {
 	h.logError("storage_volumes_list_failed", err, pool)
+	if errors.Is(err, compute.ErrPoolDown) {
+		jsonErr(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
 	status, code, msg := http.StatusBadGateway, "volumes_unavailable", "the volumes of this pool could not be listed"
 	if pools, perr := h.compute.ListStoragePools(); perr == nil {
 		found := false
@@ -127,12 +131,15 @@ func (h *Handler) ProbeStorageDisk(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusForbidden, "access denied to storage pool")
 		return
 	}
-	if atts, err := h.compute.FindVolumeAttachments(pool, vol); err == nil && len(atts) > 0 {
-		for _, att := range atts {
-			if err := h.requireVMAccess(r, att.VMID); err != nil {
-				jsonErr(w, http.StatusForbidden, "access denied: volume is in use by another instance")
-				return
-			}
+	atts, err := h.volumeAttachments(pool, vol)
+	if err != nil {
+		jsonErr(w, http.StatusConflict, fmt.Sprintf("cannot check whether another instance uses %s: %v", vol, err))
+		return
+	}
+	for _, att := range atts {
+		if err := h.requireVMAccess(r, att.VMID); err != nil {
+			jsonErr(w, http.StatusForbidden, "access denied: volume is in use by another instance")
+			return
 		}
 	}
 	if req.Deep {
@@ -217,8 +224,7 @@ func (h *Handler) DeleteVolume(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusForbidden, "access denied to storage pool")
 		return
 	}
-	if atts, err := h.compute.FindVolumeAttachments(pool, name); err == nil && len(atts) > 0 {
-		volumeInUse(w, fmt.Sprintf("volume %s/%s", pool, name), atts)
+	if h.refuseIfAttached(w, fmt.Sprintf("volume %s/%s", pool, name), pool, name) {
 		return
 	}
 	if h.assertNoBackingDependents(w, fmt.Sprintf("volume %s/%s", pool, name), pool, name) {
@@ -279,7 +285,7 @@ func (h *Handler) ResizeVolume(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, compute.ErrVolumeNotFound) {
 			jsonErr(w, http.StatusNotFound, err.Error())
 		} else {
-			jsonErr(w, http.StatusBadGateway, "could not verify volume attachments")
+			jsonErr(w, http.StatusBadGateway, "could not verify volume attachments: "+err.Error())
 		}
 		return
 	}
@@ -296,7 +302,7 @@ func (h *Handler) ResizeVolume(w http.ResponseWriter, r *http.Request) {
 			if errors.Is(err, compute.ErrVolumeNotFound) {
 				jsonErr(w, http.StatusNotFound, err.Error())
 			} else {
-				jsonErr(w, http.StatusBadGateway, "could not verify volume capacity")
+				jsonErr(w, http.StatusBadGateway, "could not verify volume capacity: "+err.Error())
 			}
 			return
 		}

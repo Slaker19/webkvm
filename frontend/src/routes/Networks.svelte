@@ -53,6 +53,12 @@
   let mtu = $state(0);
   let reservations = $state([]);
   let autostart = $state(true);
+  // A bridge that takes the address of the server is not made again at boot.
+  const takesHostAddress = $derived(
+    !editingNet &&
+      mode === 'direct' &&
+      !!hostInterfaces.find((i) => i.name === directInterface)?.ipv4
+  );
   let saving = $state(false);
   let toggling = $state({});
   let leasesByNetwork = $state({}); // { [networkName]: DHCPLease[] }
@@ -198,6 +204,14 @@
     showCreate = false;
   }
 
+  // The first network is proposed with addresses and a way out: on a pure
+  // switch the first VM would start without a connection.
+  function startCreate() {
+    resetForm();
+    if (networks.length === 0) onModeChange('nat');
+    showCreate = true;
+  }
+
   function onModeChange(newMode) {
     mode = newMode;
     if (mode === 'l2') {
@@ -295,7 +309,7 @@
         upsertTask({
           id: taskId,
           kind: 'network',
-          title: `Desvinculando interfaz: ${iface.name}`,
+          title: `${t('networks.isolateIface')}: ${iface.name}`,
           pct: 30,
           message: t('networks.isolatingIfaceProgress', { master: iface.master || 'bridge' }),
           status: 'running',
@@ -527,7 +541,7 @@
       payload = {
         name: name.trim(),
         kind,
-        autostart,
+        autostart: autostart && !takesHostAddress,
         interface: directInterface,
         vlan_aware: vlanAware,
         dhcp: !!(dhcp && cidr && cidr.trim()),
@@ -706,12 +720,7 @@
       <!-- Creating a network is admin-only server-side; operators only
            get start/stop and lease release, so the button is hidden. -->
       {#if !showCreate && auth.isAdmin()}
-        <Button
-          onclick={() => {
-            resetForm();
-            showCreate = true;
-          }}>{t('networks.createNetwork')}</Button
-        >
+        <Button onclick={startCreate}>{t('networks.createNetwork')}</Button>
       {/if}
     {/snippet}
   </PageHeader>
@@ -1215,13 +1224,20 @@
         <input
           id="net-autostart"
           type="checkbox"
-          bind:checked={autostart}
+          bind:checked={() => autostart && !takesHostAddress, (v) => (autostart = v)}
+          disabled={takesHostAddress}
+          aria-describedby={takesHostAddress ? 'net-autostart-help' : undefined}
           class="w-4 h-4 rounded border-border bg-background text-accent focus:ring-accent"
         />
         <label for="net-autostart" class="text-sm select-none cursor-pointer"
           >{t('networks.startOnBoot')}</label
         >
       </div>
+      {#if takesHostAddress}
+        <p id="net-autostart-help" class="text-xs text-muted-foreground -mt-2">
+          {t('apiErrors.networkNotAtBoot')}
+        </p>
+      {/if}
 
       <div class="flex gap-2 pt-1">
         {#if editingNet}
@@ -1252,12 +1268,7 @@
     >
       {#snippet action()}
         {#if auth.isAdmin()}
-          <Button
-            onclick={() => {
-              resetForm();
-              showCreate = true;
-            }}>{t('networks.createNetwork')}</Button
-          >
+          <Button onclick={startCreate}>{t('networks.createNetwork')}</Button>
         {/if}
       {/snippet}
     </EmptyState>
@@ -1643,7 +1654,7 @@
                     onclick={() => {
                       resetForm();
                       name = `br-${iface.name.slice(0, 8)}`;
-                      kind = 'direct';
+                      onModeChange('direct');
                       directInterface = iface.name;
                       showCreate = true;
                     }}
@@ -2067,7 +2078,7 @@
 {#snippet dhcpCell(row)}
   {#if row.dhcp}
     <div class="flex items-center gap-2">
-      <span class="relative inline-flex w-8 h-4 rounded-full bg-success/20">
+      <span class="relative inline-flex shrink-0 w-8 h-4 rounded-full bg-success/20">
         <span
           class="absolute top-0.5 right-0.5 w-3 h-3 rounded-full bg-success transition-transform"
         ></span>
@@ -2075,15 +2086,15 @@
       <div class="min-w-0">
         <div class="text-xs font-medium text-success">{t('networks.dhcpEnabled')}</div>
         {#if row.dhcp_start && row.dhcp_end}
-          <div class="text-[11px] text-muted-foreground font-mono tnum truncate">
-            {row.dhcp_start} – {row.dhcp_end}
+          <div class="text-[11px] text-muted-foreground font-mono tnum">
+            {row.dhcp_start}–<wbr />{row.dhcp_end}
           </div>
         {/if}
       </div>
     </div>
   {:else}
     <div class="flex items-center gap-2">
-      <span class="relative inline-flex w-8 h-4 rounded-full bg-muted">
+      <span class="relative inline-flex shrink-0 w-8 h-4 rounded-full bg-muted">
         <span
           class="absolute top-0.5 left-0.5 w-3 h-3 rounded-full bg-muted-foreground/60 transition-transform"
         ></span>
@@ -2172,7 +2183,10 @@
 {/snippet}
 
 {#snippet leaseExpiryCell(row)}
-  <span class="text-xs tnum">{new Date(row.expiry).toLocaleString()}</span>
+  <!-- Go's zero time: an address that does not expire. -->
+  <span class="text-xs tnum"
+    >{row.expiry?.startsWith('0001-') ? '—' : new Date(row.expiry).toLocaleString()}</span
+  >
 {/snippet}
 
 {#snippet leaseActionsCell(row)}

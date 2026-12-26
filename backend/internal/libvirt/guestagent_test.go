@@ -2,6 +2,7 @@ package libvirt
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -49,5 +50,14 @@ func TestVirshArgsIncludeURI(t *testing.T) {
 	bare := (&Connector{}).virshArgs("version")
 	if len(bare) != 1 || bare[0] != "version" {
 		t.Errorf("virshArgs = %v, want [version]", bare)
+	}
+}
+
+// Without the local stage, cloud-init does not see the seed ISO.
+func TestReprovisionReadsTheSeedFirst(t *testing.T) {
+	local := strings.Index(reprovisionScript, "cloud-init init --local;")
+	network := strings.Index(reprovisionScript, "cloud-init init;")
+	if local < 0 || network < local {
+		t.Errorf("stages out of order: %s", reprovisionScript)
 	}
 }

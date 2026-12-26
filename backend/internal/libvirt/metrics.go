@@ -2,12 +2,14 @@ package libvirt
 
 import (
 	"context"
+	"log/slog"
 	"regexp"
 	"sync"
 	"time"
 
 	"webkvm/internal/events"
 	"webkvm/internal/models"
+	"webkvm/internal/safego"
 
 	"libvirt.org/go/libvirt"
 )
@@ -169,6 +171,8 @@ type MetricsCollector struct {
 
 	mu  sync.Mutex
 	vms map[string]*vmMetricsState
+	// busy holds the domains being sampled; one that stays is stuck.
+	busy map[string]bool
 	// sink receives every sampled VM metrics set (V13-C-03/04) so the
 	// history store and alert engine can consume them without coupling.
 	sink SampleSink
@@ -192,6 +196,7 @@ func NewMetricsCollector(lv *Connector, hub *events.Hub) *MetricsCollector {
 		interval: 5 * time.Second,
 		capacity: 720, // 1h @ 5s
 		vms:      map[string]*vmMetricsState{},
+		busy:     map[string]bool{},
 	}
 }
 
@@ -240,10 +245,53 @@ func (m *MetricsCollector) sampleOnce() {
 	now := time.Now()
 	for i := range doms {
 		uuid, _ := doms[i].GetUUIDString()
-		state := m.upsertState(uuid)
-		m.collectOne(&doms[i], uuid, state, now)
-		doms[i].Free()
+		dom, state := doms[i], m.upsertState(uuid)
+		if !m.sample(uuid, sampleWait, func() {
+			defer dom.Free()
+			m.collectOne(&dom, uuid, state, now)
+		}) {
+			dom.Free()
+		}
 	}
+}
+
+const (
+	sampleWait = 2 * time.Second
+	// maxStuckSamples leaves room for other calls: libvirt attends five at a
+	// time per connection and closes the ones that go over it for long.
+	maxStuckSamples = 3
+)
+
+// sample runs fn and waits for it, but not for ever: a domain that does not
+// answer is left behind and not asked again until that call returns. It
+// reports whether fn was run.
+func (m *MetricsCollector) sample(uuid string, wait time.Duration, fn func()) bool {
+	m.mu.Lock()
+	if m.busy[uuid] || len(m.busy) >= maxStuckSamples {
+		m.mu.Unlock()
+		return false
+	}
+	m.busy[uuid] = true
+	m.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer func() {
+			m.mu.Lock()
+			delete(m.busy, uuid)
+			m.mu.Unlock()
+		}()
+		defer safego.Recover("vm_metrics_sample")
+		fn()
+	}()
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case <-done:
+	case <-t.C:
+		slog.Warn("vm_metrics_not_answering", "id", uuid)
+	}
+	return true
 }
 
 // upsertState gets-or-creates the per-VM state, cleaning up VMs that no

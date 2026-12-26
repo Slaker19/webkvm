@@ -182,6 +182,12 @@ func TestLXDCloudInitConfig(t *testing.T) {
 	if _, ok := lxdCloudInitConfig(cloudinit.Config{}, "lxdbr0"); ok {
 		t.Error("empty config should produce no keys")
 	}
+	// The password of root alone used to be dropped without a word.
+	for _, cfg := range []cloudinit.Config{{Password: "secret1"}, {SSHKey: "ssh-ed25519 AAAA key@host"}} {
+		if keys, _ := lxdCloudInitConfig(cfg, "lxdbr0"); keys["user.user-data"] == "" {
+			t.Errorf("%+v was ignored", cfg)
+		}
+	}
 }
 
 func contains(s, sub string) bool {

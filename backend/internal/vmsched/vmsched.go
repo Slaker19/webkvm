@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/robfig/cron/v3"
 )
@@ -192,36 +193,36 @@ func Validate(sch Schedule) error {
 // Implemented by the caller (libvirt/compute seam).
 type PowerFunc func(nodeID, vmID, action string) error
 
-// SnapshotFunc creates an automated snapshot on the owning node and
-// prunes older ones.
-type SnapshotFunc func(nodeID, vmID string, maxKeep int) error
-
 // Scheduler owns a single cron and (re)registers entries from the
 // store. It is safe to call Rebuild repeatedly.
 type Scheduler struct {
-	store    *Store
-	power    PowerFunc
-	snapshot SnapshotFunc
-	logger   *slog.Logger
+	store       *Store
+	power       PowerFunc
+	snapshotter SnapshotterFunc
+	logger      *slog.Logger
+	busyRetry   time.Duration
 
 	mu   sync.Mutex
 	cron *cron.Cron
 	// entryIDs keeps the cron entry IDs so Rebuild can remove them.
 	entryIDs map[string]cron.EntryID // vmID -> last start entry; stop stored separately
+
+	snapping sync.Map // schedule keys with a snapshot under way
 }
 
 // NewScheduler builds a scheduler. power is called with ("start"|"stop").
-func NewScheduler(store *Store, power PowerFunc, snapshot SnapshotFunc, logger *slog.Logger) *Scheduler {
+func NewScheduler(store *Store, power PowerFunc, snapshotter SnapshotterFunc, logger *slog.Logger) *Scheduler {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	return &Scheduler{
-		store:    store,
-		power:    power,
-		snapshot: snapshot,
-		logger:   logger,
-		cron:     cron.New(),
-		entryIDs: map[string]cron.EntryID{},
+		store:       store,
+		power:       power,
+		snapshotter: snapshotter,
+		logger:      logger,
+		busyRetry:   busyRetry,
+		cron:        cron.New(),
+		entryIDs:    map[string]cron.EntryID{},
 	}
 }
 
@@ -256,10 +257,9 @@ func (s *Scheduler) Stop() {
 func (s *Scheduler) Rebuild() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	stopped := s.cron.Stop()
-	if stopped != nil {
-		<-stopped.Done()
-	}
+	// Actions under way go on. Waiting for them would hold the request that
+	// edits a schedule for as long as a snapshot takes to merge.
+	s.cron.Stop()
 	s.cron = cron.New()
 	for key, sch := range s.store.All() {
 		s.addLocked(key, sch)
@@ -312,23 +312,6 @@ func (s *Scheduler) fire(nodeID, vmID, action string) func() {
 			s.logger.Warn("vmsched_power_failed", "node", nodeID, "vm", vmID, "action", action, "err", err)
 		} else {
 			s.logger.Info("vmsched_power", "node", nodeID, "vm", vmID, "action", action)
-		}
-	}
-}
-
-func (s *Scheduler) fireSnapshot(nodeID, vmID string, maxKeep int) func() {
-	return func() {
-		cur := s.store.Get(nodeID, vmID)
-		if !cur.Enabled() || cur.SnapshotCron == "" {
-			return
-		}
-		if s.snapshot == nil {
-			return
-		}
-		if err := s.snapshot(nodeID, vmID, maxKeep); err != nil {
-			s.logger.Warn("vmsched_snapshot_failed", "node", nodeID, "vm", vmID, "err", err)
-		} else {
-			s.logger.Info("vmsched_snapshot_success", "node", nodeID, "vm", vmID)
 		}
 	}
 }

@@ -29,6 +29,7 @@ import (
 	"webkvm/internal/backupstore"
 	"webkvm/internal/compute"
 	"webkvm/internal/models"
+	"webkvm/internal/netfile"
 )
 
 // --- Snapshots ---
@@ -174,8 +175,8 @@ func snapshotErr(err error) error {
 	}
 	return mapLXErr(err)
 }
-func (b *IncusBackend) ExportSnapshots(domainID string) ([]backupstore.SnapshotBackup, error) {
-	return nil, compute.ErrNotImplemented
+func (b *IncusBackend) ExportSnapshots(domainID string) (backupstore.SnapshotSet, error) {
+	return backupstore.SnapshotSet{}, compute.ErrNotImplemented
 }
 
 // --- Networking ---
@@ -190,7 +191,9 @@ func (b *IncusBackend) ListNetworks() ([]models.Network, error) {
 	}
 	var result []models.Network
 	for _, n := range nets {
-		if n.Type != "bridge" {
+		// Incus also names the bridges that others keep for themselves, such as
+		// the ones of libvirt and Docker. The panel does not offer them.
+		if n.Type != "bridge" || (!n.Managed && !isPhysicalBridgeName(n.Name)) {
 			continue
 		}
 		kind := "isolated"
@@ -412,6 +415,8 @@ type lxdWebKVMMeta struct {
 	OwnerID   string   `json:"owner_id,omitempty"`
 	Template  bool     `json:"template"`
 	Shared    bool     `json:"shared,omitempty"`
+	Protected bool     `json:"protected,omitempty"`
+	ExpiresAt int64    `json:"expires_at,omitempty"`
 	CiUser    string   `json:"ci_user,omitempty"`
 	AppInfo   string   `json:"app_info,omitempty"`
 	UpdatedAt int64    `json:"updated_at,omitempty"`
@@ -437,6 +442,7 @@ func lxdMetaToModel(config map[string]string) models.VMMeta {
 			meta.Groups, meta.OwnerID = d.Groups, d.OwnerID
 			meta.Template, meta.CiUser = d.Template, d.CiUser
 			meta.Shared = d.Shared
+			meta.Protected, meta.ExpiresAt = d.Protected, d.ExpiresAt
 			meta.AppInfo, meta.UpdatedAt = d.AppInfo, d.UpdatedAt
 		}
 	}
@@ -452,10 +458,10 @@ func applyMetaToConfig(config map[string]string, meta models.VMMeta) {
 	d := lxdWebKVMMeta{
 		Alias: meta.Alias, Notes: meta.Notes, Cover: meta.Cover,
 		Groups: meta.Groups, OwnerID: meta.OwnerID, Template: meta.Template,
-		Shared: meta.Shared, CiUser: meta.CiUser, AppInfo: meta.AppInfo, UpdatedAt: meta.UpdatedAt,
+		Shared: meta.Shared, Protected: meta.Protected, ExpiresAt: meta.ExpiresAt, CiUser: meta.CiUser, AppInfo: meta.AppInfo, UpdatedAt: meta.UpdatedAt,
 	}
 	if d.Alias == "" && d.Notes == "" && d.Cover == "" && len(d.Groups) == 0 &&
-		d.OwnerID == "" && !d.Template && !d.Shared && d.CiUser == "" && d.AppInfo == "" && d.UpdatedAt == 0 {
+		d.OwnerID == "" && !d.Template && !d.Shared && !d.Protected && d.ExpiresAt == 0 && d.CiUser == "" && d.AppInfo == "" && d.UpdatedAt == 0 {
 		delete(config, metaDescKey)
 		return
 	}
@@ -507,6 +513,12 @@ func (b *IncusBackend) UpdateVMMeta(uuid string, upd models.VMMetaUpdate) (model
 	}
 	if upd.Shared != nil {
 		current.Shared = *upd.Shared
+	}
+	if upd.Protected != nil {
+		current.Protected = *upd.Protected
+	}
+	if upd.ExpiresAt != nil {
+		current.ExpiresAt = *upd.ExpiresAt
 	}
 	if upd.CiUser != nil {
 		current.CiUser = *upd.CiUser
@@ -900,6 +912,9 @@ func (b *IncusBackend) EstimateOVASize(ctx context.Context, id string, target co
 // Incus backup tarball (already gzip) in zstd, and Incus only unwraps gzip, so
 // the outer layer is expanded into a temporary file beside the source.
 func incusRestorePath(path string) (string, func(), error) {
+	if err := netfile.Answers(path, poolWait); err != nil {
+		return "", nil, fmt.Errorf("%w: %s", compute.ErrPoolDown, path)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return "", nil, err
@@ -926,13 +941,8 @@ func incusRestorePath(path string) (string, func(), error) {
 	if err != nil {
 		return "", nil, err
 	}
-	cleanup := func() { os.Remove(tmp.Name()) }
-	if _, err := io.Copy(tmp, zr); err != nil {
-		tmp.Close()
-		cleanup()
-		return "", nil, err
-	}
-	if err := tmp.Close(); err != nil {
+	cleanup := func() { _ = netfile.Remove(tmp.Name()) }
+	if _, err := netfile.Save(tmp, zr); err != nil { // the source may be on a share
 		cleanup()
 		return "", nil, err
 	}

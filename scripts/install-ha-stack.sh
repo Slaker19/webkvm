@@ -180,6 +180,27 @@ restore_units() {
 			;;
 		esac
 	done
+	park_leftovers
+}
+
+# park_leftovers moves aside the placeholder corosync.conf and the empty CIB
+# that the packages' first start leaves on Debian and Ubuntu: pcs takes either
+# for an existing cluster. Only files this very install created ("fresh"), and
+# only with both services off before and after.
+COROSYNC_CONF="${WEBKVM_HA_ROOT:-}/etc/corosync/corosync.conf"
+CIB="${WEBKVM_HA_ROOT:-}/var/lib/pacemaker/cib/cib.xml"
+park_leftovers() {
+	[ -e "$PRE/fresh" ] || return 0
+	for u in corosync pacemaker; do
+		[ "$(cat "$PRE/$u" 2>/dev/null || true)" = R ] || return 0
+		case $(unit_query is-active "$u.service") in inactive | failed) ;; *) return 0 ;; esac
+	done
+	for f in "$COROSYNC_CONF" "$CIB" "$CIB.sig"; do
+		[ -e "$f" ] || continue
+		b="$f.webkvm-backup"
+		[ "$f" != "$CIB.sig" ] || b="$CIB.webkvm-backup.sig"
+		mv -n "$f" "$b" && echo "moved $f to $b (left by the packages' first start)"
+	done
 }
 
 
@@ -557,6 +578,8 @@ install)
 	done
 	INCUS_WAS_ENABLED=0
 	[ "$(unit_query is-enabled incus.service)" != enabled ] || INCUS_WAS_ENABLED=1
+
+	if [ ! -e "$COROSYNC_CONF" ] && [ ! -e "$CIB" ]; then : >"$PRE/fresh"; fi
 
 	# --- (2) install; any exit from here on triggers the restore ----------
 	INSTALL_STARTED=1

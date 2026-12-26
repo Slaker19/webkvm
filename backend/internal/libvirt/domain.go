@@ -1,17 +1,19 @@
 package libvirt
 
 import (
+	"cmp"
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
+	"webkvm/internal/backupstore"
 	"webkvm/internal/models"
 
 	"github.com/google/uuid"
@@ -37,6 +39,7 @@ func (c *Connector) ListDomains() ([]models.VM, error) {
 		}
 		vms = append(vms, vm)
 	}
+	c.forgetOthers(vms)
 	return vms, nil
 }
 
@@ -120,7 +123,7 @@ func (c *Connector) CreateDomain(req models.CreateVMRequest) (models.VM, error) 
 	} else {
 		poolPath, err = c.GetPoolPath(poolName)
 	}
-	if err != nil {
+	if err != nil && !(usingExistingDisk && errors.Is(err, ErrVolumesFixed)) {
 		return models.VM{}, fmt.Errorf("get pool path: %w", err)
 	}
 
@@ -240,6 +243,9 @@ func (c *Connector) CreateDomain(req models.CreateVMRequest) (models.VM, error) 
 	}
 	if req.Network == "" && mainBridge() == "" {
 		return models.VM{}, errNoPhysicalBridge
+	}
+	if err := c.vlanWorks(cmp.Or(req.Network, mainBridge()), req.VLANTag); err != nil {
+		return models.VM{}, err
 	}
 
 	isoXML := ""
@@ -525,6 +531,7 @@ func (c *Connector) CreateDomain(req models.CreateVMRequest) (models.VM, error) 
 		rollbackDisk = func() error { return vol.Delete(0) }
 	}
 
+	c.freeNVRAM(req.Name)
 	dom, err := c.defineDomain(xmlConfig, TrustedDomain)
 	if err != nil {
 		// A failed RPC can mean the reply was lost after libvirt defined
@@ -566,6 +573,12 @@ func (c *Connector) UpdateDomain(id string, req models.UpdateVMRequest) (models.
 	if err != nil {
 		return models.VM{}, err
 	}
+	if req.Autostart != nil && *req.Autostart {
+		if err := c.checkAutostart(dom); err != nil {
+			dom.Free()
+			return models.VM{}, err
+		}
+	}
 	var gType string
 	if req.GraphicsType != nil {
 		var graphicsFallback bool
@@ -596,8 +609,20 @@ func (c *Connector) UpdateDomain(id string, req models.UpdateVMRequest) (models.
 			dom.Free()
 			return models.VM{}, fmt.Errorf("rename VM: %w", rerr)
 		}
+		files, ferr := c.nvramFiles()
+		if ferr == nil {
+			dom, ferr = c.ownNVRAM(dom, files)
+		}
+		if ferr != nil {
+			slog.Warn("uefi_variables_not_moved", "vm", *req.Name, "err", ferr)
+		}
 	}
 
+	active, aerr := dom.IsActive()
+	if aerr != nil {
+		dom.Free()
+		return models.VM{}, fmt.Errorf("check VM state: %w", aerr)
+	}
 	xmlDesc, err := dom.GetXMLDesc(libvirt.DOMAIN_XML_INACTIVE)
 	dom.Free()
 	if err != nil {
@@ -810,40 +835,28 @@ func (c *Connector) UpdateDomain(id string, req models.UpdateVMRequest) (models.
 		}
 		xmlDesc = regexp.MustCompile(`machine='[^']+'`).ReplaceAllString(xmlDesc, "machine='"+xmlEscape(machine)+"'")
 	}
-	if req.SecureBoot != nil {
-		if *req.SecureBoot {
-			if !strings.Contains(xmlDesc, "secure='yes'") {
-				xmlDesc = regexp.MustCompile(`<loader[^>]*/>`).ReplaceAllString(xmlDesc,
-					fmt.Sprintf("<loader readonly='yes' secure='yes' type='pflash'>%s</loader>", ovmfCodeSecboot))
-				// Add SMM feature if not present
-				if !strings.Contains(xmlDesc, "<smm>") {
-					xmlDesc = strings.Replace(xmlDesc, "<features>", "<features>\n    <smm/>", 1)
-				}
-				// Add NVRAM
-				name := extractTagValue(xmlDesc, "name")
-				if !strings.Contains(xmlDesc, "<nvram>") {
-					xmlDesc = strings.Replace(xmlDesc, "</os>", fmt.Sprintf("\n    <nvram template='%s'>%s/%s_VARS.fd</nvram>\n  </os>", ovmfVarsTemplate, nvramDir, name), 1)
-				}
-			}
-		} else {
-			xmlDesc = strings.ReplaceAll(xmlDesc, " secure='yes'", "")
-			xmlDesc = strings.ReplaceAll(xmlDesc, ` secure="yes"`, "")
-			xmlDesc = regexp.MustCompile(`<smm/>\s*`).ReplaceAllString(xmlDesc, "")
-		}
-	}
+	uefi, secure := hasUEFI(xmlDesc), hasSecureBoot(xmlDesc)
+	wantUEFI, wantSecure := uefi, secure
 	if req.Firmware != nil {
-		if *req.Firmware == "seabios" {
-			xmlDesc = regexp.MustCompile(`<loader\b[^>]*>.*?</loader>\s*`).ReplaceAllString(xmlDesc, "")
-			xmlDesc = regexp.MustCompile(`<nvram>.*?</nvram>\s*`).ReplaceAllString(xmlDesc, "")
-			xmlDesc = regexp.MustCompile(`<smm/>\s*`).ReplaceAllString(xmlDesc, "")
-			xmlDesc = strings.ReplaceAll(xmlDesc, " secure='yes'", "")
-		} else if *req.Firmware == "uefi" && !strings.Contains(xmlDesc, "<loader") {
-			xmlDesc = strings.Replace(xmlDesc, "</type>", "</type>\n    "+fmt.Sprintf("<loader readonly='yes' type='pflash'>%s</loader>", ovmfCode), 1)
-			name := extractTagValue(xmlDesc, "name")
-			if !strings.Contains(xmlDesc, "<nvram>") {
-				xmlDesc = strings.Replace(xmlDesc, "</os>", fmt.Sprintf("\n    <nvram template='%s'>%s/%s_VARS.fd</nvram>\n  </os>", ovmfVarsTemplate, nvramDir, name), 1)
-			}
+		if *req.Firmware != "uefi" && *req.Firmware != "seabios" {
+			return models.VM{}, ErrBadFirmware
 		}
+		wantUEFI = *req.Firmware == "uefi"
+		wantSecure = wantSecure && wantUEFI
+	}
+	if req.SecureBoot != nil {
+		wantSecure = *req.SecureBoot
+	}
+	var oldNVRAM []string
+	if wantUEFI != uefi || wantSecure != secure {
+		if active {
+			return models.VM{}, ErrDomainMustBeStoppedForFirmware
+		}
+		oldNVRAM = append(oldNVRAM, backupstore.NVRAMPath(xmlDesc))
+		if xmlDesc, err = setFirmware(xmlDesc, wantUEFI, wantSecure); err != nil {
+			return models.VM{}, err
+		}
+		oldNVRAM = append(oldNVRAM, backupstore.NVRAMPath(xmlDesc))
 	}
 	if req.TPMEnabled != nil {
 		if *req.TPMEnabled {
@@ -973,6 +986,7 @@ func (c *Connector) UpdateDomain(id string, req models.UpdateVMRequest) (models.
 		return models.VM{}, fmt.Errorf("define domain: %w", err)
 	}
 	defer newDom.Free()
+	c.dropNVRAM(newDom, oldNVRAM)
 
 	// Live memory adjustment (ballooning) if domain is currently running
 	if state, _, err := newDom.GetState(); err == nil && state == libvirt.DOMAIN_RUNNING {
@@ -1010,7 +1024,7 @@ func (c *Connector) lookupDomain(id string) (*libvirt.Domain, error) {
 			if isNoDomainErr(err) {
 				return nil, fmt.Errorf("%w: %w", ErrDomainNotFound, err)
 			}
-			return nil, fmt.Errorf("domain not found: %w", err)
+			return nil, fmt.Errorf("find VM: %w", err)
 		}
 	}
 	return dom, nil
@@ -1031,6 +1045,9 @@ func (c *Connector) domainToVM(dom *libvirt.Domain) (models.VM, error) {
 	if err != nil {
 		return models.VM{}, err
 	}
+	if vm, ok := c.knownVM(dom, uuidStr, state); ok {
+		return vm, nil
+	}
 
 	xmlDesc, err := dom.GetXMLDesc(libvirt.DOMAIN_XML_INACTIVE)
 	hasConfigXML := err == nil
@@ -1047,17 +1064,7 @@ func (c *Connector) domainToVM(dom *libvirt.Domain) (models.VM, error) {
 
 	var uptime int64
 	if state == libvirt.DOMAIN_RUNNING {
-		ctrlInfo, err := dom.GetControlInfo(0)
-		if err == nil && ctrlInfo.StateTime > 0 {
-			since := time.Since(time.UnixMicro(int64(ctrlInfo.StateTime)))
-			uptime = int64(since.Seconds())
-			if uptime < 0 {
-				uptime = 0
-			}
-		}
-		if uptime == 0 {
-			uptime = int64(info.CpuTime / 1e9)
-		}
+		uptime = c.uptimeSec(name)
 	}
 
 	machine := attrValue(xmlDesc, "machine")
@@ -1066,7 +1073,7 @@ func (c *Connector) domainToVM(dom *libvirt.Domain) (models.VM, error) {
 		chipset = "i440fx"
 	}
 
-	secureBoot := strings.Contains(xmlDesc, "secure='yes'") || strings.Contains(xmlDesc, `secure="yes"`)
+	secureBoot := hasSecureBoot(xmlDesc)
 	tpmEnabled := strings.Contains(xmlDesc, "<tpm")
 	tpmVersion := ""
 	if tpmEnabled {
@@ -1077,7 +1084,7 @@ func (c *Connector) domainToVM(dom *libvirt.Domain) (models.VM, error) {
 	watchdogEnabled := watchdogI6300esbRE.MatchString(xmlDesc)
 
 	firmware := "seabios"
-	if strings.Contains(xmlDesc, "<loader") {
+	if hasUEFI(xmlDesc) {
 		firmware = "uefi"
 	}
 
@@ -1243,14 +1250,16 @@ func (c *Connector) domainToVM(dom *libvirt.Domain) (models.VM, error) {
 	var dxml struct {
 		Metadata struct {
 			Meta struct {
-				Alias    string   `xml:"alias,omitempty"`
-				Cover    string   `xml:"cover,omitempty"`
-				Groups   []string `xml:"groups>group,omitempty"`
-				Tags     []string `xml:"tags>tag,omitempty"`
-				Owner    string   `xml:"owner,omitempty"`
-				Template bool     `xml:"template,omitempty"`
-				Shared   bool     `xml:"shared,omitempty"`
-				CiUser   string   `xml:"ci_user,omitempty"`
+				Alias     string   `xml:"alias,omitempty"`
+				Cover     string   `xml:"cover,omitempty"`
+				Groups    []string `xml:"groups>group,omitempty"`
+				Tags      []string `xml:"tags>tag,omitempty"`
+				Owner     string   `xml:"owner,omitempty"`
+				Template  bool     `xml:"template,omitempty"`
+				Shared    bool     `xml:"shared,omitempty"`
+				Protected bool     `xml:"protected,omitempty"`
+				ExpiresAt int64    `xml:"expires_at,omitempty"`
+				CiUser    string   `xml:"ci_user,omitempty"`
 			} `xml:"https://webvm.local/ns meta"`
 		} `xml:"metadata"`
 	}
@@ -1267,6 +1276,8 @@ func (c *Connector) domainToVM(dom *libvirt.Domain) (models.VM, error) {
 		}
 		vm.Template = meta.Template
 		vm.Shared = meta.Shared
+		vm.Protected = meta.Protected
+		vm.ExpiresAt = meta.ExpiresAt
 		if meta.CiUser != "" {
 			vm.ProvisionMethod = "cloud-init"
 		}
@@ -1321,6 +1332,7 @@ func (c *Connector) domainToVM(dom *libvirt.Domain) (models.VM, error) {
 	}
 
 	_ = reason
+	c.remember(vm)
 	return vm, nil
 }
 
@@ -1458,7 +1470,7 @@ func (c *Connector) createDiskInPool(poolName, volName string, sizeMB int64, for
 	default:
 		return nil, fmt.Errorf("unsupported volume format %q (allowed: qcow2, raw)", format)
 	}
-	pool, err := c.conn.LookupStoragePoolByName(poolName)
+	pool, err := c.pool(poolName)
 	if err != nil {
 		return nil, fmt.Errorf("lookup pool: %w", err)
 	}
@@ -1479,37 +1491,66 @@ func (c *Connector) createDiskInPool(poolName, volName string, sizeMB int64, for
 	return pool.StorageVolCreateXML(volXML, 0)
 }
 
-// volPoolAndSize resolves the storage pool name and capacity (in GB) for a
-// given volume file path using libvirt's canonical LookupStorageVolByPath API.
+// volPoolAndSize returns the pool of a disk image and its size in GB, as far as
+// they are known. It does not ask libvirt which pool has the path: that needs
+// the lock of every pool, and one may be blocked.
 func (c *Connector) volPoolAndSize(volPath string) (pool string, sizeGB int64) {
-	if volPath == "" {
+	if volPath == "" || c == nil || c.Get() == nil {
 		return "", 0
 	}
-	// c.conn is nil between Close() and a successful Open(), which is
-	// exactly the window a libvirtd restart opens up. The go-libvirt
-	// binding dereferences the receiver without a guard, so calling
-	// through a nil connection is a SIGSEGV that takes the whole
-	// backend down — not a returned error. Pool name and size are
-	// decorative here, so degrade to "unknown" instead.
-	if c == nil || c.conn == nil {
-		return "", 0
+	for _, ref := range c.poolsOf(volPath) {
+		size, err := c.volumeSize(ref.name, volPath)
+		if err == nil {
+			return ref.name, size
+		}
+		pool = cmp.Or(pool, ref.name)
 	}
-	vol, err := c.conn.LookupStorageVolByPath(volPath)
-	if err != nil {
-		return "", 0
-	}
-	defer vol.Free()
-	poolObj, err := vol.LookupPoolByVolume()
-	if err != nil {
-		return "", 0
-	}
-	defer poolObj.Free()
-	pool, _ = poolObj.GetName()
-	info, err := vol.GetInfo()
-	if err == nil && info.Capacity > 0 {
-		sizeGB = int64(info.Capacity / (1024 * 1024 * 1024))
+	if pool != "" {
+		sizeGB = c.knownSize(volPath)
 	}
 	return pool, sizeGB
+}
+
+func (c *Connector) volumeSize(poolName, path string) (sizeGB int64, err error) {
+	return c.askSize.Ask(poolName+" "+path, poolWait, func() (int64, error) {
+		pool, err := c.pool(poolName)
+		if err != nil {
+			return 0, err
+		}
+		defer pool.Free()
+		vol, err := pool.LookupStorageVolByName(filepath.Base(path))
+		if err != nil {
+			// The volumes of iSCSI and SCSI pools are not called like their files.
+			if vol, err = volumeByPath(pool, path); err != nil {
+				return 0, err
+			}
+		}
+		defer vol.Free()
+		info, err := vol.GetInfo()
+		if err != nil {
+			return 0, err
+		}
+		return safeUint64ToInt64(info.Capacity >> 30), nil
+	})
+}
+
+func volumeByPath(pool *libvirt.StoragePool, path string) (*libvirt.StorageVol, error) {
+	vols, err := pool.ListAllStorageVolumes(0)
+	if err != nil {
+		return nil, err
+	}
+	var found *libvirt.StorageVol
+	for i := range vols {
+		if at, err := vols[i].GetPath(); found == nil && err == nil && at == path {
+			found = &vols[i]
+		} else {
+			_ = vols[i].Free()
+		}
+	}
+	if found == nil {
+		return nil, ErrVolumeNotFound
+	}
+	return found, nil
 }
 
 // diskPoolOfDomain inspects the domain's attached disks to discover the storage pool

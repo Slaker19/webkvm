@@ -1,6 +1,10 @@
 package libvirt
 
-import "testing"
+import (
+	"testing"
+
+	"libvirt.org/go/libvirt"
+)
 
 func TestSnapshotHasMemory(t *testing.T) {
 	cases := []struct {
@@ -18,6 +22,34 @@ func TestSnapshotHasMemory(t *testing.T) {
 	for _, c := range cases {
 		if got := snapshotHasMemory(c.xml); got != c.want {
 			t.Errorf("%s: snapshotHasMemory = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestCheckSnapshotRevertState(t *testing.T) {
+	if err := checkSnapshotRevertState(false, libvirt.DOMAIN_SHUTOFF); err != nil {
+		t.Fatalf("disk-only revert with VM off: %v", err)
+	}
+	if err := checkSnapshotRevertState(true, libvirt.DOMAIN_RUNNING); err != nil {
+		t.Fatalf("memory revert with VM running: %v", err)
+	}
+	if err := checkSnapshotRevertState(false, libvirt.DOMAIN_RUNNING); err == nil {
+		t.Fatal("disk-only revert with VM running must be refused")
+	}
+}
+
+func TestRevertNameTaken(t *testing.T) {
+	const taken = "unsupported configuration: external snapshot file for disk vda already exists and is not a block device: /pool/web.1798138234"
+	for _, c := range []struct {
+		err  error
+		want bool
+	}{
+		{nil, false},
+		{libvirt.Error{Code: libvirt.ERR_CONFIG_UNSUPPORTED, Message: taken}, true},
+		{libvirt.Error{Code: libvirt.ERR_CONFIG_UNSUPPORTED, Message: "revert to external snapshot not supported yet"}, false},
+	} {
+		if got := revertNameTaken(c.err); got != c.want {
+			t.Errorf("%v: %v", c.err, got)
 		}
 	}
 }

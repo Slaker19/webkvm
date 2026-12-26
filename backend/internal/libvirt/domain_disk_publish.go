@@ -118,32 +118,25 @@ func (c *Connector) activeDiskPoolPath(name string, allowTemplate bool) (string,
 	if !allowed {
 		return "", fmt.Errorf("storage pool %q is not designated for these disks", name)
 	}
-	pool, err := c.conn.LookupStoragePoolByName(name)
+	ref, err := c.poolNamed(name)
 	if err != nil {
 		return "", err
 	}
-	defer pool.Free()
-	active, err := pool.IsActive()
-	if err != nil {
-		return "", err
-	}
-	if !active {
+	if !ref.active {
 		return "", fmt.Errorf("storage pool %q is inactive", name)
 	}
-	xmlDesc, err := pool.GetXMLDesc(0)
-	if err != nil {
-		return "", err
-	}
-	switch extractPoolType(xmlDesc) {
+	switch extractPoolType(ref.xml) {
 	case "dir", "fs", "netfs":
 	default:
 		return "", fmt.Errorf("storage pool %q does not support file-based disk publication", name)
 	}
-	path := extractPoolPath(xmlDesc)
-	if !filepath.IsAbs(path) {
+	if !filepath.IsAbs(ref.path) {
 		return "", fmt.Errorf("storage pool %q has no absolute filesystem path", name)
 	}
-	return filepath.Clean(path), nil
+	if _, err := c.folder(ref); err != nil {
+		return "", err
+	}
+	return filepath.Clean(ref.path), nil
 }
 
 func diskPathMatches(path string, file *os.File) bool {
@@ -204,7 +197,7 @@ func openCachedBase(rootPath, name string) (string, *os.File, error) {
 
 func (c *Connector) prepareBaseImageDisk(pool *os.Root, poolName, name, backingPath string, backing *os.File, sizeBytes uint64) (*os.File, error) {
 	disk, err := publishDisk(pool, name, func(staged string) error {
-		return writeBaseImageOverlay(backingPath, backing, staged, sizeBytes)
+		return writeBaseImageDisk(backingPath, backing, staged, sizeBytes)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create disk from cached base image: %w", err)
@@ -216,7 +209,11 @@ func (c *Connector) prepareBaseImageDisk(pool *os.Root, poolName, name, backingP
 	return disk, nil
 }
 
-func writeBaseImageOverlay(backingPath string, backing *os.File, staged string, sizeBytes uint64) error {
+// writeBaseImageDisk makes a disk with the content of a base image. It only
+// keeps the changes if the image is on the same filesystem. Otherwise it is a
+// full copy: on a NAS, the VM could neither move to another node nor survive
+// the one that has the image.
+func writeBaseImageDisk(backingPath string, backing *os.File, staged string, sizeBytes uint64) error {
 	if err := imgsafe.CheckStandaloneQCOW2Header(backing); err != nil {
 		return fmt.Errorf("base image must be a standalone qcow2 disk: %w", err)
 	}
@@ -246,6 +243,18 @@ func writeBaseImageOverlay(backingPath string, backing *os.File, staged string, 
 	// -u records the persistent path without reopening it. The size came
 	// from the already-open backing file, not from resolving that path again.
 	size := strconv.FormatUint(max(sizeBytes, info.VirtualSize), 10)
+	if !sameFilesystem(diskFDPath(backing), filepath.Dir(staged)) {
+		if err := copyFile(diskFDPath(backing), staged); err != nil {
+			return fmt.Errorf("copy base image: %w", err)
+		}
+		if err := os.Chmod(staged, 0o600); err != nil {
+			return err
+		}
+		if out, err := sysutil.DefaultRunner.Run(ctx, "qemu-img", "resize", "-q", "-f", "qcow2", staged, size); err != nil {
+			return fmt.Errorf("resize disk: %w (%s)", err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
 	out, err = sysutil.DefaultRunner.Run(ctx, "qemu-img", "create", "-u",
 		"-f", "qcow2", "-F", "qcow2", "-b", backingPath, "--", staged, size)
 	if err != nil {

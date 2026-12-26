@@ -47,6 +47,12 @@ type Manager struct {
 	// a log line. Install operations use the internal reconcile directly.
 	reconciledAt time.Time
 
+	// corosyncConf and cibPath are the files the cluster packages create.
+	// Empty (tests, any runner but the real one) means hands off.
+	corosyncConf string
+	cibPath      string
+	agentDir     string
+
 	runner sysutil.CommandRunner
 	sleep  func(time.Duration)
 	now    func() time.Time
@@ -75,9 +81,20 @@ func New(dataDir string, runner sysutil.CommandRunner) *Manager {
 		others:   map[string]Status{},
 		status:   freshStatus(),
 	}
+	m.setHostPaths()
+	if m.runner == sysutil.DefaultRunner {
+		m.agentDir = agentDir
+	}
 	m.load()
 	m.saveLocked()
+	m.InstallAgents()
 	return m
+}
+
+func (m *Manager) setHostPaths() {
+	if m.runner == sysutil.DefaultRunner {
+		m.corosyncConf, m.cibPath = "/etc/corosync/corosync.conf", "/var/lib/pacemaker/cib/cib.xml"
+	}
 }
 
 // NewEphemeral is a Manager that never reads or writes the state file: for
@@ -87,7 +104,7 @@ func NewEphemeral(runner sysutil.CommandRunner) *Manager {
 	if runner == nil {
 		runner = sysutil.DefaultRunner
 	}
-	return &Manager{
+	m := &Manager{
 		hostname: localHostname(),
 		runner:   runner,
 		sleep:    time.Sleep,
@@ -95,6 +112,8 @@ func NewEphemeral(runner sysutil.CommandRunner) *Manager {
 		others:   map[string]Status{},
 		status:   freshStatus(),
 	}
+	m.setHostPaths()
+	return m
 }
 
 func freshStatus() Status {

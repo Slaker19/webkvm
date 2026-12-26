@@ -7,11 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"webkvm/internal/audit"
 	"webkvm/internal/compute"
 	"webkvm/internal/fsutil"
 	"webkvm/internal/models"
+	"webkvm/internal/netfile"
 )
 
 // mediaScope builds the libvirt-layer path scope for the caller. Admins may
@@ -45,8 +47,15 @@ func (h *Handler) evalSymlinks(p string) (string, error) {
 	if h.isRemote() {
 		return "", errors.New("remote path")
 	}
+	// The path is compared as it is written if its server is off.
+	if err := netfile.Answers(p, poolWait); err != nil {
+		return "", err
+	}
 	return filepath.EvalSymlinks(p)
 }
+
+// poolWait is how long the server of a pool may take to answer.
+const poolWait = 5 * time.Second
 
 // poolNameOfPath returns the pool whose directory contains path (symlinks
 // resolved on both sides).
@@ -92,7 +101,7 @@ func (h *Handler) resolveDiskSourceFile(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if h.isRemote() {
+	if h.isRemote() || isBlockDevice(safePath) {
 		return safePath, nil
 	}
 	regular, err := fsutil.ResolveRegular(safePath)
@@ -130,7 +139,7 @@ func (h *Handler) authorizeDiskSource(r *http.Request, source string, optical fu
 	}
 	allowed, err := h.requireVolumeAccess(r, pool, name)
 	if err != nil {
-		return errors.New("could not verify disk ownership")
+		return fmt.Errorf("could not verify disk ownership: %w", err)
 	}
 	if !allowed {
 		return fmt.Errorf("%w: access denied to this disk", compute.ErrForbidden)
@@ -146,10 +155,50 @@ func diskSourceAuthorizationError(w http.ResponseWriter, err error) {
 	jsonErr(w, http.StatusBadGateway, err.Error())
 }
 
+// isBlockDevice reports whether path is a device of the host and not a file.
+func isBlockDevice(path string) bool { return strings.HasPrefix(path, "/dev/") }
+
+// blockVolume finds the pool volume, such as an iSCSI LUN, whose device is
+// path. Any other device of the host is an error: it is not for VMs. The path
+// is compared as it is, because the names that links lead to (/dev/sdc) change
+// from one boot to the next.
+func (h *Handler) blockVolume(path string) (pool, name string, err error) {
+	pools, err := h.compute.ListStoragePools()
+	if err != nil {
+		return "", "", fmt.Errorf("could not validate source path: %w", err)
+	}
+	down := ""
+	for _, p := range pools {
+		if !strings.HasPrefix(p.Path, "/dev") {
+			continue
+		}
+		if p.State != "active" {
+			down = p.Name
+			continue
+		}
+		vols, err := h.compute.ListStorageVolumes(p.Name)
+		if err != nil {
+			return "", "", fmt.Errorf("could not validate source path: %w", err)
+		}
+		for _, v := range vols {
+			if v.Path == path {
+				return p.Name, v.Name, nil
+			}
+		}
+	}
+	if down != "" {
+		return "", "", fmt.Errorf("%w: pool %s", compute.ErrPoolDown, down)
+	}
+	return "", "", fmt.Errorf("source path %q is not a volume of a storage pool", path)
+}
+
 // diskSourceVolume identifies the only pool that could expose this path as
 // a flat libvirt volume. An ancestor pool does not own files in subdirectories,
 // and two pools with the same resolved target are ambiguous.
 func (h *Handler) diskSourceVolume(path string) (pool, name string, err error) {
+	if isBlockDevice(path) {
+		return h.blockVolume(path)
+	}
 	pools, err := h.compute.ListStoragePools()
 	if err != nil {
 		return "", "", err
@@ -195,7 +244,7 @@ func uploadCreateStatus(err error) int {
 func (h *Handler) checkUploadDestination(destPath, poolName string) error {
 	inUse, err := h.compute.StoragePathInUse(poolName, filepath.Base(destPath), destPath)
 	if err != nil {
-		return errors.New("cannot verify whether the upload destination is in use")
+		return fmt.Errorf("cannot verify whether the upload destination is in use: %w", err)
 	}
 	if inUse {
 		return fmt.Errorf("upload destination is in use: %w", os.ErrExist)
@@ -239,33 +288,47 @@ func (e errSourceAttached) Error() string { return e.msg }
 
 // checkSourceNotAttachedElsewhere refuses a disk image already attached to a
 // VM other than vmID: two writers on one qcow2/raw is silent corruption (and,
-// for non-admins, a way to read another tenant's disk). Used by both
-// CreateDisk and UpdateDisk so they cannot diverge.
-func (h *Handler) checkSourceNotAttachedElsewhere(vmID, source string, force bool) error {
-	pool, vol, ok := h.resolveVolumeFromSource(source)
-	if !ok {
-		if h.isRemote() && !force {
-			return errSourceAttached{"cannot verify that this disk is not attached to another VM on the remote node; retry with force to attach it anyway"}
-		}
+// for non-admins, a way to read another tenant's disk). Only what both VMs have
+// in a CD-ROM drive, which cannot write, may be shared. Used by both CreateDisk
+// and UpdateDisk so they cannot diverge.
+func (h *Handler) checkSourceNotAttachedElsewhere(vmID, source string, optical, force bool) error {
+	if source == "" {
 		return nil
 	}
-	err := h.checkVolumeNotAttachedElsewhere(vmID, pool, vol)
-	var attached errSourceAttached
-	if errors.As(err, &attached) {
-		return err
+	if h.isRemote() && !force {
+		if _, _, ok := h.resolveVolumeFromSource(source); !ok {
+			return errSourceAttached{"cannot verify that this disk is not attached to another VM on the remote node; retry with force to attach it anyway"}
+		}
+	}
+	atts, err := h.compute.PathAttachments(source)
+	if err != nil {
+		return fmt.Errorf("cannot check whether another VM uses %s: %w", filepath.Base(source), err)
+	}
+	for _, a := range atts {
+		if a.VMID != vmID && !(optical && a.Device == "cdrom") {
+			return errSourceAttached{fmt.Sprintf("disk %s is already attached to VM %q (%s)", filepath.Base(source), a.VMName, a.Target)}
+		}
 	}
 	return nil
 }
 
-func (h *Handler) checkVolumeNotAttachedElsewhere(vmID, pool, vol string) error {
+// volumeAttachments says which VMs use a volume. Nobody uses one that does not
+// exist. Any other error means that it is not known.
+func (h *Handler) volumeAttachments(pool, vol string) ([]models.VolumeAttachment, error) {
 	atts, err := h.compute.FindVolumeAttachments(pool, vol)
+	if isNotFoundError(err) || errors.Is(err, compute.ErrNotImplemented) {
+		return nil, nil
+	}
+	return atts, err
+}
+
+// refuseIfAttached answers that a volume is in use, or that it cannot be known
+// now, and returns true.
+func (h *Handler) refuseIfAttached(w http.ResponseWriter, what, pool, vol string) bool {
+	atts, err := h.volumeAttachments(pool, vol)
 	if err != nil {
-		return err
+		jsonErr(w, http.StatusConflict, fmt.Sprintf("cannot check whether a VM uses %s: %v", what, err))
+		return true
 	}
-	for _, a := range atts {
-		if a.VMID != vmID {
-			return errSourceAttached{fmt.Sprintf("disk %s is already attached to VM %q (%s)", vol, a.VMName, a.Target)}
-		}
-	}
-	return nil
+	return volumeInUse(w, what, atts)
 }

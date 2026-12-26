@@ -33,7 +33,7 @@ func TryReflink(dst, src *os.File) error {
 
 // CopyFileFast copies src to dst attempting reflink (FICLONE) first.
 // If reflink is unsupported, it falls back to sparse copy or io.Copy.
-func CopyFileFast(src, dst string) error {
+func CopyFileFast(src, dst string) (err error) {
 	if strings.Contains(src, "..") || strings.Contains(dst, "..") {
 		return fmt.Errorf("invalid path: traversal not allowed")
 	}
@@ -52,7 +52,12 @@ func CopyFileFast(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	defer out.Close()
+	defer func() {
+		_ = out.Close()
+		if err != nil {
+			_ = os.Remove(dst)
+		}
+	}()
 
 	// 1. Try reflink CoW clone
 	if err := TryReflink(out, in); err == nil {

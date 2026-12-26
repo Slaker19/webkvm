@@ -2,6 +2,7 @@
 
 export const ELIGIBILITY_REASONS = [
   'disk_not_on_replicated_storage',
+  'cd_not_on_replicated_storage',
   'xml_not_on_replicated_storage',
   'drbd_not_uptodate',
   'pool_not_shared',

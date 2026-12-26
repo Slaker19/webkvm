@@ -241,7 +241,7 @@
               </button>
             {/each}
           </div>
-          {#if !customUserData && selectedSnippetIds.includes('preset-ansible')}
+          {#if selectedSnippetIds.includes('preset-ansible')}
             <p class="text-xs text-warning" role="status">{t('vmCreate.cloudInitAnsibleSudo')}</p>
           {/if}
         </div>

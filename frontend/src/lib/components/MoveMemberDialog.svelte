@@ -7,6 +7,7 @@
    */
   import { api } from '$lib/stores/auth.svelte.js';
   import { t } from '$lib/i18n.svelte.js';
+  import { onOpen } from '$lib/utils/onOpen.svelte.js';
   import { toast } from '$lib/components/ui/toast';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import {
@@ -34,13 +35,17 @@
   const mustStop = $derived(moveNeedsStop(vm, canLive && live));
   const canSubmit = $derived(!!target && (!mustStop || autoStopRestart) && !busy);
 
-  $effect(() => {
-    if (open) {
-      if (!targets.some((m) => m.name === target)) target = targets[0]?.name || '';
-      if (!canLive) live = false;
+  onOpen(
+    () => open,
+    () => {
       autoStopRestart = false;
       error = '';
     }
+  );
+
+  $effect(() => {
+    if (!targets.some((m) => m.name === target)) target = targets[0]?.name || '';
+    if (!canLive) live = false;
   });
 
   async function waitShutoff(id, node, hv) {
@@ -85,6 +90,7 @@
   description={t('remote.move.desc', { name: vm?.alias || vm?.name || '' })}
   confirmLabel={t('remote.move.submit')}
   loading={busy}
+  confirmDisabled={!canSubmit}
   onConfirm={submit}
 >
   <div class="space-y-3 text-sm" data-testid="move-dialog">

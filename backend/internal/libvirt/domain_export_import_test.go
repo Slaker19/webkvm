@@ -70,7 +70,7 @@ func TestRestoreSnapshotsPreservesExistingVolumes(t *testing.T) {
 			}
 
 			var c Connector
-			warning := c.restoreSnapshots(archive, "vm", "pool", dir, filepath.Join(dir, "vm.qcow2"), nil, nil)
+			warning := strings.Join(c.restoreSnapshots(archive, "vm", dir, filepath.Join(dir, "vm.qcow2"), "", nil, nil), "\n")
 			if !strings.Contains(warning, existing) {
 				t.Fatalf("expected collision warning for %s, got %q", existing, warning)
 			}
@@ -111,7 +111,7 @@ func TestRestoreSnapshotsRebasesAllocatedActiveDisk(t *testing.T) {
 	t.Setenv("PATH", bin)
 	var c Connector
 	activePath := filepath.Join(dir, "vm-2.qcow2")
-	warning := c.restoreSnapshots(archive, "vm", "pool", dir, activePath, nil, nil)
+	warning := strings.Join(c.restoreSnapshots(archive, "vm", dir, activePath, "", nil, nil), "\n")
 	want := strings.Join([]string{"rebase", "-u", "-b", filepath.Join(dir, "vm.base"), "-F", "qcow2", activePath}, "\n")
 	if !strings.Contains(warning, want) {
 		t.Fatalf("expected rebase of the allocated active disk, got %q", warning)
@@ -169,7 +169,7 @@ func TestLegacyBaseImageKeepsPersistentBackingPath(t *testing.T) {
 	}
 	defer pool.Close()
 	disk, err := publishDisk(pool, "vm.qcow2", func(staged string) error {
-		return writeBaseImageOverlay(path, backing, staged, 0)
+		return writeBaseImageDisk(path, backing, staged, 0)
 	})
 	backing.Close()
 	if err != nil {
@@ -326,7 +326,7 @@ func createBaseImageOverlay(base, dst string, size uint64) error {
 	}
 	defer pool.Close()
 	disk, err := publishDisk(pool, filepath.Base(dst), func(staged string) error {
-		return writeBaseImageOverlay(path, backing, staged, size)
+		return writeBaseImageDisk(path, backing, staged, size)
 	})
 	if err != nil {
 		return err
@@ -369,6 +369,26 @@ func TestImportNormalizesMachineType(t *testing.T) {
 			name: "no machine attribute, untouched",
 			in:   `<os><type arch='x86_64'>hvm</type></os>`,
 			want: `<os><type arch='x86_64'>hvm</type></os>`,
+		},
+		{
+			name: "ubuntu",
+			in:   `<type arch='x86_64' machine='pc-q35-noble'>hvm</type>`,
+			want: `<type arch='x86_64' machine='q35'>hvm</type>`,
+		},
+		{
+			name: "ubuntu, second revision and i440fx",
+			in:   `<type arch="x86_64" machine="pc-i440fx-noble-v2">hvm</type>`,
+			want: `<type arch="x86_64" machine="pc">hvm</type>`,
+		},
+		{
+			name: "ubuntu, its own short name",
+			in:   `<type arch='x86_64' machine='ubuntu-q35'>hvm</type>`,
+			want: `<type arch='x86_64' machine='q35'>hvm</type>`,
+		},
+		{
+			name: "red hat",
+			in:   `<type arch='x86_64' machine='pc-q35-rhel9.6.0'>hvm</type>`,
+			want: `<type arch='x86_64' machine='q35'>hvm</type>`,
 		},
 		{
 			name: "pc-q35-10.0 (latest on debian trixie) — still normalized to q35 for forward compat",
@@ -786,3 +806,6 @@ func TestImportedFilesCleanupPreservesUnrelatedFiles(t *testing.T) {
 		}
 	}
 }
+
+// The template of Fedora is called OVMF_VARS.fd: it was taken for the file of
+// the VM and renamed. And each distribution has the firmware in its own place.

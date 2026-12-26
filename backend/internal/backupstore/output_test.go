@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestBackupOutputExclusiveInsideOpenedDirectory(t *testing.T) {
@@ -84,5 +85,82 @@ func TestIncrementalBackupWritesLatestConfig(t *testing.T) {
 	}
 	if int64(len(archive)) != size || size == 0 || string(latest) != string(archive) {
 		t.Fatal("latest config did not match the run archive")
+	}
+}
+
+func TestArchiveHasItsNameOnlyWhenItIsWhole(t *testing.T) {
+	dest := t.TempDir()
+	dir, err := openBackupOutputDir(dest, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	names := func() (out []string) {
+		entries, err := os.ReadDir(dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			out = append(out, e.Name())
+		}
+		return out
+	}
+	write := func(name string) *archiveFile {
+		t.Helper()
+		f, err := dir.newArchive(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Write([]byte("half")); err != nil {
+			t.Fatal(err)
+		}
+		if listed, err := ListBackupsOnTarget(Target{Type: TargetLocal, Path: dest}); err != nil || len(listed) != 0 {
+			t.Errorf("an unfinished archive is listed: %v, %v", listed, err)
+		}
+		return f
+	}
+
+	write("a.tar.zst").discard()
+	if got := names(); len(got) != 0 {
+		t.Errorf("a failed archive left %v", got)
+	}
+	if err := write("b.tar.zst").publish(); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(); len(got) != 1 || got[0] != "b.tar.zst" {
+		t.Errorf("got %v", got)
+	}
+}
+
+func TestPartialsOfInterruptedRunsAreRemoved(t *testing.T) {
+	dest := t.TempDir()
+	dir, err := openBackupOutputDir(dest, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	const rest = "-20261224T070421.700205807Z-dac7a3bad6aa-vm.tar.zst"
+	old := time.Now().Add(-2 * time.Hour)
+	for name, keep := range map[string]bool{
+		".webkvm-web" + rest + ".partial":   false,
+		".webkvm-web-2" + rest + ".partial": true, // of another host
+		"webkvm-web" + rest:                 true, // a backup
+		".webkvm-notes.partial":             true, // not ours
+	} {
+		path := filepath.Join(dest, name)
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		dir.removePartials("web")
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("%s is recent and was removed", name)
+		}
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+		dir.removePartials("web")
+		if _, err := os.Stat(path); (err == nil) != keep {
+			t.Errorf("%s: kept = %v, want %v", name, err == nil, keep)
+		}
 	}
 }

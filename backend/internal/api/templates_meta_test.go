@@ -23,6 +23,15 @@ type metaRecBackend struct {
 	updates      []models.VMMetaUpdate
 	metaAtAttach *models.VMMeta
 	revertErr    error
+	autostart    map[string]bool
+	autostartErr error
+}
+
+func (b *metaRecBackend) SetDomainAutostart(id string, on bool) error {
+	if b.autostart != nil {
+		b.autostart[id] = on
+	}
+	return b.autostartErr
 }
 
 func (b *metaRecBackend) UpdateVMMeta(id string, upd models.VMMetaUpdate) (models.VMMeta, error) {
@@ -99,6 +108,41 @@ func TestMakeVMTemplate_ClearsShared(t *testing.T) {
 	}
 }
 
+// The host would start the template at boot, and what it wrote would show up in
+// its linked clones.
+func TestTemplatesDoNotStartWithTheHost(t *testing.T) {
+	h, b := newMetaRecHarness(t, map[string]models.VMMeta{"vm": {}, "tpl": {Template: true}})
+	b.autostart = map[string]bool{"vm": true, "tpl": true}
+
+	rec := httptest.NewRecorder()
+	h.MakeVMTemplate(rec, withID(requestAs("root", models.RoleAdmin), "vm"))
+	if rec.Code != http.StatusOK || b.autostart["vm"] {
+		t.Fatalf("make template: %d %s, autostart %v", rec.Code, rec.Body, b.autostart["vm"])
+	}
+
+	instantiate := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/templates/tpl/instantiate", strings.NewReader(body))
+		req.Header.Set("X-User", "root")
+		req.Header.Set("X-Role", models.RoleAdmin)
+		rec := httptest.NewRecorder()
+		h.InstantiateTemplate(rec, withID(req, "tpl"))
+		return rec
+	}
+	if rec := instantiate(`{"name":"full"}`); rec.Code != http.StatusCreated || !b.autostart["tpl"] {
+		t.Fatalf("a full clone does not care: %d %s, autostart %v", rec.Code, rec.Body, b.autostart["tpl"])
+	}
+	if rec := instantiate(`{"name":"linked","linked":true}`); rec.Code != http.StatusCreated || b.autostart["tpl"] {
+		t.Fatalf("a linked one does: %d %s, autostart %v", rec.Code, rec.Body, b.autostart["tpl"])
+	}
+
+	b.autostartErr = errors.New("libvirt is not answering")
+	rec = httptest.NewRecorder()
+	h.MakeVMTemplate(rec, withID(requestAs("root", models.RoleAdmin), "vm"))
+	if rec.Code < 400 {
+		t.Fatalf("a template that may start by itself was accepted: %d", rec.Code)
+	}
+}
+
 // Instantiating a shared template: the clone drops the template's tags
 // (they would grant the template's tag holders access to bob's VM), and
 // is owned by bob before cloud-init runs — so a cloud-init failure
@@ -131,17 +175,28 @@ func TestInstantiateTemplate_ResetsTagsAndOwnerBeforeCloudInit(t *testing.T) {
 	}
 }
 
-func TestRevertSnapshot_AccessPolicyConflict(t *testing.T) {
-	h, b := newMetaRecHarness(t, nil)
-	b.revertErr = compute.ErrSnapshotAccessPolicy
+func TestRevertSnapshotErrors(t *testing.T) {
+	testRevertSnapshotError(t, compute.ErrSnapshotAccessPolicy, http.StatusConflict, compute.ErrSnapshotAccessPolicy.Error())
+	testRevertSnapshotError(t, errors.New("lookup snapshot: virError(Code=72, Domain=10, Message='Domain snapshot not found: no domain snapshot with matching name 'x'')"), http.StatusNotFound, "snapshot not found")
+	testRevertSnapshotError(t, errors.New("refusing snapshot reversion: a disk-only snapshot requires the VM to be shut off"), http.StatusConflict, "shut it off first")
+	testRevertSnapshotError(t, errors.New("Invalid target domain state 'disk-snapshot'. Refusing snapshot reversion"), http.StatusConflict, "only full (disk+memory) snapshots can be reverted")
+}
+
+func testRevertSnapshotError(t *testing.T, err error, code int, wantSubstr string) {
+	t.Helper()
+	h, b := newMetaRecHarness(t, map[string]models.VMMeta{"tpl": {OwnerID: "root"}})
+	b.revertErr = err
 	req := requestAs("root", models.RoleAdmin)
 	req.Method = http.MethodPost
 	req = withID(req, "tpl")
 	chi.RouteContext(req.Context()).URLParams.Add("sid", "s1")
 	rec := httptest.NewRecorder()
 	h.RevertSnapshot(rec, req)
-	if rec.Code != http.StatusConflict {
+	if rec.Code != code {
 		t.Fatalf("revert returned %d: %s", rec.Code, rec.Body.String())
+	}
+	if wantSubstr != "" && !strings.Contains(rec.Body.String(), wantSubstr) {
+		t.Fatalf("revert body %q does not contain %q", rec.Body.String(), wantSubstr)
 	}
 	if len(b.updates) != 0 {
 		t.Fatalf("revert conflict must not edit live metadata: %+v", b.updates)

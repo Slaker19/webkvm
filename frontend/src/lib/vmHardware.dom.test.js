@@ -103,3 +103,39 @@ it('does not show the running-VM vCPU restart notice when the KVM VM is shut off
     target.remove();
   }
 });
+
+it.each(['running', 'paused', 'shutoff'])(
+  'lets the firmware change only on a VM that is off: %s',
+  async (state) => {
+    updateVM.mockClear();
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    const app = mount(VmHardwareTab, {
+      target,
+      props: {
+        vm: { name: 'web', state, vcpus: 1, ram_mb: 1024, chipset: 'q35', firmware: 'uefi' },
+        vmId: 'web',
+      },
+    });
+    try {
+      app.openEdit('boot');
+      flushSync();
+      const firmware = target.querySelector('#edit-firmware');
+      const secureBoot = target.querySelector('[role="switch"][aria-label="Secure Boot"]');
+      const off = state === 'shutoff';
+      expect(firmware.disabled).toBe(!off);
+      expect(secureBoot.disabled).toBe(!off);
+      expect(target.textContent.includes('Turn the VM off to change its firmware.')).toBe(!off);
+      if (!off) return;
+      secureBoot.click();
+      flushSync();
+      [...target.querySelectorAll('button')]
+        .find((button) => /Save/.test(button.textContent))
+        .click();
+      expect(updateVM).toHaveBeenCalledExactlyOnceWith('web', { secure_boot: true });
+    } finally {
+      await unmount(app);
+      target.remove();
+    }
+  }
+);

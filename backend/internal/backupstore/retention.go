@@ -15,6 +15,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -47,6 +49,8 @@ func retentionBucket(t time.Time, period string) string {
 //   - KeepDays: keep runs younger than N days.
 //   - KeepDaily / KeepWeekly / KeepMonthly: for each UTC bucket, keep the
 //     N newest runs that fall in that bucket.
+//   - The newest run, always: if no backup has gone well for a while, KeepDays
+//     alone would delete the last one there is.
 //
 // Runs are sorted newest-first so tiered picks and KeepLast are
 // deterministic regardless of input order.
@@ -81,7 +85,7 @@ func decideRetention(policy RetentionPolicy, now time.Time, runs []retentionRun)
 	}
 
 	for i, rr := range sorted {
-		if policy.KeepLast > 0 && i < policy.KeepLast {
+		if i < max(policy.KeepLast, 1) {
 			keep[rr.Suffix] = true
 		}
 		if policy.KeepDays > 0 && now.Sub(rr.NewestTime) <= time.Duration(policy.KeepDays)*24*time.Hour {
@@ -127,6 +131,15 @@ func ApplyRetention(store *Store, tgt Target) (int, error) {
 		return 0, fmt.Errorf("retention requires the backup catalog")
 	}
 	defer store.LockTarget(tgt.ID)()
+	// The policy may have changed during the run that asks for this.
+	if now, ok := store.GetTarget(tgt.ID); ok {
+		if tgt = now; !tgt.Retention.Enabled() {
+			return 0, nil
+		}
+	}
+	if err := tgt.shareReady(shareWaitRead); err != nil {
+		return 0, err
+	}
 	files, err := ListBackupsOnTarget(tgt)
 	if err != nil {
 		return 0, err
@@ -177,14 +190,18 @@ func ApplyRetention(store *Store, tgt Target) (int, error) {
 			}
 			if _, seen := latestStatus[suffix]; !seen {
 				latestStatus[suffix] = job.Status
+				if job.Outcome == "partial" {
+					latestStatus[suffix] = "partial"
+				}
 			}
 		}
 	}
 	groups := map[string][]retentionRun{}
+	partial := map[string]bool{} // runs that lack a VM, or part of one
 	keep := map[string]bool{}
 	for _, rr := range runs {
 		scope, known := scopes[rr.Suffix]
-		if !known {
+		if !known || store.runInUse(tgt.ID, rr.Suffix) {
 			keep[rr.Suffix] = true
 			continue
 		}
@@ -192,26 +209,22 @@ func ApplyRetention(store *Store, tgt Target) (int, error) {
 		if status == "error" {
 			continue
 		}
-		if status != "" && status != "success" {
+		if status != "" && status != "success" && status != "partial" {
 			keep[rr.Suffix] = true
 			continue
 		}
+		partial[rr.Suffix] = status == "partial"
 		if tgt.Type != TargetPBS {
 			idx, e := store.expectedRestoreFiles(tgt, rr.Suffix)
 			if e != nil {
 				return 0, e
 			}
-			complete := idx.Complete
-			for _, name := range idx.Files {
-				if !present[name] {
-					complete = false
-					break
-				}
-			}
-			if !complete {
+			missing := slices.ContainsFunc(idx.Files, func(name string) bool { return !present[name] })
+			if missing || !idx.Complete && status == "success" {
 				keep[rr.Suffix] = true
 				continue
 			}
+			partial[rr.Suffix] = !idx.Complete
 		}
 		groups[scope] = append(groups[scope], rr)
 	}
@@ -220,7 +233,7 @@ func ApplyRetention(store *Store, tgt Target) (int, error) {
 	}
 	now := time.Now().UTC()
 	for _, g := range groups {
-		for suf := range decideRetention(tgt.Retention, now, g) {
+		for suf := range decideGroup(tgt.Retention, now, g, partial, files) {
 			keep[suf] = true
 		}
 	}
@@ -241,7 +254,8 @@ func ApplyRetention(store *Store, tgt Target) (int, error) {
 		}
 		for _, file := range files {
 			// shortcut: unknown incremental dependencies stop pruning; revisit when every chain is indexed.
-			if suffix := runSuffixFromFilename(file.Filename); suffix != "" &&
+			// Nothing can depend on a run that failed.
+			if suffix := runSuffixFromFilename(file.Filename); suffix != "" && latestStatus[suffix] != "error" &&
 				strings.HasSuffix(file.Filename, ".qcow2") && !indexed[suffix] {
 				return 0, fmt.Errorf("retention cannot verify dependencies for incremental archive %s", file.Filename)
 			}
@@ -256,7 +270,12 @@ func ApplyRetention(store *Store, tgt Target) (int, error) {
 		if keep[rr.Suffix] {
 			continue
 		}
-		n, derr := DeleteBackupRun(tgt, rr.Suffix)
+		done, derr := store.claimRun(tgt.ID, rr.Suffix)
+		n := 0
+		if derr == nil {
+			n, derr = DeleteBackupRun(tgt, rr.Suffix)
+			done()
+		}
 		if derr != nil {
 			deleteErr = errors.Join(deleteErr, fmt.Errorf("delete backup run %s: %w", rr.Suffix, derr))
 			continue
@@ -280,6 +299,39 @@ func ApplyRetention(store *Store, tgt Target) (int, error) {
 	}
 
 	return removed, errors.Join(deleteErr, store.forgetRunScopes(tgt.ID, deleted))
+}
+
+// decideGroup applies the policy to the runs of one scope. The ones that went well
+// have their own slots: a VM that fails every night must not push out the last
+// good copy of it.
+func decideGroup(policy RetentionPolicy, now time.Time, runs []retentionRun, partial map[string]bool, files []BackupFile) map[string]bool {
+	keep := decideRetention(policy, now, runs)
+	good := slices.DeleteFunc(slices.Clone(runs), func(rr retentionRun) bool { return partial[rr.Suffix] })
+	maps.Copy(keep, decideRetention(policy, now, good))
+
+	newest := slices.MaxFunc(runs, func(a, b retentionRun) int { return a.NewestTime.Compare(b.NewestTime) })
+	if !partial[newest.Suffix] {
+		return keep
+	}
+	// What the newest run lacks is kept from the last one that has it.
+	age := map[string]time.Time{}
+	for _, rr := range runs {
+		age[rr.Suffix] = rr.NewestTime
+	}
+	last := map[string]string{} // what a file has -> its newest run
+	for _, f := range files {
+		run := runSuffixFromFilename(f.Filename)
+		if at, ok := age[run]; ok {
+			_, what, _ := strings.Cut(f.Filename, run)
+			if before, ok := last[what]; !ok || at.After(age[before]) {
+				last[what] = run
+			}
+		}
+	}
+	for _, run := range last {
+		keep[run] = true
+	}
+	return keep
 }
 
 func (s *Store) backupChainRuns(catalog *ChainStore) (map[string]map[string]bool, error) {
@@ -365,7 +417,7 @@ func sweepRetention(store *Store, logger *slog.Logger) (int, error) {
 	totalRemoved := 0
 	var firstErr error
 	for _, tgt := range store.ListTargets() {
-		if !tgt.Retention.Enabled() {
+		if !tgt.Retention.Enabled() || !tgt.Enabled { // a paused one gets no new runs
 			continue
 		}
 		func() {

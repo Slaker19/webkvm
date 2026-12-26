@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"webkvm/internal/netfile"
 )
 
 // CleanupStats is the result of a stale-import janitor run. The counters
@@ -86,7 +88,7 @@ func sweepStaleInDir(dir string, now time.Time, maxAge time.Duration) (sweepResu
 			// resume). Don't touch it.
 			continue
 		}
-		if err := os.Remove(p); err != nil {
+		if err := netfile.Remove(p); err != nil {
 			continue
 		}
 		freed += fi.Size()
@@ -111,7 +113,7 @@ func sweepStaleInDir(dir string, now time.Time, maxAge time.Duration) (sweepResu
 		if size, err := dirSize(p); err == nil {
 			freed += size
 		}
-		if err := os.RemoveAll(p); err != nil {
+		if err := netfile.RemoveAll(p); err != nil {
 			continue
 		}
 		r.ova++

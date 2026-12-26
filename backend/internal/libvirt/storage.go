@@ -1,7 +1,9 @@
 package libvirt
 
 import (
+	"cmp"
 	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -9,12 +11,17 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"webkvm/internal/config"
+	"webkvm/internal/diskstate"
 	"webkvm/internal/fsutil"
+	"webkvm/internal/libvirtbackup"
 	"webkvm/internal/models"
+	"webkvm/internal/safego"
 
 	"libvirt.org/go/libvirt"
 )
@@ -45,19 +52,13 @@ func (c *Connector) ListStoragePools() ([]models.StoragePool, error) {
 		return nil, err
 	}
 
-	pools, err := c.conn.ListAllStoragePools(libvirt.CONNECT_LIST_STORAGE_POOLS_ACTIVE | libvirt.CONNECT_LIST_STORAGE_POOLS_INACTIVE)
+	refs, err := c.poolRefs()
 	if err != nil {
-		return nil, fmt.Errorf("list pools: %w", err)
+		return nil, err
 	}
-
-	result := make([]models.StoragePool, 0, len(pools))
-	for i := range pools {
-		p, err := c.storagePoolToModel(&pools[i])
-		pools[i].Free()
-		if err != nil {
-			continue
-		}
-		result = append(result, p)
+	result := make([]models.StoragePool, 0, len(refs))
+	for _, ref := range refs {
+		result = append(result, c.poolModel(ref))
 	}
 	return result, nil
 }
@@ -100,7 +101,32 @@ func (c *Connector) CreateStoragePool(ctx context.Context, req models.CreatePool
 	// so WebKVM mounts it itself via a systemd .mount unit and then
 	// defines a plain "dir" pool on top of the already-mounted path.
 	selfManagedSMB := poolType == "netfs" && strings.EqualFold(req.SourceFormat, "cifs") && req.SourceUsername != ""
+	if (poolType == "netfs" || poolType == "iscsi") && !c.isRemote() {
+		// Using a server that is off takes minutes, with libvirt waiting.
+		format, port := req.SourceFormat, ""
+		if poolType == "iscsi" {
+			format = "iscsi"
+			if req.SourcePort > 0 {
+				port = strconv.Itoa(req.SourcePort)
+			}
+		}
+		if err := serverAnswers(ctx, format, req.SourceHost, port); err != nil {
+			return models.StoragePool{}, err
+		}
+	}
 	if selfManagedSMB {
+		// The unit is named after the path and the credentials after the pool:
+		// mounting would replace those of what is already there, and undoing it
+		// would unmount that.
+		smbCreateMu.Lock()
+		defer smbCreateMu.Unlock()
+		if pool, err := c.storage().LookupStoragePoolByName(req.Name); err == nil {
+			_ = pool.Free()
+			return models.StoragePool{}, fmt.Errorf("pool %q already exists", req.Name)
+		}
+		if path := filepath.Clean(req.Path); hasMountUnit(path) || diskstate.New().Mounted(path) {
+			return models.StoragePool{}, fmt.Errorf("%w: %s", diskstate.ErrMountExists, path)
+		}
 		if err := mountSMBShare(req.Name, req.SourceHost, req.SourceDir, req.Path, req.SourceUsername, req.SourcePassword); err != nil {
 			return models.StoragePool{}, fmt.Errorf("smb mount: %w", err)
 		}
@@ -119,6 +145,14 @@ func (c *Connector) CreateStoragePool(ctx context.Context, req models.CreatePool
 
 	hasCHAPAuth := poolType == "iscsi" && req.SourceUsername != "" && req.SourcePassword != ""
 	if hasCHAPAuth {
+		chapChange.Lock()
+		defer chapChange.Unlock()
+		if existing, err := c.pool(req.Name); err == nil {
+			existing.Free()
+			return models.StoragePool{}, fmt.Errorf("pool %q already exists", req.Name)
+		} else if !isNoPool(err) {
+			return models.StoragePool{}, err
+		}
 		ref, err := defineCHAPSecret(ctx, c, req.Name, targetIQN, req.SourceUsername, req.SourcePassword)
 		if err != nil {
 			return models.StoragePool{}, fmt.Errorf("define chap secret: %w", err)
@@ -129,6 +163,9 @@ func (c *Connector) CreateStoragePool(ctx context.Context, req models.CreatePool
 	if poolType == "dir" && req.Path != "" {
 		if strings.Contains(req.Path, "..") {
 			return models.StoragePool{}, fmt.Errorf("invalid pool path: traversal not allowed")
+		}
+		if err := c.filesAnswer(req.Path); err != nil {
+			return models.StoragePool{}, err
 		}
 		if err := os.MkdirAll(req.Path, 0755); err != nil {
 			return models.StoragePool{}, fmt.Errorf("create pool directory %q: %w", req.Path, err)
@@ -147,13 +184,17 @@ func (c *Connector) CreateStoragePool(ctx context.Context, req models.CreatePool
 		return models.StoragePool{}, err
 	}
 
-	pool, err := c.conn.StoragePoolDefineXML(xmlStr, 0)
+	defer c.poolsChanged()
+	pool, err := c.storage().StoragePoolDefineXML(xmlStr, 0)
 	if err != nil {
 		if selfManagedSMB {
 			_ = unmountSMBShare(req.Name, req.Path)
 		}
 		if hasCHAPAuth {
 			_ = unsetCHAPSecret(ctx, c, req.Name)
+		}
+		if _, other, conflict := strings.Cut(err.Error(), "source conflict with pool: "); conflict {
+			return models.StoragePool{}, fmt.Errorf("%w: %s", ErrPoolSourceInUse, strings.Trim(other, "')"))
 		}
 		return models.StoragePool{}, fmt.Errorf("define pool: %w", err)
 	}
@@ -183,13 +224,9 @@ func (c *Connector) CreateStoragePool(ctx context.Context, req models.CreatePool
 		return models.StoragePool{}, fmt.Errorf("create pool: %w", err)
 	}
 
-	// Custom pools must survive a libvirtd restart, or every ISO/disk in
-	// them becomes unreachable after the first reboot. Stored pools only;
-	// netfs mounts handled by libvirt follow the same rule.
-	if poolType == "dir" || poolType == "netfs" {
-		if err := pool.SetAutostart(true); err != nil {
-			slog.Warn("pool_autostart_failed", "pool", req.Name, "err", err)
-		}
+	// Otherwise every ISO/disk in it becomes unreachable after a reboot.
+	if err := pool.SetAutostart(true); err != nil {
+		slog.Warn("pool_autostart_failed", "pool", req.Name, "err", err)
 	}
 
 	purpose := req.Purpose
@@ -222,11 +259,9 @@ func (c *Connector) SetPoolPurpose(name, purpose string) error {
 	if err := c.ensureConnected(); err != nil {
 		return err
 	}
-	p, err := c.conn.LookupStoragePoolByName(name)
-	if err != nil {
-		return fmt.Errorf("lookup pool: %w", err)
+	if _, err := c.poolNamed(name); err != nil {
+		return err
 	}
-	p.Free()
 	if c.purposes == nil {
 		return fmt.Errorf("pool purpose store unavailable")
 	}
@@ -274,9 +309,23 @@ func (c *Connector) UpdateStoragePool(ctx context.Context, name string, req mode
 		return models.StoragePool{}, fmt.Errorf("source_username cannot be empty when reauthing")
 	}
 
+	if ref, err := c.poolNamed(name); err != nil {
+		return models.StoragePool{}, err
+	} else if _, own := ownSMBUnit(ref.path); own && hasUser && extractPoolType(ref.xml) == "dir" {
+		if err := changeSMBLogin(ctx, ref, *req.SourceUsername, *req.SourcePassword); err != nil {
+			return models.StoragePool{}, err
+		}
+		if ref.active {
+			if err := c.RefreshPool(name); err != nil {
+				return models.StoragePool{}, err
+			}
+		}
+		return c.storagePoolToModelByName(name)
+	}
+
 	// Look up the existing pool to make sure it's a CIFS or iSCSI pool before
 	// we touch libvirt secrets.
-	pool, err := c.conn.LookupStoragePoolByName(name)
+	pool, err := c.pool(name)
 	if err != nil {
 		return models.StoragePool{}, fmt.Errorf("lookup pool: %w", err)
 	}
@@ -296,7 +345,7 @@ func (c *Connector) UpdateStoragePool(ctx context.Context, name string, req mode
 	// Refuse if the pool is currently running — libvirt cannot
 	// redefine a pool while it's active, and we don't want to
 	// silently tear down users' mounts.
-	if p, err := c.conn.LookupStoragePoolByName(name); err == nil {
+	if p, err := c.storage().LookupStoragePoolByName(name); err == nil {
 		if info, err := p.GetInfo(); err == nil && info.State == libvirt.STORAGE_POOL_RUNNING {
 			p.Free()
 			return models.StoragePool{}, fmt.Errorf(
@@ -319,29 +368,21 @@ func (c *Connector) UpdateStoragePool(ctx context.Context, name string, req mode
 			"reauth without credentials cannot recover the password; send source_username and source_password")
 	}
 
-	var secretUUID string
 	if pType == "iscsi" {
-		targetIQN := extractSourceDevice(xmlDesc)
-		ref, err := defineCHAPSecret(ctx, c, name, targetIQN, user, pass)
-		if err != nil {
-			return models.StoragePool{}, fmt.Errorf("iscsi chap secret rotation: %w", err)
-		}
-		secretUUID = ref.SecretUUID
-	} else {
-		ref, err := defineCIFSSecret(ctx, c, name, "cifs-"+name, user, pass)
-		if err != nil {
-			return models.StoragePool{}, fmt.Errorf("cifs secret rotation: %w", err)
-		}
-		secretUUID = ref.SecretUUID
+		return c.rotateCHAP(name, user, pass)
 	}
+	ref, err := defineCIFSSecret(ctx, c, name, "cifs-"+name, user, pass)
+	if err != nil {
+		return models.StoragePool{}, fmt.Errorf("cifs secret rotation: %w", err)
+	}
+	secretUUID := ref.SecretUUID
 
-	p, err := c.conn.LookupStoragePoolByName(name)
+	p, err := c.storage().LookupStoragePoolByName(name)
 	if err != nil {
 		return models.StoragePool{}, fmt.Errorf("lookup pool for redefine: %w", err)
 	}
 	poolXML, _ := p.GetXMLDesc(0)
 	p.Free()
-	autostart := extractAutostartFromXML(poolXML)
 
 	req2 := models.CreatePoolRequest{
 		Name:           name,
@@ -359,17 +400,12 @@ func (c *Connector) UpdateStoragePool(ctx context.Context, name string, req mode
 	if err != nil {
 		return models.StoragePool{}, err
 	}
-	if _, err := c.conn.StoragePoolDefineXML(newXML, 0); err != nil {
+	defer c.poolsChanged()
+	if _, err := c.storage().StoragePoolDefineXML(newXML, 0); err != nil {
 		return models.StoragePool{}, fmt.Errorf("redefine pool with new secret: %w", err)
 	}
-	// Re-apply autostart (DefineXML on an existing pool keeps the
-	// autostart flag, but be defensive).
-	if p2, err := c.conn.LookupStoragePoolByName(name); err == nil {
-		_ = p2.SetAutostart(autostart)
-		p2.Free()
-	}
 
-	if p3, err := c.conn.LookupStoragePoolByName(name); err == nil {
+	if p3, err := c.storage().LookupStoragePoolByName(name); err == nil {
 		defer p3.Free()
 		return c.storagePoolToModel(p3)
 	}
@@ -379,12 +415,11 @@ func (c *Connector) UpdateStoragePool(ctx context.Context, name string, req mode
 // storagePoolToModelByName is a fallback for when storagePoolToModel
 // already had its pool freed (used after a redefine).
 func (c *Connector) storagePoolToModelByName(name string) (models.StoragePool, error) {
-	p, err := c.conn.LookupStoragePoolByName(name)
+	ref, err := c.poolNamed(name)
 	if err != nil {
 		return models.StoragePool{}, err
 	}
-	defer p.Free()
-	return c.storagePoolToModel(p)
+	return c.poolModel(ref), nil
 }
 
 // RefreshCIFSSecretIfNeeded re-creates the libvirt secret for a
@@ -425,7 +460,7 @@ func (c *Connector) lookupVolRefreshing(pool *libvirt.StoragePool, volName strin
 		return vol, nil
 	}
 	// Best-effort refresh to re-sync libvirt's in-memory volume cache with disk.
-	if rerr := pool.Refresh(0); rerr == nil {
+	if rerr := c.rescan(pool); rerr == nil {
 		if retryVol, retryErr := pool.LookupStorageVolByName(volName); retryErr == nil {
 			return retryVol, nil
 		}
@@ -456,13 +491,11 @@ func (c *Connector) mediaRoots(scope models.MediaScope) []string {
 		return scope.AllowedPools == nil || scope.AllowedPools[name]
 	}
 	var roots []string
-	c.mu.RLock()
-	connected := c.conn != nil
-	c.mu.RUnlock()
+	connected := c.storage() != nil
 	if connected {
 		if pools, err := c.ListStoragePools(); err == nil {
 			for _, p := range pools {
-				if p.Path != "" && allowed(p.Name) && poolPurposeAllowsMedia(p.Purpose) {
+				if p.Path != "" && p.State != PoolUnavailable && allowed(p.Name) && poolPurposeAllowsMedia(p.Purpose) {
 					roots = append(roots, p.Path)
 				}
 			}
@@ -499,6 +532,9 @@ func (c *Connector) resolveMediaPath(media string, scope models.MediaScope) (str
 		return "", fmt.Errorf("invalid media path: traversal not allowed")
 	}
 	if filepath.IsAbs(cleanMedia) {
+		if err := c.filesAnswer(cleanMedia); err != nil {
+			return "", err
+		}
 		stat, err := os.Stat(cleanMedia)
 		if err != nil {
 			return "", fmt.Errorf("media file %q not found or inaccessible: %w", cleanMedia, err)
@@ -525,18 +561,17 @@ func (c *Connector) resolveMediaPath(media string, scope models.MediaScope) (str
 	}
 
 	// Media is a relative name / filename. Search available storage pools.
-	pools, err := c.ListStoragePools()
-	if err != nil && c.conn != nil {
-		pools = nil
-	}
-	if scope.AllowedPools != nil {
-		allowed := pools[:0:0]
-		for _, p := range pools {
-			if scope.AllowedPools[p.Name] {
-				allowed = append(allowed, p)
-			}
+	all, _ := c.ListStoragePools()
+	var pools []models.StoragePool
+	var down []string
+	for _, p := range all {
+		switch {
+		case scope.AllowedPools != nil && !scope.AllowedPools[p.Name]:
+		case p.State == PoolUnavailable:
+			down = append(down, p.Name)
+		default:
+			pools = append(pools, p)
 		}
-		pools = allowed
 	}
 
 	var matches []string
@@ -614,6 +649,9 @@ func (c *Connector) resolveMediaPath(media string, scope models.MediaScope) (str
 		return "", fmt.Errorf("ambiguous media name %q found in multiple storage pools (%s); specify the full path",
 			media, strings.Join(matchPools, ", "))
 	}
+	if len(down) > 0 {
+		return "", poolDown("pool "+strings.Join(down, ", "), fmt.Errorf("media file %q is not in the others", media))
+	}
 	return "", fmt.Errorf("media file %q not found in any storage pool", media)
 }
 
@@ -622,7 +660,7 @@ func (c *Connector) GetStorageVolume(poolName, volName string) (models.StorageVo
 		return models.StorageVolume{}, err
 	}
 
-	pool, err := c.conn.LookupStoragePoolByName(poolName)
+	pool, err := c.pool(poolName)
 	if err != nil {
 		return models.StorageVolume{}, fmt.Errorf("lookup pool: %w", err)
 	}
@@ -638,8 +676,7 @@ func (c *Connector) GetStorageVolume(poolName, volName string) (models.StorageVo
 }
 
 // VolumeExists reports whether a volume named volName already exists in
-// poolName. Same semantics as GetStorageVolume without building the
-// model (and without formatting errors): a failed lookup means absent.
+// poolName, without building the model.
 // Used by the appliance deploy pre-flight so a deployment whose target
 // filename is already taken is rejected before downloading the image.
 func (c *Connector) VolumeExists(poolName, volName string) (bool, error) {
@@ -649,17 +686,21 @@ func (c *Connector) VolumeExists(poolName, volName string) (bool, error) {
 	if poolName == "" || volName == "" {
 		return false, fmt.Errorf("empty pool or volume name")
 	}
-	pool, err := c.conn.LookupStoragePoolByName(poolName)
+	pool, err := c.pool(poolName)
 	if err != nil {
 		return false, fmt.Errorf("lookup pool: %w", err)
 	}
 	defer pool.Free()
 
-	if vol, err := c.lookupVolRefreshing(pool, volName); err == nil {
-		vol.Free()
-		return true, nil
+	vol, err := c.lookupVolRefreshing(pool, volName)
+	if errors.Is(err, libvirt.ERR_NO_STORAGE_VOL) {
+		return false, nil
 	}
-	return false, nil
+	if err != nil {
+		return false, fmt.Errorf("lookup volume: %w", err)
+	}
+	vol.Free()
+	return true, nil
 }
 
 func (c *Connector) ListStorageVolumes(poolName string) ([]models.StorageVolume, error) {
@@ -667,7 +708,7 @@ func (c *Connector) ListStorageVolumes(poolName string) ([]models.StorageVolume,
 		return nil, err
 	}
 
-	pool, err := c.conn.LookupStoragePoolByName(poolName)
+	pool, err := c.pool(poolName)
 	if err != nil {
 		return nil, fmt.Errorf("lookup pool: %w", err)
 	}
@@ -675,7 +716,7 @@ func (c *Connector) ListStorageVolumes(poolName string) ([]models.StorageVolume,
 
 	// Keep libvirt's volume cache current: files created or removed by another
 	// node on a shared pool are invisible until refreshed.
-	if err := pool.Refresh(0); err != nil {
+	if err := c.rescan(pool); err != nil {
 		return nil, fmt.Errorf("refresh volume inventory: %w", err)
 	}
 	vols, err := pool.ListAllStorageVolumes(0)
@@ -698,13 +739,18 @@ func (c *Connector) ListStorageVolumes(poolName string) ([]models.StorageVolume,
 
 	result := make([]models.StorageVolume, 0, len(vols))
 	for i := range vols {
+		// The disks of a running VM while a backup copies them.
+		if name, nerr := vols[i].GetName(); nerr == nil && strings.HasPrefix(name, libvirtbackup.StagingPrefix) {
+			vols[i].Free()
+			continue
+		}
 		// A dir-purpose pool nested inside another pool's own directory
 		// (e.g. an ISO pool whose path lives under a disk pool's path)
 		// shows up here as a directory-typed "volume" — never a real
 		// disk file, so it can't be resized/deleted/attached as one.
-		// Skip anything that isn't a plain file before it ever reaches
-		// the UI's volume pickers.
-		if info, ierr := vols[i].GetInfo(); ierr == nil && info.Type != libvirt.STORAGE_VOL_FILE {
+		// Skip anything that isn't a plain file or a block device (iSCSI
+		// LUN, LVM volume) before it ever reaches the UI's volume pickers.
+		if info, ierr := vols[i].GetInfo(); ierr == nil && info.Type != libvirt.STORAGE_VOL_FILE && info.Type != libvirt.STORAGE_VOL_BLOCK {
 			vols[i].Free()
 			continue
 		}
@@ -733,7 +779,11 @@ type vmClassifier struct {
 }
 
 func (c *Connector) snapshotClassifierVms() ([]vmClassifier, error) {
-	doms, err := c.conn.ListAllDomains(0)
+	conn := c.Get()
+	if conn == nil {
+		return nil, errNoConnection
+	}
+	doms, err := conn.ListAllDomains(0)
 	if err != nil {
 		return nil, err
 	}
@@ -803,7 +853,7 @@ func (c *Connector) CreateStorageVolume(req models.CreateVolumeRequest) (models.
 	// Pool "purpose" (disk vs iso) is an informational label only — any
 	// pool can hold both VM disks and ISOs, so volume creation is not
 	// gated on it.
-	pool, err := c.conn.LookupStoragePoolByName(req.Pool)
+	pool, err := c.pool(req.Pool)
 	if err != nil {
 		return models.StorageVolume{}, fmt.Errorf("lookup pool: %w", err)
 	}
@@ -836,7 +886,7 @@ func (c *Connector) CreateStorageVolume(req models.CreateVolumeRequest) (models.
 	// image without forcing preallocation=falloc.
 	vol, err := pool.StorageVolCreateXML(xmlStr, 0)
 	if err != nil {
-		return models.StorageVolume{}, fmt.Errorf("create volume: %w", err)
+		return models.StorageVolume{}, fmt.Errorf("create volume: %w", volumesFixed(err))
 	}
 	defer vol.Free()
 
@@ -848,7 +898,7 @@ func (c *Connector) DeleteStorageVolume(poolName, volName string) error {
 		return err
 	}
 
-	pool, err := c.conn.LookupStoragePoolByName(poolName)
+	pool, err := c.pool(poolName)
 	if err != nil {
 		return fmt.Errorf("lookup pool: %w", err)
 	}
@@ -860,7 +910,47 @@ func (c *Connector) DeleteStorageVolume(poolName, volName string) error {
 	}
 	defer vol.Free()
 
-	return vol.Delete(libvirt.STORAGE_VOL_DELETE_NORMAL)
+	if c.isRemote() { // whoever deletes one here has already looked
+		if err := c.notNeeded(vol); err != nil {
+			return err
+		}
+	}
+	return volumesFixed(vol.Delete(libvirt.STORAGE_VOL_DELETE_NORMAL))
+}
+
+// notNeeded returns an error if a VM has the volume or other disks are built on it.
+func (c *Connector) notNeeded(vol *libvirt.StorageVol) error {
+	path, err := vol.GetPath()
+	if err != nil {
+		return err
+	}
+	atts, err := c.PathAttachments(path)
+	if err != nil {
+		return err
+	}
+	if len(atts) > 0 {
+		return fmt.Errorf("%w (%s)", ErrVolumeInUse, atts[0].VMName)
+	}
+	built, err := c.imagesOn(path)
+	if err != nil {
+		return err
+	}
+	for i := range built {
+		built[i] = filepath.Base(built[i])
+	}
+	if len(built) > 0 {
+		return fmt.Errorf("%w: %s", ErrVolumeHasDependents, strings.Join(built, ", "))
+	}
+	return nil
+}
+
+// volumesFixed explains the error of a pool that cannot make, remove or resize
+// its volumes, such as an iSCSI one.
+func volumesFixed(err error) error {
+	if errors.Is(err, libvirt.ERR_NO_SUPPORT) {
+		return ErrVolumesFixed
+	}
+	return err
 }
 
 // FindVolumeAttachments scans every domain's XML for disks or cdroms
@@ -872,62 +962,140 @@ func (c *Connector) FindVolumeAttachments(poolName, volName string) ([]models.Vo
 	if err != nil {
 		return nil, err
 	}
-	return c.findPathAttachments(vol.Path)
+	is := c.pathMatcher(vol.Path)
+	return c.attachments(func(src diskSource) bool {
+		return is(src) || src.Pool == poolName && src.Volume == volName
+	})
 }
 
 // FindZVolAttachments scans every domain's XML for block disks referencing
 // the given zvol name or /dev/zvol device path.
 func (c *Connector) FindZVolAttachments(zvolName string) ([]models.VolumeAttachment, error) {
-	doms, err := c.ListDomains()
+	device := "/dev/zvol/" + strings.TrimPrefix(strings.TrimSpace(zvolName), "/dev/zvol/")
+	return c.attachments(func(src diskSource) bool { return src.Device == device })
+}
+
+// PoolAttachments returns the disks and cdroms that VMs have in a pool, whether
+// or not its server answers.
+func (c *Connector) PoolAttachments(name string) ([]models.VolumeAttachment, error) {
+	ref, err := c.poolNamed(name)
 	if err != nil {
 		return nil, err
 	}
-	cleanZVol := strings.TrimPrefix(strings.TrimSpace(zvolName), "/dev/zvol/")
-	devPath := "/dev/zvol/" + cleanZVol
-	out := []models.VolumeAttachment{}
-	for _, vm := range doms {
-		xmlDesc, err := c.GetDomainXML(vm.ID)
+	var here func(path string) bool
+	switch extractPoolType(ref.xml) {
+	case "iscsi":
+		disk := "-iscsi-" + extractSourceDevice(ref.xml) + "-lun-"
+		here = func(path string) bool { return strings.Contains(path, disk) }
+	case "disk", "mpath", "scsi": // other pools have disks in the same folder
+		vols, err := c.ListStorageVolumes(name)
 		if err != nil {
-			continue // unreachable domain: skip, never fail the scan
+			return nil, err
 		}
-		for _, d := range c.parseDisks(xmlDesc) {
-			if d.BlockDev == devPath || d.ZVol == cleanZVol || (d.BlockDev != "" && strings.TrimPrefix(d.BlockDev, "/dev/zvol/") == cleanZVol) {
-				out = append(out, models.VolumeAttachment{
-					VMID:   vm.ID,
-					VMName: vm.Name,
-					State:  string(vm.State),
-					Device: d.Device,
-					Target: d.Target,
-				})
+		here = func(path string) bool {
+			return slices.ContainsFunc(vols, func(v models.StorageVolume) bool { return v.Path == path })
+		}
+	default:
+		sources := newDomainDiskSources(c.isRemote())
+		dir, mounted := sources.pathKey(ref.path), ref.isShare()
+		here = func(path string) bool {
+			key := sources.pathKey(path)
+			return filepath.Dir(key) == dir || mounted && within(dir, key) || filepath.Dir(path) == filepath.Clean(ref.path)
+		}
+	}
+	return c.attachments(func(src diskSource) bool {
+		return src.Pool == name || src.File != "" && here(src.File) || src.Device != "" && here(src.Device)
+	})
+}
+
+// PathAttachments returns the disks and cdroms of VMs that are the file or the
+// block device path.
+func (c *Connector) PathAttachments(path string) ([]models.VolumeAttachment, error) {
+	return c.attachments(c.pathMatcher(path))
+}
+
+func (c *Connector) pathMatcher(path string) func(diskSource) bool {
+	sources := newDomainDiskSources(c.isRemote())
+	key := sources.pathKey(path)
+	return func(src diskSource) bool {
+		file := cmp.Or(src.File, src.Device)
+		if src.Pool != "" {
+			ref, err := c.poolNamed(src.Pool)
+			if err != nil {
+				return false // the VM has a disk that does not exist
 			}
+			file = filepath.Join(ref.path, src.Volume)
 		}
+		return file != "" && sources.pathKey(file) == key
+	}
+}
+
+// attachments returns the disks and cdroms that match, of what each VM has now
+// and of what it will have at its next start. It only reads the definitions, so
+// it works with any storage off. If one cannot be read it is an error: whoever
+// asks is about to delete something.
+func (c *Connector) attachments(match func(diskSource) bool) ([]models.VolumeAttachment, error) {
+	if err := c.ensureConnected(); err != nil {
+		return nil, err
+	}
+	doms, err := c.Get().ListAllDomains(0)
+	if err != nil {
+		return nil, fmt.Errorf("list domains: %w", err)
+	}
+	defer func() {
+		for i := range doms {
+			_ = doms[i].Free()
+		}
+	}()
+	out := []models.VolumeAttachment{}
+	for i := range doms {
+		found, err := domainAttachments(&doms[i], match)
+		if err != nil && !isNoDomainErr(err) { // deleted meanwhile
+			return nil, fmt.Errorf("read the disks of a VM: %w", err)
+		}
+		out = append(out, found...)
 	}
 	return out, nil
 }
 
-func (c *Connector) findPathAttachments(path string) ([]models.VolumeAttachment, error) {
-	doms, err := c.ListDomains()
+func domainAttachments(dom *libvirt.Domain, match func(diskSource) bool) (out []models.VolumeAttachment, err error) {
+	name, err := dom.GetName()
 	if err != nil {
 		return nil, err
 	}
-	sources := newDomainDiskSources(c.isRemote())
-	pathKey := sources.pathKey(path)
-	out := []models.VolumeAttachment{}
-	for _, vm := range doms {
-		xmlDesc, err := c.GetDomainXML(vm.ID)
+	uuid, err := dom.GetUUIDString()
+	if err != nil {
+		return nil, err
+	}
+	state, _, err := dom.GetState()
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	for _, flags := range []libvirt.DomainXMLFlags{0, libvirt.DOMAIN_XML_INACTIVE} {
+		desc, err := dom.GetXMLDesc(flags)
 		if err != nil {
-			continue // unreachable domain: skip, never fail the scan
+			return nil, err
 		}
-		for _, d := range c.parseDisks(xmlDesc) {
-			if d.Source == "" || sources.pathKey(d.Source) != pathKey {
+		var def struct {
+			Disks []struct {
+				Device string     `xml:"device,attr"`
+				Source diskSource `xml:"source"`
+				Target struct {
+					Dev string `xml:"dev,attr"`
+				} `xml:"target"`
+			} `xml:"devices>disk"`
+		}
+		if err := xml.Unmarshal([]byte(desc), &def); err != nil {
+			return nil, fmt.Errorf("parse %s: %w", name, err)
+		}
+		for _, d := range def.Disks {
+			if seen[d.Target.Dev] || !match(d.Source) {
 				continue
 			}
+			seen[d.Target.Dev] = true
 			out = append(out, models.VolumeAttachment{
-				VMID:   vm.ID,
-				VMName: vm.Name,
-				State:  string(vm.State),
-				Device: d.Device,
-				Target: d.Target,
+				VMID: uuid, VMName: name, State: string(stateToVMState(state)), Device: d.Device, Target: d.Target.Dev,
 			})
 		}
 	}
@@ -947,7 +1115,6 @@ func (c *Connector) DeleteVMDiskFiles(volumes []models.DiskVolumeRef) (deleted [
 	if err != nil {
 		return nil, nil, err
 	}
-	poolDirs := c.allPoolDirs()
 	seen := make(map[models.DiskVolumeRef]int, len(volumes))
 	var pending []models.DiskVolumeRef
 	for _, ref := range volumes {
@@ -963,7 +1130,8 @@ func (c *Connector) DeleteVMDiskFiles(volumes []models.DiskVolumeRef) (deleted [
 	for len(pending) > 0 {
 		var retry []models.DiskVolumeRef
 		for _, ref := range pending {
-			if err := c.deleteVMDiskVolume(ref, vms, poolDirs); err != nil {
+			if err := c.deleteVMDiskVolume(ref, vms); err != nil {
+				slog.Warn("vm_disk_kept", "pool", ref.Pool, "volume", ref.Name, "err", err)
 				retry = append(retry, ref)
 				continue
 			}
@@ -980,8 +1148,8 @@ func (c *Connector) DeleteVMDiskFiles(volumes []models.DiskVolumeRef) (deleted [
 	return deleted, skipped, nil
 }
 
-func (c *Connector) deleteVMDiskVolume(ref models.DiskVolumeRef, vms []vmClassifier, poolDirs []string) error {
-	pool, err := c.conn.LookupStoragePoolByName(ref.Pool)
+func (c *Connector) deleteVMDiskVolume(ref models.DiskVolumeRef, vms []vmClassifier) error {
+	pool, err := c.pool(ref.Pool)
 	if err != nil {
 		return err
 	}
@@ -1003,13 +1171,8 @@ func (c *Connector) deleteVMDiskVolume(ref models.DiskVolumeRef, vms []vmClassif
 	if info.Type != libvirt.STORAGE_VOL_FILE || !vmDiskVolumeAllowed(v, ref) {
 		return fmt.Errorf("volume %s/%s is not the expected VM disk", ref.Pool, ref.Name)
 	}
-	atts, err := c.findPathAttachments(v.Path)
-	if err != nil || len(atts) > 0 {
-		return fmt.Errorf("cannot verify volume %s/%s is detached", ref.Pool, ref.Name)
-	}
-	deps, err := backingDependents(v.Path, poolDirs)
-	if err != nil || len(deps) > 0 {
-		return fmt.Errorf("cannot verify volume %s/%s has no backing dependents", ref.Pool, ref.Name)
+	if err := c.notNeeded(vol); err != nil {
+		return err
 	}
 	return vol.Delete(libvirt.STORAGE_VOL_DELETE_NORMAL)
 }
@@ -1023,7 +1186,7 @@ func (c *Connector) GetISOs(poolName string) ([]models.ISOScanResult, error) {
 		return nil, err
 	}
 
-	pool, err := c.conn.LookupStoragePoolByName(poolName)
+	pool, err := c.pool(poolName)
 	if err != nil {
 		return nil, fmt.Errorf("lookup pool %s: %w", poolName, err)
 	}
@@ -1032,7 +1195,7 @@ func (c *Connector) GetISOs(poolName string) ([]models.ISOScanResult, error) {
 	// Refresh before listing: files written straight into the pool
 	// directory (curl uploads, external copies) are invisible to
 	// libvirt's cached volume registry until it rescans.
-	_ = pool.Refresh(0)
+	_ = c.rescan(pool)
 
 	poolPath := extractPoolPathFromPool(pool)
 	vols, err := pool.ListAllStorageVolumes(0)
@@ -1072,32 +1235,38 @@ func (c *Connector) RefreshPool(name string) error {
 	if err := c.ensureConnected(); err != nil {
 		return err
 	}
-	pool, err := c.conn.LookupStoragePoolByName(name)
+	pool, err := c.pool(name)
 	if err != nil {
 		return fmt.Errorf("lookup pool: %w", err)
 	}
 	defer pool.Free()
-	return pool.Refresh(0)
+	return c.refresh(pool)
 }
 
+// GetPoolPath returns the folder of a pool for whoever is about to use its
+// files, so it is an error if its server does not answer.
 func (c *Connector) GetPoolPath(name string) (string, error) {
 	if err := c.ensureConnected(); err != nil {
 		return "", err
 	}
-	pool, err := c.conn.LookupStoragePoolByName(name)
+	ref, err := c.poolNamed(name)
 	if err != nil {
-		return "", fmt.Errorf("lookup pool: %w", err)
+		return "", err
 	}
-	defer pool.Free()
-	xmlDesc, err := pool.GetXMLDesc(0)
-	if err != nil {
-		return "", fmt.Errorf("get pool XML: %w", err)
-	}
-	poolPath := extractPoolPath(xmlDesc)
-	if poolPath == "" {
+	if ref.path == "" {
 		return "", fmt.Errorf("pool %q has no filesystem path", name)
 	}
-	return poolPath, nil
+	if isBlockDevice(ref.path) {
+		// A file written there would be in the memory of the host.
+		return "", fmt.Errorf("pool %s: %w", name, ErrVolumesFixed)
+	}
+	if err := c.shareMounted(ref); err != nil {
+		return "", err
+	}
+	if _, err := c.folder(ref); err != nil {
+		return "", err
+	}
+	return ref.path, nil
 }
 
 func extractPoolPathFromPool(pool *libvirt.StoragePool) string {
@@ -1115,57 +1284,91 @@ func (c *Connector) poolPurpose(name string) string {
 }
 
 func (c *Connector) storagePoolToModel(pool *libvirt.StoragePool) (models.StoragePool, error) {
-	name, _ := pool.GetName()
-
-	xmlDesc, _ := pool.GetXMLDesc(0)
-	pType := extractPoolType(xmlDesc)
-	pPath := extractPoolPath(xmlDesc)
-
-	info, err := pool.GetInfo()
+	ref, err := readPool(pool)
 	if err != nil {
 		return models.StoragePool{}, err
 	}
+	return c.poolModel(ref), nil
+}
 
-	autostart, _ := pool.GetAutostart()
-
-	state := "inactive"
-	if info.State == libvirt.STORAGE_POOL_RUNNING {
-		state = "active"
+// poolModel describes a pool to the user. One whose server is off is
+// "unavailable", with the figures that libvirt had.
+func (c *Connector) poolModel(ref poolRef) models.StoragePool {
+	p := models.StoragePool{
+		Name:         ref.name,
+		Type:         extractPoolType(ref.xml),
+		Path:         ref.path,
+		Purpose:      c.poolPurpose(ref.name),
+		Capacity:     safeUint64ToInt64(ref.info.Capacity),
+		Allocated:    safeUint64ToInt64(ref.info.Allocation),
+		Available:    safeUint64ToInt64(ref.info.Available),
+		State:        "inactive",
+		Autostart:    ref.autostart,
+		SourceHost:   extractSourceHost(ref.xml),
+		SourcePort:   extractSourcePort(ref.xml),
+		SourceDevice: extractSourceDevice(ref.xml),
+		SourceDir:    extractSourceDir(ref.xml),
+		SourceFormat: extractPoolFormatFromXML(ref.xml),
 	}
-
+	if ref.active {
+		p.State = "active"
+	}
+	device, err := c.folder(ref)
+	if err != nil {
+		p.State = PoolUnavailable
+	}
+	p.DeviceID = device
 	// libvirt reports the filesystem's allocation for a dir pool, so every
 	// dir pool on the same filesystem showed the same number (an empty ISO
 	// pool read as ~15 GB). Sum the volumes for dir pools instead.
-	allocated := safeUint64ToInt64(info.Allocation)
-	if pType == "dir" {
-		if vols, verr := pool.ListAllStorageVolumes(0); verr == nil {
-			var sum uint64
-			for _, v := range vols {
-				if vi, ierr := v.GetInfo(); ierr == nil {
-					sum += vi.Allocation
-				}
-			}
-			allocated = safeUint64ToInt64(sum)
+	if p.Type == "dir" && ref.active {
+		if used, ok := c.poolUsage(p); ok {
+			p.Allocated = used
 		}
 	}
+	return p
+}
 
-	return models.StoragePool{
-		Name:         name,
-		Type:         pType,
-		Path:         pPath,
-		Purpose:      c.poolPurpose(name),
-		Capacity:     safeUint64ToInt64(info.Capacity),
-		Allocated:    allocated,
-		Available:    safeUint64ToInt64(info.Available),
-		State:        state,
-		Autostart:    autostart,
-		SourceHost:   extractSourceHost(xmlDesc),
-		SourcePort:   extractSourcePort(xmlDesc),
-		SourceDevice: extractSourceDevice(xmlDesc),
-		SourceDir:    extractSourceDir(xmlDesc),
-		SourceFormat: extractPoolFormatFromXML(xmlDesc),
-		DeviceID:     deviceIDOf(pPath),
-	}, nil
+// poolUsage adds up what the volumes of a pool take. While it cannot be known
+// it is what it was the last time.
+func (c *Connector) poolUsage(p models.StoragePool) (used int64, ok bool) {
+	if p.State != PoolUnavailable {
+		used, err := c.askUsage.Ask(p.Name, usageWait, func() (int64, error) {
+			used, err := c.sumVolumes(p.Name)
+			if err == nil {
+				c.lastUsage.Store(p.Name, used)
+			}
+			return used, err
+		})
+		if err == nil {
+			return used, true
+		}
+	}
+	last, ok := c.lastUsage.Load(p.Name)
+	if !ok {
+		return 0, false
+	}
+	return last.(int64), true
+}
+
+func (c *Connector) sumVolumes(name string) (int64, error) {
+	pool, err := c.pool(name)
+	if err != nil {
+		return 0, err
+	}
+	defer pool.Free()
+	vols, err := pool.ListAllStorageVolumes(0)
+	if err != nil {
+		return 0, err
+	}
+	var sum uint64
+	for i := range vols {
+		if info, err := vols[i].GetInfo(); err == nil {
+			sum += info.Allocation
+		}
+		_ = vols[i].Free()
+	}
+	return safeUint64ToInt64(sum), nil
 }
 
 func safeUint64ToInt64(v uint64) int64 {
@@ -1184,6 +1387,9 @@ func volumeToModel(vol *libvirt.StorageVol, poolName string) (models.StorageVolu
 
 	xmlDesc, _ := vol.GetXMLDesc(0)
 	format := extractVolumeFormat(xmlDesc)
+	if info.Type == libvirt.STORAGE_VOL_BLOCK {
+		format = "raw"
+	}
 
 	path, _ := vol.GetPath()
 
@@ -1237,7 +1443,7 @@ func (c *Connector) ResizeStorageVolume(poolName, volName string, newSizeGB int6
 		return err
 	}
 
-	pool, err := c.conn.LookupStoragePoolByName(poolName)
+	pool, err := c.pool(poolName)
 	if err != nil {
 		return fmt.Errorf("lookup pool: %w", err)
 	}
@@ -1247,38 +1453,72 @@ func (c *Connector) ResizeStorageVolume(poolName, volName string, newSizeGB int6
 		return notFoundAsVolume("lookup volume", err)
 	}
 	defer vol.Free()
-	return vol.Resize(uint64(newSizeGB)*1024*1024*1024, libvirt.StorageVolResizeFlags(0))
+	return volumesFixed(vol.Resize(uint64(newSizeGB)*1024*1024*1024, libvirt.StorageVolResizeFlags(0)))
 }
 
+// DeletePool removes a pool from libvirt. Its folder and the files in it stay:
+// creating it again with the same path picks them up. The server of the pool may
+// be gone for good.
 func (c *Connector) DeletePool(name string) error {
 	if err := c.ensureConnected(); err != nil {
 		return err
 	}
-	pool, err := c.conn.LookupStoragePoolByName(name)
+	ref, err := c.poolNamed(name)
+	if err != nil {
+		return err
+	}
+	_, down := c.folder(ref)
+	if down == nil && ref.active && ref.isShare() {
+		// For some seconds the kernel still knows what is in the folder.
+		ctx, cancel := context.WithTimeout(context.Background(), poolWait)
+		if err := shareServerAnswers(ctx, ref); errors.Is(err, ErrPoolDown) {
+			down = err
+		}
+		cancel()
+	}
+	// To unmount a share libvirt looks at all those of the host, and it waits if
+	// the server of any of them is off. It ends by itself when that one fails.
+	_, err = c.removing.Ask(name, removePoolWait, func() (struct{}, error) {
+		c.deleting.Store(name, nil)
+		defer c.poolsChanged()
+		defer c.deleting.Delete(name)
+		err := c.removePool(ref, down != nil && ref.isShare())
+		if err != nil {
+			slog.Warn("pool_delete_failed", "pool", name, "err", err)
+		}
+		return struct{}{}, err
+	})
+	if errors.Is(err, safego.ErrNoAnswer) {
+		return poolDown(ref.where(), errPoolStopping)
+	}
+	return err
+}
+
+// removePool makes libvirt and WebKVM forget a pool. detach unmounts its share
+// first, because libvirt would wait for the server to do it.
+func (c *Connector) removePool(ref poolRef, detach bool) error {
+	name := ref.name
+	if detach {
+		if err := hostMounts.Detach(filepath.Clean(ref.path)); err != nil {
+			return err
+		}
+	}
+	pool, err := c.storage().LookupStoragePoolByName(name)
 	if err != nil {
 		return fmt.Errorf("lookup pool: %w", err)
 	}
 	defer pool.Free()
-
-	// Captured before Destroy/Undefine — the pool's own live state may
-	// not be queryable afterward.
-	xmlDesc, _ := pool.GetXMLDesc(0)
-	poolPath := extractPoolPath(xmlDesc)
-
-	info, err := pool.GetInfo()
-	if err == nil && info.State == libvirt.STORAGE_POOL_RUNNING {
-		pool.Destroy()
+	if info, err := pool.GetInfo(); err == nil && info.State == libvirt.STORAGE_POOL_RUNNING {
+		if err := pool.Destroy(); err != nil {
+			slog.Warn("pool_stop_failed", "pool", name, "err", err)
+		}
 	}
-
 	if err := pool.Undefine(); err != nil {
 		return err
 	}
 
 	// Drop the purpose metadata for this pool so pool-purposes.json
-	// doesn't accumulate stale entries. The actual directory and any
-	// ISO/volume files inside it are intentionally left in place —
-	// re-creating the pool with the same path picks them up
-	// automatically.
+	// doesn't accumulate stale entries.
 	if c.purposes != nil {
 		if err := c.purposes.Delete(name); err != nil {
 			slog.Warn("pool_purpose_drop_failed", "pool", name, "err", err)
@@ -1289,8 +1529,8 @@ func (c *Connector) DeletePool(name string) error {
 	// (see smb_mount.go — libvirt's netfs driver can't carry CIFS
 	// credentials, so an authenticated SMB pool is a plain "dir" pool
 	// over our own systemd .mount unit), tear that mount down too.
-	if poolPath != "" && isSelfManagedSMBMount(poolPath) {
-		if err := unmountSMBShare(name, poolPath); err != nil {
+	if !c.isRemote() && filepath.IsAbs(ref.path) && isSelfManagedSMBMount(ref.path) {
+		if err := unmountSMBShare(name, ref.path); err != nil {
 			slog.Warn("smb_unmount_failed", "pool", name, "err", err)
 		}
 	}
@@ -1309,7 +1549,7 @@ func (c *Connector) DeleteISO(name, poolName string) error {
 		return err
 	}
 
-	pool, err := c.conn.LookupStoragePoolByName(poolName)
+	pool, err := c.pool(poolName)
 	if err != nil {
 		return fmt.Errorf("lookup pool %s: %w", poolName, err)
 	}
@@ -1350,7 +1590,7 @@ func (c *Connector) RenameISO(oldName, newName, poolName string) error {
 		return fmt.Errorf("new name contains invalid characters")
 	}
 
-	pool, err := c.conn.LookupStoragePoolByName(poolName)
+	pool, err := c.pool(poolName)
 	if err != nil {
 		return fmt.Errorf("lookup pool %s: %w", poolName, err)
 	}
@@ -1378,7 +1618,7 @@ func (c *Connector) RenameISO(oldName, newName, poolName string) error {
 		return fmt.Errorf("rename file: %w", err)
 	}
 
-	if err := pool.Refresh(0); err != nil {
+	if err := c.refresh(pool); err != nil {
 		// Try to roll back
 		_ = os.Rename(newPath, oldPath)
 		return fmt.Errorf("refresh pool: %w", err)

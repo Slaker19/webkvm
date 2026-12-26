@@ -171,6 +171,7 @@ func TestBackupAndRestoreReportOmittedDisks(t *testing.T) {
 		t.Fatal(err)
 	}
 	tgt := Target{ID: "t1", Path: target, VMFilter: "all", Enabled: true}
+	r.store.targets[tgt.ID] = &tgt
 	job, err = r.runJob(context.Background(), tgt, job, "")
 	if err == nil || job.Status != "error" {
 		t.Fatalf("expected failed backup, got %+v, %v", job, err)
@@ -193,7 +194,7 @@ func TestBackupAndRestoreReportOmittedDisks(t *testing.T) {
 	if _, err := RestoreBackup(context.Background(), tgt, name, dir); err == nil || !strings.Contains(err.Error(), "missing.qcow2") {
 		t.Fatalf("extract restore accepted an incomplete archive: %v", err)
 	}
-	r.beginBackup = func(context.Context, string, string, string) error {
+	r.beginBackup = func(context.Context, string, string, string, func(func() error) error) error {
 		t.Fatal("incremental backup would create a checkpoint with incomplete disks")
 		return nil
 	}
@@ -219,7 +220,7 @@ func TestIncrementalBackupRejectsContainersBeforeWriting(t *testing.T) {
 		store: store, dataDir: dir, logger: discardLogger(),
 		config: func() BackupConfig { return BackupConfig{} },
 		vms:    stubVMSource([]models.VM{{ID: "ct1", Hypervisor: "incus"}, {ID: "ct2", Type: "container"}}),
-		beginBackup: func(context.Context, string, string, string) error {
+		beginBackup: func(context.Context, string, string, string, func(func() error) error) error {
 			t.Fatal("unexpected libvirt backup")
 			return nil
 		},
@@ -236,6 +237,7 @@ func TestBackupRejectsUnmountedNetworkTargetBeforeWriting(t *testing.T) {
 			dir := t.TempDir()
 			store := newRetentionTestStore(t, dir)
 			target := Target{ID: "network", Name: "network", Path: filepath.Join(t.TempDir(), "backup"), Type: typ}
+			store.targets[target.ID] = &target
 			job, err := store.RecordJob(Job{TargetID: target.ID, Status: "running"})
 			if err != nil {
 				t.Fatal(err)

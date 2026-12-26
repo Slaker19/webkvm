@@ -1,8 +1,11 @@
 package backupstore
 
 import (
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
+	"errors"
 	"net"
 	"strings"
 	"testing"
@@ -113,5 +116,68 @@ func TestConfiguredFingerprints(t *testing.T) {
 	}
 	if len(got) != 3 {
 		t.Errorf("configuredFingerprints has %d entries, want 3: %v", len(got), got)
+	}
+}
+
+// A server has several host keys: the one the operator pinned must be the one
+// asked for, and a line of ssh-keyscan is a valid pin.
+func TestSFTPPinSelectsTheHostKey(t *testing.T) {
+	newSigner := func(key any) ssh.Signer {
+		s, err := ssh.NewSignerFromKey(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	_, edKey, _ := ed25519.GenerateKey(rand.Reader)
+	ecKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	ed, ec := newSigner(edKey), newSigner(ecKey)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			cfg := &ssh.ServerConfig{PasswordCallback: func(ssh.ConnMetadata, []byte) (*ssh.Permissions, error) {
+				return nil, errors.New("no")
+			}}
+			cfg.AddHostKey(ec)
+			cfg.AddHostKey(ed)
+			_, _, _, _ = ssh.NewServerConn(c, cfg)
+			_ = c.Close()
+		}
+	}()
+
+	line := func(s ssh.Signer) string { return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(s.PublicKey()))) }
+	fp := func(s ssh.Signer) string { return ssh.FingerprintSHA256(s.PublicKey()) }
+	for name, tc := range map[string]struct {
+		pin     string
+		trusted bool
+	}{
+		"type and fingerprint": {"ssh-ed25519 " + fp(ed), true},
+		"ssh-keygen -l":        {"256 " + fp(ed) + " root@host (ED25519)", true},
+		"ssh-keyscan":          {"# host:22 SSH-2.0-OpenSSH\nhost " + line(ed), true},
+		"other key type":       {"host " + line(ec), true},
+		"bare, default key":    {fp(ec), true},
+		"revoked":              {"@revoked host " + line(ed), false},
+		"commented out":        {"# host " + line(ed), false},
+		"another key":          {"ssh-ed25519 SHA256:AAA", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := TestSFTP("127.0.0.1", ln.Addr().(*net.TCPAddr).Port, "u", "p", "", "", []string{tc.pin})
+			if err == nil {
+				t.Fatal("the server accepts nobody")
+			}
+			// A trusted host gets as far as the password.
+			if trusted := strings.Contains(err.Error(), "unable to authenticate"); trusted != tc.trusted {
+				t.Fatalf("trusted = %v, want %v: %v", trusted, tc.trusted, err)
+			}
+		})
 	}
 }

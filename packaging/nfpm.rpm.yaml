@@ -62,8 +62,12 @@ contents:
   - src: ./CHANGELOG.md
     dst: /usr/share/doc/webkvm/CHANGELOG.md
     file_info: { mode: 0644 }
+# At the end of the transaction: dnf can install Incus, which is only recommended,
+# after this package, and then there would be nothing to set up yet.
+rpm:
+  scripts:
+    posttrans: ./packaging/nfpm/postinstall.sh
 scripts:
-  postinstall: ./packaging/nfpm/postinstall.sh
   preremove: ./packaging/nfpm/preremove.sh
   postremove: ./packaging/nfpm/postremove.sh
 depends:
@@ -109,6 +113,10 @@ depends:
   - btrfs-progs
   - f2fs-tools
   - smartmontools
+suggests:
+  # Reading single files out of a VM backup.
+  - guestfs-tools
+
 recommends:
   - incus
   - mdadm

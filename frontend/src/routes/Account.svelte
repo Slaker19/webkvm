@@ -98,6 +98,9 @@
   let newTokenTtl = $state(720); // 30 days in hours
   let newTokenPlain = $state(''); // shown ONCE after creation
   let newTokenSaving = $state(false);
+  const TOKEN_SCOPES = ['read', 'metrics', 'power', 'vms', 'backup'];
+  let newTokenLimited = $state(false);
+  let newTokenScopes = $state([]);
   let confirmRevoke = $state(null);
   let confirmDelete = $state(null);
 
@@ -178,11 +181,21 @@
       toast.error(t('account.nameRequired'));
       return;
     }
+    if (newTokenLimited && newTokenScopes.length === 0) {
+      toast.error(t('account.tokenScopeNone'));
+      return;
+    }
     newTokenSaving = true;
     try {
-      const r = await api.createToken(newTokenName.trim(), newTokenTtl);
+      const r = await api.createToken(
+        newTokenName.trim(),
+        newTokenTtl,
+        newTokenLimited ? newTokenScopes : []
+      );
       newTokenPlain = r.plain;
       newTokenName = '';
+      newTokenLimited = false;
+      newTokenScopes = [];
       await loadTokens();
     } catch (e) {
       toast.error(e.message || t('account.createTokenFailed'));
@@ -1560,6 +1573,11 @@
                     >
                       {tok.prefix}…
                     </span>
+                    <span class="text-xs text-muted-foreground">
+                      {tok.scopes?.length && !tok.scopes.includes('*')
+                        ? tok.scopes.map((s) => t(`account.tokenScopeShort.${s}`)).join(' · ')
+                        : t('account.tokenFullBadge')}
+                    </span>
                   </div>
 
                   <div
@@ -1670,6 +1688,32 @@
         <Input id="tok-ttl" type="number" bind:value={newTokenTtl} min="1" max="8760" />
         <p class="text-xs text-muted-foreground mt-1">{t('account.ttlDefault')}</p>
       </div>
+      <fieldset class="space-y-2">
+        <legend
+          class="text-xs font-semibold text-muted-foreground uppercase tracking-wider block mb-1.5"
+        >
+          {t('account.tokenAccess')}
+        </legend>
+        <label class="flex items-start gap-2 text-sm">
+          <input type="radio" name="tok-access" bind:group={newTokenLimited} value={false} />
+          {t('account.tokenAccessFull')}
+        </label>
+        <label class="flex items-start gap-2 text-sm">
+          <input type="radio" name="tok-access" bind:group={newTokenLimited} value={true} />
+          {t('account.tokenAccessLimited')}
+        </label>
+        {#if newTokenLimited}
+          <div class="space-y-2 pl-6">
+            {#each TOKEN_SCOPES as scope (scope)}
+              <label class="flex items-start gap-2 text-sm">
+                <input type="checkbox" bind:group={newTokenScopes} value={scope} />
+                {t(`account.tokenScopes.${scope}`)}
+              </label>
+            {/each}
+            <p class="text-xs text-muted-foreground">{t('account.tokenScopeNever')}</p>
+          </div>
+        {/if}
+      </fieldset>
       {#if newTokenSaving}
         <div class="flex items-center gap-2 text-xs text-muted-foreground">
           <Spinner size="xs" />

@@ -100,7 +100,7 @@ func TestRunNodeDependencyInstallerPassesScriptOverStdin(t *testing.T) {
 
 func TestNodeDependencyInstallerScope(t *testing.T) {
 	for _, required := range []string{
-		"apt-get install", "dnf install", "pacman -Syu", "systemctl enable --now", "usermod -aG libvirt",
+		"apt-get install", "dnf install", "pacman -Syu", "enable_libvirt ||", "usermod -aG libvirt",
 	} {
 		if !strings.Contains(nodeDependenciesScript, required) {
 			t.Errorf("installer script is missing %q", required)

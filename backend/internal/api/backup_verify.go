@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -112,15 +113,15 @@ func (h *Handler) VerifyRestoreBackup(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusConflict, "a verification of "+req.VM+" is already running")
 		return
 	}
-	t, ok := h.backupStore.GetTarget(id)
+	t, release, ok := h.useTarget(w, id)
 	if !ok {
 		runningVerifications.Delete(req.VM)
-		jsonErr(w, http.StatusNotFound, "target not found")
 		return
 	}
 	go func() {
 		defer safego.Recover("backup_verify")
 		defer runningVerifications.Delete(req.VM)
+		defer release()
 		rec := h.runVerifyRestore(context.Background(), t, req.VM, req.Filename)
 		_ = h.saveVerifyRecord(rec)
 	}()
@@ -205,6 +206,45 @@ func (h *Handler) ensureVerifyNetwork(ctx context.Context) error {
 	return nil
 }
 
+// stageBackupArchive returns a local path for an archive of any kind of target,
+// the archive's own name (a PBS run holds several) and what removes the copy.
+// Until then the run is not deleted.
+func (h *Handler) stageBackupArchive(t backupstore.Target, filename, vm string) (localPath, name string, cleanup func(), err error) {
+	release, err := h.backupStore.UseRun(t.ID, filename)
+	if err != nil {
+		return "", "", nil, err
+	}
+	defer func() {
+		if err != nil {
+			release()
+			return
+		}
+		remove := cleanup
+		cleanup = func() { remove(); release() }
+	}()
+	switch t.Type {
+	case backupstore.TargetPBS:
+		suffix := backupstore.RunSuffixFromFilename(filename)
+		dir, picks, remove, err := backupstore.StagePBSRun(t, suffix, h.dataDir())
+		if err != nil {
+			return "", "", nil, fmt.Errorf("stage PBS backup: %w", err)
+		}
+		name, err := selectPBSVMArchive(picks, suffix, vm)
+		if err != nil {
+			remove()
+			return "", "", nil, err
+		}
+		return filepath.Join(dir, name), name, remove, nil
+	case backupstore.TargetSFTP, backupstore.TargetS3:
+		staged, _, remove, err := backupstore.StageFileForRestore(t, filename, h.dataDir())
+		if err != nil {
+			return "", "", nil, fmt.Errorf("stage remote backup: %w", err)
+		}
+		return staged, filename, remove, nil
+	}
+	return filepath.Join(t.Path, filename), filename, func() {}, nil
+}
+
 // runVerifyRestore performs one verification and never returns an error: the
 // outcome is recorded instead.
 func (h *Handler) runVerifyRestore(ctx context.Context, t backupstore.Target, vm, filename string) (rec verifyRecord) {
@@ -225,33 +265,20 @@ func (h *Handler) runVerifyRestore(ctx context.Context, t backupstore.Target, vm
 	if !filepath.IsLocal(filename) || !backupstore.ValidBackupFilename(filename) {
 		return fail("invalid backup filename")
 	}
-	sourcePath := filepath.Join(t.Path, filename)
-	sourceFilename := filename
-	cleanup := func() {}
-	defer func() { cleanup() }()
-	switch t.Type {
-	case backupstore.TargetPBS:
-		suffix := backupstore.RunSuffixFromFilename(filename)
-		dir, picks, remove, err := backupstore.StagePBSRun(t, suffix, h.dataDir())
-		if err != nil {
-			return fail("stage PBS backup: %v", err)
-		}
-		sourceFilename, err = selectPBSVMArchive(picks, suffix, vm)
-		if err != nil {
-			remove()
-			return fail("%v", err)
-		}
-		sourcePath, cleanup = filepath.Join(dir, sourceFilename), remove
-	case backupstore.TargetSFTP, backupstore.TargetS3:
-		staged, _, remove, err := backupstore.StageFileForRestore(t, filename, h.dataDir())
-		if err != nil {
-			return fail("stage remote backup: %v", err)
-		}
-		sourcePath, cleanup = staged, remove
+	sourcePath, sourceFilename, cleanup, err := h.stageBackupArchive(t, filename, vm)
+	if err != nil {
+		return fail("%v", err)
 	}
+	defer cleanup()
 	if err := h.backupStore.CheckRestoreChecksum(t.ID, sourceFilename, sourcePath); err != nil {
 		return fail("checksum: %v", err)
 	}
+	plainPath, removePlain, err := backupstore.PlainArchive(t, sourcePath, h.dataDir())
+	if err != nil {
+		return fail("decrypt: %v", err)
+	}
+	defer removePlain()
+	sourcePath = plainPath
 	if err := backupstore.CheckRestoreArchive(sourcePath, sourceFilename); err != nil {
 		return fail("archive: %v", err)
 	}
@@ -397,16 +424,18 @@ func (h *Handler) verifyScheduledRun(sc backupstore.Schedule, job backupstore.Jo
 	if h.backupStore == nil || h.compute == nil {
 		return
 	}
-	t, ok := h.backupStore.GetTarget(sc.TargetID)
-	if !ok {
-		return
-	}
 	files := verifiableFiles(job)
 	if len(files) == 0 {
 		return
 	}
+	t, release, err := h.backupStore.UseTarget(sc.TargetID)
+	if err != nil {
+		slog.Warn("backup_verify_schedule", "schedule", sc.ID, "error", err)
+		return
+	}
 	go func() {
 		defer safego.Recover("backup_verify_schedule")
+		defer release()
 		for _, f := range files {
 			if _, busy := runningVerifications.LoadOrStore(f.VMID, true); busy {
 				continue

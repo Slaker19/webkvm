@@ -23,10 +23,11 @@ WebKVM permite mover tanto **máquinas virtuales KVM** como **contenedores Incus
 3. Elige el nodo de destino.
 4. Opciones:
    - **Migración en vivo (sin parada)**: marcada por defecto si la VM está en marcha.
-   - **Almacenamiento compartido**: se detecta automáticamente si los discos están dentro de un pool `netfs` (como `/mnt/kvm-shared`). Si se desmarca en migración en vivo, libvirt copia los bloques del disco por red.
+   - **Almacenamiento compartido**: se detecta automáticamente si los discos están dentro de un pool `netfs` (como `/mnt/kvm-shared`). Si se desmarca en migración en vivo, los discos se copian por red y al terminar se borran los del origen, salvo que otra VM los use. Se rechaza si el destino ya tiene un fichero en la misma ruta.
    - **Migración en frío**: requiere **Almacenamiento compartido** marcado para que el destino vea la misma ruta de disco.
    - **Modelo de CPU**: si los dos hosts tienen CPUs distintas (por ejemplo distintos flags XSAVE), usa un modelo de CPU portable (como `qemu64` o un modelo común) en lugar de `host-passthrough` para que la migración en vivo funcione en ambos sentidos.
-5. Pulsa **Migrar**. Al terminar, la interfaz navega automáticamente a la VM en el nodo destino.
+   - **Redes**: el destino debe tener un puente o una red con el mismo nombre que usa la VM. El diálogo lo comprueba al elegir el nodo y nombra la que falta.
+5. Pulsa **Migrar**. El CD de cloud-init, los ajustes de UEFI y el TPM van con la VM. Si su disco depende de una imagen base que solo tiene el origen, esa parte se copia antes en el disco. No cierres la pestaña: la migración se cancela. Al terminar, la interfaz navega automáticamente a la VM en el nodo destino.
 6. La **cuenta propietaria** de la VM se copia al destino si aún no existe allí (misma contraseña, rol, permisos, cuotas y TOTP; las cuentas locales existentes nunca se sobrescriben) y el destino vuelve a registrar la propiedad de los discos a partir de los metadatos de la VM.
 
 ### Cuentas de usuario del clúster

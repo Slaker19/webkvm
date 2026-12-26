@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -20,7 +21,9 @@ import (
 	"webkvm/internal/backupstore"
 	"webkvm/internal/fsutil"
 	"webkvm/internal/imgsafe"
+	"webkvm/internal/libvirtbackup"
 	"webkvm/internal/models"
+	"webkvm/internal/netfile"
 	"webkvm/internal/sysutil"
 )
 
@@ -43,8 +46,6 @@ var cloneNames sync.Map
 //   - req.Linked=false (default): a fully independent copy via
 //     qemu-img convert. Slower, uses full disk space, no dependency.
 func (c *Connector) CloneDomain(id string, req models.CloneVMRequest) (_ models.VM, retErr error) {
-	seedReferencesMu.RLock()
-	defer seedReferencesMu.RUnlock()
 	if c.isRemote() {
 		return models.VM{}, fmt.Errorf("KVM cloning is only supported on the WebKVM server managing the source disks")
 	}
@@ -56,16 +57,33 @@ func (c *Connector) CloneDomain(id string, req models.CloneVMRequest) (_ models.
 		return models.VM{}, fmt.Errorf("clone target %q is already being created: %w", newName, os.ErrExist)
 	}
 	defer cloneNames.Delete(newName)
+	poolName := req.Pool
+	if poolName == "" {
+		poolName = c.DiskPoolName()
+	}
+	poolPath, err := c.activeDiskPoolPath(poolName, false)
+	if err != nil {
+		return models.VM{}, fmt.Errorf("get pool path: %w", err)
+	}
 	dom, err := c.lookupDomain(id)
 	if err != nil {
 		return models.VM{}, err
 	}
 	defer dom.Free()
-
-	if state, _, err := dom.GetState(); err != nil {
-		return models.VM{}, fmt.Errorf("check clone source state: %w", err)
-	} else if state != libvirt.DOMAIN_SHUTOFF {
-		return models.VM{}, ErrDomainMustBeStoppedToClone
+	release, err := c.shareDisksBriefly(context.Background(), id)
+	if err != nil {
+		return models.VM{}, err
+	}
+	defer release()
+	if err := c.canBeBase(dom); err != nil {
+		return models.VM{}, err
+	}
+	if req.Linked {
+		if on, err := dom.GetAutostart(); err != nil {
+			return models.VM{}, fmt.Errorf("check clone source autostart: %w", err)
+		} else if on {
+			return models.VM{}, ErrSourceAutostarts
+		}
 	}
 	if existing, err := c.conn.LookupDomainByName(newName); err == nil {
 		existing.Free()
@@ -91,23 +109,13 @@ func (c *Connector) CloneDomain(id string, req models.CloneVMRequest) (_ models.
 	xmlDesc = regexp.MustCompile(`<title>[^<]*</title>`).ReplaceAllString(xmlDesc, "")
 	// Remove MAC addresses so libvirt generates new ones
 	xmlDesc = regexp.MustCompile(`<mac\b[^/]*/>\s*`).ReplaceAllString(xmlDesc, "")
-	// Remove NVRAM path — libvirt regenerates it from the template on
-	// first define of a domain that has none.
-	xmlDesc = regexp.MustCompile(`<nvram>[^<]*</nvram>`).ReplaceAllString(xmlDesc, "")
-
-	if req.Network != "" {
-		xmlDesc = regexp.MustCompile(`(<source\s+network=)['"][^'"]+['"]`).
-			ReplaceAllString(xmlDesc, "${1}'"+xmlEscape(req.Network)+"'")
-	}
-
-	poolName := req.Pool
-	if poolName == "" {
-		poolName = c.DiskPoolName()
-	}
-	poolPath, err := c.activeDiskPoolPath(poolName, false)
+	vars, err := backupstore.ReadNVRAM(xmlDesc)
 	if err != nil {
-		return models.VM{}, fmt.Errorf("get pool path: %w", err)
+		return models.VM{}, fmt.Errorf("read the UEFI variables: %w", err)
 	}
+	c.freeNVRAM(newName)
+	xmlDesc = withoutNVRAMFile(xmlDesc)
+	xmlDesc = rewriteImportNetwork(xmlDesc, req.Network, c.bridgeExists(req.Network))
 
 	pool, err := os.OpenRoot(poolPath)
 	if err != nil {
@@ -196,6 +204,18 @@ func (c *Connector) CloneDomain(id string, req models.CloneVMRequest) (_ models.
 		}
 	}
 
+	// The copy may have taken hours. If the source is still there, so are its
+	// cloud-init CD, which the clone has too, and the disks under a linked one.
+	seedReferencesMu.RLock()
+	defer seedReferencesMu.RUnlock()
+	if req.Linked {
+		err = c.canBeBase(dom)
+	} else {
+		_, _, err = dom.GetState()
+	}
+	if err != nil {
+		return models.VM{}, err
+	}
 	newDom, err := c.defineDomain(xmlDesc, TrustedDomain)
 	if err != nil {
 		var lookupErr error
@@ -208,6 +228,11 @@ func (c *Connector) CloneDomain(id string, req models.CloneVMRequest) (_ models.
 	}
 	keepDisks = true
 	defer newDom.Free()
+	if vars != nil {
+		if err := giveNVRAM(newDom, vars); err != nil {
+			slog.Warn("clone_uefi_variables_not_copied", "vm", newName, "err", err)
+		}
+	}
 
 	return c.domainToVM(newDom)
 }
@@ -222,7 +247,7 @@ func writeCloneDisk(srcPath, dstPath, format string, linked bool) error {
 	if !filepath.IsAbs(srcPath) || strings.Contains(srcPath, "..") {
 		return fmt.Errorf("clone source must be an absolute disk path without traversal")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	ctx, cancel := diskWork(srcPath, filepath.Dir(dstPath))
 	defer cancel()
 
 	if linked && format == "qcow2" {
@@ -287,6 +312,11 @@ func (c *Connector) ExportDomain(ctx context.Context, id string, opts ExportBack
 		return backupstore.ProducerResult{}, err
 	}
 	defer dom.Free()
+	release, err := c.shareDisksBriefly(ctx, id)
+	if err != nil {
+		return backupstore.ProducerResult{}, err
+	}
+	defer release()
 
 	var xmlFlags libvirt.DomainXMLFlags
 	if opts.RepackDisks {
@@ -315,6 +345,37 @@ func (c *Connector) ExportDomain(ctx context.Context, id string, opts ExportBack
 		ID:        id,
 		DomainXML: xmlDesc,
 		Disks:     disks,
+		Staged:    map[string]string{},
+	}
+	// The archive has only the active images: one that depends on others, such
+	// as the disk of a cloud image or one with snapshots, goes in merged.
+	chains, err := c.diskChains(dom, xmlDesc)
+	if err != nil {
+		return backupstore.ProducerResult{}, err
+	}
+	defer func() {
+		for _, p := range vmBackup.Staged {
+			if err := netfile.Remove(p); err != nil {
+				slog.Warn("export_staging_not_removed", "path", p, "err", err)
+			}
+		}
+	}()
+	uuid, err := dom.GetUUIDString()
+	if err != nil {
+		return backupstore.ProducerResult{}, err
+	}
+	// Nothing stops the VM from starting now.
+	changed := backupstore.WatchDisks(chainImages(chains))
+	for _, d := range chains {
+		if len(d.layers) < 2 {
+			continue
+		}
+		active := d.layers[0]
+		p, err := libvirtbackup.NewLive(sysutil.DefaultRunner).Flatten(ctx, uuid, active.path, active.format, filepath.Dir(active.path), "", opts.RepackDisks)
+		if err != nil {
+			return backupstore.ProducerResult{}, err
+		}
+		vmBackup.Staged[active.path] = p
 	}
 	producerOpts := backupstore.ProducerOpts{
 		Compression:   opts.Compress,
@@ -322,7 +383,11 @@ func (c *Connector) ExportDomain(ctx context.Context, id string, opts ExportBack
 		RepackDisks:   opts.RepackDisks,
 		DiskSizeLimit: 0, // export has no size cap (the request body can be huge)
 	}
-	return backupstore.ProduceVMArchive(ctx, vmBackup, producerOpts, w)
+	res, err := backupstore.ProduceVMArchive(ctx, vmBackup, producerOpts, w)
+	if err == nil {
+		err = changed()
+	}
+	return res, err
 }
 
 // resolveUniqueDomainName returns name if no existing domain has it, or
@@ -395,13 +460,21 @@ func (c *Connector) DomainExists(name string) (bool, error) {
 //
 // Handles both single-quoted ('machine=...') and double-quoted
 // ("machine=...") attribute syntax, and both major chipsets.
+//
+// Some distributions name the versions their own way: pc-q35-noble in Ubuntu,
+// pc-q35-rhel9.6.0 in the family of Red Hat.
 func normalizeMachineType(xmlStr string) string {
-	xmlStr = regexp.MustCompile(`machine='pc-q35-[0-9]+(\.[0-9]+)*'`).ReplaceAllString(xmlStr, "machine='q35'")
-	xmlStr = regexp.MustCompile(`machine='pc-i440fx-[0-9]+(\.[0-9]+)*'`).ReplaceAllString(xmlStr, "machine='pc'")
-	xmlStr = regexp.MustCompile(`machine="pc-q35-[0-9]+(\.[0-9]+)*"`).ReplaceAllString(xmlStr, `machine="q35"`)
-	xmlStr = regexp.MustCompile(`machine="pc-i440fx-[0-9]+(\.[0-9]+)*"`).ReplaceAllString(xmlStr, `machine="pc"`)
-	return xmlStr
+	return machineTypeRe.ReplaceAllStringFunc(xmlStr, func(m string) string {
+		chipset := "pc"
+		if strings.Contains(m, "q35") {
+			chipset = "q35"
+		}
+		quote := m[len(m)-1:]
+		return "machine=" + quote + chipset + quote
+	})
 }
+
+var machineTypeRe = regexp.MustCompile(`\bmachine=(?:'(?:pc-(?:q35|i440fx)-[^']+|ubuntu(?:-q35)?)'|"(?:pc-(?:q35|i440fx)-[^"]+|ubuntu(?:-q35)?)")`)
 
 // ImportDomain restores a VM from a WebKVM backup produced by ExportDomain.
 // The archive may be gzip (.tar.gz) or zstd (.tar.zst) compressed, or a
@@ -435,6 +508,9 @@ type ImportOpts struct {
 	// Admin is true when the caller is an administrator. Only then are the
 	// RBAC-relevant metadata fields (tags, groups) of the archive carried over.
 	Admin bool
+	// Owner is the user the caller will assign the new VM to. The snapshots
+	// record it: reverting to one must not change who the VM belongs to.
+	Owner string
 	// OnProgress is invoked with a 0-100 percentage, a stable stage
 	// code (restore_copying, restore_define, done...) and its
 	// interpolation vars as the import progresses. Optional.
@@ -502,7 +578,7 @@ func (c *Connector) ImportDomain(tarPath, newName, poolName string, opts ImportO
 	defer cleanup()
 	tr := tar.NewReader(raw)
 
-	var xmlBytes []byte
+	var xmlBytes, nvram []byte
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -520,6 +596,11 @@ func (c *Connector) ImportDomain(tarPath, newName, poolName string, opts ImportO
 		if hdr.Name == "domain.xml" {
 			xmlBytes, err = readAllLimited(tr, maxDomainXMLBytes)
 			if err != nil {
+				return "", "", nil, err
+			}
+		}
+		if hdr.Name == backupstore.NVRAMEntry {
+			if nvram, err = readAllLimited(tr, backupstore.MaxNVRAMBytes); err != nil {
 				return "", "", nil, err
 			}
 		}
@@ -572,10 +653,7 @@ func (c *Connector) ImportDomain(tarPath, newName, poolName string, opts ImportO
 	if loc := titleRe.FindStringIndex(xmlStr); loc != nil {
 		xmlStr = xmlStr[:loc[0]] + "<title>" + xmlEscape(resolvedName) + "</title>" + xmlStr[loc[1]:]
 	}
-	// Update NVRAM file hint if the name appears there.
-	xmlStr = regexp.MustCompile(`<nvram[^>]*template[^>]*/>`).ReplaceAllStringFunc(xmlStr, func(m string) string {
-		return regexp.MustCompile(`/[^/]+_VARS\.fd`).ReplaceAllString(m, "/"+resolvedName+"_VARS.fd")
-	})
+	xmlStr = firmwareOfHost(xmlStr, fileExists)
 
 	// Normalize the machine type to the short canonical form so libvirt
 	// resolves it to whatever the destination's qemu actually supports.
@@ -725,8 +803,8 @@ func (c *Connector) ImportDomain(tarPath, newName, poolName string, opts ImportO
 	// loop picks up every disk we just wrote; subsequent calls
 	// within the same import would be no-ops.
 	if len(diskWritten) > 0 {
-		if pool, err := c.conn.LookupStoragePoolByName(poolName); err == nil {
-			if rerr := pool.Refresh(0); rerr != nil {
+		if pool, err := c.pool(poolName); err == nil {
+			if rerr := c.refresh(pool); rerr != nil {
 				// Not fatal: the domain definition below will
 				// still succeed (libvirt does not require a
 				// volume entry to use a file in a dir pool).
@@ -803,11 +881,12 @@ func (c *Connector) ImportDomain(tarPath, newName, poolName string, opts ImportO
 	for _, dst := range diskWritten {
 		allowedDisks[dst] = true
 	}
+	c.freeNVRAM(resolvedName)
 	dom, err := c.defineDomain(xmlStr, DomainPolicy{AllowedDiskFiles: allowedDisks})
 	if err != nil {
 		// Do not leave extracted disks behind for a definition we refused.
 		for _, dst := range diskWritten {
-			_ = os.Remove(dst)
+			_ = netfile.Remove(dst)
 		}
 		return "", "", nil, fmt.Errorf("define domain: %w", err)
 	}
@@ -816,6 +895,15 @@ func (c *Connector) ImportDomain(tarPath, newName, poolName string, opts ImportO
 	uuid, err := dom.GetUUIDString()
 	if err != nil {
 		return "", "", nil, err
+	}
+
+	if nvram != nil {
+		if err := restoreNVRAM(dom, nvram); err != nil {
+			warnings = append(warnings, fmt.Sprintf("The UEFI variables of the VM were not restored: %v. If it does not start its system, choose the disk in the firmware menu.", err))
+		}
+	}
+	if strings.Contains(xmlStr, "<tpm") {
+		warnings = append(warnings, "The TPM of the VM starts empty, because a backup does not have its keys. A disk encrypted with BitLocker asks for its recovery key.")
 	}
 
 	// The sanitiser dropped <metadata>; carry over only the descriptive
@@ -841,22 +929,17 @@ func (c *Connector) ImportDomain(tarPath, newName, poolName string, opts ImportO
 	// but do not abort the import (the VM is already defined and the
 	// active disk is usable without the snapshot history).
 	opts.report(95, "restore_define", nil)
-	snapWarn := c.restoreSnapshots(tarPath, resolvedName, poolName, poolPath, activePath, dom, &artifacts)
-	if snapWarn != "" {
-		warnings = append(warnings, snapWarn)
-	}
+	warnings = append(warnings, c.restoreSnapshots(tarPath, resolvedName, poolPath, activePath, opts.Owner, dom, &artifacts)...)
+	_ = c.RefreshPool(poolName) // libvirt does not know the new layers yet
 	// Gate C (audit #6): the extracted disks, and the snapshot chain just
 	// rebuilt behind them, must not reference files outside the pool
 	// (qcow2 backing file / data-file pointing at host files).
-	if cerr := verifyImportedDisks(dom, poolPath, diskWritten); cerr != nil {
-		_ = dom.Undefine()
+	if cerr := verifyImportedDisks(dom, poolPath, diskWritten, artifacts); cerr != nil {
+		_ = dom.UndefineFlags(libvirt.DOMAIN_UNDEFINE_SNAPSHOTS_METADATA | libvirt.DOMAIN_UNDEFINE_NVRAM)
 		if cleanupErr := artifacts.cleanup(); cleanupErr != nil {
 			cerr = errors.Join(cerr, cleanupErr)
 		}
-		if pool, perr := c.conn.LookupStoragePoolByName(poolName); perr == nil {
-			_ = pool.Refresh(0)
-			pool.Free()
-		}
+		_ = c.RefreshPool(poolName)
 		return "", "", nil, fmt.Errorf("imported disk rejected: %w", cerr)
 	}
 	artifacts.report(c, poolName, opts.OnArtifacts)
@@ -901,14 +984,14 @@ func rewriteImportNetwork(xmlStr, network string, bridge bool) string {
 // MACs are cleared even when the import uses the original name.
 func clearImportedDomainIdentity(xml string) string {
 	xml = regexp.MustCompile(`(?s)<uuid>[^<]*</uuid>\n?`).ReplaceAllString(xml, "")
-	xml = regexp.MustCompile(`<nvram\s+([^>]*)>[^<]*</nvram>`).ReplaceAllString(xml, "<nvram $1/>")
+	xml = withoutNVRAMFile(xml)
 	return regexp.MustCompile(`<mac(?:\s[^>]*?)?(?:/>|>\s*</mac>)`).ReplaceAllString(xml, "")
 }
 
 // verifyImportedDisks checks every disk this import wrote: qcow2 images must
 // have a backing chain that stays inside poolPath and no external data-file;
 // other formats are inspected for extents pointing outside the image.
-func verifyImportedDisks(dom *libvirt.Domain, poolPath string, written map[string]string) error {
+func verifyImportedDisks(dom *libvirt.Domain, poolPath string, written map[string]string, artifacts importedFiles) error {
 	if len(written) == 0 || !imgsafe.Available() {
 		return nil
 	}
@@ -945,7 +1028,7 @@ func verifyImportedDisks(dom *libvirt.Domain, poolPath string, written map[strin
 		case "raw":
 			continue
 		case "", "qcow2":
-			if err := imgsafe.CheckChainInside(ctx, dst, f, poolPath); err != nil {
+			if err := imgsafe.CheckChainInside(ctx, dst, f, poolPath, artifacts.paths()); err != nil {
 				return fmt.Errorf("%s: %w", filepath.Base(dst), err)
 			}
 		default:
@@ -957,15 +1040,15 @@ func verifyImportedDisks(dom *libvirt.Domain, poolPath string, written map[strin
 	return nil
 }
 
-// writeArchiveBody streams an archive entry (r) straight to path
-// without buffering it in memory. Snapshot overlays / base disks can
-// be gigabytes; io.ReadAll on them would OOM the backend.
 func removeImportedDisks(disks map[string]string) {
 	for _, path := range disks {
-		_ = os.Remove(path)
+		_ = netfile.Remove(path)
 	}
 }
 
+// writeArchiveBody streams an archive entry (r) straight to path
+// without buffering it in memory. Snapshot overlays / base disks can
+// be gigabytes; io.ReadAll on them would OOM the backend.
 func writeArchiveBody(r io.Reader, path string, max int64) error {
 	// A pool may contain unrelated volumes or symlinks, and a path
 	// selected by VMDiskPath is only a candidate until this open.
@@ -977,14 +1060,9 @@ func writeArchiveBody(r io.Reader, path string, max int64) error {
 	if err != nil {
 		return err
 	}
-	if _, cerr := copyLimited(f, r, max); cerr != nil {
-		_ = f.Close()
-		_ = os.Remove(path)
-		return cerr
-	}
-	if cerr := f.Close(); cerr != nil {
-		_ = os.Remove(path)
-		return cerr
+	if err := saveLimited(f, r, max); err != nil {
+		_ = netfile.Remove(path)
+		return err
 	}
 	return nil
 }
@@ -1005,6 +1083,14 @@ func (files *importedFiles) record(path string) {
 		path string
 		info os.FileInfo
 	}{path, info})
+}
+
+func (files importedFiles) paths() []string {
+	paths := make([]string, len(files))
+	for i, f := range files {
+		paths[i] = f.path
+	}
+	return paths
 }
 
 func (files importedFiles) report(c *Connector, pool string, onArtifacts func(string, []string, func() error)) {
@@ -1049,7 +1135,7 @@ func (files importedFiles) cleanup() error {
 		case err == nil && (f.info == nil || !current.Mode().IsRegular() || !os.SameFile(current, f.info)):
 			err = fmt.Errorf("imported file identity changed")
 		case err == nil:
-			err = os.Remove(f.path)
+			err = netfile.Remove(f.path)
 		}
 		if err != nil && !os.IsNotExist(err) {
 			errs = append(errs, fmt.Errorf("remove imported disk %q: %w", f.path, err))
@@ -1061,12 +1147,11 @@ func (files importedFiles) cleanup() error {
 // restoreSnapshots reads snapshot entries from a backup archive,
 // copies overlay volumes to the pool, fixes the qcow2 backing chain,
 // and recreates each snapshot via DomainSnapshotCreateXML with the
-// REDEFINE flag. Returns a non-fatal warning string, or empty string
-// on success.
-func (c *Connector) restoreSnapshots(tarPath, resolvedName, poolName, poolPath, activePath string, dom *libvirt.Domain, artifacts *importedFiles) string {
+// REDEFINE flag. Returns what could not be restored, if anything.
+func (c *Connector) restoreSnapshots(tarPath, resolvedName, poolPath, activePath, owner string, dom *libvirt.Domain, artifacts *importedFiles) []string {
 	raw3, cleanup3, err := openOVAStream(tarPath)
 	if err != nil {
-		return fmt.Sprintf("restore snapshots: open archive: %v", err)
+		return []string{fmt.Sprintf("restore snapshots: open archive: %v", err)}
 	}
 	defer cleanup3()
 
@@ -1077,7 +1162,7 @@ func (c *Connector) restoreSnapshots(tarPath, resolvedName, poolName, poolPath, 
 	defer func() {
 		if !keepVolumes {
 			for _, path := range allocated {
-				_ = os.Remove(path)
+				_ = netfile.Remove(path)
 			}
 		}
 	}()
@@ -1105,9 +1190,10 @@ func (c *Connector) restoreSnapshots(tarPath, resolvedName, poolName, poolPath, 
 	type snapRestore struct {
 		xmlBytes   []byte
 		volumePath string
+		arcName    string // file name the overlay had when archived
 	}
 	snapshots := map[string]*snapRestore{} // snapName → restore data
-	var basePath string
+	var basePath, baseName string
 	var restoreOrder []string // snapshot names in archive order
 
 	for {
@@ -1116,7 +1202,7 @@ func (c *Connector) restoreSnapshots(tarPath, resolvedName, poolName, poolPath, 
 			break
 		}
 		if err != nil {
-			return fmt.Sprintf("restore snapshots: read tar: %v", err)
+			return []string{fmt.Sprintf("restore snapshots: read tar: %v", err)}
 		}
 		if hdr.FileInfo().IsDir() {
 			continue
@@ -1138,16 +1224,17 @@ func (c *Connector) restoreSnapshots(tarPath, resolvedName, poolName, poolPath, 
 			// Root base disk of the backing chain.
 			if len(parts) == 2 {
 				if basePath != "" {
-					return "restore snapshots: duplicate _base volume"
+					return []string{"restore snapshots: duplicate _base volume"}
 				}
 				var werr error
 				basePath, werr = writeVolume(".base", hdr.Size)
 				if werr != nil {
 					if errors.Is(werr, os.ErrExist) {
-						return fmt.Sprintf("restore snapshots: %v; existing volume preserved", werr)
+						return []string{fmt.Sprintf("restore snapshots: %v; existing volume preserved", werr)}
 					}
-					return fmt.Sprintf("restore snapshots: write _base: %v", werr)
+					return []string{fmt.Sprintf("restore snapshots: write _base: %v", werr)}
 				}
+				baseName = parts[1]
 				artifacts.record(basePath)
 			}
 			continue
@@ -1157,7 +1244,7 @@ func (c *Connector) restoreSnapshots(tarPath, resolvedName, poolName, poolPath, 
 			// Snapshot metadata XML.
 			body, rerr := readAllLimited(tr3, maxDomainXMLBytes)
 			if rerr != nil {
-				return fmt.Sprintf("restore snapshots: read %s: %v", hdr.Name, rerr)
+				return []string{fmt.Sprintf("restore snapshots: read %s: %v", hdr.Name, rerr)}
 			}
 			name := strings.TrimSuffix(snapName, ".xml")
 			if _, ok := snapshots[name]; !ok {
@@ -1175,22 +1262,23 @@ func (c *Connector) restoreSnapshots(tarPath, resolvedName, poolName, poolPath, 
 			}
 			sr := snapshots[snapName]
 			if sr.volumePath != "" {
-				return fmt.Sprintf("restore snapshots: duplicate %s volume", snapName)
+				return []string{fmt.Sprintf("restore snapshots: duplicate %s volume", snapName)}
 			}
 			var werr error
 			sr.volumePath, werr = writeVolume("."+snapName, hdr.Size)
 			if werr != nil {
 				if errors.Is(werr, os.ErrExist) {
-					return fmt.Sprintf("restore snapshots: %v; existing volume preserved", werr)
+					return []string{fmt.Sprintf("restore snapshots: %v; existing volume preserved", werr)}
 				}
-				return fmt.Sprintf("restore snapshots: write %s: %v", snapName, werr)
+				return []string{fmt.Sprintf("restore snapshots: write %s: %v", snapName, werr)}
 			}
+			sr.arcName = parts[1]
 			artifacts.record(sr.volumePath)
 		}
 	}
 
 	if len(snapshots) == 0 && basePath == "" {
-		return "" // no snapshot data in archive
+		return nil // no snapshot data in archive
 	}
 
 	// Fix the qcow2 backing chain. The archive chain order is:
@@ -1203,34 +1291,49 @@ func (c *Connector) restoreSnapshots(tarPath, resolvedName, poolName, poolPath, 
 	// The active disk from disks/ needs to point to the last snapshot
 	// overlay (or the base if there are no overlays).
 	if len(allocated) != 0 && activePath == "" {
-		return "restore snapshots: archive has no imported active disk"
+		return []string{"restore snapshots: archive has no imported active disk"}
 	}
-	qemuImg, qerr := exec.LookPath("qemu-img")
-	if qerr != nil {
-		return "restore snapshots: qemu-img not found, snapshots not restored"
+	if _, err := exec.LookPath("qemu-img"); err != nil {
+		return []string{"restore snapshots: qemu-img not found, snapshots not restored"}
 	}
 
-	// Walk in archive order (oldest → newest). Each overlay's
-	// backing file should be the previous file in the chain.
-	prevPath := basePath
+	// Oldest first: archives written before 0.1.24 have them in any order.
+	parents := map[string]string{}
+	for name, sr := range snapshots {
+		parents[name] = extractSnapshotParent(string(sr.xmlBytes))
+	}
+	restoreOrder = parentsFirst(restoreOrder, parents)
+
+	var warnings []string
+	// Those archives may also lack a layer. Nothing can bring it back, but the
+	// disk must not be passed off as complete.
+	checkLayer := func(path, below string) {
+		recorded, err := imgsafe.QCOW2Backing(context.Background(), path)
+		if err != nil || recorded == "" || filepath.Base(recorded) == below {
+			return
+		}
+		warnings = append(warnings, fmt.Sprintf("the archive lacks %s, a layer of the disk: the VM may not start or may miss data", filepath.Base(recorded)))
+	}
+
+	// Each overlay's backing file is the previous file in the chain.
+	prevPath, prevName := basePath, baseName
+	frozen := map[string]string{} // snapshot -> image it left untouched
 	for _, name := range restoreOrder {
 		sr := snapshots[name]
 		if sr.volumePath == "" {
-			continue // no overlay volume for this snapshot
+			continue // its overlay is the active disk, or it is inside a disk
 		}
 		volPath := sr.volumePath
+		checkLayer(volPath, prevName)
 		if prevPath != "" {
-			// Fix the backing file reference.
-			cmd := exec.Command(qemuImg, "rebase", "-u", "-b", prevPath, "-F", "qcow2", volPath)
-			if output, rerr := cmd.CombinedOutput(); rerr != nil {
-				return fmt.Sprintf("restore snapshots: rebase %s: %v: %s", name, rerr, string(output))
+			if err := setBackingFile(volPath, prevPath); err != nil {
+				return []string{fmt.Sprintf("restore snapshots: rebase %s: %v", name, err)}
 			}
 		} else {
-			// No backing file reference — make it standalone.
-			cmd := exec.Command(qemuImg, "rebase", "-u", "-b", "", volPath)
-			_ = cmd.Run()
+			_ = setBackingFile(volPath, "")
 		}
-		prevPath = volPath
+		frozen[name] = prevPath
+		prevPath, prevName = volPath, sr.arcName
 	}
 
 	// From here on the active disk or snapshot metadata may reference
@@ -1239,43 +1342,144 @@ func (c *Connector) restoreSnapshots(tarPath, resolvedName, poolName, poolPath, 
 	// Rebase the active disk (pool/<resolvedName>.qcow2) to point
 	// to the last overlay in the chain (or the base if no overlays).
 	if prevPath != "" && activePath == "" {
-		return "restore snapshots: archive has no active disk"
+		return []string{"restore snapshots: archive has no active disk"}
 	}
 	if prevPath != "" {
-		cmd := exec.Command(qemuImg, "rebase", "-u", "-b", prevPath, "-F", "qcow2", activePath)
-		if output, rerr := cmd.CombinedOutput(); rerr != nil {
-			return fmt.Sprintf("restore snapshots: rebase active disk: %v: %s", rerr, string(output))
+		checkLayer(activePath, prevName)
+		if err := setBackingFile(activePath, prevPath); err != nil {
+			return []string{fmt.Sprintf("restore snapshots: rebase active disk: %v", err)}
 		}
 	}
 
-	// Recreate each snapshot via VIR_DOMAIN_SNAPSHOT_CREATE_REDEFINE.
-	// The overlay volumes are already in place with correct backing
-	// chain; REDEFINE just registers the metadata with libvirt.
-	for _, name := range restoreOrder {
+	// Register the snapshots with libvirt; their data is in place already.
+	var domXML string
+	if len(snapshots) > 0 {
+		if domXML, err = snapshotDomainXML(dom, owner); err != nil {
+			return []string{fmt.Sprintf("restore snapshots: %v", err)}
+		}
+	}
+	known := map[string]bool{}
+	var lost []string
+	for i, name := range restoreOrder {
 		sr := snapshots[name]
 		if len(sr.xmlBytes) == 0 {
 			continue
 		}
-		// Untrusted metadata: validated and re-serialised; the embedded
-		// <domain> is dropped so a later revert cannot install a
-		// definition chosen by the archive (audit #2).
-		cleanXML, verr := SanitizeSnapshotXML(string(sr.xmlBytes), sr.volumePath)
-		if verr != nil {
-			return fmt.Sprintf("restore snapshots: snapshot %s rejected: %v", name, verr)
+		overlay, source := sr.volumePath, frozen[name]
+		if overlay == "" {
+			overlay, source = activePath, prevPath
 		}
-		_, serr := dom.CreateSnapshotXML(cleanXML, 1 /* REDEFINE */)
+		desc, serr := snapshotDefinition(string(sr.xmlBytes), domXML, activePath, overlay, source, known[parents[name]])
+		if serr == nil {
+			flags := libvirt.DOMAIN_SNAPSHOT_CREATE_REDEFINE
+			if i == len(restoreOrder)-1 {
+				flags |= libvirt.DOMAIN_SNAPSHOT_CREATE_CURRENT
+			}
+			var snap *libvirt.DomainSnapshot
+			if snap, serr = dom.CreateSnapshotXML(desc, flags); serr == nil {
+				snap.Free()
+			}
+		}
 		if serr != nil {
-			return fmt.Sprintf("restore snapshots: redefine %s: %v", name, serr)
+			slog.Warn("import_snapshot_failed", "vm", resolvedName, "snapshot", name, "err", serr)
+			lost = append(lost, name)
+			continue
+		}
+		known[name] = true
+	}
+	if len(lost) > 0 {
+		warnings = append(warnings, "snapshots not restored: "+strings.Join(lost, ", "))
+	}
+
+	return warnings
+}
+
+// parentsFirst orders names so that each comes after its parent.
+func parentsFirst(names []string, parent map[string]string) []string {
+	out := make([]string, 0, len(names))
+	seen := map[string]bool{}
+	var add func(string)
+	add = func(name string) {
+		if seen[name] || !slices.Contains(names, name) {
+			return
+		}
+		seen[name] = true // before the parent: a cycle must end
+		add(parent[name])
+		out = append(out, name)
+	}
+	for _, name := range names {
+		add(name)
+	}
+	return out
+}
+
+// snapshotDomainXML returns the definition to record in the snapshots of an
+// imported VM: its own, already checked, and with its future owner.
+func snapshotDomainXML(dom *libvirt.Domain, owner string) (string, error) {
+	desc, err := dom.GetXMLDesc(libvirt.DOMAIN_XML_INACTIVE | libvirt.DOMAIN_XML_SECURE)
+	if err != nil {
+		return "", fmt.Errorf("domain XML: %w", err)
+	}
+	meta, err := getDomainVMMeta(dom)
+	if err != nil {
+		return "", err
+	}
+	meta.OwnerID = owner
+	return withVMMeta(desc, meta)
+}
+
+var metadataRe = regexp.MustCompile(`(?s)<metadata>.*?</metadata>`)
+
+func withVMMeta(domXML string, meta models.VMMeta) (string, error) {
+	body, err := vmMetaXML(meta)
+	if err != nil {
+		return "", err
+	}
+	domXML = metadataRe.ReplaceAllLiteralString(domXML, "")
+	return strings.Replace(domXML, "</uuid>", "</uuid><metadata>"+body+"</metadata>", 1), nil
+}
+
+// snapshotDefinition builds the XML that registers an archived snapshot. The
+// archive's own XML is untrusted: it is validated, and its <domain> is replaced
+// by domXML so that a revert cannot install a definition of the archive's
+// choice (audit #2). source is the image that an external snapshot froze and
+// overlay the one that was put on top.
+func snapshotDefinition(raw, domXML, active, overlay, source string, parentKnown bool) (string, error) {
+	def, err := parseSnapshotDef(raw)
+	if err != nil {
+		return "", err
+	}
+	external := 0
+	for _, kind := range def.disks {
+		if kind == "external" {
+			external++
 		}
 	}
-
-	// Refresh the pool so libvirt discovers the new snapshot volumes.
-	if pool, perr := c.conn.LookupStoragePoolByName(poolName); perr == nil {
-		_ = pool.Refresh(0)
-		pool.Free()
+	if external > 1 || external == 1 && source == "" {
+		return "", errors.New("the archive does not have its disk layers")
 	}
-
-	return ""
+	clean, err := SanitizeSnapshotXML(raw, overlay)
+	if err != nil {
+		return "", err
+	}
+	root, err := parseStrict([]byte(clean))
+	if err != nil {
+		return "", err
+	}
+	if !parentKnown {
+		root.Kids = slices.DeleteFunc(root.Kids, func(k *xnode) bool { return k.Name == "parent" })
+	}
+	if external == 1 {
+		was := "<source file='" + xmlEscape(active) + "'"
+		if !strings.Contains(domXML, was) {
+			return "", fmt.Errorf("the VM does not use %s", active)
+		}
+		domXML = strings.Replace(domXML, was, "<source file='"+xmlEscape(source)+"'", 1)
+	}
+	var sb strings.Builder
+	root.serialize(&sb, 0)
+	out := strings.TrimSpace(sb.String())
+	return strings.TrimSuffix(out, "</domainsnapshot>") + domXML + "</domainsnapshot>", nil
 }
 
 func writeTarEntry(tw *tar.Writer, name string, data []byte, mode int64) error {

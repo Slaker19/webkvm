@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"strings"
 	"testing"
 
 	"webkvm/internal/auth"
@@ -14,8 +16,8 @@ import (
 	"webkvm/internal/user"
 )
 
-// B-1: CreateToken debe rechazar scopes granulares que no se aplican en tiempo de ejecucion
-func TestCreateToken_RechazaScopesGranularesNoSoportados(t *testing.T) {
+// CreateToken rejects a scope that nothing enforces.
+func TestCreateToken_RejectsUnknownScopes(t *testing.T) {
 	dir := t.TempDir()
 	store, err := tokens.New(dir)
 	if err != nil {
@@ -54,6 +56,56 @@ func TestCreateToken_RechazaScopesGranularesNoSoportados(t *testing.T) {
 
 	if recOk.Code != http.StatusCreated {
 		t.Fatalf("se esperaba 201 Created sin scopes; got %d: %s", recOk.Code, recOk.Body.String())
+	}
+}
+
+// A limited token must never reach a console, a credential, another account or
+// the settings, whatever routes are added later; and every rule must name a
+// route that exists, or the scope silently lacks it.
+func TestTokenScopesAgainstTheRealRouter(t *testing.T) {
+	forbidden := regexp.MustCompile(`/(console|vnc|spice|spice-ws|serial|rdp|graphics|clipboard|terminal|terminal-ticket|console-ticket|vnc-ticket|` +
+		`exec|reset-password|export|import|import-ova|provision|cloudinit|tokens|users|settings|audit|notify|push|system|pve|snippets|` +
+		`restore|restore-as-vm|browse|files/\{filename\}|usb|pci|shared-folders|make-template|ssh|install-script|ticket)(/|$)`)
+	routes := realRouterRoutes(t)
+	param := regexp.MustCompile(`\{[^}]+\}`)
+	for _, scope := range tokens.Scopes() {
+		tok := tokens.Token{Scopes: []string{scope}}
+		allowed := 0
+		for route := range routes {
+			method, path, _ := strings.Cut(route, " ")
+			if !tok.Allows(method, param.ReplaceAllString(path, "x")) {
+				continue
+			}
+			allowed++
+			if forbidden.MatchString(path) {
+				t.Errorf("scope %s allows %s", scope, route)
+			}
+			if (scope == tokens.ScopeRead || scope == tokens.ScopeMetrics) && method != http.MethodGet {
+				t.Errorf("scope %s allows %s", scope, route)
+			}
+			if scope == tokens.ScopeBackup && method == http.MethodDelete {
+				t.Errorf("scope %s allows %s", scope, route)
+			}
+		}
+		if allowed == 0 {
+			t.Errorf("scope %s allows nothing", scope)
+		}
+		for _, rule := range tokens.Rules(scope) {
+			pattern := regexp.QuoteMeta(rule)
+			pattern = strings.ReplaceAll(pattern, `/\*\*`, `(/.*)?`)
+			pattern = strings.ReplaceAll(pattern, `\*`, `(\{[^}]+\})`)
+			re := regexp.MustCompile("^" + pattern + "$")
+			found := false
+			for route := range routes {
+				if re.MatchString(route) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Errorf("scope %s: no route for %q", scope, rule)
+			}
+		}
 	}
 }
 

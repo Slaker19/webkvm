@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -30,6 +32,7 @@ import (
 	"webkvm/internal/netprofiles"
 	"webkvm/internal/nodes"
 	"webkvm/internal/notify"
+	"webkvm/internal/safego"
 	"webkvm/internal/teams"
 	"webkvm/internal/tokens"
 	"webkvm/internal/user"
@@ -39,6 +42,7 @@ import (
 
 type Handler struct {
 	workloadStarter *WorkloadStarter
+	vmList          *vmListing // this server only; nil asks every time
 
 	lv *libvirt.Connector
 	// compute is the generic ComputeBackend (v1.4 Fase 0): every instance
@@ -122,14 +126,16 @@ type Handler struct {
 	// userSync serializes cluster-wide user replication (nil-safe, shared by
 	// handler clones).
 	userSync *clusterUserSync
+	// browse holds the backups opened to read files from them.
+	browse *backupBrowser
 }
 
 // deployState serializes appliance deployments per VM name. It lives behind
 // a pointer so Handler clones share it and never copy the mutex.
 type deployState struct {
-	// Keep disk copy/move jobs from opening a replacement at a path
-	// authorized before a whole VM move or fresh disk creation.
-	storageMoveMu sync.RWMutex
+	// Held while a disk changes its path and its owner, so that nobody gets
+	// the disk or the permissions of another that had the same name.
+	storageMoveMu sync.Mutex
 	mu            sync.Mutex
 	locks         map[string]*deployLockEntry
 }
@@ -242,7 +248,14 @@ func (h *Handler) Health(w http.ResponseWriter, r *http.Request) {
 		if conn == nil {
 			health["status"] = "degraded"
 			health["libvirt"] = "down"
-		} else if _, err := conn.GetVersion(); err != nil {
+		} else if _, err := askLibvirt.Ask("version", healthWait, func() (struct{}, error) {
+			_, err := conn.GetVersion()
+			return struct{}{}, err
+		}); errors.Is(err, safego.ErrNoAnswer) {
+			// It is there, waiting for something: restarting WebKVM or going
+			// back to its previous version would not help.
+			health["libvirt"] = "busy"
+		} else if err != nil {
 			health["status"] = "degraded"
 			health["libvirt"] = "down"
 			health["libvirt_error"] = err.Error()
@@ -269,14 +282,44 @@ func (h *Handler) Health(w http.ResponseWriter, r *http.Request) {
 	jsonResp(w, status, health)
 }
 
+// healthWait is how long libvirt may take to answer a health check, whose
+// clients only wait one or two seconds.
+const healthWait = 700 * time.Millisecond
+
+var askLibvirt safego.Group[struct{}]
+
 func jsonResp(w http.ResponseWriter, status int, data interface{}) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(data)
 }
 
+// jsonErr answers with an error. If the reason is that some storage does not
+// answer, it has a status and a code of its own, whatever action ran into it.
 func jsonErr(w http.ResponseWriter, status int, msg string) {
-	jsonResp(w, status, map[string]string{"error": msg})
+	down := strings.Contains(msg, compute.ErrPoolDown.Error())
+	if down {
+		status = http.StatusServiceUnavailable
+	}
+	switch {
+	case strings.Contains(msg, compute.ErrBackingCheckUnavailable.Error()):
+		if !down {
+			status = http.StatusConflict
+		}
+		jsonErrCode(w, status, "clones_unchecked", msg)
+	case strings.Contains(msg, compute.ErrStopNeedsStorage.Error()):
+		jsonErrCode(w, status, "stop_needs_storage", msg)
+	case down:
+		jsonErrCode(w, status, "storage_down", msg)
+	case strings.Contains(msg, compute.ErrVolumesFixed.Error()):
+		jsonErrCode(w, http.StatusConflict, "volumes_fixed", msg)
+	case strings.Contains(msg, compute.ErrNoPhysicalBridge.Error()):
+		jsonErrCode(w, http.StatusConflict, "no_network", msg)
+	case strings.Contains(msg, compute.ErrVLANUnaware.Error()):
+		jsonErrCode(w, http.StatusConflict, "vlan_unaware", msg)
+	default:
+		jsonResp(w, status, map[string]string{"error": msg})
+	}
 }
 
 func jsonErrCode(w http.ResponseWriter, status int, code, msg string) {

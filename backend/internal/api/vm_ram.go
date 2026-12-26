@@ -58,6 +58,25 @@ func writeRAMRuleError(w http.ResponseWriter, e *ramRuleError) {
 	})
 }
 
+// refuseRAMAboveHost answers 400 when a VM asks for more RAM than the host it
+// will run on has in total (0 = unknown: libvirt decides at start).
+func refuseRAMAboveHost(w http.ResponseWriter, ramMB, totalMB int64) bool {
+	if totalMB <= 0 || ramMB <= totalMB {
+		return false
+	}
+	jsonErrCode(w, http.StatusBadRequest, "ram_exceeds_host", fmt.Sprintf("ram_mb must not exceed the host's total memory (%d MB)", totalMB))
+	return true
+}
+
+// memoryMB is the total RAM of the host this handler acts on: another node's
+// when the request was sent there.
+func (h *Handler) memoryMB() int64 {
+	if h.remote != nil && h.lv != nil {
+		return h.lv.HostMemoryMB()
+	}
+	return hostMemoryMB()
+}
+
 // hostMemoryMB is the host's total RAM in MB, or 0 when it cannot be read.
 func hostMemoryMB() int64 {
 	data, err := os.ReadFile("/proc/meminfo")

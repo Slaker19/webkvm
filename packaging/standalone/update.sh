@@ -160,6 +160,14 @@ if [[ "${1:-}" == --install-updater ]]; then
   exit 0
 fi
 
+# The HA agent owns service start and stop, including on standby nodes.
+case "$(systemctl is-enabled "${SERVICE}" 2>/dev/null || true)" in
+  disabled|masked|masked-runtime) die "${SERVICE} is disabled or masked. For HA follow the control-plane upgrade procedure." ;;
+esac
+if command -v cibadmin >/dev/null && cibadmin --query --xpath '//primitive[@provider="webkvm" and @type="webkvm"]' >/dev/null 2>&1; then
+  die "Pacemaker manages WebKVM. Follow the control-plane upgrade procedure."
+fi
+
 # Read the configured health-check port for non-default installs.
 DATA_DIR="$(systemctl show "${SERVICE}" -p Environment --value 2>/dev/null | tr ' ' '\n' | sed -n 's/^DATA_DIR=//p' | head -1 || true)"
 [[ -n "${DATA_DIR}" && -d "${DATA_DIR}" ]] || DATA_DIR="/opt/webkvm"

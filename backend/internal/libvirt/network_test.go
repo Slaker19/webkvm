@@ -2,6 +2,9 @@ package libvirt
 
 import (
 	"net"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -258,5 +261,31 @@ func TestGatewayFromCIDR(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("gatewayFromCIDR(%q) = %q, want %q", tc.cidr, got, tc.want)
 		}
+	}
+}
+
+// Every network used to be active, and one that was stopped from the web could
+// not be started there again.
+func TestBridgeUpFollowsTheKernel(t *testing.T) {
+	ifaces, err := filepath.Glob("/sys/class/net/*/flags")
+	if err != nil || len(ifaces) == 0 {
+		t.Skip("no network interfaces to look at")
+	}
+	for _, path := range ifaces {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		flags, err := strconv.ParseUint(strings.TrimSpace(string(data)), 0, 32)
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := filepath.Base(filepath.Dir(path))
+		if got, want := bridgeUp(name), flags&1 != 0; got != want {
+			t.Errorf("%s: up = %v, want %v", name, got, want)
+		}
+	}
+	if bridgeUp("wk-missing0") {
+		t.Error("an interface that does not exist is up")
 	}
 }

@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"webkvm/internal/sysutil"
 )
 
 func pbsCommand(t Target, timeout time.Duration, args ...string) ([]byte, error) {
@@ -84,7 +86,7 @@ func pbsUploadRun(t Target, stagingDir string, files []JobFile) (int64, error) {
 		defer cleanup()
 		args = append(args, "--keyfile", key)
 	}
-	if _, err := pbsCommand(t, 30*time.Minute, args...); err != nil {
+	if _, err := pbsCommand(t, sysutil.DiskTimeout, args...); err != nil {
 		return 0, err
 	}
 	if _, err := pbsCommand(t, 60*time.Second, "snapshot", "notes", "update", pbsSnapshot(t.BackupID, epoch), "webkvm-run="+suffix); err != nil {
@@ -119,16 +121,29 @@ func pbsRestoreRun(t Target, suffix, destDir string) ([]string, error) {
 	if snapshot == "" {
 		return nil, errors.New("pbs run not found")
 	}
-	args := []string{"restore", snapshot, pbsArchiveName(suffix), destDir}
-	if t.Secret.EncryptionKey != "" {
-		key, cleanup, err := pbsKeyFile(filepath.Dir(destDir), t.Secret.EncryptionKey)
-		if err != nil {
-			return nil, err
+	restore := func(secret string) error {
+		args := []string{"restore", snapshot, pbsArchiveName(suffix), destDir}
+		if secret != "" {
+			key, cleanup, err := pbsKeyFile(filepath.Dir(destDir), secret)
+			if err != nil {
+				return err
+			}
+			defer cleanup()
+			args = append(args, "--keyfile", key)
 		}
-		defer cleanup()
-		args = append(args, "--keyfile", key)
+		_, err := pbsCommand(t, sysutil.DiskTimeout, args...)
+		return err
 	}
-	if _, err := pbsCommand(t, 30*time.Minute, args...); err != nil {
+	err = restore(t.Secret.EncryptionKey)
+	for _, old := range t.Secret.PreviousKeys {
+		if err == nil {
+			break
+		}
+		if restore(old) == nil {
+			err = nil
+		}
+	}
+	if err != nil {
 		return nil, err
 	}
 	files, err := os.ReadDir(destDir)
@@ -177,7 +192,7 @@ func pbsPicksForRestore(picks, requested []string) ([]string, error) {
 
 // StagePBSRun downloads a PBS snapshot into a private temporary directory.
 func StagePBSRun(t Target, suffix, dataDir string) (string, []string, func(), error) {
-	parent := filepath.Join(dataDir, "backup-staging")
+	parent := filepath.Join(dataDir, stagingName)
 	if err := os.MkdirAll(parent, 0700); err != nil {
 		return "", nil, nil, err
 	}

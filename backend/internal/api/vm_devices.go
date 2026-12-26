@@ -127,13 +127,16 @@ func (h *Handler) CreateDisk(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// ZVol collision guard: 409 if another VM is already using this zvol
-		if atts, aerr := h.compute.FindZVolAttachments(cleanZVol); aerr == nil {
-			for _, a := range atts {
-				if a.VMID != id {
-					jsonErr(w, http.StatusConflict,
-						fmt.Sprintf("ZFS volume %s is already attached to VM %q (%s)", cleanZVol, a.VMName, a.Target))
-					return
-				}
+		atts, err := h.compute.FindZVolAttachments(cleanZVol)
+		if err != nil {
+			jsonErr(w, http.StatusConflict, fmt.Sprintf("cannot check whether another VM uses ZFS volume %s: %v", cleanZVol, err))
+			return
+		}
+		for _, a := range atts {
+			if a.VMID != id {
+				jsonErr(w, http.StatusConflict,
+					fmt.Sprintf("ZFS volume %s is already attached to VM %q (%s)", cleanZVol, a.VMName, a.Target))
+				return
 			}
 		}
 		zinfo, zerr := zvol.Resolve(r.Context(), cleanZVol)
@@ -168,6 +171,10 @@ func (h *Handler) CreateDisk(w http.ResponseWriter, r *http.Request) {
 			}
 		} else {
 			source, err := h.resolveDiskSourceFile(req.Source)
+			if errors.Is(err, compute.ErrPoolDown) {
+				jsonErr(w, http.StatusServiceUnavailable, err.Error())
+				return
+			}
 			if err != nil {
 				jsonErr(w, http.StatusForbidden, err.Error())
 				return
@@ -195,7 +202,7 @@ func (h *Handler) CreateDisk(w http.ResponseWriter, r *http.Request) {
 			// streams into the same qcow2/raw file — silent, inescapable
 			// data corruption. Refuse unless the only existing attachment is
 			// this same VM (idempotent re-attach).
-			if err := h.checkSourceNotAttachedElsewhere(id, req.Source, req.Force); err != nil {
+			if err := h.checkSourceNotAttachedElsewhere(id, req.Source, optical(), req.Force); err != nil {
 				jsonErr(w, http.StatusConflict, err.Error())
 				return
 			}
@@ -276,6 +283,10 @@ func (h *Handler) CreateDisk(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		if code := diskConflictCode(err); code != "" {
+			jsonErrCode(w, http.StatusConflict, code, err.Error())
+			return
+		}
 		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -291,7 +302,7 @@ func (h *Handler) CreateDisk(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) authorizeWritableDiskSource(w http.ResponseWriter, r *http.Request, path string) bool {
 	pool, name, err := h.diskSourceVolume(path)
 	if err != nil {
-		jsonErr(w, http.StatusBadGateway, "could not verify disk ownership")
+		jsonErr(w, http.StatusBadGateway, "could not verify disk ownership: "+err.Error())
 		return false
 	}
 	if pool == "" || !h.poolVisibleTo(r, pool) {
@@ -316,7 +327,7 @@ func (h *Handler) authorizeWritableDiskSource(w http.ResponseWriter, r *http.Req
 		return false
 	}
 	volumePath := filepath.Clean(vol.Path)
-	if real, rerr := h.evalSymlinks(volumePath); rerr == nil {
+	if real, rerr := h.evalSymlinks(volumePath); rerr == nil && !isBlockDevice(path) {
 		volumePath = real
 	}
 	if err != nil || !filepath.IsAbs(vol.Path) || volumePath != path {
@@ -452,6 +463,10 @@ func (h *Handler) UpdateDisk(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusForbidden, err.Error())
 		return
 	}
+	if isBlockDevice(source) {
+		jsonErr(w, http.StatusBadRequest, "a block device cannot replace the content of a disk: attach it as a new one")
+		return
+	}
 	// A shared (unowned) ISO may only replace media in an optical drive.
 	// An unknown target is left to the backend, which refuses mediaOnly
 	// unless the XML slot is a read-only CD-ROM.
@@ -478,7 +493,7 @@ func (h *Handler) UpdateDisk(w http.ResponseWriter, r *http.Request) {
 	// Same attachment guard as CreateDisk: swapping a disk's source must
 	// not let the caller grab an image that belongs to another VM. Volume
 	// access is checked above, before this guard.
-	if err := h.checkSourceNotAttachedElsewhere(id, source, req.Force); err != nil {
+	if err := h.checkSourceNotAttachedElsewhere(id, source, isOptical, req.Force); err != nil {
 		jsonErr(w, http.StatusConflict, err.Error())
 		return
 	}

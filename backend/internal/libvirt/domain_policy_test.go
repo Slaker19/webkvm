@@ -257,18 +257,24 @@ func TestSanitizeSnapshotXML(t *testing.T) {
 	good := `<domainsnapshot><name>s1</name><state>shutoff</state><creationTime>1</creationTime>
 <memory snapshot='external' file='/etc/shadow'/>
 <disks><disk name='vda' snapshot='external' type='file'><driver type='qcow2'/><source file='/etc/shadow'/></disk></disks>
+<revertDisks><disk name='vda' snapshot='external' type='block'><source dev='/dev/sda'/></disk></revertDisks>
+<inactiveDomain type='kvm'><name>x</name></inactiveDomain>
 <domain type='kvm'><name>x</name><qemu:commandline/></domain></domainsnapshot>`
 	out, err := SanitizeSnapshotXML(good, "/pool/vm.s1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, gone := range []string{"/etc/shadow", "<domain ", "<domain>", "memory", "qemu"} {
+	for _, gone := range []string{"/etc/shadow", "<domain ", "<domain>", "memory", "qemu", "inactiveDomain", "/dev/sda"} {
 		if strings.Contains(out, gone) {
 			t.Errorf("snapshot XML still has %q:\n%s", gone, out)
 		}
 	}
 	if !strings.Contains(out, "/pool/vm.s1") {
 		t.Errorf("overlay path not set:\n%s", out)
+	}
+	inside := `<domainsnapshot><name>s1</name><state>running</state><memory snapshot='internal' file='/etc/shadow'/></domainsnapshot>`
+	if out, err := SanitizeSnapshotXML(inside, ""); err != nil || strings.Contains(out, "shadow") || !snapshotHasMemory(strings.ReplaceAll(out, `"`, "'")) {
+		t.Errorf("memory kept in the disk: %v\n%s", err, out)
 	}
 	for name, bad := range map[string]string{
 		"doctype": `<!DOCTYPE x [<!ENTITY e "x">]><domainsnapshot><name>s</name></domainsnapshot>`,

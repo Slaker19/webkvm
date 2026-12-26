@@ -7,8 +7,11 @@ import (
 	"os"
 	"os/exec"
 	"sort"
+	"strconv"
 	"strings"
 )
+
+func zimaHost() bool { return os.Getenv("WEBKVM_ZIMAOS") == "1" }
 
 // isLinuxBridge reports whether the given interface name exists on
 // the host AND is itself a Linux bridge (i.e. /sys/class/net/<name>/bridge
@@ -26,7 +29,25 @@ func isLinuxBridge(name string) bool {
 // errNoPhysicalBridge is the fatal error when the host has no physical
 // Linux bridge. Mirrors compute.ErrNoPhysicalBridge (libvirt cannot import
 // compute without a cycle).
-var errNoPhysicalBridge = errors.New("no physical bridge found on host; please configure a Linux bridge (vmbr0 or br0) attached to your physical NIC")
+var errNoPhysicalBridge = errors.New("no network was chosen, and this host has no bridge on its LAN to use instead: choose a network, or make one under Networks")
+
+// ErrNetworkOfOMV is returned for a bridge on a card that OpenMediaVault
+// manages: it writes the network configuration of its host again on every
+// change, and the host would lose the address that went to the bridge.
+var ErrNetworkOfOMV = errors.New("OpenMediaVault manages this card: make the bridge in its web, in Network > Interfaces, and WebKVM will use it")
+
+// Replaced by tests.
+var omvConfig = "/etc/openmediavault/config.xml"
+
+// omvManages tells whether a card is in the configuration of OpenMediaVault, or
+// has an address on a host that has it.
+func omvManages(card string) bool {
+	conf, err := os.ReadFile(omvConfig)
+	if err != nil {
+		return false
+	}
+	return strings.Contains(string(conf), "<devicename>"+card+"</devicename>") || bridgeIPv4(card) != ""
+}
 
 // IsManagedBridge reports whether the given Linux bridge name is the
 // host's primary/protected bridge. The API refuses to delete it (and
@@ -44,10 +65,69 @@ var errNoPhysicalBridge = errors.New("no physical bridge found on host; please c
 //     that motivated this check: setup-network.sh's real default is
 //     "vmbr0", but this function used to only recognize "br0").
 func IsManagedBridge(name string) bool {
+	if zimaHost() && name == "virbr0" {
+		return true
+	}
 	if name == "vmbr0" || name == "br0" {
 		return true
 	}
-	return carriesDefaultRoute(name)
+	return carriesDefaultRoute(name) && !tookHostAddress(name)
+}
+
+// tookHostAddress reports whether WebKVM made a bridge that took the address of
+// a card of the host. Deleting it gives the address and the route back.
+func tookHostAddress(name string) bool {
+	if netStoreVar == nil {
+		return false
+	}
+	rec, ok := netStoreVar.Get(name)
+	return ok && rec.Kind == "direct" && rec.MovedIPv4 != ""
+}
+
+// defaultRoute is the way out of the host through one of its interfaces.
+type defaultRoute struct {
+	gateway string
+	metric  int
+}
+
+// parseDefaultRoute finds in /proc/net/route the default route of an interface.
+func parseDefaultRoute(table, iface string) (defaultRoute, bool) {
+	for line := range strings.Lines(table) {
+		f := strings.Fields(line)
+		if len(f) < 8 || f[0] != iface || f[1] != "00000000" || f[7] != "00000000" {
+			continue
+		}
+		gw, err := strconv.ParseUint(f[2], 16, 32)
+		metric, merr := strconv.Atoi(f[6])
+		if err != nil || merr != nil || gw == 0 {
+			continue
+		}
+		return defaultRoute{net.IPv4(byte(gw), byte(gw>>8), byte(gw>>16), byte(gw>>24)).String(), metric}, true
+	}
+	return defaultRoute{}, false
+}
+
+func defaultRouteOf(iface string) (defaultRoute, bool) {
+	data, err := os.ReadFile("/proc/net/route")
+	if err != nil {
+		return defaultRoute{}, false
+	}
+	return parseDefaultRoute(string(data), iface)
+}
+
+// before is the same route ahead of this one. The DHCP client of the card puts
+// its own back when it renews the address, and that one leads nowhere while the
+// card is in a bridge.
+func (r defaultRoute) before() defaultRoute {
+	return defaultRoute{r.gateway, max(r.metric-1, 0)}
+}
+
+func (r defaultRoute) add(iface string) error {
+	out, err := bootRunner.RunWithTimeout("ip", bootTimeout, "route", "append", "default", "via", r.gateway, "dev", iface, "metric", strconv.Itoa(r.metric))
+	if err != nil {
+		return fmt.Errorf("default route by %s through %s: %w (%s)", r.gateway, iface, err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // carriesDefaultRoute reports whether the given interface is the one
@@ -113,6 +193,10 @@ func mainBridge() string {
 // callers that need the full set (slaves, IPs, etc.) should use
 // api.ListHostBridges instead.
 func listLinuxBridges() []string {
+	// The NAS owns the default NAT bridge. Only offer it for attachment.
+	if zimaHost() && isLinuxBridge("virbr0") {
+		return []string{"virbr0"}
+	}
 	entries, err := os.ReadDir("/sys/class/net")
 	if err != nil {
 		return nil
@@ -212,7 +296,16 @@ func dummyNameFor(bridge string) string {
 // Returns the IPv4 CIDR that was moved off iface (so the caller can
 // persist it and restore it on delete), or "" if iface had none.
 func createDirectBridge(name, iface string, vlanAware bool) (movedCIDR string, err error) {
-	if out, cerr := exec.Command("ip", "link", "add", "name", name, "type", "bridge").CombinedOutput(); cerr != nil {
+	card, err := net.InterfaceByName(iface)
+	if err != nil {
+		return "", err
+	}
+	args := []string{"link", "add", "name", name}
+	if len(card.HardwareAddr) == 6 {
+		args = append(args, "address", card.HardwareAddr.String())
+	}
+	args = append(args, "type", "bridge")
+	if out, cerr := bootRunner.RunWithTimeout("ip", bootTimeout, args...); cerr != nil {
 		return "", fmt.Errorf("ip link add %s: %v: %s", name, cerr, strings.TrimSpace(string(out)))
 	}
 
@@ -221,8 +314,12 @@ func createDirectBridge(name, iface string, vlanAware bool) (movedCIDR string, e
 	// the LAN throughout: the address is held in the bridge namespace
 	// first, and iface only loses it once the bridge is already
 	// holding it — never a window with no IP anywhere.
+	route, hadRoute := defaultRouteOf(iface)
 	moved, merr := moveIPv4ToBridge(iface, name)
 	if merr != nil {
+		if hadRoute {
+			_ = route.add(iface)
+		}
 		exec.Command("ip", "link", "del", name).Run()
 		return "", fmt.Errorf("move IP from %s to %s: %v", iface, name, merr)
 	}
@@ -231,6 +328,9 @@ func createDirectBridge(name, iface string, vlanAware bool) (movedCIDR string, e
 		exec.Command("ip", "link", "set", iface, "nomaster").Run()
 		if moved != "" {
 			_ = restoreIPv4FromBridge(name, iface, moved)
+		}
+		if hadRoute {
+			_ = route.add(iface)
 		}
 		exec.Command("ip", "link", "set", name, "down").Run()
 		exec.Command("ip", "link", "del", name).Run()
@@ -257,6 +357,15 @@ func createDirectBridge(name, iface string, vlanAware bool) (movedCIDR string, e
 		exec.Command("ip", "link", "set", name, "type", "bridge", "vlan_filtering", "1").Run()
 	}
 	return moved, nil
+}
+
+// keepZone gives a bridge the firewalld zone of the card it took the address
+// from. In the default one the host may be open or closed to other things.
+func keepZone(iface, bridge string) {
+	zone, err := bootRunner.RunWithTimeout("firewall-cmd", bootTimeout, "--get-zone-of-interface="+iface)
+	if z := strings.TrimSpace(string(zone)); err == nil && z != "" {
+		_, _ = bootRunner.RunWithTimeout("firewall-cmd", bootTimeout, "--zone="+z, "--change-interface="+bridge)
+	}
 }
 
 // moveIPv4ToBridge transfers the first global IPv4 address (and its

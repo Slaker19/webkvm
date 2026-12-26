@@ -333,3 +333,45 @@ func TestLoadCHAPSecretsFromDisk(t *testing.T) {
 		t.Fatalf("p1 UUID = %q, want u1", chapSecrets["p1"].SecretUUID)
 	}
 }
+
+func TestReplaceCHAPPreservesPool(t *testing.T) {
+	for _, auth := range []string{"", "<auth type='chap' username='old'><secret uuid='old'/></auth>"} {
+		orig := "<pool type='iscsi'><uuid>pool-id</uuid><source><host name='server'/>" + auth + "</source><target><path>/dev/disk</path></target></pool>"
+		got, err := replaceCHAP(orig, "a&b", "new")
+		if err != nil || !strings.Contains(got, "a&amp;b") || !strings.Contains(got, "<uuid>pool-id</uuid>") || strings.Contains(got, "old") || strings.Count(got, "<auth") != 1 || !strings.Contains(got, "<host name='server'/>") {
+			t.Fatalf("rotation: %s, %v", got, err)
+		}
+	}
+}
+
+func TestCHAPRollback(t *testing.T) {
+	for _, tc := range []struct {
+		fail string
+		keep bool
+		want string
+	}{
+		{"define", false, "new"}, {"save", false, "new save old"}, {"restore", true, "new save old"}, {"", true, "new save"},
+	} {
+		var steps []string
+		keep, err := commitCHAP("old", "new", func(desc string) error {
+			steps = append(steps, desc)
+			if tc.fail == "define" || (tc.fail == "restore" && desc == "old") {
+				return os.ErrPermission
+			}
+			return nil
+		}, func() error {
+			steps = append(steps, "save")
+			if tc.fail != "" {
+				return os.ErrPermission
+			}
+			return nil
+		})
+		if keep != tc.keep || (err != nil) != (tc.fail != "") || strings.Join(steps, " ") != tc.want {
+			t.Errorf("%q: keep %v, steps %v, err %v", tc.fail, keep, steps, err)
+		}
+	}
+	desc := `<pool><uuid>other</uuid><source><auth type="chap"><secret uuid="old"/></auth></source></pool>`
+	if !ownsCHAP(desc, "old") || ownsCHAP(desc, "other") {
+		t.Fatal("only the referenced secret may be removed")
+	}
+}

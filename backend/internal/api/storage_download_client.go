@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"webkvm/internal/netfile"
 )
 
 // safeISOFilename rejects names that contain path separators or `..`
@@ -209,7 +211,11 @@ func downloadWithClient(client *http.Client, jobID, url, destPath string, maxByt
 		}
 		return 0, fmt.Errorf("create file: %w", err)
 	}
-	defer dst.Close()
+	out, err := netfile.NewWriter(dst)
+	if err != nil {
+		_ = os.Remove(destPath)
+		return 0, err
+	}
 
 	total := resp.ContentLength
 	if total < 0 {
@@ -223,7 +229,7 @@ func downloadWithClient(client *http.Client, jobID, url, destPath string, maxByt
 	var smoothedSpeed float64
 
 	prog := &progressReportingWriter{
-		w:     dst,
+		w:     out,
 		total: total,
 		report: func(n int64) {
 			now := time.Now()
@@ -261,7 +267,7 @@ func downloadWithClient(client *http.Client, jobID, url, destPath string, maxByt
 		},
 	}
 	written, err := io.Copy(prog, limitReader)
-	if err != nil {
+	if err = errors.Join(err, out.Close()); err != nil {
 		_ = os.Remove(destPath)
 		if errors.Is(err, errDownloadCancelled) {
 			return written, errDownloadCancelled
@@ -269,7 +275,6 @@ func downloadWithClient(client *http.Client, jobID, url, destPath string, maxByt
 		return written, fmt.Errorf("download interrupted: %w", err)
 	}
 	if written > maxBytes {
-		_ = dst.Close()
 		_ = os.Remove(destPath)
 		return written, fmt.Errorf("download exceeds the %d byte limit", maxBytes)
 	}

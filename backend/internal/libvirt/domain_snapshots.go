@@ -8,12 +8,12 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"webkvm/internal/backupstore"
-	"webkvm/internal/fsutil"
 	"webkvm/internal/models"
 	"webkvm/internal/sysutil"
 
@@ -24,115 +24,49 @@ import (
 // is requested for a VM that is not running.
 var ErrMemorySnapshotRequiresRunning = errors.New("a memory snapshot requires the VM to be running")
 
-// ExportSnapshots returns snapshot metadata and overlay volume
-// paths for the given domain. Used by the backup runner to include
-// snapshots in per-VM archives.
-//
-// The current snapshot's overlay volume is the active disk (which
-// is already captured in the per-VM archive as a disks/ entry), so
-// we skip its VolumePath to avoid duplicating it. Non-current
-// snapshots have their own overlay files that are included.
-func (c *Connector) ExportSnapshots(domainID string) ([]backupstore.SnapshotBackup, error) {
+// ExportSnapshots returns the snapshots and disk layers that a backup archive
+// of the domain needs besides the active disks.
+func (c *Connector) ExportSnapshots(domainID string) (backupstore.SnapshotSet, error) {
 	if err := c.ensureConnected(); err != nil {
-		return nil, err
+		return backupstore.SnapshotSet{}, err
 	}
 	dom, err := c.lookupDomain(domainID)
 	if err != nil {
-		return nil, err
+		return backupstore.SnapshotSet{}, err
 	}
 	defer dom.Free()
 
-	domainName, _ := dom.GetName()
-	poolName := c.diskPoolOfDomain(dom)
-
-	// Refresh the pool so snapshot overlay volumes are visible
-	// to lookupSnapshotVolume (libvirt's in-memory cache may be
-	// stale if a snapshot was just created or deleted).
-	_ = c.RefreshPool(poolName)
-
-	snaps, err := dom.ListAllSnapshots(0)
+	xmlDesc, err := dom.GetXMLDesc(0)
 	if err != nil {
-		return nil, fmt.Errorf("list snapshots: %w", err)
+		return backupstore.SnapshotSet{}, fmt.Errorf("domain XML: %w", err)
 	}
-
-	currentSnap, _ := dom.SnapshotCurrent(0)
-	var currentName string
-	if currentSnap != nil {
-		currentName, _ = currentSnap.GetName()
-		currentSnap.Free()
+	disks, err := c.diskChains(dom, xmlDesc)
+	if err != nil {
+		return backupstore.SnapshotSet{}, err
 	}
-
-	result := make([]backupstore.SnapshotBackup, 0, len(snaps)+1)
-
-	// Include the root base disk of each disk's backing chain when it
-	// differs from the active disk: a snapshot overlay or a cached cloud
-	// base image. Standalone disks are already archived as disks/.
-	if domainName != "" {
-		xmlDesc, err := dom.GetXMLDesc(0)
-		if err != nil {
-			return nil, fmt.Errorf("domain XML: %w", err)
-		}
-		poolPath, err := c.GetPoolPath(poolName)
-		if err != nil {
-			return nil, fmt.Errorf("resolve pool path: %w", err)
-		}
-		roots := []string{poolPath}
-		if c.cfg != nil && c.cfg.DataDir != "" {
-			roots = append(roots, filepath.Join(c.cfg.DataDir, "base-images"))
-		}
-		baseVolume := ""
-		for _, disk := range c.parseDisksFiltered(xmlDesc, true) {
-			if disk.Device != "disk" || disk.Source == "" {
-				continue
-			}
-			base, err := rootBackingVolume(disk.Source, roots)
-			if err != nil {
-				return nil, fmt.Errorf("backing chain of %s: %w", disk.Source, err)
-			}
-			if base == "" {
-				continue
-			}
-			if baseVolume != "" && baseVolume != base {
-				return nil, fmt.Errorf("multiple backing base images are not supported")
-			}
-			baseVolume = base
-		}
-		if baseVolume != "" {
-			// Synthetic snapshot named "_base" holds the root disk.
-			result = append(result, backupstore.SnapshotBackup{
-				Name:       "_base",
-				VolumePath: baseVolume,
-			})
-		}
+	// Parents first: restoring needs that order.
+	list, err := dom.ListAllSnapshots(libvirt.DOMAIN_SNAPSHOT_LIST_TOPOLOGICAL)
+	if err != nil {
+		return backupstore.SnapshotSet{}, fmt.Errorf("list snapshots: %w", err)
 	}
-
-	for i := range snaps {
-		name, _ := snaps[i].GetName()
-		xmlDesc, _ := snaps[i].GetXMLDesc(0)
-		snaps[i].Free()
-
-		if name == "" {
+	var snaps []snapshotDef
+	for i := range list {
+		desc, xerr := list[i].GetXMLDesc(0)
+		list[i].Free()
+		if xerr != nil {
+			err = errors.Join(err, xerr)
 			continue
 		}
-
-		snap := backupstore.SnapshotBackup{
-			Name:              name,
-			DomainSnapshotXML: xmlDesc,
-		}
-
-		// For non-current snapshots, locate the overlay volume.
-		// The current snapshot's volume is the active disk (already
-		// captured in disks/), so we skip it to avoid duplication.
-		if name != currentName && domainName != "" {
-			if vol, err := c.lookupSnapshotVolume(poolName, domainName+"."+name); err == nil {
-				snap.VolumePath = vol.Path
-			}
-		}
-
-		result = append(result, snap)
+		def, perr := parseSnapshotDef(desc)
+		err = errors.Join(err, perr)
+		snaps = append(snaps, def)
 	}
-
-	return result, nil
+	if err != nil {
+		return backupstore.SnapshotSet{}, fmt.Errorf("read snapshots: %w", err)
+	}
+	set := planSnapshots(disks, snaps)
+	set.Images = chainImages(disks)
+	return set, nil
 }
 
 func (c *Connector) SnapshotDiskVolumes(domainID string) ([]models.DiskVolumeRef, error) {
@@ -180,7 +114,14 @@ func (c *Connector) SnapshotDiskVolumes(domainID string) ([]models.DiskVolumeRef
 		slog.Warn("snapshot_backing_xml_failed", "vm", name, "err", err)
 		return refs, nil
 	}
+	qcow2 := map[string]bool{}
+	for _, d := range domainDisks(xmlDesc) {
+		qcow2[d.path] = d.format == "qcow2"
+	}
 	for _, disk := range c.parseDisksFiltered(xmlDesc, true) {
+		if !qcow2[disk.Source] {
+			continue
+		}
 		if disk.Device != "disk" || disk.Source == "" || disk.Pool == "" {
 			continue
 		}
@@ -201,54 +142,11 @@ func (c *Connector) SnapshotDiskVolumes(domainID string) ([]models.DiskVolumeRef
 
 func snapshotBackingChain(vmName, pool, poolPath, active string) ([]models.DiskVolumeRef, error) {
 	out, err := sysutil.DefaultRunner.RunWithTimeout("qemu-img", 5*time.Second,
-		"info", "-U", "--backing-chain", "--output=json", "--", active)
+		"info", "-U", "-f", "qcow2", "--backing-chain", "--output=json", "--", active)
 	if err != nil {
 		return nil, fmt.Errorf("qemu-img backing chain: %w", err)
 	}
 	return snapshotBackingRefs(out, vmName, pool, poolPath, active)
-}
-
-func qemuImgBackingLayers(active string) ([]string, error) {
-	out, err := sysutil.DefaultRunner.RunWithTimeout("qemu-img", 5*time.Second,
-		"info", "-U", "--backing-chain", "--output=json", "--", active)
-	if err != nil {
-		return nil, fmt.Errorf("qemu-img backing chain: %w", err)
-	}
-	var chain []struct {
-		Filename string `json:"filename"`
-	}
-	if err := json.Unmarshal(out, &chain); err != nil {
-		return nil, fmt.Errorf("parse backing chain: %w", err)
-	}
-	if len(chain) == 0 || filepath.Clean(chain[0].Filename) != filepath.Clean(active) {
-		return nil, errors.New("invalid backing chain root")
-	}
-	layers := make([]string, 0, len(chain))
-	for _, layer := range chain {
-		layers = append(layers, layer.Filename)
-	}
-	return layers, nil
-}
-
-// rootBackingVolume returns the root base image when active has a backing
-// chain and the root lives inside one of roots.
-func rootBackingVolume(active string, roots []string) (string, error) {
-	layers, err := qemuImgBackingLayers(active)
-	if err != nil {
-		return "", err
-	}
-	if len(layers) < 2 {
-		return "", nil
-	}
-	root := layers[len(layers)-1]
-	resolved, err := fsutil.ResolveInRoots(root, roots)
-	if err != nil {
-		return "", fmt.Errorf("base image %s: %w", root, err)
-	}
-	if resolved == filepath.Clean(layers[0]) {
-		return "", nil
-	}
-	return resolved, nil
 }
 
 func snapshotBackingRefs(data []byte, vmName, pool, poolPath, active string) ([]models.DiskVolumeRef, error) {
@@ -377,13 +275,16 @@ func (c *Connector) ListSnapshots(domainID string) ([]models.Snapshot, error) {
 }
 
 func (c *Connector) CreateSnapshot(domainID string, req models.CreateSnapshotRequest) (models.Snapshot, error) {
-	seedReferencesMu.RLock()
-	defer seedReferencesMu.RUnlock()
 	dom, err := c.lookupDomain(domainID)
 	if err != nil {
 		return models.Snapshot{}, err
 	}
 	defer dom.Free()
+	if err := c.disksAnswer(dom, false); err != nil {
+		return models.Snapshot{}, err
+	}
+	seedReferencesMu.RLock()
+	defer seedReferencesMu.RUnlock()
 
 	xmlStr := fmt.Sprintf(`<domainsnapshot>
   <name>%s</name>
@@ -401,42 +302,41 @@ func (c *Connector) CreateSnapshot(domainID string, req models.CreateSnapshotReq
 		if state != libvirt.DOMAIN_RUNNING {
 			return models.Snapshot{}, ErrMemorySnapshotRequiresRunning
 		}
-		if _, err := dom.CreateSnapshotXML(xmlStr, 0); err != nil {
-			return models.Snapshot{}, fmt.Errorf("create memory snapshot: %w", err)
+		created, err := dom.CreateSnapshotXML(xmlStr, 0)
+		if err != nil {
+			return models.Snapshot{}, fmt.Errorf("create memory snapshot: %w", busyError(err))
 		}
+		created.Free()
 	} else {
-		// Disk-only. If the VM is running, try to quiesce the
-		// filesystem via the guest agent first (fsfreeze/fsthaw,
-		// handled atomically by libvirt itself) for a
-		// filesystem-consistent snapshot instead of merely
-		// crash-consistent. Best-effort: VMs without a responsive
-		// guest agent fall back to the existing behavior.
-		state, _, _ := dom.GetState()
-		var err error
-		if state == libvirt.DOMAIN_RUNNING {
-			_, err = dom.CreateSnapshotXML(xmlStr, libvirt.DOMAIN_SNAPSHOT_CREATE_DISK_ONLY|libvirt.DOMAIN_SNAPSHOT_CREATE_QUIESCE)
-		} else {
-			err = fmt.Errorf("not running")
-			// A stopped VM: an internal (inside-the-qcow2) snapshot needs no
-			// overlay file. The external disk-only form libvirt would
-			// otherwise create offline left a root-owned overlay that the
-			// VM could not start with (found live on a remote node), and
-			// cannot be deleted without starting a helper QEMU. Raw or
-			// otherwise unsupported disks fall through to disk-only below.
-			if _, ierr := dom.CreateSnapshotXML(xmlStr, 0); ierr == nil {
-				err = nil
+		// A stopped VM: an internal (inside-the-qcow2) snapshot needs no
+		// overlay file. The external disk-only form left a root-owned
+		// overlay that the VM could not start with (found live on a remote
+		// node). It is only for raw or otherwise unsupported disks.
+		ways := []libvirt.DomainSnapshotCreateFlags{0, libvirt.DOMAIN_SNAPSHOT_CREATE_DISK_ONLY}
+		if state, _, _ := dom.GetState(); state == libvirt.DOMAIN_RUNNING {
+			// Disk-only. Try to quiesce the filesystem via the guest agent
+			// first (fsfreeze/fsthaw, handled atomically by libvirt itself)
+			// for a filesystem-consistent snapshot instead of merely
+			// crash-consistent. VMs without a responsive agent fall back to
+			// the second way, and those whose disks do not support it to a
+			// full snapshot, which stops the VM to save its memory.
+			ways = []libvirt.DomainSnapshotCreateFlags{
+				libvirt.DOMAIN_SNAPSHOT_CREATE_DISK_ONLY | libvirt.DOMAIN_SNAPSHOT_CREATE_QUIESCE,
+				libvirt.DOMAIN_SNAPSHOT_CREATE_DISK_ONLY, 0,
+			}
+		}
+		for _, flags := range ways {
+			var created *libvirt.DomainSnapshot
+			if created, err = dom.CreateSnapshotXML(xmlStr, flags); err == nil {
+				created.Free()
+				break
+			}
+			if err = busyError(err); errors.Is(err, ErrDisksBusy) {
+				break // no other way would work now
 			}
 		}
 		if err != nil {
-			// Fall back: disk-only without quiesce, then a full
-			// snapshot if disk-only itself isn't supported.
-			_, err = dom.CreateSnapshotXML(xmlStr, libvirt.DOMAIN_SNAPSHOT_CREATE_DISK_ONLY)
-			if err != nil {
-				_, err = dom.CreateSnapshotXML(xmlStr, 0)
-				if err != nil {
-					return models.Snapshot{}, fmt.Errorf("create snapshot: %w", err)
-				}
-			}
+			return models.Snapshot{}, fmt.Errorf("create snapshot: %w", err)
 		}
 	}
 
@@ -472,6 +372,12 @@ func (c *Connector) DeleteSnapshot(domainID, snapID string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	release, err := c.ownDisks(dom)
+	if err != nil {
+		dom.Free()
+		return 0, err
+	}
+	defer release()
 	newDom, changed, err := c.ensureDomainAppArmorLabel(dom)
 	if err != nil {
 		dom.Free()
@@ -498,36 +404,190 @@ func (c *Connector) DeleteSnapshot(domainID, snapID string) (int64, error) {
 	}
 	defer snap.Free()
 
-	c.chownDiskChain(dom)
-	if err := deleteSnapshotLeaf(snap); err != nil {
-		return 0, err
-	}
-	return allocated, nil
-}
+	// Versions before 0.1.24 left them after a revert.
+	c.unlayerDrives(dom, snap)
 
-func deleteSnapshotLeaf(snap *libvirt.DomainSnapshot) error {
 	children, err := snap.ListAllChildren(0)
 	if err != nil {
-		return fmt.Errorf("list children: %w", err)
+		return 0, fmt.Errorf("list children: %w", err)
 	}
 	for i := range children {
 		children[i].Free()
 	}
-	if err := snapshotLeafError(len(children)); err != nil {
-		return err
+	if c.isRemote() {
+		// The images of that node cannot be examined from here.
+		if len(children) > 0 {
+			return 0, ErrSnapshotHasChildren
+		}
+	} else if err := c.checkSnapshotDependents(dom, snap); err != nil {
+		return 0, err
 	}
-	return snap.Delete(0)
+
+	c.chownDiskChain(dom)
+	// Without flags libvirt removes this snapshot alone: its changes are merged
+	// and the newer ones stay.
+	if err := snap.Delete(0); err != nil {
+		return 0, snapshotDeleteError(busyError(err), len(children), internalParent(snap))
+	}
+	c.chownDiskChain(dom)
+	return allocated, nil
 }
 
-var ErrSnapshotHasChildren = errors.New("snapshot has children")
-var ErrSnapshotAccessPolicy = errors.New("snapshot restore would change the VM access policy")
+// snapshotDeleteError tells apart the snapshots that libvirt cannot remove yet:
+// the disk overlays made over a snapshot kept inside the image (parent), and
+// those under newer ones, in old versions or when the newer ones are inside the
+// image.
+func snapshotDeleteError(err error, children int, parent string) error {
+	var lerr libvirt.Error
+	if !errors.As(err, &lerr) {
+		return err
+	}
+	switch lerr.Code {
+	case libvirt.ERR_CONFIG_UNSUPPORTED, libvirt.ERR_OPERATION_UNSUPPORTED, libvirt.ERR_OPERATION_INVALID, libvirt.ERR_NO_SUPPORT, libvirt.ERR_ARGUMENT_UNSUPPORTED:
+		if parent != "" && lerr.Code == libvirt.ERR_OPERATION_UNSUPPORTED {
+			return fmt.Errorf("%w: %s", ErrSnapshotParentFirst, parent)
+		}
+		if children > 0 {
+			return fmt.Errorf("%w: %w", ErrSnapshotHasChildren, err)
+		}
+	}
+	return err
+}
 
-func snapshotLeafError(children int) error {
-	if children > 0 {
-		return ErrSnapshotHasChildren
+// internalParent names the snapshot before snap when snap is a disk overlay (made
+// with the VM on) and that one is inside the image (made with the VM off).
+func internalParent(snap *libvirt.DomainSnapshot) string {
+	desc, err := snap.GetXMLDesc(0)
+	if err != nil {
+		return ""
+	}
+	if overlays, err := snapshotOverlays(desc); err != nil || len(overlays) == 0 {
+		return ""
+	}
+	parent, err := snap.GetParent(0)
+	if err != nil {
+		return ""
+	}
+	defer parent.Free()
+	desc, err = parent.GetXMLDesc(0)
+	if err != nil {
+		return ""
+	}
+	if overlays, err := snapshotOverlays(desc); err != nil || len(overlays) > 0 {
+		return ""
+	}
+	name, _ := parent.GetName()
+	return name
+}
+
+// checkSnapshotDependents refuses to delete a snapshot when that would change
+// an image under a linked clone or another branch of snapshots.
+func (c *Connector) checkSnapshotDependents(dom *libvirt.Domain, snap *libvirt.DomainSnapshot) error {
+	desc, err := snap.GetXMLDesc(0)
+	if err != nil {
+		return err
+	}
+	overlays, err := snapshotOverlays(desc)
+	if err != nil || len(overlays) == 0 {
+		return err
+	}
+	xmlDesc, err := dom.GetXMLDesc(0)
+	if err != nil {
+		return err
+	}
+	formats, err := diskFormats(xmlDesc)
+	if err != nil {
+		return err
+	}
+	var active []string
+	for path, format := range formats {
+		if format == "qcow2" && path != "" {
+			active = append(active, path)
+		}
+	}
+	return overlayDependents(overlays, active, c.builtOn)
+}
+
+// snapshotOverlays lists the images an external snapshot created. Reverting to
+// it replaces them, and libvirt then names the new ones in revertDisks.
+func snapshotOverlays(desc string) ([]string, error) {
+	type disks []struct {
+		Kind   string `xml:"snapshot,attr"`
+		Source struct {
+			File string `xml:"file,attr"`
+		} `xml:"source"`
+	}
+	var x struct {
+		Disks  disks `xml:"disks>disk"`
+		Revert disks `xml:"revertDisks>disk"`
+	}
+	if err := xml.Unmarshal([]byte(desc), &x); err != nil {
+		return nil, fmt.Errorf("parse snapshot: %w", err)
+	}
+	var out []string
+	for _, d := range append(x.Disks, x.Revert...) {
+		if d.Kind == "external" && d.Source.File != "" && !slices.Contains(out, d.Source.File) {
+			out = append(out, d.Source.File)
+		}
+	}
+	return out, nil
+}
+
+// overlayDependents looks at both images that the deletion of an overlay
+// touches: the overlay, which goes away, and the one below, which takes its
+// changes. Only the VM's own chain may rest on them.
+func overlayDependents(overlays, active []string, builtOn func(images ...string) ([]string, error)) error {
+	// above maps each image in use to the one on top of it.
+	above := map[string]string{}
+	for _, top := range active {
+		for range 1000 {
+			below, err := backingFileOf(top)
+			if err != nil {
+				return err
+			}
+			if below == "" {
+				break
+			}
+			above[below] = top
+			top = below
+		}
+	}
+	var found []string
+	check := func(image, own string) error {
+		users, err := builtOn(image)
+		for _, u := range users {
+			if u != own && !slices.Contains(found, filepath.Base(u)) {
+				found = append(found, filepath.Base(u))
+			}
+		}
+		return err
+	}
+	for _, o := range overlays {
+		if _, err := os.Stat(o); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err := check(o, above[o]); err != nil {
+			return err
+		}
+		below, err := backingFileOf(o)
+		if err == nil && above[below] == o {
+			err = check(below, o)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if len(found) > 0 {
+		return fmt.Errorf("%w: %s", ErrVolumeHasDependents, strings.Join(found, ", "))
 	}
 	return nil
 }
+
+var ErrSnapshotHasChildren = errors.New("snapshot has children")
+
+// ErrSnapshotParentFirst is followed by the name of the older snapshot.
+var ErrSnapshotParentFirst = errors.New("this snapshot was made with the VM on, over one made with it off; delete that one first")
+var ErrSnapshotAccessPolicy = errors.New("snapshot restore would change the VM access policy")
 
 // libvirt can restore both the live and persistent definitions from a
 // snapshot. Older snapshots may have only the main domain definition.
@@ -557,10 +617,25 @@ func verifySnapshotAccessPolicy(desc string, current models.VMMeta) error {
 }
 
 func (c *Connector) RevertSnapshot(domainID, snapID string) error {
-	seedReferencesMu.RLock()
-	defer seedReferencesMu.RUnlock()
 	dom, err := c.lookupDomain(domainID)
 	if err != nil {
+		return err
+	}
+	// It starts the VM if it was on then.
+	if err := c.disksAnswer(dom, true); err != nil {
+		dom.Free()
+		return err
+	}
+	seedReferencesMu.RLock()
+	defer seedReferencesMu.RUnlock()
+	release, err := c.ownDisks(dom)
+	if err != nil {
+		dom.Free()
+		return err
+	}
+	defer release()
+	if err := c.checkLinkedClones(dom, true); err != nil {
+		dom.Free()
 		return err
 	}
 	newDom, changed, err := c.ensureDomainAppArmorLabel(dom)
@@ -586,15 +661,44 @@ func (c *Connector) RevertSnapshot(domainID, snapID string) error {
 	}
 	desc, err := snap.GetXMLDesc(0)
 	if err != nil {
-		return err
+		return fmt.Errorf("snapshot xml: %w", err)
 	}
 	if err := verifySnapshotAccessPolicy(desc, current); err != nil {
 		return err
 	}
-	if err := snap.RevertToSnapshot(0); err != nil {
-		return err
+	state, _, stateErr := dom.GetState()
+	if stateErr == nil {
+		if err := checkSnapshotRevertState(snapshotHasMemory(desc), state); err != nil {
+			return err
+		}
 	}
+	err = snap.RevertToSnapshot(0)
+	if revertNameTaken(err) {
+		time.Sleep(1100 * time.Millisecond)
+		err = snap.RevertToSnapshot(0)
+	}
+	if err != nil {
+		return busyError(err)
+	}
+	c.unlayerDrives(dom, snap)
 	c.chownDiskChain(dom)
+	return nil
+}
+
+// revertNameTaken recognises a revert in the same second as another: libvirt
+// names the new image after the time.
+func revertNameTaken(err error) bool {
+	var lerr libvirt.Error
+	return errors.As(err, &lerr) && lerr.Code == libvirt.ERR_CONFIG_UNSUPPORTED &&
+		strings.Contains(lerr.Message, "external snapshot file") && strings.Contains(lerr.Message, "already exists")
+}
+
+// checkSnapshotRevertState refuses reverting a disk-only snapshot while the
+// domain is active: libvirt would otherwise power it off as a side effect.
+func checkSnapshotRevertState(hasMemory bool, state libvirt.DomainState) error {
+	if !hasMemory && state != libvirt.DOMAIN_SHUTOFF {
+		return fmt.Errorf("refusing snapshot reversion: a disk-only snapshot requires the VM to be shut off")
+	}
 	return nil
 }
 

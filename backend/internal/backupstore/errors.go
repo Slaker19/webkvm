@@ -24,6 +24,13 @@ var (
 	// Re-enable from the UI to fire backups. 409 Conflict.
 	ErrTargetDisabled = errors.New("target is disabled")
 
+	// ErrTargetBusy — a backup, a restore or a prune is using it. 409.
+	ErrTargetBusy = errors.New("the target is in use")
+
+	// ErrShareDown — the NFS or SMB share of the target is not mounted or its
+	// server does not answer. 503.
+	ErrShareDown = errors.New("the share is not available")
+
 	// ErrScheduleNotFound — the URL refers to a schedule that
 	// doesn't exist. 404.
 	ErrScheduleNotFound = errors.New("schedule not found")

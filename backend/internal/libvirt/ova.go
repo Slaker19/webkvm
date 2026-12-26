@@ -12,7 +12,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -20,6 +19,8 @@ import (
 	"time"
 
 	"webkvm/internal/imgsafe"
+	"webkvm/internal/netfile"
+	"webkvm/internal/sysutil"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -90,6 +91,11 @@ func (c *Connector) ExportDomainOVA(ctx context.Context, id string, opts OVAOpti
 		return err
 	}
 	defer dom.Free()
+	release, err := c.shareDisksBriefly(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer release()
 
 	xmlDesc, err := dom.GetXMLDesc(0)
 	if err != nil {
@@ -367,18 +373,17 @@ func convertToTempFile(ctx context.Context, srcPath string, target OVATarget) (s
 	tmpPath := tmp.Name()
 	_ = tmp.Close()
 
-	var cmd *exec.Cmd
-	switch target {
-	case OVATargetLibvirt:
+	// streamOptimized: monolithic, single-extent, grain
+	// table at the start — designed to live inside an OVA.
+	args := []string{"convert", "-O", "vmdk", "-o", "subformat=streamOptimized", "-q", srcPath, tmpPath}
+	if target == OVATargetLibvirt {
 		// -c: cluster packing, drops zero blocks
 		// -O qcow2: keep the same format but re-pack densely
-		cmd = exec.CommandContext(ctx, "qemu-img", "convert", "-c", "-O", "qcow2", "-q", srcPath, tmpPath)
-	default:
-		// streamOptimized: monolithic, single-extent, grain
-		// table at the start — designed to live inside an OVA.
-		cmd = exec.CommandContext(ctx, "qemu-img", "convert", "-O", "vmdk", "-o", "subformat=streamOptimized", "-q", srcPath, tmpPath)
+		args = []string{"convert", "-c", "-O", "qcow2", "-q", srcPath, tmpPath}
 	}
-	if out, err := cmd.CombinedOutput(); err != nil {
+	ctx, stop := netfile.While(ctx, srcPath)
+	defer stop()
+	if out, err := sysutil.DefaultRunner.Run(ctx, "qemu-img", args...); err != nil {
 		_ = os.Remove(tmpPath)
 		return "", nil, fmt.Errorf("qemu-img: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
@@ -656,7 +661,7 @@ func countVCPUs(xmlDesc string) int64 {
 func qcow2VirtualSize(path string) (int64, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "qemu-img", "info", "--output=json", path).Output()
+	out, err := sysutil.Stdout(ctx, "qemu-img", "info", "-U", "--output=json", path)
 	if err != nil {
 		return 0, err
 	}
@@ -763,7 +768,7 @@ func (c *Connector) ImportOVA(ovaPath, newName, poolName string, onArtifacts fun
 	if err != nil {
 		return "", "", fmt.Errorf("create work dir in pool: %w", err)
 	}
-	defer os.RemoveAll(workDir)
+	defer func() { _ = netfile.RemoveAll(workDir) }()
 	budget := newDiskBudget(poolPath)
 
 	for {
@@ -793,11 +798,9 @@ func (c *Connector) ImportOVA(ovaPath, newName, poolName string, onArtifacts fun
 		if err != nil {
 			return "", "", err
 		}
-		if _, err := copyLimited(f, tr2, hdr.Size); err != nil {
-			f.Close()
+		if err := saveLimited(f, tr2, hdr.Size); err != nil {
 			return "", "", err
 		}
-		f.Close()
 		diskFiles[hdr.Name] = []byte(tmpDisk) // reuse the map; the value is now a path
 	}
 
@@ -841,8 +844,8 @@ func (c *Connector) ImportOVA(ovaPath, newName, poolName string, onArtifacts fun
 	// is not fatal: libvirt doesn't require a volume entry to use
 	// a file in a dir pool, and the domain definition below would
 	// still succeed.
-	if pool, err := c.conn.LookupStoragePoolByName(poolName); err == nil {
-		if rerr := pool.Refresh(0); rerr != nil {
+	if pool, err := c.pool(poolName); err == nil {
+		if rerr := c.refresh(pool); rerr != nil {
 			slog.Warn("ova_pool_refresh_failed",
 				"pool", poolName, "err", rerr.Error())
 		}
@@ -869,6 +872,7 @@ func (c *Connector) ImportOVA(ovaPath, newName, poolName string, onArtifacts fun
 		allowed[filepath.Join(poolPath, base)] = true
 	}
 	// The XML is derived from an untrusted OVF: validate it like any import.
+	c.freeNVRAM(resolvedName)
 	dom, err := c.defineDomain(xmlStr, DomainPolicy{AllowedDiskFiles: allowed})
 	if err != nil {
 		return "", "", fmt.Errorf("define domain: %w", err)
@@ -886,6 +890,9 @@ func (c *Connector) ImportOVA(ovaPath, newName, poolName string, onArtifacts fun
 // with gzip or zstd, and returns a reader positioned at the start of
 // the tar payload plus a cleanup function the caller must invoke.
 func openOVAStream(ovaPath string) (io.Reader, func(), error) {
+	if err := filesAnswer(ovaPath); err != nil {
+		return nil, nil, err
+	}
 	f, err := os.Open(ovaPath)
 	if err != nil {
 		return nil, nil, err
@@ -1000,7 +1007,7 @@ func rewriteOVFDisks(ovf string, diskFiles map[string][]byte, poolPath, vmName s
 			convErr = fmt.Errorf("disk %s has an unsupported image format", filepath.Base(arcName))
 			return match
 		}
-		if err := imgsafe.Convert(context.Background(), tmpPath, qcow2Path, declared, 0o666, 2*time.Hour); err != nil {
+		if err := imgsafe.Convert(context.Background(), tmpPath, qcow2Path, declared, 0o666, sysutil.DiskTimeout); err != nil {
 			convErr = fmt.Errorf("convert %s to qcow2: %v", filepath.Base(arcName), err)
 			return match
 		}

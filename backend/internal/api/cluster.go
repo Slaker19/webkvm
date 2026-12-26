@@ -34,6 +34,7 @@ type domainOperator interface {
 	DeleteDomain(id string) error
 	DeleteStorageVolume(pool, name string) error
 	GetDomain(id string) (models.VM, error)
+	GetVMMeta(id string) (models.VMMeta, error)
 	ListSnapshots(domainID string) ([]models.Snapshot, error)
 	GetDomainLog(id string, lines int) (string, error)
 }
@@ -208,8 +209,8 @@ func (h *Handler) resolveMigrationNode(sel string) (nodes.Node, bool) {
 }
 
 // PreflightVMMigrate checks migration prerequisites before the user confirms:
-// for live migration it compares the guest CPU against the destination host
-// and returns the same stable error code as MigrateVM when incompatible.
+// the destination has the networks of the VM and, for live migration, a CPU
+// that can run it. It returns the same stable error codes as MigrateVM.
 func (h *Handler) PreflightVMMigrate(w http.ResponseWriter, r *http.Request) {
 	if err := h.requirePermission(r, "control_power"); err != nil {
 		jsonErr(w, http.StatusForbidden, err.Error())
@@ -267,21 +268,22 @@ func (h *Handler) PreflightVMMigrate(w http.ResponseWriter, r *http.Request) {
 		jsonErrCode(w, http.StatusConflict, "target_draining", "destination node is draining")
 		return
 	}
-	if req.Live {
-		if h.libvirtPool == nil {
-			jsonErrCode(w, http.StatusServiceUnavailable, "pool_unavailable", "remote libvirt connections are not initialized")
+	if h.libvirtPool == nil {
+		jsonErrCode(w, http.StatusServiceUnavailable, "pool_unavailable", "remote libvirt connections are not initialized")
+		return
+	}
+	err := h.libvirtPool.CheckMigrationNetworks(r.Context(), srcNode, dstNode, id)
+	if err == nil && req.Live {
+		err = h.libvirtPool.CheckLiveMigrationCPU(r.Context(), srcNode, dstNode, id)
+	}
+	if err != nil {
+		var ne *libvirt.NodeError
+		if errors.As(err, &ne) {
+			writeNodeError(w, srcNode, err)
 			return
 		}
-		if err := h.libvirtPool.CheckLiveMigrationCPU(r.Context(), srcNode, dstNode, id); err != nil {
-			var ne *libvirt.NodeError
-			if errors.As(err, &ne) {
-				writeNodeError(w, srcNode, err)
-				return
-			}
-			status, code, msg := migrateErrorResponse(err)
-			jsonErrCode(w, status, code, msg)
-			return
-		}
+		writeMigrateError(w, err)
+		return
 	}
 	jsonResp(w, http.StatusOK, map[string]any{"ok": true, "live": req.Live})
 }
@@ -367,6 +369,7 @@ func (h *Handler) MigrateVM(w http.ResponseWriter, r *http.Request) {
 	// Capture the owner account before the source definition disappears so
 	// the destination panel can have the same user after the move.
 	carriedOwner := h.captureMigrationOwner(r.Context(), srcNode, id)
+	withoutWriteTimeout(w) // the disks may travel too
 	// Client-orchestrated: this process talks to both libvirtds, so any
 	// direction works (remote->local included) with no node-to-node SSH.
 	migrationErr := h.libvirtPool.MigrateDomain(r.Context(), srcNode, dstNode, id, req.Live, req.SharedStorage)
@@ -392,8 +395,7 @@ func (h *Handler) MigrateVM(w http.ResponseWriter, r *http.Request) {
 			h.vmActionErr(w, err, nil)
 			return
 		}
-		status, code, msg := migrateErrorResponse(err)
-		jsonErrCode(w, status, code, msg)
+		writeMigrateError(w, err)
 		return
 	}
 	if carriedOwner != nil {
@@ -411,10 +413,35 @@ func (h *Handler) MigrateVM(w http.ResponseWriter, r *http.Request) {
 	jsonResp(w, http.StatusOK, map[string]string{"status": "migrated", "node": dstNode.Name, "node_id": dstNode.ID})
 }
 
+// writeMigrateError answers with migrateErrorResponse and, in "subject", the
+// disk or the network that it is about.
+func writeMigrateError(w http.ResponseWriter, err error) {
+	status, code, msg := migrateErrorResponse(err)
+	body := map[string]string{"error": msg, "code": code}
+	for _, known := range []error{libvirt.ErrMigrationDiskExists, libvirt.ErrMigrationNotShared, libvirt.ErrMigrationNoNetwork} {
+		if _, subject, ok := strings.Cut(err.Error(), known.Error()+": "); ok && errors.Is(err, known) {
+			body["subject"] = subject
+		}
+	}
+	jsonResp(w, status, body)
+}
+
 // migrateErrorResponse turns a raw libvirt/QEMU migration failure into an
 // HTTP status, a stable machine code and a short operator-facing message.
 // The raw text (paths, daemon internals) is only logged, never returned.
 func migrateErrorResponse(err error) (int, string, string) {
+	if errors.Is(err, libvirt.ErrMigrationDiskExists) {
+		return http.StatusConflict, "migration_dest_disk_exists",
+			"The migration would overwrite a file: " + err.Error() + ". Check whose it is and rename or delete it on that node, or choose shared storage if both nodes use the same disks."
+	}
+	if errors.Is(err, libvirt.ErrMigrationNotShared) {
+		return http.StatusConflict, "migration_not_shared",
+			"A disk or an ISO is " + err.Error() + ". Both nodes need the same netfs pool (same server, export and path). Move the disk to one, eject the ISO, or migrate live without shared storage, which copies the disks."
+	}
+	if errors.Is(err, libvirt.ErrMigrationNoNetwork) {
+		return http.StatusConflict, "migration_dest_network_missing",
+			"The migration did not start: " + err.Error() + ". Create it there with the same name, or connect the VM to another network."
+	}
 	msg := err.Error()
 	lower := strings.ToLower(msg)
 	switch {

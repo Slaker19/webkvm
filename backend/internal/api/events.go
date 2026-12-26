@@ -60,6 +60,11 @@ func (h *Handler) EventsSSE(w http.ResponseWriter, r *http.Request) {
 	id, ch, cancel := h.hub.Subscribe()
 	defer cancel()
 
+	// End the stream when the account changes: the browser reconnects and
+	// both sides pick up the current role.
+	sessionChanged := make(chan struct{})
+	defer h.watchSession(r, func() { close(sessionChanged) })()
+
 	// Send a hello event so the client knows it's connected
 	fmt.Fprintf(w, "event: connected\ndata: {\"ok\":true}\n\n")
 	flusher.Flush()
@@ -78,6 +83,8 @@ func (h *Handler) EventsSSE(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-sessionChanged:
 			return
 		case <-keepAlive.C:
 			// SSE comment line keeps the connection open
@@ -130,7 +137,7 @@ func (h *Handler) initialVisibleVMs(r *http.Request) map[string]bool {
 	if _, role, _ := audit.FromRequest(r); role == models.RoleAdmin || h.compute == nil {
 		return seen
 	}
-	vms, err := h.compute.ListDomains()
+	vms, err := h.listVMs()
 	if err != nil {
 		return seen
 	}

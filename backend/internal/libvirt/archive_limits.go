@@ -1,9 +1,13 @@
 package libvirt
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"syscall"
+
+	"webkvm/internal/netfile"
 )
 
 // Decompression / extraction limits for untrusted archives (audit #24).
@@ -36,6 +40,16 @@ func copyLimited(dst io.Writer, src io.Reader, max int64) (int64, error) {
 		err = fmt.Errorf("archive entry exceeds %d bytes", max)
 	}
 	return n, err
+}
+
+// saveLimited is copyLimited to a file that was just created. It closes it.
+func saveLimited(f *os.File, src io.Reader, max int64) error {
+	w, err := netfile.NewWriter(f)
+	if err != nil {
+		return err
+	}
+	_, err = copyLimited(w, src, max)
+	return errors.Join(err, w.Close())
 }
 
 // diskBudget tracks how many bytes an import may still write into a

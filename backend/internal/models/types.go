@@ -110,6 +110,10 @@ type VM struct {
 	// Shared mirrors the metadata flag: a template every user may list
 	// and instantiate regardless of owner/group/tag ACLs.
 	Shared bool `json:"shared,omitempty"`
+	// Protected mirrors the metadata flag: DELETE is refused while set.
+	Protected bool `json:"protected,omitempty"`
+	// ExpiresAt mirrors the metadata expiry (unix seconds, 0 = never).
+	ExpiresAt int64 `json:"expires_at,omitempty"`
 	// ProvisionMethod describes how the guest is provisioned at first
 	// boot (PLAN-LXD 5.2): "cloud-init" (native LXD user-data or NoCloud
 	// ISO), "script", "seed-iso" or "" (none). Orthogonal to the
@@ -1080,6 +1084,11 @@ type VMMeta struct {
 	// visibility in the VM list nor edit/delete rights. Only meaningful
 	// while Template is true; cleared when the template flag is unset.
 	Shared bool `xml:"shared,omitempty" json:"shared,omitempty"`
+	// Protected refuses deletion until somebody clears it.
+	Protected bool `xml:"protected,omitempty" json:"protected,omitempty"`
+	// ExpiresAt (unix seconds, 0 = never) is when WebKVM shuts the VM down
+	// and stops accepting starts for it.
+	ExpiresAt int64 `xml:"expires_at,omitempty" json:"expires_at,omitempty"`
 	// CiUser is the cloud-init username provisioned at creation, used
 	// for password reset via the guest agent.
 	CiUser string `xml:"ci_user,omitempty" json:"ci_user,omitempty"`
@@ -1115,6 +1124,10 @@ type VMMetaUpdate struct {
 	// Shared toggles "share with all users" on a template (admin-only,
 	// enforced in the handler).
 	Shared *bool `json:"shared,omitempty"`
+	// Protected toggles deletion protection.
+	Protected *bool `json:"protected,omitempty"`
+	// ExpiresAt sets the expiry in unix seconds; 0 clears it.
+	ExpiresAt *int64 `json:"expires_at,omitempty"`
 	// CiUser is the cloud-init username (set at creation).
 	CiUser *string `json:"ci_user,omitempty"`
 	// AppInfo is the JSON blob with appliance credentials (deploy time).
@@ -1144,6 +1157,8 @@ type CloudInitRequest struct {
 	CustomUserData string                   `json:"custom_user_data,omitempty"`
 	SnippetID      string                   `json:"snippet_id,omitempty"`
 	SnippetIDs     []string                 `json:"snippet_ids,omitempty"`
+	// SnippetData has the text of the snippets, once the server finds them.
+	SnippetData []string `json:"-"`
 	// ProvisionScript, when set, is a bash script injected into the
 	// cloud-init seed and executed on first boot (used by appliance
 	// "apps" to install software on the base image). It is set

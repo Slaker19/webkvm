@@ -126,7 +126,7 @@ docker run -d \
   -e LIBVIRT_URI=qemu:///system \
   -e BIND_ADDR=0.0.0.0 \
   -e PORT=8080 \
-  -v /opt/webkvm:/opt/webkvm \
+  -v /opt/webkvm:/opt/webkvm:rslave \
   -v /var/run/libvirt:/var/run/libvirt \
   -v /run/systemd:/run/systemd \
   -v /var/log/journal:/var/log/journal:ro \
@@ -145,7 +145,7 @@ restart webkvm`, `docker rm -f webkvm`.
 
 | Host path | Container path | Why |
 |---|---|---|
-| `/opt/webkvm` | `/opt/webkvm` | `DATA_DIR`: users, settings, certs, disk/ISO pools. Mounted at the **same absolute path** on both sides — libvirt stores a pool's location as a directory path, so if the container saw it at a different path than the host's libvirtd does, the pool would point at an empty/wrong directory. |
+| `/opt/webkvm` | `/opt/webkvm` | `DATA_DIR`: users, settings, certs, disk/ISO pools. Mounted at the **same absolute path** on both sides — libvirt stores a pool's location as a directory path, so if the container saw it at a different path than the host's libvirtd does, the pool would point at an empty/wrong directory. `:rslave` lets the container see shares that the host mounts below it later. Pools or backup targets on a share **outside** this folder need a volume of their own, also at the same path and with `:rslave`. |
 | `/var/run/libvirt` | `/var/run/libvirt` | The host's libvirt socket, so `LIBVIRT_URI=qemu:///system` reaches the host's libvirtd — identical to how the native binary talks to it. |
 | `/run/systemd` | `/run/systemd` | Lets the container's `systemctl` CLI act on the host's real systemd (used for `journalctl`/service restart). |
 | `/var/log/journal` (ro) | `/var/log/journal` | So `journalctl` can read the host's actual service logs. |

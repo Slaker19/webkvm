@@ -2,10 +2,13 @@
 # webkvm one-liner installer - clones repo to /opt/webkvm-repo and installs from there.
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/Slaker19/webkvm/main/scripts/install-webkvm.sh -o /tmp/webkvm-install.sh && sudo bash /tmp/webkvm-install.sh
+#   curl -fsSL https://raw.githubusercontent.com/Slaker19/webkvm/main/scripts/install-webkvm.sh | sudo bash
 #
-# After install, update anytime with:
-#   cd /opt/webkvm-repo && git pull && sudo ./packaging/standalone/install.sh
+# It asks in the terminal. The flags of packaging/standalone/install.sh go after
+# "-s --", for example to ask nothing and make a bridge:
+#   curl -fsSL …/install-webkvm.sh | sudo bash -s -- --yes --network=bridge
+#
+# To update later: in the panel, under Status, or with: sudo webkvm-update
 set -Eeuo pipefail
 
 REPO_URL="${WEBKVM_INSTALL_REPO:-https://github.com/Slaker19/webkvm}"
@@ -16,13 +19,6 @@ if [[ -d "/opt/webkvm-repo/.git" && ! -d "/opt/webkvm/source" ]]; then
   REPO_DIR="/opt/webkvm-repo"
 else
   REPO_DIR="${WEBKVM_INSTALL_DIR:-/opt/webkvm/source}"
-fi
-
-# Piped invocation (curl ... | sudo bash) ⇒ stdin is not a TTY ⇒ run the
-# installer strictly unattended (defaults everywhere, no /dev/tty prompts).
-# Interactive installs (running the file from a terminal) keep their prompts.
-if [[ ! -t 0 && "${WEBKVM_NONINTERACTIVE:-0}" != "1" ]]; then
-  export WEBKVM_NONINTERACTIVE=1
 fi
 
 LOG_FILE="${WEBKVM_INSTALL_LOG:-/var/log/webkvm-install.log}"
@@ -61,8 +57,12 @@ fi
 INSTALLER="${REPO_DIR}/packaging/standalone/install.sh"
 [[ -x "${INSTALLER}" ]] || { red "ERROR: installer not found at ${INSTALLER}"; exit 1; }
 
-# Run installer — stdin = terminal when invoked as: curl ... -o file && sudo bash file
-bash "${INSTALLER}"
+# Through a pipe, stdin is the rest of this script: the installer has to ask in
+# /dev/tty.
+if [[ -t 0 ]]; then
+  bash "${INSTALLER}" "$@"
+else
+  bash "${INSTALLER}" "$@" </dev/null
+fi
 
-log "Done. Repo kept at ${REPO_DIR} for future updates."
-log "To update later: cd ${REPO_DIR} && git pull && sudo ./packaging/standalone/install.sh"
+log "Done. To update later: in the panel, under Status, or with: sudo webkvm-update"

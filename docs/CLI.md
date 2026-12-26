@@ -18,10 +18,6 @@ A comprehensive guide to the `webkvm-cli` command-line utility for scripting, au
 
 ---
 
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:e56d0927753ae26b1d26710efb7201af9920044b369f64d084ee4fb7d1409db8 -->
-
 ## Global Options
 
 ```text
@@ -62,7 +58,6 @@ never fall back or follow redirects to plain HTTP. For a server intentionally
 configured for plain HTTP, use its `http://` URL on a trusted local connection.
 
 
-<!-- /coderabbit-ai-generated:v1 -->
 To manage a remote WebKVM instance from your workstation:
 
 ```bash
@@ -76,10 +71,6 @@ webkvm-cli --server https://192.168.1.10:8080 vms list
 webkvm-cli logout
 ```
 
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:d507d9d78196f378a36cf3ad5045cdb377256343c630fa0f7afc59e6b07a5ee8 -->
-
 After upgrading, sign in again for each server you use. The CLI stores each new
 session in `~/.config/webkvm/tokens/` under the server's scheme, host, and port.
 The old cache did not record its server. `logout` clears all locally cached
@@ -89,8 +80,6 @@ HTTP server. The `status` command does not need credentials.
 ---
 
 ## Server Health & Control
-
-<!-- /coderabbit-ai-generated:v1 -->
 
 | Command | What it does |
 |---------|--------------|
@@ -114,10 +103,11 @@ HTTP server. The `status` command does not need credentials.
 | Command | What it does |
 |---------|--------------|
 | `webkvm-cli backup targets` | List configured backup targets. |
-| `webkvm-cli backup run <target>` | Trigger a backup now. |
+| `webkvm-cli backup run <target>` | Start a backup now and return: follow it with `backup jobs`. `<target>` is the name or the ID, here and in `prune`. |
 | `webkvm-cli backup prune <target>` | Apply retention policy and prune obsolete backup runs on demand. |
 | `webkvm-cli backup jobs` | List backup jobs with status, start time and size. |
 | `webkvm-cli backup schedules` | List scheduled backups. |
+| `webkvm-cli backup decrypt <file> [output]` | Decrypt an encrypted archive on this machine, without a server. Asks for the passphrase or reads `WEBKVM_BACKUP_PASSPHRASE`. |
 
 ---
 
@@ -175,8 +165,10 @@ webkvm-cli vms reboot <id>
 webkvm-cli vms suspend <id>
 webkvm-cli vms resume <id>
 webkvm-cli vms delete <id>
-webkvm-cli vms clone <id>
+webkvm-cli vms clone <id> [--name <new>] [--pool <pool>] [--network <net>] [--linked]   # default name: the original plus -clone
 webkvm-cli vms autostart <id> <on|off>
+webkvm-cli vms protect <id>              # refuse to delete it; undo with unprotect
+webkvm-cli vms expire <id> <30d|date|never>
 ```
 
 ### Snapshots
@@ -263,7 +255,8 @@ webkvm-cli host disks probe /opt/webkvm/pools/webkvm-disks/ubuntu-26.04.qcow2
 # Deep inspection (OS/partitions, needs libguestfs on the host; polls a job)
 webkvm-cli host disks probe /opt/webkvm/pools/webkvm-disks/ubuntu-26.04.qcow2 --deep
 
-# Unmount a non-system disk, partition, or mount point and clean systemd units
+# Unmount a non-system disk, partition, or mount point and clean systemd units.
+# Refused while a VM or anything else uses it, like wiping it
 webkvm-cli host disks unmount /mnt/data
 webkvm-cli host disks unmount /dev/sdb1
 ```
@@ -342,7 +335,13 @@ webkvm-cli settings get terminal.idle_timeout_min
 # Update setting (applies hot-reloadable settings immediately)
 webkvm-cli settings set terminal.idle_timeout_min 0
 webkvm-cli settings set logging.level debug
+
+# Lists take their values separated by commas
+webkvm-cli settings set server.trusted_cidrs 192.168.1.0/24,10.0.0.0/8
 ```
+
+The value must be of the type of the setting. The command says when it needs a
+restart to take effect.
 
 ---
 
@@ -379,4 +378,8 @@ webkvm-cli users delete operator1
 # List and create API tokens
 webkvm-cli tokens list
 webkvm-cli tokens create "ci-cd-pipeline"
+
+# Limit what the token can do, and for how long (hours)
+webkvm-cli tokens create "monitoring" --scope metrics --ttl 8760
+webkvm-cli tokens create "nightly" --scope power,backup
 ```

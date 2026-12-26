@@ -53,7 +53,12 @@ func TestRestoreSpaceBeforeExtraction(t *testing.T) {
 		}
 	}
 	dest := t.TempDir()
-	if err := scanRestoreArchive(f.Name(), "archive.tar.gz", true, dest); err != nil {
+	archive, err := os.Open(f.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer archive.Close()
+	if err := scanRestoreArchive(archive, "archive.tar.gz", true, dest); err != nil {
 		t.Fatal(err)
 	}
 	if small := os.Getenv("WEBKVM_TEST_SMALL_TMPFS"); small != "" {

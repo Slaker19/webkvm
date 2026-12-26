@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"webkvm/internal/backupstore"
 	"webkvm/internal/compute"
 	"webkvm/internal/metrics"
 	"webkvm/internal/models"
@@ -37,6 +38,29 @@ func TestDeleteVMCleansMetricHistory(t *testing.T) {
 	}
 }
 
+func TestDeleteVMLeavesTheBackupTargets(t *testing.T) {
+	store, err := backupstore.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := store.CreateTarget("nightly", t.TempDir(), backupstore.TargetLocal, "include", []string{"uuid-1", "uuid-2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{
+		compute:     &runningDeleteBackend{vm: models.VM{ID: "uuid-1", Name: "web", Hypervisor: "incus", State: models.VMStateShutoff}},
+		backupStore: store,
+	}
+	rec := httptest.NewRecorder()
+	h.DeleteVM(rec, deleteReq("web", ""))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body.String())
+	}
+	if now, _ := store.GetTarget(target.ID); len(now.VMIDs) != 1 || now.VMIDs[0] != "uuid-2" {
+		t.Errorf("chosen instances: %v", now.VMIDs)
+	}
+}
+
 type runningDeleteBackend struct {
 	compute.Backend
 	vm        models.VM
@@ -45,6 +69,9 @@ type runningDeleteBackend struct {
 }
 
 func (b *runningDeleteBackend) GetDomain(string) (models.VM, error) { return b.vm, nil }
+func (b *runningDeleteBackend) GetVMMeta(string) (models.VMMeta, error) {
+	return models.VMMeta{}, nil
+}
 func (b *runningDeleteBackend) DeleteDomain(string) error {
 	b.deleted = true
 	return b.deleteErr

@@ -244,7 +244,7 @@
   }
 
   function sectionLabel(name) {
-    const key = `settings.section_${(name || '').toLowerCase()}`;
+    const key = `settings.section_${(name || '').toLowerCase().replaceAll(' ', '_')}`;
     const translated = t(key);
     return translated !== key ? translated : name || '';
   }

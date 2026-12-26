@@ -176,6 +176,7 @@ func (h *Handler) SPICEProxy(w http.ResponseWriter, r *http.Request) {
 		closeAll()
 		return nil
 	})
+	defer h.watchSession(r, closeAll)()
 
 	go func() {
 		defer safego.Recover("spice_ping_ticker")
@@ -306,6 +307,7 @@ func (h *Handler) VNCProxy(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	defer cleanup()
+	defer h.watchSession(r, cleanup)()
 
 	ws.SetCloseHandler(func(code int, text string) error {
 		cleanup()

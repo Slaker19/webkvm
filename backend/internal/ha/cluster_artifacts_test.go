@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"webkvm/internal/sysutil"
@@ -132,5 +133,83 @@ func TestParkCorosyncPlaceholder(t *testing.T) {
 	real := writeFile(t, dir, "real.conf", realCorosyncConf)
 	if _, err := parkCorosyncPlaceholder(real); err == nil {
 		t.Fatal("a real corosync.conf must not be parked")
+	}
+}
+
+const packageLeftoverCIB = `<cib crm_feature_set="3.20.0" have-quorum="1" dc-uuid="1">
+  <configuration>
+    <crm_config><cluster_property_set id="cib-bootstrap-options"><nvpair id="x" name="cluster-name" value="debian"/></cluster_property_set></crm_config>
+    <nodes><node id="1" uname="node1"/></nodes>
+    <resources/>
+    <constraints/>
+  </configuration>
+</cib>`
+
+func TestCIBPackageLeftover(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cib  string
+		want bool
+	}{
+		"first start of the package": {packageLeftoverCIB, true},
+		"no node yet":                {`<cib><configuration><crm_config/><nodes/><resources/><constraints/></configuration></cib>`, true},
+		"two nodes":                  {strings.Replace(packageLeftoverCIB, `<node id="1" uname="node1"/>`, `<node id="1" uname="a"/><node id="2" uname="b"/>`, 1), false},
+		"a resource":                 {strings.Replace(packageLeftoverCIB, `<resources/>`, `<resources><primitive id="ip"/></resources>`, 1), false},
+		"a constraint":               {strings.Replace(packageLeftoverCIB, `<constraints/>`, `<constraints><rsc_location id="l"/></constraints>`, 1), false},
+		"fencing topology":           {strings.Replace(packageLeftoverCIB, `<constraints/>`, `<constraints/><fencing-topology><fencing-level id="f"/></fencing-topology>`, 1), false},
+		"truncated":                  {packageLeftoverCIB[:200], false},
+		"not a CIB":                  {`<domain/>`, false},
+		"empty":                      {``, false},
+	} {
+		if got := cibPackageLeftover([]byte(tc.cib)); got != tc.want {
+			t.Errorf("%s: leftover = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+func TestParkPackageLeftovers(t *testing.T) {
+	setup := func(t *testing.T, corosync, cib string) (string, string) {
+		dir := t.TempDir()
+		conf := filepath.Join(dir, "corosync.conf")
+		if corosync != "" {
+			writeFile(t, dir, "corosync.conf", corosync)
+		}
+		writeFile(t, dir, "cib.xml.sig", "sum")
+		return conf, writeFile(t, dir, "cib.xml", cib)
+	}
+	exists := func(p string) bool { _, err := os.Stat(p); return err == nil }
+
+	conf, cib := setup(t, debianPlaceholderCorosyncConf, packageLeftoverCIB)
+	if got := ParkPackageLeftovers(conf, cib); len(got) != 2 || exists(conf) || exists(cib) || exists(cib+".sig") || !exists(cib+".webkvm-backup.sig") {
+		t.Fatalf("parked = %v", got)
+	}
+	// The authentication step already moved corosync.conf.
+	conf, cib = setup(t, "", packageLeftoverCIB)
+	if got := ParkPackageLeftovers(conf, cib); len(got) != 1 || exists(cib) {
+		t.Fatalf("parked = %v", got)
+	}
+	// A real cluster keeps everything, even with a CIB that looks empty.
+	conf, cib = setup(t, realCorosyncConf, packageLeftoverCIB)
+	if got := ParkPackageLeftovers(conf, cib); len(got) != 0 || !exists(conf) || !exists(cib) {
+		t.Fatalf("a real cluster was touched: %v", got)
+	}
+	// And so does a CIB with something in it.
+	conf, cib = setup(t, "", strings.Replace(packageLeftoverCIB, "<resources/>", `<resources><primitive id="ip"/></resources>`, 1))
+	if got := ParkPackageLeftovers(conf, cib); len(got) != 0 || !exists(cib) {
+		t.Fatalf("a used CIB was touched: %v", got)
+	}
+}
+
+func TestClusterExistsIgnoresThePackageCIB(t *testing.T) {
+	dir := t.TempDir()
+	env := ClusterEnv{
+		CorosyncConf: filepath.Join(dir, "corosync.conf"), CIBPath: writeFile(t, dir, "cib.xml", packageLeftoverCIB),
+		Runner: &sysutil.MockCommandRunner{Handler: func(context.Context, string, ...string) ([]byte, error) { return []byte("inactive\n"), nil }},
+	}
+	if got := env.ClusterExists(context.Background()); len(got) != 0 {
+		t.Fatalf("reasons = %v", got)
+	}
+	writeFile(t, dir, "cib.xml", strings.Replace(packageLeftoverCIB, "<resources/>", `<resources><primitive id="ip"/></resources>`, 1))
+	if got := env.ClusterExists(context.Background()); len(got) != 1 {
+		t.Fatalf("a used CIB must still block: %v", got)
 	}
 }

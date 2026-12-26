@@ -70,6 +70,10 @@ cuando el grupo arrastraría consigo dispositivos no relacionados.
   Después podrás crear VMs nuevas a partir de ella.
 - **cloud-init (NoCloud)**: al instanciar una plantilla puedes aprovisionar
   automáticamente un usuario, una contraseña, una clave SSH y el nombre de host.
+  Puedes elegir varios **snippets** y añadir YAML propio: se suman a lo que genera
+  WebKVM, y tu YAML tiene prioridad. Un texto que empieza por `#!` se ejecuta como
+  script en el primer arranque. `{{ .VM.User }}` y `{{ .VM.Hostname }}` se sustituyen.
+  La vista previa enseña el documento que recibirá la instancia.
 - **Clonar**: duplica una VM existente (discos incluidos) con un solo clic.
 
 #### Compartir una plantilla con todos los usuarios (solo administradores)
@@ -206,11 +210,42 @@ copias de seguridad):
 
 1. **Almacenamiento → Nuevo pool**, tipo `netfs`, formato `cifs`, rellenando
    `source_host`, `source_dir`, `source_username` y `source_password`.
-2. La contraseña se almacena como **secreto de libvirt** (la API nunca la
-   devuelve; en disco solo queda su UUID).
-3. Rota las credenciales actualizando el pool (debe estar detenido).
-4. Si se reinstala libvirtd, recupera el pool enviando `cifs-needs-reauth: true`
-   junto con las credenciales actuales.
+2. La contraseña se guarda en `/etc/webkvm/smb-creds-<pool>`, que solo root puede
+   leer. La API nunca la devuelve.
+3. Para cambiarla, envía las nuevas credenciales a la API sin ninguna VM del pool en
+   marcha: `PUT /api/storage/pools/<pool>` con `source_username` y
+   `source_password`. Si el recurso no las acepta, se quedan las anteriores.
+
+Un recurso sin contraseña también sirve: deja las dos vacías.
+
+### Cuando el servidor de un pool está apagado
+
+- El panel marca el pool como no disponible y rechaza lo que lo necesita, como
+  arrancar una VM o borrar sus discos.
+- WebKVM lo comprueba cada 4 segundos y recupera el pool por sí solo, con un aviso.
+  Las VMs que arrancan con el host y no pudieron por ese motivo arrancan entonces.
+- Una VM encendida con discos en ese servidor no se puede apagar, ni siquiera a la
+  fuerza: libvirt se quedaría esperando al servidor y no se podría gestionar ninguna
+  otra VM. La VM sigue donde estaba cuando el servidor vuelve.
+- Si el servidor no va a volver, desmonta su carpeta y reinicia WebKVM; después, fuerza
+  el apagado desde el panel. La ruta de la carpeta aparece en la página del pool. Las
+  demás VMs siguen en marcha:
+
+  ```bash
+  sudo umount -l /mnt/nas
+  sudo systemctl restart webkvm
+  ```
+
+- Si el host arranca con el servidor de un pool NFS apagado, libvirt tarda unos segundos
+  más en contestar. Si el servidor está en otra red que descarta los paquetes, pueden
+  ser varios minutos.
+
+### Pools iSCSI
+
+Los discos de un pool iSCSI son los LUN de su servidor: WebKVM los muestra, los
+conecta y crea VMs en ellos, pero se crean, se redimensionan y se borran en el
+servidor. Las instantáneas, los clones y las copias de estos discos no están
+soportados.
 
 ## 5. Redes y firewall
 
@@ -220,7 +255,7 @@ WebKVM usa **bridges Linux reales a nivel de sistema operativo** (al estilo de
 Proxmox); las redes virtuales de libvirt (`default`, `virbr0`, …) han
 desaparecido.
 
-- **L2 compartido `vmbr0`/`br0`** (por defecto, recomendado): las VMs y los
+- **L2 compartido `vmbr0`/`br0`** (opcional, recomendado): las VMs y los
   contenedores salen a la LAN real y obtienen su IP del router (DHCP o
   estática).
 - **Switches Virtuales Puros de Capa 2 (sin IP en el host)**: Bridges Linux no gestionados sin CIDR ni dnsmasq, ideales para routers/firewalls virtualizados (pfSense, OPNsense, VyOS), laboratorios aislados y segmentación zero-trust.
@@ -230,6 +265,11 @@ desaparecido.
 - Desde la página de **Redes** se pueden crear **bridges del host** adicionales
   con IP opcional y rango DHCP personalizado (inicio/fin, puerta de enlace,
   DNS), y activar el autoarranque por bridge. El mapa de topología interactivo muestra los enlaces físicos y los puertos de los invitados.
+- **Al reiniciar el host**, las redes con *Iniciar al arrancar* vuelven antes de que
+  arranquen las VMs. Una red directa que se quedó con la dirección del host no: iníciala
+  desde el panel, o configura el puente en la red del host.
+- Una **etiqueta VLAN** en una tarjeta de red necesita que su red tenga activado
+  *VLAN-aware*. Sin él la etiqueta se rechaza, porque no aislaría la VM.
 
 ### Firewall por VM
 
@@ -256,6 +296,41 @@ fuera del SSH.
 
 El progreso se ve en vivo en el centro de notificaciones y en **Backup →
 Trabajos**.
+
+### Copias cifradas
+
+Marca **Cifrar las copias** en un destino local, NFS/SMB, SFTP o S3 y pon una
+frase de al menos 12 caracteres. Desde entonces todo se cifra antes de salir del
+servidor; la restauración y la verificación lo descifran solas.
+
+- **Guarda la frase fuera de WebKVM.** El servidor la conserva con el resto de
+  secretos, que no van en la copia de configuración. Sin ella nadie puede
+  recuperar los archivos.
+- Cambiar la frase o desactivar el cifrado no toca los archivos existentes: las
+  frases anteriores se conservan para abrirlos.
+- Las programaciones incrementales hacen copias completas en un destino cifrado.
+- Para recuperar un archivo en un equipo sin WebKVM:
+  `webkvm-cli backup decrypt vm.tar.zst`.
+- Los destinos PBS usan el cifrado del cliente de Proxmox.
+
+### Recuperar ficheros sueltos
+
+**Backup → Archivos → Explorar ficheros** abre la copia de una instancia,
+recorre sus carpetas y descarga un fichero, o una carpeta como `.tar`, sin
+restaurar nada. Solo pueden hacerlo los administradores y cada descarga queda en
+la auditoría.
+
+Las copias de contenedores no necesitan nada más. Las de VM necesitan
+`guestfish` en el servidor: `apt install libguestfs-tools` (Debian/Ubuntu),
+`dnf install guestfs-tools` (Fedora) o `pacman -S libguestfs` (Arch). Los discos
+se copian al directorio de datos mientras la copia está abierta, así que hace
+falta ese espacio libre, y se leen dentro de un entorno aislado. Verás las
+carpetas como las ve el invitado; si tiene discos que no monta por sí mismo, el
+invitado queda dentro de `system` y cada uno de esos discos en una carpeta con
+el nombre de su dispositivo (`sdb1`). No se pueden
+explorar los discos cifrados por el invitado (LUKS, BitLocker) ni los archivos
+incrementales. La imagen de Docker no incluye `guestfish`. La copia se cierra con la ventana o tras 30 minutos sin uso.
+
 ### Proxmox Backup Server como destino
 
 Un destino `pbs` sube cada ejecución a un repositorio de Proxmox Backup Server
@@ -290,6 +365,19 @@ eventos como:
 - Una VM que se cae de forma inesperada.
 - Poco espacio en disco.
 - Éxito o fallo de una copia de seguridad.
+- Una instancia a punto de caducar, y su apagado cuando vence.
+- Con el módulo Cluster/HA activo: caída o vuelta de un nodo, pérdida de
+  quórum, fencing, conmutación, una carga que no arranca y problemas de DRBD.
+  Cada nodo con canales configurados envía su propio aviso.
+
+### Enviar la auditoría a syslog
+
+**Ajustes → Registros → Enviar la auditoría a un servidor syslog** copia cada
+entrada de auditoría a un colector: `udp://host:514`, `tcp://host:514` o
+`tls://host:6514` (RFC 5424, con la entrada en JSON en el mensaje). Con TCP y
+TLS, lo que ocurre mientras el colector está caído se envía cuando vuelve; UDP
+no da esa garantía. TLS comprueba el certificado con las autoridades del
+sistema. La página de **Auditoría** muestra si las entradas se están entregando.
 
 ## 8. Cuotas y planificación
 
@@ -298,6 +386,11 @@ eventos como:
   administradores están exentos.
 - **Planificación de VMs**: encendido y apagado automáticos por cron (por
   ejemplo, apagar las VMs de pruebas por la noche).
+- **Caducidad** (pestaña *Programación*, o `webkvm-cli vms expire <id> 30d`): se
+  avisa 24 horas antes; al vencer, la instancia se apaga y no puede arrancar
+  hasta que cambies la fecha. Nunca se borra.
+- **Protección contra borrado** (página de la instancia, o
+  `webkvm-cli vms protect <id>`): no se puede borrar hasta quitar la protección.
 
 ## 9. Usuarios, roles y API
 

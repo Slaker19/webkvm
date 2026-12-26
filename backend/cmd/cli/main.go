@@ -6,18 +6,21 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -25,6 +28,9 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/term"
+
+	"webkvm/internal/backupcrypt"
+	"webkvm/internal/tokens"
 )
 
 var (
@@ -100,13 +106,14 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Public health checks need no credentials. Other commands prefer explicit
+	// Public health checks and local file work need no credentials. Other commands prefer explicit
 	// tokens, then local zero-token authentication, then the origin's cache.
 	var token string
-	if command[0] != "status" {
+	offline := command[0] == "status" || (len(command) > 1 && command[0] == "backup" && command[1] == "decrypt")
+	if !offline {
 		token = resolveToken(server, tokenFlag)
 	}
-	if command[0] != "status" && token == "" {
+	if !offline && token == "" {
 		fmt.Fprintln(os.Stderr, "error: authentication required.")
 		fmt.Fprintln(os.Stderr, "  - Run 'webkvm-cli --server URL login' for the selected server, or")
 		fmt.Fprintln(os.Stderr, "  - Run on the host as root for zero-token local access, or")
@@ -203,8 +210,12 @@ Virtual Machine & Container Commands:
   vms suspend <id>     Suspend/freeze a VM/container
   vms resume <id>      Resume/unfreeze a VM/container
   vms delete <id> [--disks]  Delete a VM/container (add --disks to also erase its disk files)
-  vms clone <id>       Clone a VM/container
+  vms clone <id> [--name <n>] [--pool <p>] [--network <net>] [--linked]
+                       Clone a VM/container (default name: the original plus -clone)
   vms autostart <id> <on|off>
+  vms protect <id>     Refuse to delete this VM/container
+  vms unprotect <id>   Allow deleting it again
+  vms expire <id> <when>  Shut it down on a date: 2027-01-31, "2027-01-31 18:00", 72h, 30d or never
   vms snapshots <id>   List snapshots
   vms snapshot <id> create <name>
   vms snapshot <id> revert <sid>
@@ -257,25 +268,26 @@ Cloud-Init Snippets:
 
 Network Commands:
   networks list        List virtual networks and bridges
-  networks show <id>   Show network details
+  networks show <name> Show network details
   networks create <name> [--kind isolated|nat|direct] [--cidr <cidr>] [--vlan-aware] [--iface <nic>] [--dhcp]
-  networks start <id> | stop <id> | delete <id>
-  networks leases <id> List active DHCP leases on network
+  networks start <name> | stop <name> | delete <name>
+  networks leases <name>  List active DHCP leases on network
 
 User & Token Commands:
   users list           List user accounts
   users create <user> <pass> [--role admin|operator|viewer]
   users update <user> [--password <p>] [--role <r>] [--email <e>] [--active <bool>]
   users delete <user>
-  users export <user>  Print a local user account record as JSON (root, cluster sync)
+  users export <user>  Print a local user account record with --json (root, cluster sync)
   users import         Import a user JSON record from stdin (admin, cluster sync)
-  users sync-state     Print all local account records and tombstones as JSON
+  users sync-state     Count local account records and tombstones; print them with --json
   users apply          Merge a peer account snapshot from stdin (admin)
   users sync           Run one cluster user sync cycle now (admin)
   users sync-status    Show peer sync state, pending changes and conflicts (admin)
   users promote <user...>  Make these local accounts win sync conflicts (admin)
   tokens list          List API tokens
-  tokens create <name> Create new API token
+  tokens create <name> [--scope read,metrics,power,vms,backup] [--ttl <hours>]
+                       Create new API token (without --scope it can do all its owner can)
   tokens revoke <id>   Revoke an API token by id (from 'tokens list --json')
 
 Proxmox Migration Commands:
@@ -288,9 +300,14 @@ Proxmox Migration Commands:
   pve discover         Scan the server's local network for Proxmox nodes
 
 Backup Commands:
-  backup targets list  List backup storage targets
-  backup run <target>  Trigger backup job
+  backup targets       List backup storage targets
+  backup run <target>  Start a backup now (name or ID of the target)
+  backup prune <target>  Delete the old runs that its retention does not keep
   backup jobs          List backup history
+  backup schedules     List scheduled backups
+  backup decrypt <file> [output]
+                       Decrypt an encrypted backup on this machine, without a server.
+                       The passphrase is asked for, or read from WEBKVM_BACKUP_PASSPHRASE
 
 Examples:
   webkvm-cli vms list
@@ -543,7 +560,9 @@ func runLogin(server string, insecure bool, args []string) error {
 	}
 
 	var m map[string]any
-	_ = json.Unmarshal(res, &m)
+	if err := decode(res, &m); err != nil {
+		return err
+	}
 
 	token, _ := m["token"].(string)
 	if token == "" {
@@ -569,6 +588,13 @@ func runLogin(server string, insecure bool, args []string) error {
 	return nil
 }
 
+// Reads answer in seconds. A change may answer when its work on a whole disk
+// is done, hours later.
+const (
+	readTimeout   = 120 * time.Second
+	changeTimeout = 24 * time.Hour
+)
+
 type client struct {
 	server   string
 	token    string
@@ -586,7 +612,7 @@ func newClient(server, token string, insecure bool) *client {
 		token:    token,
 		insecure: insecure,
 		http: &http.Client{
-			Timeout:   120 * time.Second,
+			Timeout:   readTimeout,
 			Transport: tr,
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				if len(via) == 0 {
@@ -629,7 +655,11 @@ func (c *client) do(method, path string, body any) ([]byte, error) {
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := c.http.Do(req)
+	hc := *c.http
+	if method != http.MethodGet {
+		hc.Timeout = changeTimeout
+	}
+	resp, err := hc.Do(req)
 	if err != nil {
 		// Issue #5: an HTTPS guess against a plain HTTP listener dies in
 		// the TLS handshake. Only a client without credentials can retry
@@ -652,10 +682,59 @@ func (c *client) do(method, path string, body any) ([]byte, error) {
 	return data, nil
 }
 
+// jobResult waits for the background job named in a 202 answer and returns
+// what it produced.
+func (c *client) jobResult(answer []byte) (json.RawMessage, error) {
+	var started struct{ Job, ID string }
+	err := json.Unmarshal(answer, &started)
+	id := cmp.Or(started.Job, started.ID)
+	if err != nil || id == "" {
+		return nil, fmt.Errorf("unexpected answer: %s", answer)
+	}
+	for {
+		data, err := c.get("/api/jobs/" + url.PathEscape(id))
+		if err != nil {
+			return nil, err
+		}
+		var job struct {
+			Status string          `json:"status"`
+			Error  string          `json:"error"`
+			Result json.RawMessage `json:"result"`
+		}
+		if err := json.Unmarshal(data, &job); err != nil {
+			return nil, err
+		}
+		switch job.Status {
+		case "done":
+			return job.Result, nil
+		case "error", "cancelled":
+			return nil, errors.New(cmp.Or(job.Error, "job "+job.Status))
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
 func (c *client) get(path string) ([]byte, error)            { return c.do("GET", path, nil) }
 func (c *client) post(path string, body any) ([]byte, error) { return c.do("POST", path, body) }
 func (c *client) put(path string, body any) ([]byte, error)  { return c.do("PUT", path, body) }
 func (c *client) del(path string) ([]byte, error)            { return c.do("DELETE", path, nil) }
+
+// decode fails when an answer does not have the shape that a command expects,
+// which would otherwise look like an empty list.
+func decode(data []byte, v any) error {
+	if err := json.Unmarshal(data, v); err != nil {
+		return fmt.Errorf("unexpected answer from the server: %w", err)
+	}
+	return nil
+}
+
+// dash stands for an empty or missing field in a table.
+func dash(v any) any {
+	if v == nil || v == "" {
+		return "-"
+	}
+	return v
+}
 
 func printRawJSON(data []byte) error {
 	var out bytes.Buffer
@@ -680,7 +759,9 @@ func run(server, token string, insecure bool, cmd []string) error {
 			return printRawJSON(out)
 		}
 		var m map[string]any
-		_ = json.Unmarshal(out, &m)
+		if err := decode(out, &m); err != nil {
+			return err
+		}
 		fmt.Printf("status=%s data_dir=%v libvirt=%v\n", m["status"], m["data_dir"], m["libvirt"])
 		return nil
 
@@ -693,7 +774,9 @@ func run(server, token string, insecure bool, cmd []string) error {
 			return printRawJSON(out)
 		}
 		var m map[string]any
-		_ = json.Unmarshal(out, &m)
+		if err := decode(out, &m); err != nil {
+			return err
+		}
 		ramGB := toInt(m["total_ram"]) / (1024 * 1024 * 1024)
 		fmt.Printf("hostname=%v arch=%v cpu=%v cores=%v libvirt=%v qemu=%v ram=%d GiB\n",
 			m["hostname"], m["architecture"], m["cpu_model"], m["cpu_cores"],
@@ -826,6 +909,12 @@ func runVMs(c *client, cmd []string) error {
 			fmt.Printf("IP:          %v\n", ip)
 		}
 		fmt.Printf("Autostart:   %v\n", v["autostart"])
+		if on, _ := v["protected"].(bool); on {
+			fmt.Println("Protected:   true (cannot be deleted)")
+		}
+		if at := toInt(v["expires_at"]); at > 0 {
+			fmt.Printf("Expires:     %s\n", time.Unix(int64(at), 0).Format("2006-01-02 15:04 MST"))
+		}
 		if disks, ok := v["disks"].([]any); ok {
 			fmt.Printf("Disks:       %d\n", len(disks))
 			for _, d := range disks {
@@ -869,38 +958,34 @@ func runVMs(c *client, cmd []string) error {
 		if name == "" {
 			return fmt.Errorf("vms create requires --name <name>")
 		}
-		vcpus := 2
-		if v, ok := flags["vcpus"]; ok {
-			if n, err := strconv.Atoi(v); err == nil && n > 0 {
-				vcpus = n
+		size := map[string]int64{"vcpus": 2, "ram": 2048, "disk": 20}
+		for flag := range size {
+			if v, ok := flags[flag]; ok {
+				n, err := strconv.ParseInt(v, 10, 64)
+				if err != nil || n < 1 {
+					return fmt.Errorf("--%s takes a whole number (ram in MB, disk in GB), not %q", flag, v)
+				}
+				size[flag] = n
 			}
 		}
-		ramMB := int64(2048)
-		if v, ok := flags["ram"]; ok {
-			if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
-				ramMB = n
-			}
-		}
-		diskGB := int64(20)
-		if v, ok := flags["disk"]; ok {
-			if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
-				diskGB = n
-			}
-		}
-		vmType := flags["type"]
-		if vmType == "" {
-			vmType = "vm"
+		vmType := cmp.Or(flags["type"], "vm")
+		// Containers take their image from a remote, as in images:alpine/3.21,
+		// and VMs from the cloud images of this server, as in debian-13.
+		image, baseImage := flags["image"], ""
+		if vmType == "vm" && !strings.Contains(image, ":") {
+			image, baseImage = "", image
 		}
 		reqBody := map[string]any{
-			"name":         name,
-			"type":         vmType,
-			"vcpus":        vcpus,
-			"ram_mb":       ramMB,
-			"disk_gb":      diskGB,
-			"storage_pool": flags["pool"],
-			"network":      flags["network"],
-			"image":        flags["image"],
-			"iso":          flags["iso"],
+			"name":          name,
+			"type":          vmType,
+			"vcpus":         size["vcpus"],
+			"ram_mb":        size["ram"],
+			"disk_gb":       size["disk"],
+			"storage_pool":  flags["pool"],
+			"network":       flags["network"],
+			"image":         image,
+			"base_image_id": baseImage,
+			"iso":           flags["iso"],
 		}
 
 		if flags["user"] != "" || flags["password"] != "" || flags["ssh-key"] != "" || flags["hostname"] != "" {
@@ -920,7 +1005,9 @@ func runVMs(c *client, cmd []string) error {
 			return printRawJSON(out)
 		}
 		var created map[string]any
-		_ = json.Unmarshal(out, &created)
+		if err := decode(out, &created); err != nil {
+			return err
+		}
 		// POST /api/vms only ever answers {id, name[, password,
 		// password_warning]} (see CreateVM) — it never had a "state"
 		// key, so this used to print "state: <nil>" on every single
@@ -988,55 +1075,80 @@ func runVMs(c *client, cmd []string) error {
 		if len(cmd) < 3 {
 			return fmt.Errorf("vms clone requires a VM id")
 		}
-		out, err := c.post("/api/vms/"+cmd[2]+"/clone", nil)
+		flags, _ := parseFlags(cmd[3:])
+		name := flags["name"]
+		if name == "" {
+			data, err := c.get("/api/vms/" + cmd[2])
+			if err != nil {
+				return err
+			}
+			var src struct {
+				Name string `json:"name"`
+			}
+			if err := json.Unmarshal(data, &src); err != nil {
+				return err
+			}
+			name = src.Name + "-clone"
+		}
+		out, err := c.post("/api/vms/"+cmd[2]+"/clone", map[string]any{
+			"name": name, "pool": flags["pool"], "network": flags["network"], "linked": flags["linked"] == "true",
+		})
 		if err != nil {
 			return err
+		}
+		if out, err = c.jobResult(out); err != nil {
+			return fmt.Errorf("clone failed: %w", err)
 		}
 		if jsonOutput {
 			return printRawJSON(out)
 		}
-		var m map[string]any
-		_ = json.Unmarshal(out, &m)
-		if id, _ := m["id"].(string); id != "" {
-			fmt.Printf("cloned to %s\n", id)
-			return nil
+		var clone struct {
+			ID string `json:"id"`
 		}
-		jobID, _ := m["job"].(string)
-		if jobID == "" {
-			return fmt.Errorf("clone failed: %s", out)
+		if err := json.Unmarshal(out, &clone); err != nil {
+			return fmt.Errorf("clone: %w", err)
 		}
-		for i := 0; i < 600; i++ {
-			time.Sleep(500 * time.Millisecond)
-			jobOut, jerr := c.get("/api/jobs/" + jobID)
-			if jerr != nil {
-				return jerr
-			}
-			var j map[string]any
-			_ = json.Unmarshal(jobOut, &j)
-			switch j["status"] {
-			case "done":
-				if res, ok := j["result"].(map[string]any); ok {
-					if id, _ := res["id"].(string); id != "" {
-						fmt.Printf("cloned to %s\n", id)
-					} else {
-						fmt.Println("clone ok")
-					}
-				} else {
-					fmt.Println("clone ok")
-				}
-				return nil
-			case "error":
-				return fmt.Errorf("clone failed: %s", j["error"])
-			}
+		fmt.Printf("cloned to %s (id: %s)\n", name, clone.ID)
+		return nil
+
+	case "protect", "unprotect":
+		if len(cmd) < 3 {
+			return fmt.Errorf("vms %s requires a VM id", cmd[1])
 		}
-		return fmt.Errorf("clone timed out waiting for job %s", jobID)
+		on := cmd[1] == "protect"
+		if _, err := c.put("/api/vms/"+cmd[2]+"/meta", map[string]any{"protected": on}); err != nil {
+			return err
+		}
+		fmt.Printf("deletion protection %s = %v\n", cmd[2], on)
+		return nil
+
+	case "expire":
+		if len(cmd) < 4 {
+			return fmt.Errorf("vms expire requires <id> <date|duration|never>")
+		}
+		at, err := parseExpiry(cmd[3], time.Now())
+		if err != nil {
+			return err
+		}
+		if _, err := c.put("/api/vms/"+cmd[2]+"/meta", map[string]any{"expires_at": at}); err != nil {
+			return err
+		}
+		if at == 0 {
+			fmt.Printf("%s no longer expires\n", cmd[2])
+		} else {
+			fmt.Printf("%s expires on %s\n", cmd[2], time.Unix(at, 0).Format("2006-01-02 15:04 MST"))
+		}
+		return nil
 
 	case "autostart":
 		if len(cmd) < 4 {
 			return fmt.Errorf("vms autostart requires <id> <on|off>")
 		}
-		on := cmd[3] == "on" || cmd[3] == "true" || cmd[3] == "1"
-		if _, err := c.post("/api/vms/"+cmd[2]+"/autostart", map[string]any{"autostart": on}); err != nil {
+		if cmd[3] != "on" && cmd[3] != "off" {
+			return fmt.Errorf("vms autostart: %q is neither on nor off", cmd[3])
+		}
+		on := cmd[3] == "on"
+		if _, err := c.post("/api/vms/"+cmd[2]+"/autostart", map[string]any{"enabled": on}); err != nil {
 			return err
 		}
 		fmt.Printf("autostart %s = %v\n", cmd[2], on)
@@ -1058,7 +1170,7 @@ func runVMs(c *client, cmd []string) error {
 			return fmt.Errorf("snapshots: %w", err)
 		}
 		for _, s := range arr {
-			fmt.Printf("%-36s %-16s parent=%v\n", s["id"], s["name"], s["parent"])
+			fmt.Printf("%-36s %-16s parent=%v\n", s["id"], s["name"], s["parent_name"])
 		}
 		return nil
 
@@ -1076,6 +1188,9 @@ func runVMs(c *client, cmd []string) error {
 			out, err := c.post("/api/vms/"+id+"/snapshots", map[string]any{"name": name})
 			if err != nil {
 				return err
+			}
+			if out, err = c.jobResult(out); err != nil {
+				return fmt.Errorf("snapshot failed: %w", err)
 			}
 			if jsonOutput {
 				return printRawJSON(out)
@@ -1119,7 +1234,9 @@ func runImages(c *client, cmd []string) error {
 			return printRawJSON(out)
 		}
 		var arr []map[string]any
-		_ = json.Unmarshal(out, &arr)
+		if err := decode(out, &arr); err != nil {
+			return err
+		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(w, "ID\tNAME\tLOCAL CACHED\tSIZE")
 		for _, img := range arr {
@@ -1162,7 +1279,9 @@ func runImages(c *client, cmd []string) error {
 		var resp struct {
 			Images []map[string]any `json:"images"`
 		}
-		_ = json.Unmarshal(out, &resp)
+		if err := decode(out, &resp); err != nil {
+			return err
+		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(w, "REF\tLABEL\tLOCAL\tARCH")
 		for _, img := range resp.Images {
@@ -1186,7 +1305,9 @@ func runImages(c *client, cmd []string) error {
 			return printRawJSON(out)
 		}
 		var res map[string]any
-		_ = json.Unmarshal(out, &res)
+		if err := decode(out, &res); err != nil {
+			return err
+		}
 		fmt.Printf("download started: job_id=%v\n", res["job_id"])
 		return nil
 
@@ -1202,7 +1323,9 @@ func runImages(c *client, cmd []string) error {
 			return printRawJSON(out)
 		}
 		var res map[string]any
-		_ = json.Unmarshal(out, &res)
+		if err := decode(out, &res); err != nil {
+			return err
+		}
 		fmt.Printf("pull started: job_id=%v\n", res["job_id"])
 		return nil
 
@@ -1244,7 +1367,9 @@ func runStorage(c *client, cmd []string) error {
 			return printRawJSON(out)
 		}
 		var arr []map[string]any
-		_ = json.Unmarshal(out, &arr)
+		if err := decode(out, &arr); err != nil {
+			return err
+		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(w, "NAME\tTYPE\tPURPOSE\tSTATE\tAVAILABLE\tPATH")
 		for _, p := range arr {
@@ -1270,7 +1395,9 @@ func runStorage(c *client, cmd []string) error {
 			return printRawJSON(out)
 		}
 		var arr []map[string]any
-		_ = json.Unmarshal(out, &arr)
+		if err := decode(out, &arr); err != nil {
+			return err
+		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(w, "NAME\tPOOL\tFORMAT\tCAPACITY\tPATH")
 		for _, v := range arr {
@@ -1288,7 +1415,9 @@ func runStorage(c *client, cmd []string) error {
 			return printRawJSON(out)
 		}
 		var arr []map[string]any
-		_ = json.Unmarshal(out, &arr)
+		if err := decode(out, &arr); err != nil {
+			return err
+		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(w, "NAME\tPOOL\tSIZE")
 		for _, iso := range arr {
@@ -1305,7 +1434,7 @@ func runStorage(c *client, cmd []string) error {
 		if url == "" || name == "" {
 			return fmt.Errorf("storage download-iso requires --url <url> --name <name> [--pool <pool>]")
 		}
-		out, err := c.post("/api/storage/isos/download", map[string]string{
+		out, err := c.post("/api/storage/download-iso", map[string]string{
 			"url":  url,
 			"name": name,
 			"pool": pool,
@@ -1317,7 +1446,9 @@ func runStorage(c *client, cmd []string) error {
 			return printRawJSON(out)
 		}
 		var res map[string]any
-		_ = json.Unmarshal(out, &res)
+		if err := decode(out, &res); err != nil {
+			return err
+		}
 		fmt.Printf("ISO download started: job_id=%v\n", res["job_id"])
 		return nil
 
@@ -1417,7 +1548,9 @@ func runNetworks(c *client, cmd []string) error {
 			return printRawJSON(out)
 		}
 		var arr []map[string]any
-		_ = json.Unmarshal(out, &arr)
+		if err := decode(out, &arr); err != nil {
+			return err
+		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(w, "NAME\tFORWARD\tCIDR\tVLAN\tACTIVE\tAUTOSTART")
 		for _, n := range arr {
@@ -1438,7 +1571,9 @@ func runNetworks(c *client, cmd []string) error {
 			return err
 		}
 		var arr []map[string]any
-		_ = json.Unmarshal(out, &arr)
+		if err := decode(out, &arr); err != nil {
+			return err
+		}
 		want := cmd[2]
 		for _, n := range arr {
 			if n["name"] == want {
@@ -1448,10 +1583,10 @@ func runNetworks(c *client, cmd []string) error {
 				}
 				fmt.Printf("Name:       %v\n", n["name"])
 				fmt.Printf("Forward:    %v\n", n["forward"])
-				fmt.Printf("CIDR:       %v\n", n["cidr"])
-				fmt.Printf("Gateway:    %v\n", n["gateway"])
-				fmt.Printf("DHCP:       %v\n", n["dhcp"])
-				fmt.Printf("VLAN-Aware: %v\n", n["vlan_aware"])
+				fmt.Printf("CIDR:       %v\n", dash(n["cidr"]))
+				fmt.Printf("Gateway:    %v\n", dash(n["gateway"]))
+				fmt.Printf("DHCP:       %v\n", n["dhcp"] == true)
+				fmt.Printf("VLAN-Aware: %v\n", n["vlan_aware"] == true)
 				fmt.Printf("Active:     %v\n", n["active"])
 				fmt.Printf("Autostart:  %v\n", n["autostart"])
 				return nil
@@ -1497,7 +1632,7 @@ func runNetworks(c *client, cmd []string) error {
 			}
 		}
 
-		payload := map[string]any{
+		res, err := c.post("/api/networks", map[string]any{
 			"name":       name,
 			"kind":       kind,
 			"cidr":       cidr,
@@ -1505,9 +1640,7 @@ func runNetworks(c *client, cmd []string) error {
 			"vlan_aware": vlanAware,
 			"dhcp":       dhcp,
 			"autostart":  autostart,
-		}
-		bodyBytes, _ := json.Marshal(payload)
-		res, err := c.post("/api/networks", bodyBytes)
+		})
 		if err != nil {
 			return err
 		}
@@ -1549,16 +1682,62 @@ func runNetworks(c *client, cmd []string) error {
 			return printRawJSON(out)
 		}
 		var arr []map[string]any
-		_ = json.Unmarshal(out, &arr)
+		if err := decode(out, &arr); err != nil {
+			return err
+		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(w, "IP\tMAC\tHOSTNAME\tEXPIRY")
 		for _, l := range arr {
-			fmt.Fprintf(w, "%v\t%v\t%v\t%v\n", l["ip"], l["mac"], l["hostname"], l["expiry"])
+			expiry := l["expiry"]
+			if expiry == "0001-01-01T00:00:00Z" { // does not expire
+				expiry = nil
+			}
+			fmt.Fprintf(w, "%v\t%v\t%v\t%v\n", l["ip"], dash(l["mac"]), dash(l["hostname"]), dash(expiry))
 		}
 		return w.Flush()
 	}
 
 	return fmt.Errorf("unknown networks subcommand %q", cmd[1])
+}
+
+// settingValue reads raw as the type that the server expects for the setting.
+func (c *client) settingValue(key, raw string) (any, error) {
+	data, err := c.get("/api/settings/schema")
+	if err != nil {
+		return nil, err
+	}
+	var res struct {
+		Schema struct {
+			Fields []struct {
+				Key  string `json:"key"`
+				Type string `json:"type"`
+			} `json:"fields"`
+		} `json:"schema"`
+	}
+	if err := json.Unmarshal(data, &res); err != nil {
+		return nil, fmt.Errorf("settings: %w", err)
+	}
+	for _, f := range res.Schema.Fields {
+		if f.Key != key {
+			continue
+		}
+		var val any = raw
+		switch f.Type {
+		case "bool":
+			val, err = strconv.ParseBool(raw)
+		case "int":
+			val, err = strconv.ParseInt(raw, 10, 64)
+		case "list":
+			val = strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ' ' })
+		case "json":
+			err = json.Unmarshal([]byte(raw), &val)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s takes a value of type %s: %w", key, f.Type, err)
+		}
+		return val, nil
+	}
+	return nil, fmt.Errorf("unknown setting %q", key)
 }
 
 func runSettings(c *client, cmd []string) error {
@@ -1577,11 +1756,13 @@ func runSettings(c *client, cmd []string) error {
 		var res struct {
 			Values map[string]any `json:"values"`
 		}
-		_ = json.Unmarshal(out, &res)
+		if err := decode(out, &res); err != nil {
+			return err
+		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(w, "KEY\tVALUE")
-		for k, v := range res.Values {
-			fmt.Fprintf(w, "%v\t%v\n", k, v)
+		for _, k := range slices.Sorted(maps.Keys(res.Values)) {
+			fmt.Fprintf(w, "%v\t%v\n", k, res.Values[k])
 		}
 		return w.Flush()
 
@@ -1596,7 +1777,9 @@ func runSettings(c *client, cmd []string) error {
 		var res struct {
 			Values map[string]any `json:"values"`
 		}
-		_ = json.Unmarshal(out, &res)
+		if err := decode(out, &res); err != nil {
+			return err
+		}
 		if v, ok := res.Values[cmd[2]]; ok {
 			if jsonOutput {
 				b, _ := json.Marshal(v)
@@ -1613,24 +1796,32 @@ func runSettings(c *client, cmd []string) error {
 			return fmt.Errorf("settings set requires <key> <value>")
 		}
 		key := cmd[2]
-		rawVal := cmd[3]
-		var val any = rawVal
-		if rawVal == "true" {
-			val = true
-		} else if rawVal == "false" {
-			val = false
-		} else if n, err := strconv.ParseInt(rawVal, 10, 64); err == nil {
-			val = n
+		val, err := c.settingValue(key, cmd[3])
+		if err != nil {
+			return err
 		}
-
 		out, err := c.put("/api/settings", map[string]any{"values": map[string]any{key: val}})
 		if err != nil {
 			return err
+		}
+		// A value that the server rejects comes in a 200 answer.
+		var res struct {
+			Failed         map[string]string `json:"failed"`
+			PendingRestart []string          `json:"pending_restart"`
+		}
+		if err := json.Unmarshal(out, &res); err != nil {
+			return fmt.Errorf("settings: %w", err)
+		}
+		for field, reason := range res.Failed {
+			return fmt.Errorf("%s was not changed: %s: %s", key, field, reason)
 		}
 		if jsonOutput {
 			return printRawJSON(out)
 		}
 		fmt.Printf("setting %s = %v updated successfully\n", key, val)
+		if slices.Contains(res.PendingRestart, key) {
+			fmt.Println("it takes effect after a restart: webkvm-cli restart")
+		}
 		return nil
 
 	case "reboot":
@@ -1661,7 +1852,9 @@ func runUpdates(c *client, cmd []string) error {
 			SecurityCount  int  `json:"security_count"`
 			RebootRequired bool `json:"reboot_required"`
 		}
-		_ = json.Unmarshal(out, &res)
+		if err := decode(out, &res); err != nil {
+			return err
+		}
 		fmt.Printf("updates=%d security=%d reboot_required=%v\n", res.Total, res.SecurityCount, res.RebootRequired)
 		return nil
 
@@ -1687,7 +1880,9 @@ func runUpdates(c *client, cmd []string) error {
 		var job struct {
 			ID string `json:"id"`
 		}
-		_ = json.Unmarshal(out, &job)
+		if err := decode(out, &job); err != nil {
+			return err
+		}
 		fmt.Printf("upgrade started (job %s)\n", job.ID)
 		return nil
 	}
@@ -1713,7 +1908,9 @@ func runAudit(c *client, cmd []string) error {
 		Entries []map[string]any `json:"entries"`
 		Total   int              `json:"total"`
 	}
-	_ = json.Unmarshal(out, &res)
+	if err := decode(out, &res); err != nil {
+		return err
+	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "TIME\tUSER\tROLE\tACTION\tRESOURCE\tIP")
 	for _, e := range res.Entries {
@@ -1736,11 +1933,13 @@ func runUsers(c *client, cmd []string) error {
 			return printRawJSON(out)
 		}
 		var arr []map[string]any
-		_ = json.Unmarshal(out, &arr)
+		if err := decode(out, &arr); err != nil {
+			return err
+		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(w, "USERNAME\tROLE\tACTIVE\tEMAIL")
 		for _, u := range arr {
-			fmt.Fprintf(w, "%v\t%v\t%v\t%v\n", u["username"], u["role"], u["active"], u["email"])
+			fmt.Fprintf(w, "%v\t%v\t%v\t%v\n", u["username"], u["role"], u["active"], dash(u["email"]))
 		}
 		return w.Flush()
 
@@ -2039,6 +2238,9 @@ func runHostDisks(c *client, cmd []string) error {
 		}
 		_, deep := flags["deep"]
 		out, err := c.post("/api/storage/probe-disk", map[string]any{"path": src, "deep": deep})
+		if deep && err == nil {
+			out, err = c.jobResult(out)
+		}
 		if err != nil {
 			return err
 		}
@@ -2048,11 +2250,6 @@ func runHostDisks(c *client, cmd []string) error {
 		var res map[string]any
 		if err := json.Unmarshal(out, &res); err != nil {
 			return fmt.Errorf("disks probe: %w", err)
-		}
-		// A deep probe returns 202 + a job; tell the caller how to poll it.
-		if jobID, ok := res["id"].(string); ok && res["status"] == "running" {
-			fmt.Printf("Deep inspection started (job %s). Poll with: webkvm-cli jobs show %s\n", jobID, jobID)
-			return nil
 		}
 		hasData := "no"
 		if b, _ := res["has_data"].(bool); b {
@@ -2216,7 +2413,9 @@ func runHostDisks(c *client, cmd []string) error {
 			return printRawJSON(out)
 		}
 		var res map[string]any
-		_ = json.Unmarshal(out, &res)
+		if err := decode(out, &res); err != nil {
+			return err
+		}
 		fmt.Printf("disk %v initialized: device=%v fs=%v mounted at %v (mode=%v)\n",
 			res["disk"], res["device"], res["filesystem"], res["mount_point"], res["mode"])
 		if pools, ok := res["pools"].([]any); ok && len(pools) > 0 {
@@ -2313,12 +2512,23 @@ func runTokens(c *client, cmd []string) error {
 		if jsonOutput {
 			return printRawJSON(out)
 		}
-		var arr []map[string]any
-		_ = json.Unmarshal(out, &arr)
+		var res struct {
+			Tokens []tokens.Token `json:"tokens"`
+		}
+		if err := json.Unmarshal(out, &res); err != nil {
+			return err
+		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(w, "NAME\tPREFIX\tCREATED\tLAST USED")
-		for _, t := range arr {
-			fmt.Fprintf(w, "%v\t%v\t%v\t%v\n", t["name"], t["prefix"], t["created_at"], t["last_used_at"])
+		fmt.Fprintln(w, "ID\tNAME\tPREFIX\tSCOPE\tEXPIRES\tLAST USED")
+		for _, t := range res.Tokens {
+			scope, used := "full", "never"
+			if len(t.Scopes) > 0 {
+				scope = strings.Join(t.Scopes, ",")
+			}
+			if !t.LastUsedAt.IsZero() {
+				used = t.LastUsedAt.Format(time.RFC3339)
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", t.ID, t.Name, t.Prefix, scope, t.ExpiresAt.Format(time.RFC3339), used)
 		}
 		return w.Flush()
 
@@ -2326,16 +2536,39 @@ func runTokens(c *client, cmd []string) error {
 		if len(cmd) < 3 {
 			return fmt.Errorf("tokens create requires a name")
 		}
-		out, err := c.post("/api/tokens", map[string]any{"name": cmd[2]})
+		flags, pos := parseFlags(cmd[2:])
+		if len(pos) != 1 {
+			return fmt.Errorf("tokens create requires a name")
+		}
+		body := map[string]any{"name": pos[0]}
+		if raw := flags["scope"]; raw != "" {
+			scopes, err := tokens.NormalizeScopes(strings.Split(raw, ","))
+			if err != nil {
+				return err
+			}
+			body["scopes"] = scopes
+		}
+		if raw := flags["ttl"]; raw != "" {
+			hours, err := strconv.Atoi(raw)
+			if err != nil || hours < 1 {
+				return fmt.Errorf("--ttl must be a number of hours")
+			}
+			body["ttl_hours"] = hours
+		}
+		out, err := c.post("/api/tokens", body)
 		if err != nil {
 			return err
 		}
 		if jsonOutput {
 			return printRawJSON(out)
 		}
-		var res map[string]any
-		_ = json.Unmarshal(out, &res)
-		fmt.Printf("token created: %v\n", res["token"])
+		var res struct {
+			Plain string `json:"plain"`
+		}
+		if err := json.Unmarshal(out, &res); err != nil {
+			return err
+		}
+		fmt.Printf("token created (it is not shown again): %s\n", res.Plain)
 		return nil
 
 	case "revoke":
@@ -2356,11 +2589,108 @@ func runTokens(c *client, cmd []string) error {
 	return fmt.Errorf("unknown tokens subcommand %q", cmd[1])
 }
 
+// decryptBackup turns an encrypted archive into the plain one, for recovery on
+// a machine without WebKVM.
+func decryptBackup(args []string) error {
+	if len(args) < 1 || len(args) > 2 {
+		return fmt.Errorf("usage: webkvm-cli backup decrypt <file> [output]")
+	}
+	src := args[0]
+	dst := filepath.Join(filepath.Dir(src), "decrypted-"+filepath.Base(src))
+	if len(args) == 2 {
+		dst = args[1]
+	}
+	passphrase := os.Getenv("WEBKVM_BACKUP_PASSPHRASE")
+	if passphrase == "" {
+		fmt.Fprint(os.Stderr, "Passphrase: ")
+		if term.IsTerminal(int(os.Stdin.Fd())) {
+			b, err := term.ReadPassword(int(os.Stdin.Fd()))
+			fmt.Fprintln(os.Stderr)
+			if err != nil {
+				return err
+			}
+			passphrase = string(b)
+		} else {
+			line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+			passphrase = strings.TrimRight(line, "\r\n")
+		}
+	}
+	if err := backupcrypt.DecryptFile(src, dst, passphrase); err != nil {
+		return err
+	}
+	fmt.Println("decrypted to", dst)
+	return nil
+}
+
+type backupTarget struct {
+	ID, Name, Type, Path, Repository, Host, Bucket string
+	SourceDir                                      string `json:"source_dir"`
+	Enabled                                        bool
+}
+
+func (t backupTarget) location() string {
+	switch {
+	case t.Repository != "":
+		return t.Repository
+	case t.Bucket != "":
+		return strings.TrimSuffix(t.Bucket+"/"+t.Path, "/")
+	case t.Host != "":
+		return t.Host + ":" + cmp.Or(t.SourceDir, t.Path)
+	}
+	return t.Path
+}
+
+func (c *client) backupTargets() ([]backupTarget, error) {
+	out, err := c.get("/api/backup/targets")
+	if err != nil {
+		return nil, err
+	}
+	var res struct{ Targets []backupTarget }
+	err = decode(out, &res)
+	return res.Targets, err
+}
+
+func (c *client) backupTargetNames() (map[string]string, error) {
+	targets, err := c.backupTargets()
+	names := map[string]string{}
+	for _, t := range targets {
+		names[t.ID] = t.Name
+	}
+	return names, err
+}
+
+// backupTargetID finds a target by its ID or by its name.
+func (c *client) backupTargetID(target string) (string, error) {
+	targets, err := c.backupTargets()
+	if err != nil {
+		return "", err
+	}
+	var named []string
+	for _, t := range targets {
+		if t.ID == target {
+			return t.ID, nil
+		}
+		if t.Name == target {
+			named = append(named, t.ID)
+		}
+	}
+	switch len(named) {
+	case 0:
+		return "", fmt.Errorf("there is no backup target called %q", target)
+	case 1:
+		return named[0], nil
+	}
+	return "", fmt.Errorf("several backup targets are called %q; use an ID: %s", target, strings.Join(named, ", "))
+}
+
 func runBackup(c *client, cmd []string) error {
 	if len(cmd) < 2 {
-		return fmt.Errorf("backup requires a subcommand (targets|run|prune|jobs|schedules)")
+		return fmt.Errorf("backup requires a subcommand (targets|run|prune|jobs|schedules|decrypt)")
 	}
 	switch cmd[1] {
+	case "decrypt":
+		return decryptBackup(cmd[2:])
+
 	case "targets":
 		out, err := c.get("/api/backup/targets")
 		if err != nil {
@@ -2369,43 +2699,44 @@ func runBackup(c *client, cmd []string) error {
 		if jsonOutput {
 			return printRawJSON(out)
 		}
-		var arr []map[string]any
-		_ = json.Unmarshal(out, &arr)
+		targets, err := c.backupTargets()
+		if err != nil {
+			return err
+		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(w, "NAME\tTYPE\tLOCATION\tENABLED")
-		for _, t := range arr {
-			fmt.Fprintf(w, "%v\t%v\t%v\t%v\n", t["name"], t["type"], t["location"], t["enabled"])
+		fmt.Fprintln(w, "ID\tNAME\tTYPE\tLOCATION\tENABLED")
+		for _, t := range targets {
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%v\n", t.ID, t.Name, t.Type, t.location(), t.Enabled)
 		}
 		return w.Flush()
 
-	case "run":
+	case "run", "prune":
 		if len(cmd) < 3 {
-			return fmt.Errorf("backup run requires target name")
+			return fmt.Errorf("backup %s requires the name or ID of a target", cmd[1])
 		}
-		out, err := c.post("/api/backup/targets/"+cmd[2]+"/run", nil)
+		id, err := c.backupTargetID(cmd[2])
+		if err != nil {
+			return err
+		}
+		out, err := c.post("/api/backup/targets/"+url.PathEscape(id)+"/"+cmd[1], nil)
 		if err != nil {
 			return err
 		}
 		if jsonOutput {
 			return printRawJSON(out)
 		}
-		fmt.Println("backup job triggered")
-		return nil
-
-	case "prune":
-		if len(cmd) < 3 {
-			return fmt.Errorf("backup prune requires target name/ID")
+		var res struct {
+			Removed int
+			Job     struct{ ID string }
 		}
-		out, err := c.post("/api/backup/targets/"+cmd[2]+"/prune", nil)
-		if err != nil {
+		if err := decode(out, &res); err != nil {
 			return err
 		}
-		if jsonOutput {
-			return printRawJSON(out)
+		if cmd[1] == "prune" {
+			fmt.Printf("Retention applied on %s: %d old runs removed.\n", cmd[2], res.Removed)
+		} else {
+			fmt.Printf("backup job %s started; follow it with: webkvm-cli backup jobs\n", res.Job.ID)
 		}
-		var res map[string]any
-		_ = json.Unmarshal(out, &res)
-		fmt.Printf("Retention applied on %s: %v old runs removed.\n", cmd[2], res["removed"])
 		return nil
 
 	case "jobs":
@@ -2416,12 +2747,26 @@ func runBackup(c *client, cmd []string) error {
 		if jsonOutput {
 			return printRawJSON(out)
 		}
-		var arr []map[string]any
-		_ = json.Unmarshal(out, &arr)
+		var res struct {
+			Jobs []struct {
+				ID, Status, Error string
+				TargetID          string    `json:"target_id"`
+				StartedAt         time.Time `json:"started_at"`
+				Size              int64
+			}
+		}
+		if err := decode(out, &res); err != nil {
+			return err
+		}
+		names, err := c.backupTargetNames()
+		if err != nil {
+			return err
+		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(w, "ID\tTARGET\tSTATUS\tSTARTED\tSIZE")
-		for _, j := range arr {
-			fmt.Fprintf(w, "%v\t%v\t%v\t%v\t%v\n", j["id"], j["target"], j["status"], j["started_at"], j["size_bytes"])
+		fmt.Fprintln(w, "ID\tTARGET\tSTATUS\tSTARTED\tSIZE\tERROR")
+		for _, j := range res.Jobs {
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d MiB\t%s\n", j.ID, cmp.Or(names[j.TargetID], j.TargetID),
+				j.Status, j.StartedAt.Format("2006-01-02 15:04 MST"), j.Size>>20, j.Error)
 		}
 		return w.Flush()
 
@@ -2433,12 +2778,26 @@ func runBackup(c *client, cmd []string) error {
 		if jsonOutput {
 			return printRawJSON(out)
 		}
-		var arr []map[string]any
-		_ = json.Unmarshal(out, &arr)
+		var res struct {
+			Schedules []struct {
+				ID, Name, Cron string
+				TargetID       string `json:"target_id"`
+				Enabled        bool
+				LastStatus     string `json:"last_status"`
+			}
+		}
+		if err := decode(out, &res); err != nil {
+			return err
+		}
+		names, err := c.backupTargetNames()
+		if err != nil {
+			return err
+		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(w, "ID\tNAME\tTARGET\tCRON\tENABLED")
-		for _, s := range arr {
-			fmt.Fprintf(w, "%v\t%v\t%v\t%v\t%v\n", s["id"], s["name"], s["target"], s["cron"], s["enabled"])
+		fmt.Fprintln(w, "ID\tNAME\tTARGET\tCRON\tENABLED\tLAST")
+		for _, sc := range res.Schedules {
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%v\t%s\n", sc.ID, sc.Name, cmp.Or(names[sc.TargetID], sc.TargetID),
+				sc.Cron, sc.Enabled, cmp.Or(sc.LastStatus, "-"))
 		}
 		return w.Flush()
 	}
@@ -2459,7 +2818,9 @@ func runSnippets(c *client, cmd []string) error {
 			return printRawJSON(out)
 		}
 		var arr []map[string]any
-		_ = json.Unmarshal(out, &arr)
+		if err := decode(out, &arr); err != nil {
+			return err
+		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(w, "ID\tNAME\tCATEGORY\tTYPE\tPRESET")
 		for _, s := range arr {
@@ -2488,13 +2849,15 @@ func runSnippets(c *client, cmd []string) error {
 			return printRawJSON(out)
 		}
 		var s map[string]any
-		_ = json.Unmarshal(out, &s)
+		if err := decode(out, &s); err != nil {
+			return err
+		}
 		fmt.Printf("ID:          %v\n", s["id"])
 		fmt.Printf("Name:        %v\n", s["name"])
 		fmt.Printf("Category:    %v\n", s["category"])
 		fmt.Printf("Type:        %v\n", s["type"])
 		fmt.Printf("Is Preset:   %v\n", s["is_preset"])
-		fmt.Printf("Description: %v\n", s["description"])
+		fmt.Printf("Description: %v\n", dash(s["description"]))
 		fmt.Println("--- YAML Content ---")
 		fmt.Println(s["content"])
 		return nil
@@ -2538,7 +2901,9 @@ func runSnippets(c *client, cmd []string) error {
 			return printRawJSON(out)
 		}
 		var created map[string]any
-		_ = json.Unmarshal(out, &created)
+		if err := decode(out, &created); err != nil {
+			return err
+		}
 		fmt.Printf("snippet %q created successfully (id=%v)\n", name, created["id"])
 		return nil
 
@@ -2563,7 +2928,7 @@ func runSnippets(c *client, cmd []string) error {
 func isBoolFlag(f string) bool {
 	switch f {
 	case "deep", "yes", "force", "no-pool", "no-backup", "ro", "json", "insecure", "secure", "help", "h", "enabled",
-		"keep-mac", "autostart", "insecure-host-key":
+		"keep-mac", "autostart", "insecure-host-key", "linked":
 		return true
 	default:
 		return false
@@ -2614,4 +2979,29 @@ func toInt(v any) int64 {
 		return i
 	}
 	return 0
+}
+
+// parseExpiry turns a date (local time), a duration (72h, 30d) or "never"
+// into unix seconds; 0 means no expiry.
+func parseExpiry(s string, now time.Time) (int64, error) {
+	if s == "never" || s == "off" {
+		return 0, nil
+	}
+	if days, ok := strings.CutSuffix(s, "d"); ok {
+		if n, err := strconv.Atoi(days); err == nil && n > 0 {
+			return now.AddDate(0, 0, n).Unix(), nil
+		}
+	}
+	if d, err := time.ParseDuration(s); err == nil && d > 0 {
+		return now.Add(d).Unix(), nil
+	}
+	for _, layout := range []string{"2006-01-02 15:04", "2006-01-02T15:04", "2006-01-02"} {
+		if t, err := time.ParseInLocation(layout, s, now.Location()); err == nil {
+			return t.Unix(), nil
+		}
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t.Unix(), nil
+	}
+	return 0, fmt.Errorf("invalid expiry %q: use 2027-01-31, \"2027-01-31 18:00\", 72h, 30d or never", s)
 }

@@ -1,0 +1,58 @@
+name: webkvm
+services:
+  webkvm:
+    image: ${WEBKVM_IMAGE:-slaker1908/webkvm:0.1.24}
+    restart: unless-stopped
+    network_mode: host
+    healthcheck:
+      test: ["CMD-SHELL", "curl -kfsS --max-time 4 https://127.0.0.1:$${PORT:-8443}/api/health || curl -fsS --max-time 4 http://127.0.0.1:$${PORT:-8443}/api/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    environment:
+      WEBKVM_ZIMAOS: "1"
+      DATA_DIR: /DATA/.webkvm
+      WEBKVM_POOLS_DIR: /DATA/WebKVM/pools
+      WEBKVM_INCUS_ENABLED: "false"
+      WEBKVM_DISABLE_APPARMOR: "false"
+      LIBVIRT_URI: qemu:///system?mode=direct
+      PORT: ${WEBKVM_PORT:-8443}
+      BIND_ADDR: ${WEBKVM_BIND_ADDR:-0.0.0.0}
+    volumes:
+      - /DATA/.webkvm:/DATA/.webkvm
+      - /DATA/WebKVM:/DATA/WebKVM
+      - /usr/share/qemu:/usr/share/qemu:ro
+      - /var/lib/libvirt/qemu/nvram:/var/lib/libvirt/qemu/nvram
+      - /run/libvirt:/run/libvirt:ro
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - NET_RAW
+
+x-casaos:
+  id: io.github.slaker19.webkvm
+  main: webkvm
+  index: /
+  icon: https://raw.githubusercontent.com/Slaker19/webkvm/main/frontend/public/favicon-512.png
+  version: "0.1.24"
+  update_at: "2026-12-26"
+  architectures:
+    - amd64
+  author: Slaker19
+  developer: Slaker19
+  category: Utilities
+  scheme: https
+  port_map: "8443"
+  title:
+    en_US: WebKVM
+    es_ES: WebKVM
+  tagline:
+    en_US: Manage KVM virtual machines on ZimaOS
+    es_ES: Gestiona máquinas virtuales KVM en ZimaOS
+  description:
+    en_US: WebKVM manages QEMU/KVM virtual machines, UEFI/OVMF guests, VNC consoles, snapshots, encrypted backups, and storage pools alongside ZimaOS native ZVM without modifying the read-only host OS. Runs in KVM-only mode (Incus/LXC and host firewall management are disabled on ZimaOS).
+    es_ES: WebKVM gestiona máquinas virtuales QEMU/KVM, invitados UEFI/OVMF, consolas VNC, instantáneas, copias cifradas y almacenes junto al ZVM nativo de ZimaOS sin modificar el sistema base de solo lectura. Funciona solo con KVM (Incus/LXC y el cortafuegos del anfitrión están desactivados en ZimaOS).
+  release_notes:
+    en_US: Initial ZimaOS profile with split EDK2 UEFI auto-detection, protected virbr0 bridge, ZVM metadata coexistence, and disabled host firewall management.
+    es_ES: Perfil inicial para ZimaOS con autodetección de firmware EDK2 dividido, puente virbr0 protegido, convivencia de metadatos con ZVM y cortafuegos del anfitrión desactivado.

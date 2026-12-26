@@ -78,6 +78,7 @@ vi.mock('$lib/stores/auth.svelte.js', () => ({
       return '';
     },
     bootstrap: () => Promise.resolve(true),
+    revalidate: () => Promise.resolve(),
     setSession: () => {},
     setAvatar: () => {},
     isAdmin: () => fx.role === 'admin',

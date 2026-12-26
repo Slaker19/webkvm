@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 )
 
 func TestBuildUserDataSudoRequiresPasswordByDefault(t *testing.T) {
@@ -140,8 +142,11 @@ func TestBuildUserDataRootPassword(t *testing.T) {
 	if !strings.Contains(ud, "lock_passwd: false") {
 		t.Fatalf("expected lock_passwd: false for root, got:\n%s", ud)
 	}
-	if !strings.Contains(ud, "passwd: $6$") {
+	if !strings.Contains(ud, "    hashed_passwd: $6$") {
 		t.Fatalf("expected a $6$ crypt hash for the root password, got:\n%s", ud)
+	}
+	if ud := buildUserData(Config{User: "webkvm", Password: "secret1"}); !strings.Contains(ud, "    hashed_passwd: $6$") {
+		t.Fatalf("cloud-init does not change the password of an existing user with passwd:\n%s", ud)
 	}
 	if strings.Contains(ud, "- name: webkvm") {
 		t.Fatal("must not create a dedicated user in root-only mode")
@@ -161,16 +166,10 @@ func TestBuildUserDataSkipGuestAgent(t *testing.T) {
 	}
 }
 
-func TestBuildUserDataMultiDistroNetworkAndGuestAgent(t *testing.T) {
+func TestBuildUserDataMultiDistroGuestAgent(t *testing.T) {
 	ud := buildUserData(Config{User: "webkvm", Password: "secret1"})
 	if !strings.Contains(ud, "groups: sudo,adm,wheel") {
 		t.Fatal("expected wheel group for Arch/RHEL/Fedora compatibility")
-	}
-	if !strings.Contains(ud, "/etc/systemd/network/20-webkvm-dhcp.network") {
-		t.Fatal("expected systemd-networkd DHCP fallback configuration in write_files")
-	}
-	if !strings.Contains(ud, "systemd-networkd") {
-		t.Fatal("expected systemd-networkd activation in runcmd")
 	}
 	if !strings.Contains(ud, "pacman -Sy --noconfirm qemu-guest-agent") {
 		t.Fatal("expected pacman installer fallback in runcmd for Arch Linux")
@@ -183,83 +182,15 @@ func TestBuildUserDataMultiDistroNetworkAndGuestAgent(t *testing.T) {
 	}
 }
 
-// TestBuildUserDataNetworkdRestartsIfAlreadyActive is a regression test
-// for F12-05: `systemctl enable --now systemd-networkd` is a no-op on
-// cloud images that ship systemd-networkd pre-enabled and already
-// running by preset (confirmed live: the official Arch Linux cloud
-// image boots with systemd-networkd already active before this runcmd
-// entry executes). `enable --now` never restarts an already-running
-// unit, so the 20-webkvm-dhcp.network file written by write_files was
-// never picked up and the VM was left with no DHCP lease at all
-// (reproduced live: `networkctl status eth0` showed "off (unmanaged)"
-// with zero addresses, until a manual `systemctl restart
-// systemd-networkd` picked up the new config and acquired a lease).
-// This asserts the runcmd also pairs it with `try-restart`, which
-// reloads the config on an already-active unit and is a safe no-op
-// otherwise.
-func TestBuildUserDataNetworkdRestartsIfAlreadyActive(t *testing.T) {
+// The network configuration is all that the guest needs. Turning systemd-networkd
+// on as well put two managers on the card of Fedora, which uses NetworkManager,
+// and restarted the network in the middle of the first boot.
+func TestUserDataLeavesTheNetworkAlone(t *testing.T) {
 	ud := buildUserData(Config{User: "webkvm", Password: "secret1"})
-	if !strings.Contains(ud, "systemctl try-restart systemd-networkd") {
-		t.Fatal("expected 'systemctl try-restart systemd-networkd' alongside 'enable --now' " +
-			"so hosts that ship systemd-networkd already active (e.g. Arch Linux's cloud " +
-			"image) actually pick up the DHCP fallback .network file instead of silently " +
-			"keeping the interface unconfigured")
-	}
-}
-
-// TestBuildUserDataNetworkFixRunsInBootcmd is a regression test for
-// F12-06: a real boot deadlock, not just a no-op. The DHCP fallback
-// used to be applied only from `runcmd`, which cloud-init does not
-// execute until the LAST stage (`cloud-final`, via the scripts_user
-// module). `cloud-final.service` ships with `After=time-sync.target`,
-// and `systemd-time-wait-sync.service` blocks that target FOREVER
-// (TimeoutStartSec=infinity) waiting for an NTP sync that itself
-// requires working network. On a systemd-networkd distro that ships
-// the unit already active by preset (confirmed live: Arch Linux's
-// official cloud image) but never restarted to read the new .network
-// file, there is no network yet — so NTP never syncs, cloud-final
-// never starts, runcmd never runs, and the VM hangs indefinitely.
-// Reproduced live: `cloud-init status` stayed "running" and
-// `systemd-time-wait-sync` stayed "activating" for 15+ minutes, until
-// a *manual* `systemctl restart systemd-networkd` from outside the
-// guest broke the cycle and cloud-final completed within seconds.
-//
-// This asserts the DHCP fallback + restart is ALSO applied from
-// `bootcmd`, which cloud-init runs in the pre-network local stage
-// (`cloud-init-local.service`, ordered `Before=network-pre.target`) —
-// long before anything can block on time-sync or network-online, so
-// the race can never occur in the first place.
-func TestBuildUserDataNetworkFixRunsInBootcmd(t *testing.T) {
-	ud := buildUserData(Config{User: "webkvm", Password: "secret1"})
-	const marker = "bootcmd:\n"
-	bootcmdIdx := strings.Index(ud, marker)
-	if bootcmdIdx < 0 {
-		t.Fatal("expected a top-level 'bootcmd:' section so the network fallback runs " +
-			"in the pre-network local stage instead of only in runcmd (which can " +
-			"deadlock behind time-sync.target on systemd-networkd distros)")
-	}
-	rest := ud[bootcmdIdx+len(marker):]
-	// bootcmd is a single list item on one line ("  - [...]"); the
-	// next top-level key starts at the next line that does not begin
-	// with whitespace.
-	lineEnd := strings.IndexByte(rest, '\n')
-	if lineEnd < 0 {
-		lineEnd = len(rest)
-	}
-	bootcmdLine := rest[:lineEnd]
-	if !strings.Contains(bootcmdLine, "systemctl restart systemd-networkd") {
-		t.Fatal("expected 'systemctl restart systemd-networkd' inside bootcmd " +
-			"(unconditional restart, not try-restart: bootcmd runs pre-network, " +
-			"before anything could be relying on an existing connection)")
-	}
-	if !strings.Contains(bootcmdLine, "/etc/systemd/network/20-webkvm-dhcp.network") {
-		t.Fatal("expected bootcmd to write the DHCP fallback file itself " +
-			"(cannot rely on write_files, which runs in the same 'init' stage " +
-			"but is not guaranteed to run before bootcmd's own command)")
-	}
-	if strings.Count(bootcmdLine, "\n") > 0 {
-		t.Fatal("bootcmd command must be single-line: a multi-line quoted YAML " +
-			"scalar here would hit the exact same line-folding trap as F12-01")
+	for _, no := range []string{"networkd", "NetworkManager", "/etc/systemd/network"} {
+		if strings.Contains(ud, no) {
+			t.Errorf("the user-data touches %s", no)
+		}
 	}
 }
 
@@ -372,6 +303,107 @@ func TestBuildNetworkConfigStatic(t *testing.T) {
 	}
 	if !strings.Contains(nc, "1.1.1.1") {
 		t.Errorf("expected DNS in network-config, got:\n%s", nc)
+	}
+}
+
+// The panel calls the first card eth0, and most guests call it enp1s0: only its
+// MAC address says which one gets the fixed address.
+func TestStaticAddressGoesToTheCard(t *testing.T) {
+	cfg := Config{
+		User: "webkvm", Password: "secret1",
+		MACs:     []string{"52:54:00:00:00:01", "52:54:00:00:00:02"},
+		Networks: []NetworkConfig{{Interface: "eth1", IPv4: "192.168.50.50/24"}, {Interface: "ens9", IPv4: "192.168.60.50/24"}},
+	}
+	nc := buildNetworkConfig(cfg)
+	if !strings.Contains(nc, "  eth1:\n    match:\n      macaddress: '52:54:00:00:00:02'\n    set-name: eth1\n") {
+		t.Errorf("eth1 is not matched by its address:\n%s", nc)
+	}
+	if !strings.Contains(nc, "  ens9:\n    match:\n      name: 'ens9'\n") {
+		t.Errorf("a card with the name that the guest uses has to keep it:\n%s", nc)
+	}
+}
+
+// Alpine takes no name servers from its interfaces file.
+func TestStaticNameserversReachAlpine(t *testing.T) {
+	cfg := Config{User: "webkvm", Password: "secret1", Networks: []NetworkConfig{
+		{Interface: "eth0", IPv4: "192.168.50.50/24", DNS: []string{"1.1.1.1", " 9.9.9.9 ", "1.1.1.1", "$(id)"}},
+	}}
+	ud := buildUserData(cfg)
+	if !strings.Contains(ud, `printf "nameserver %s\n" 1.1.1.1 9.9.9.9 > /etc/resolv.conf`) {
+		t.Errorf("the name servers are missing:\n%s", ud)
+	}
+	if strings.Count(ud, "bootcmd:") != 1 || strings.Contains(ud, "$(id)") {
+		t.Errorf("unexpected user-data:\n%s", ud)
+	}
+	cfg.KeepNetwork = true
+	if strings.Contains(buildUserData(cfg), "resolv.conf") {
+		t.Error("the network of the guest must not be touched")
+	}
+}
+
+// With only optional cards, Debian 12 and Arch wait two minutes on each boot.
+func TestBootWaitsForTheFirstCardOnly(t *testing.T) {
+	type cards struct {
+		Ethernets map[string]struct {
+			Match    struct{ Name string }
+			Optional bool
+		}
+	}
+	var got cards
+	if err := yaml.Unmarshal([]byte(buildNetworkConfig(Config{})), &got); err != nil {
+		t.Fatal(err)
+	}
+	for name, optional := range map[string]bool{"eth0": false, "first-en": false, "other-en": true, "other-vi": true} {
+		if c, ok := got.Ethernets[name]; !ok || c.Optional != optional {
+			t.Errorf("%s: found %v, optional %v", name, ok, c.Optional)
+		}
+	}
+	if nc := buildNetworkConfig(Config{Networks: []NetworkConfig{{Interface: "eth0", IPv4: "10.0.0.5/24"}}}); strings.Contains(nc, "optional") {
+		t.Errorf("a card with a fixed address is optional:\n%s", nc)
+	}
+}
+
+// Alpine takes the key as the name of the card.
+func TestDefaultNetworkNamesEth0(t *testing.T) {
+	if nc := buildNetworkConfig(Config{}); !strings.Contains(nc, "ethernets:\n  eth0:\n    match:\n      name: 'eth*'\n    dhcp4: true\n    dhcp-identifier: mac\n") {
+		t.Errorf("eth0 is not configured by its name:\n%s", nc)
+	}
+}
+
+func TestUserCanLogInWithoutBash(t *testing.T) {
+	if ud := buildUserData(Config{User: "webkvm", Password: "secret1"}); !strings.Contains(ud, "apk add -U bash sudo") {
+		t.Errorf("Alpine is left without bash and sudo:\n%s", ud)
+	}
+	if ud := buildUserData(Config{Hostname: "vm"}); strings.Contains(ud, "apk add -U") {
+		t.Errorf("no user, nothing to install:\n%s", ud)
+	}
+}
+
+func TestSudoTakesThePasswordOfTheUser(t *testing.T) {
+	ud := buildUserData(Config{User: "ana", Password: "secret1"})
+	if !strings.Contains(ud, "echo 'Defaults:ana !targetpw' > /etc/sudoers.d/91-webkvm") {
+		t.Errorf("openSUSE asks for the password of root:\n%s", ud)
+	}
+}
+
+func TestSSHTakesThePasswordOnlyWithoutAKey(t *testing.T) {
+	cfg := Config{User: "webkvm", Password: "secret1"}
+	if !strings.Contains(buildUserData(cfg), "\nssh_pwauth: true\n") {
+		t.Error("without a key, SSH must take the password")
+	}
+	cfg.SSHKey = "ssh-ed25519 AAAA someone@example"
+	if strings.Contains(buildUserData(cfg), "ssh_pwauth") {
+		t.Error("with a key, SSH must take nothing else")
+	}
+}
+
+func TestKeepNetworkLeavesTheGuestAlone(t *testing.T) {
+	cfg := Config{User: "webkvm", Password: "secret1", KeepNetwork: true}
+	if nc := buildNetworkConfig(cfg); nc != "config: disabled\n" {
+		t.Errorf("network-config = %q", nc)
+	}
+	if ud := buildUserData(cfg); strings.Contains(ud, "networkd") {
+		t.Errorf("the network of the guest must not be touched:\n%s", ud)
 	}
 }
 

@@ -8,8 +8,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"webkvm/internal/auth"
 )
@@ -576,6 +578,253 @@ func TestRunVMs_Create_NoStateInResponse(t *testing.T) {
 	}
 }
 
+// jobServer answers an asynchronous request with a job that ends after a few
+// polls, and records the body that started it.
+func jobServer(t *testing.T, end string) (c *client, body *map[string]any) {
+	t.Helper()
+	var polls int
+	body = &map[string]any{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost:
+			if err := json.NewDecoder(r.Body).Decode(body); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"job":"vm_1"}`))
+		case r.URL.Path != "/api/jobs/vm_1":
+			_, _ = w.Write([]byte(`{"id":"u-1","name":"web"}`))
+		case polls < 2:
+			polls++
+			_, _ = w.Write([]byte(`{"status":"running"}`))
+		default:
+			_, _ = w.Write([]byte(end))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return newClient(srv.URL, "", false), body
+}
+
+func TestCloneWaitsForItsJob(t *testing.T) {
+	c, body := jobServer(t, `{"status":"done","result":{"id":"u-2"}}`)
+	out := captureStdout(t, func() {
+		if err := runVMs(c, []string{"vms", "clone", "u-1", "--linked", "--pool", "fast"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if (*body)["name"] != "web-clone" || (*body)["pool"] != "fast" || (*body)["linked"] != true {
+		t.Errorf("asked for %v", *body)
+	}
+	if !strings.Contains(out, "web-clone") || !strings.Contains(out, "u-2") {
+		t.Errorf("printed %q", out)
+	}
+	c, _ = jobServer(t, `{"status":"done","result":{"id":"u-2"}}`)
+	jsonOutput = true
+	out = captureStdout(t, func() {
+		if err := runVMs(c, []string{"vms", "clone", "u-1"}); err != nil {
+			t.Error(err)
+		}
+	})
+	jsonOutput = false
+	if !json.Valid([]byte(out)) || !strings.Contains(out, "u-2") {
+		t.Errorf("with --json printed %q", out)
+	}
+	c, body = jobServer(t, `{"status":"error","error":"no space left"}`)
+	err := runVMs(c, []string{"vms", "clone", "u-1", "--name", "copy"})
+	if (*body)["name"] != "copy" || err == nil || !strings.Contains(err.Error(), "no space left") {
+		t.Errorf("asked for %v, err = %v", *body, err)
+	}
+}
+
+func TestDeepDiskProbeWaitsForItsResult(t *testing.T) {
+	var polled bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"id":"vm_7","name":"disk-probe","status":"running"}`))
+			return
+		}
+		polled = r.URL.Path == "/api/jobs/vm_7"
+		_, _ = w.Write([]byte(`{"status":"done","result":{"path":"/d.qcow2","format":"qcow2","os":"Debian 13"}}`))
+	}))
+	defer srv.Close()
+	out := captureStdout(t, func() {
+		if err := runHostDisks(newClient(srv.URL, "", false), []string{"probe", "/d.qcow2", "--deep"}); err != nil {
+			t.Error(err)
+		}
+	})
+	if !polled || !strings.Contains(out, "Debian 13") {
+		t.Errorf("printed %q", out)
+	}
+}
+
+func TestSnapshotCreateReportsHowItsJobEnds(t *testing.T) {
+	c, _ := jobServer(t, `{"status":"error","error":"the disks are busy"}`)
+	err := runVMs(c, []string{"vms", "snapshot", "u-1", "create", "s1"})
+	if err == nil || !strings.Contains(err.Error(), "the disks are busy") {
+		t.Errorf("err = %v", err)
+	}
+	c, _ = jobServer(t, `{"status":"done","result":{"name":"s1"}}`)
+	if err := runVMs(c, []string{"vms", "snapshot", "u-1", "create", "s1"}); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestNetworksCreateSendsItsOptions(t *testing.T) {
+	c, body := jobServer(t, "")
+	if err := runNetworks(c, []string{"networks", "create", "lan", "--kind", "nat", "--cidr", "10.9.0.1/24", "--dhcp"}); err != nil {
+		t.Fatal(err)
+	}
+	if (*body)["name"] != "lan" || (*body)["kind"] != "nat" || (*body)["cidr"] != "10.9.0.1/24" || (*body)["dhcp"] != true {
+		t.Errorf("asked for %v", *body)
+	}
+}
+
+// These tables were always empty: the server wraps its lists in an object.
+func TestBackupCommands(t *testing.T) {
+	var asked string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		answers := map[string]string{
+			"GET /api/backup/targets": `{"targets":[
+				{"id":"t_1","name":"nightly","type":"local","path":"/mnt/backup","enabled":true},
+				{"id":"t_2","name":"offsite","type":"sftp","path":"/srv","host":"nas","enabled":false},
+				{"id":"t_3","name":"twice","type":"s3","bucket":"copies","path":"web"},
+				{"id":"t_4","name":"twice","type":"pbs","repository":"root@pam@pbs:store"}]}`,
+			"GET /api/backup/jobs": `{"jobs":[{"id":"j_1","target_id":"t_1","status":"error","error":"disk full",
+				"started_at":"2026-12-24T06:00:00Z","size":5242880}]}`,
+			"GET /api/backup/schedules":          `{"schedules":[{"id":"s_1","name":"daily","target_id":"t_2","cron":"0 3 * * *","enabled":true}]}`,
+			"POST /api/backup/targets/t_1/run":   `{"job":{"id":"j_2"}}`,
+			"POST /api/backup/targets/t_1/prune": `{"status":"pruned","removed":3}`,
+		}
+		asked = r.Method + " " + r.URL.Path
+		answer, ok := answers[asked]
+		if !ok {
+			http.Error(w, asked, http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(answer))
+	}))
+	defer srv.Close()
+	c := newClient(srv.URL, "", false)
+
+	for args, want := range map[string][]string{
+		"targets":       {"nightly", "/mnt/backup", "nas:/srv", "copies/web", "root@pam@pbs:store"},
+		"jobs":          {"j_1", "nightly", "disk full", "5 MiB", "2026-12-24 06:00 UTC"},
+		"schedules":     {"daily", "offsite", "0 3 * * *"},
+		"run nightly":   {"j_2"},
+		"run t_1":       {"j_2"},
+		"prune nightly": {"3 old runs"},
+	} {
+		out := captureStdout(t, func() {
+			if err := runBackup(c, append([]string{"backup"}, strings.Fields(args)...)); err != nil {
+				t.Errorf("backup %s: %v", args, err)
+			}
+		})
+		for _, text := range want {
+			if !strings.Contains(out, text) {
+				t.Errorf("backup %s does not show %q:\n%s", args, text, out)
+			}
+		}
+	}
+	for target, want := range map[string]string{"missing": "no backup target", "twice": "t_3, t_4"} {
+		if err := runBackup(c, []string{"backup", "run", target}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("backup run %s: %v", target, err)
+		}
+	}
+}
+
+func TestUnexpectedAnswersAreErrors(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"items":[]}`))
+	}))
+	defer srv.Close()
+	if err := runNetworks(newClient(srv.URL, "", false), []string{"networks", "list"}); err == nil {
+		t.Error("an answer with another shape looks like an empty list")
+	}
+}
+
+func TestSettingsSet(t *testing.T) {
+	var sent map[string]map[string]any
+	answer := `{"applied":["k"]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"schema":{"fields":[{"key":"n","type":"int"},{"key":"b","type":"bool"},
+				{"key":"s","type":"string"},{"key":"l","type":"list"},{"key":"j","type":"json"}]}}`))
+			return
+		}
+		sent = nil
+		_ = json.NewDecoder(r.Body).Decode(&sent)
+		_, _ = w.Write([]byte(answer))
+	}))
+	defer srv.Close()
+	c := newClient(srv.URL, "", false)
+
+	for _, tc := range []struct {
+		key, raw string
+		want     any
+	}{
+		{"n", "17", 17.0},
+		{"b", "true", true},
+		{"s", "1234", "1234"},
+		{"s", "true", "true"},
+		{"l", "10.0.0.0/8, 192.168.0.0/16", []any{"10.0.0.0/8", "192.168.0.0/16"}},
+		{"l", "", []any{}},
+		{"j", `{"a":1}`, map[string]any{"a": 1.0}},
+	} {
+		if err := runSettings(c, []string{"settings", "set", tc.key, tc.raw}); err != nil {
+			t.Fatalf("%s %q: %v", tc.key, tc.raw, err)
+		}
+		if got := sent["values"][tc.key]; !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s %q was sent as %#v", tc.key, tc.raw, got)
+		}
+	}
+	for key, raw := range map[string]string{"n": "many", "b": "maybe", "j": "{", "missing": "1"} {
+		sent = nil
+		if err := runSettings(c, []string{"settings", "set", key, raw}); err == nil || sent != nil {
+			t.Errorf("%s %q: err %v, sent %v", key, raw, err, sent)
+		}
+	}
+	// The server says which values it rejects in a 200 answer.
+	answer = `{"applied":null,"failed":{"n":"must be >= 5"}}`
+	if err := runSettings(c, []string{"settings", "set", "n", "1"}); err == nil || !strings.Contains(err.Error(), "must be >= 5") {
+		t.Errorf("a rejected value: %v", err)
+	}
+}
+
+func TestAutostartTurnsOnAndOff(t *testing.T) {
+	c, body := jobServer(t, "")
+	for word, want := range map[string]bool{"on": true, "off": false} {
+		if err := runVMs(c, []string{"vms", "autostart", "u-1", word}); err != nil {
+			t.Fatal(err)
+		}
+		if (*body)["enabled"] != want {
+			t.Errorf("autostart %s asked for %v", word, *body)
+		}
+	}
+	if err := runVMs(c, []string{"vms", "autostart", "u-1", "yes"}); err == nil {
+		t.Error("an unknown word was taken for off")
+	}
+}
+
+// Merging or moving a disk answers when it is done, long after the limit for
+// reads.
+func TestChangesOutliveTheReadTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(200 * time.Millisecond)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	c := newClient(srv.URL, "", false)
+	c.http.Timeout = 50 * time.Millisecond
+	if _, err := c.get("/api/health"); err == nil {
+		t.Error("a read has no limit")
+	}
+	if _, err := c.del("/api/vms/u-1/snapshots/s1"); err != nil {
+		t.Error(err)
+	}
+}
+
 // TestRunVMs_Delete_DisksFlag is a regression test for a gap found during
 // a live audit: "vms delete" never sent ?disks=true, so it always left
 // the VM's qcow2/cloud-init-seed ISO orphaned on the storage pool — the
@@ -664,5 +913,25 @@ func TestRunImages_Containers_ParsesEnvelope(t *testing.T) {
 	}
 	if !strings.Contains(out, "images:alpine/3.24") || !strings.Contains(out, "Remote") {
 		t.Errorf("expected remote image row, got:\n%s", out)
+	}
+}
+
+func TestParseExpiry(t *testing.T) {
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	for in, want := range map[string]int64{
+		"never":            0,
+		"72h":              now.Add(72 * time.Hour).Unix(),
+		"30d":              now.AddDate(0, 0, 30).Unix(),
+		"2027-01-31":       time.Date(2027, 1, 31, 0, 0, 0, 0, time.UTC).Unix(),
+		"2027-01-31 18:00": time.Date(2027, 1, 31, 18, 0, 0, 0, time.UTC).Unix(),
+	} {
+		if got, err := parseExpiry(in, now); err != nil || got != want {
+			t.Errorf("parseExpiry(%q) = %d, %v; want %d", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"", "0d", "-5h", "tomorrow"} {
+		if _, err := parseExpiry(in, now); err == nil {
+			t.Errorf("parseExpiry(%q) should fail", in)
+		}
 	}
 }

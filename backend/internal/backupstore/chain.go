@@ -118,11 +118,7 @@ func (cs *ChainStore) Save(chains []*Chain) error {
 		return err
 	}
 
-	tmp := cs.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, cs.path)
+	return replaceFile(cs.path, data)
 }
 
 // AppendEntry adds a checkpoint entry to the chain for vmID.

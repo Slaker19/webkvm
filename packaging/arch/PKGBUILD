@@ -18,14 +18,18 @@ depends=('ca-certificates' 'curl' 'openssl' 'libisoburn' 'xz' 'libvirt' 'qemu-fu
          'nfs-utils' 'cifs-utils' 'smbclient' 'gptfdisk' 'parted' 'e2fsprogs'
          'xfsprogs' 'btrfs-progs' 'f2fs-tools' 'smartmontools')
 optdepends=('incus: LXC container backend (WEBKVM_INCUS_ENABLED=1)'
-            'mdadm: Linux Software RAID management')
+            'mdadm: Linux Software RAID management'
+            'libguestfs: read single files from VM backups')
 provides=('webkvm')
 conflicts=('webkvm')
 backup=('etc/default/webkvm')
 install=webkvm-bin.install
 source=("https://github.com/Slaker19/webkvm/releases/download/v0.1.24/webkvm-0.1.24.tar.gz")
-# SHA-256 of the v0.1.24 tarball (from the release SHA256SUMS).
-sha256sums=('9ea767cc72bf27efcfed2c71290bc61a7cd22dade0aff5b7c58b19c187450078')
+# Placeholder: makepkg refuses it on purpose. The binary in the tarball embeds
+# its own commit, so this file cannot hold the hash of the release it belongs
+# to. Each GitHub release ships a PKGBUILD with the real value; for a local
+# tarball use scripts/render-pkgbuild.sh. Never build with SKIP.
+sha256sums=('0000000000000000000000000000000000000000000000000000000000000000')
 
 package() {
   # Upstream tarball layout: backend/webkvm (+webkvm-cli), scripts, install.sh, ...

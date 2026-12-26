@@ -18,6 +18,7 @@
     isRemoteVm,
     remoteErrorText,
   } from '$lib/utils/remoteRoutes.js';
+  import { expiryState } from '$lib/utils/expiry.js';
   import { mergePendingVms } from '$lib/utils/pendingVms.js';
   import { getCloudInitPasswordErrorKey } from '$lib/utils/cloudInitValidation.js';
   import NodeHealthBanner from '$lib/components/NodeHealthBanner.svelte';
@@ -85,6 +86,7 @@
   import VmInstantiateModal from '$lib/components/vm-list/VmInstantiateModal.svelte';
   import Chart from '$lib/components/Chart.svelte';
   import StatCard from '$lib/components/StatCard.svelte';
+  import { importWarning } from '$lib/apiErrors.js';
   import { formatRate } from '$lib/utils/format.js';
   import { CATEGORICAL_COLORS } from '$lib/utils/chartColors.js';
   import {
@@ -484,11 +486,14 @@ apt-get update -y
           const cloneTargetName = `${vm.name}-clone`;
           const res = await api.cloneVM(vm.id, { name: cloneTargetName });
           const cloned = await api.waitJob(res.job, {
-            title: `Clonando VM: ${vm.alias || vm.name} -> ${cloneTargetName}`,
+            title: t('taskCenter.cloningVM', {
+              name: `${vm.alias || vm.name} → ${cloneTargetName}`,
+            }),
             kind: 'clone',
           });
           const cloneName = cloned?.name || cloneTargetName;
           toast.success(t('vms.cloned', { name: cloneName }));
+          if (vm.tpm_enabled) toast.warning(t('vms.cloneTpmWarning'));
           if (cloned?.id) navigate('/vms/' + cloned.id);
           else await loadVMs();
           return;
@@ -1055,7 +1060,8 @@ apt-get update -y
     confirmBulkLoading = true;
     let succeeded = 0,
       failed = 0,
-      skipped = 0;
+      skipped = 0,
+      protectedCount = 0;
     const vmNode = (id) => vms.find((v) => v.id === id)?.node;
     // hv keeps an Incus instance on another member off the libvirt/SSH path.
     const vmHvOf = (id) => vmHv(vms.find((v) => v.id === id));
@@ -1064,6 +1070,10 @@ apt-get update -y
       for (const id of ids) {
         if (isPacemakerManaged(id)) {
           skipped++;
+          continue;
+        }
+        if (confirmBulkAction === 'delete' && vms.find((v) => v.id === id)?.protected) {
+          protectedCount++;
           continue;
         }
         try {
@@ -1095,6 +1105,7 @@ apt-get update -y
       if (succeeded) toast.success(t('vms.bulkActionSummary', { count: succeeded, action: label }));
       if (failed) toast.error(t('vms.bulkActionFailed', { count: failed }));
       if (skipped) toast.info(t('vms.bulkActionSkipped', { count: skipped }));
+      if (protectedCount) toast.info(t('vms.bulkProtectedSkipped', { count: protectedCount }));
       confirmBulkOpen = false;
       selectedKeys = new SvelteSet();
       selectMode = false;
@@ -1745,7 +1756,7 @@ apt-get update -y
         // operator actually notices them.
         if (Array.isArray(res.warnings) && res.warnings.length > 0) {
           for (const w of res.warnings) {
-            toast.warning(w, { duration: 0 });
+            toast.warning(importWarning(w), { duration: 0 });
           }
         }
       } else {
@@ -1854,7 +1865,7 @@ apt-get update -y
         }
         if (Array.isArray(res.warnings) && res.warnings.length > 0) {
           for (const w of res.warnings) {
-            toast.warning(w, { duration: 0 });
+            toast.warning(importWarning(w), { duration: 0 });
           }
         }
       } else {
@@ -1874,6 +1885,27 @@ apt-get update -y
     }
   }
 </script>
+
+{#snippet lifecycleBadges(vm)}
+  {#if vm.protected}
+    <span class="shrink-0 inline-flex" title={t('vmDetail.protectedDesc')}>
+      <Icon name="lock" size={11} class="text-muted-foreground" />
+      <span class="sr-only">{t('vmDetail.protectedBadge')}</span>
+    </span>
+  {/if}
+  {#if vm.expires_at}
+    {@const state = expiryState(vm.expires_at)}
+    {#if state !== 'set'}
+      <span
+        class="shrink-0 px-1 rounded text-[11px] font-semibold border {state === 'expired'
+          ? 'bg-destructive/10 text-destructive border-destructive/30'
+          : 'bg-warning-subtle text-warning border-warning/30'}"
+      >
+        {state === 'expired' ? t('vms.expiredBadge') : t('vms.expiresSoonBadge')}
+      </span>
+    {/if}
+  {/if}
+{/snippet}
 
 <svelte:window
   onclick={() => {
@@ -2585,6 +2617,7 @@ apt-get update -y
                           {#if pinned}
                             <Icon name="pin" size={11} class="text-accent shrink-0" />
                           {/if}
+                          {@render lifecycleBadges(vm)}
                           {#if vm.template}
                             <span
                               class="px-1 py-0.2 rounded text-[11px] font-semibold uppercase tracking-wider bg-warning-subtle text-warning border border-warning/30"
@@ -3023,6 +3056,7 @@ apt-get update -y
                   >
                     <HaToggle {vm} compact onChanged={() => loadVMs()} />
                   </span>
+                  {@render lifecycleBadges(vm)}
                   {#if vm.template}
                     <span
                       title={t('vms.templateBadgeTitle')}

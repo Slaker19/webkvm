@@ -281,6 +281,9 @@ func (m *SetupManager) run(env ClusterEnv, req ClusterRequest) {
 		m.fail("cluster_setup", "refusing: "+strings.Join(reasons, "; "), remainingFrom(all, "cluster_setup"))
 		return
 	}
+	if parked := ParkPackageLeftovers(env.CorosyncConf, env.CIBPath); len(parked) > 0 {
+		m.logf("parked what the distro packages left: %s", strings.Join(parked, ", "))
+	}
 	if parked := m.parkPeerPlaceholders(ctx, env, req); len(parked) > 0 {
 		m.logf("parked the distro corosync.conf on %s", strings.Join(parked, ", "))
 	}
@@ -368,8 +371,8 @@ func verifyCluster(ctx context.Context, env ClusterEnv, req ClusterRequest) (boo
 	return true, fmt.Sprintf("quorum ok, %d/%d nodes online, stonith enabled", st.NodesOnline, len(req.Nodes))
 }
 
-// parkPeerPlaceholders moves the distro's factory corosync.conf aside on the
-// members reachable over the managed SSH channel. Without that channel the
+// parkPeerPlaceholders moves the distro's factory corosync.conf, and the empty
+// CIB of a Pacemaker that is stopped, aside on the members reachable over the managed SSH channel. Without that channel the
 // setup still stops on the peer configuration error and prints the commands;
 // this only removes the manual step when WebKVM can safely do it itself.
 func (m *SetupManager) parkPeerPlaceholders(ctx context.Context, env ClusterEnv, req ClusterRequest) []string {
@@ -383,11 +386,20 @@ func (m *SetupManager) parkPeerPlaceholders(ctx context.Context, env ClusterEnv,
 			continue
 		}
 		out, err := env.RemoteRun(ctx, n.Name, "cat /etc/corosync/corosync.conf 2>/dev/null || true")
-		if err != nil || out == "" {
+		if err != nil {
 			continue
 		}
 		data := []byte(out)
-		if corosyncConfIsCluster(data) || !corosyncConfHasClusterName(data) {
+		if corosyncConfIsCluster(data) || (out != "" && !corosyncConfHasClusterName(data)) {
+			continue
+		}
+		const cib = "/var/lib/pacemaker/cib/cib.xml"
+		out, err = env.RemoteRun(ctx, n.Name, "systemctl is-active --quiet pacemaker || sudo -n cat "+cib+" 2>/dev/null || cat "+cib+" 2>/dev/null || true")
+		if err == nil && cibPackageLeftover([]byte(out)) {
+			mv := "mv -n " + cib + " " + cib + CorosyncPlaceholderBackupSuffix
+			_, _ = env.RemoteRun(ctx, n.Name, "sudo -n "+mv+" || "+mv)
+		}
+		if len(data) == 0 {
 			continue
 		}
 		cmd := "sudo -n mv -n /etc/corosync/corosync.conf /etc/corosync/corosync.conf.webkvm-backup || " +

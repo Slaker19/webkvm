@@ -138,11 +138,13 @@ beforeEach(() => {
   fx.hostsFixCalls = 0;
   clusterModule.proxmoxManaged = false;
 });
-afterEach(() => {
+afterEach(async () => {
   if (mounted) {
     unmount(mounted.app);
     mounted.target.remove();
     mounted = null;
+    // An outstanding poll must finish before the next test resets its response queue.
+    await vi.waitFor(() => expect(fx.statusInFlight).toBe(0));
   }
   document.body.innerHTML = '';
 });

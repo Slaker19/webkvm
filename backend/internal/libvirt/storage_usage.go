@@ -163,6 +163,9 @@ func (c *Connector) StoragePathInUse(poolName, volName, path string) (bool, erro
 // final symlinks separately so a disk source can be a dangling symlink.
 func storagePathIdentity(path string) string {
 	path = filepath.Clean(path)
+	if filesAnswer(path) != nil {
+		return path // nothing that can be used now is the same file
+	}
 	for range 40 {
 		if real, err := filepath.EvalSymlinks(path); err == nil {
 			return real
