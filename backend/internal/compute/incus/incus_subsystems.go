@@ -282,7 +282,7 @@ func (b *IncusBackend) CreateNetwork(req models.CreateNetworkRequest) (models.Ne
 			return models.Network{}, errors.New("kind=direct requires interface (the parent NIC for macvlan)")
 		}
 		if _, _, err := b.client.GetNetwork(name); err == nil {
-			return models.Network{}, fmt.Errorf("network %q already exists", name)
+			return models.Network{}, fmt.Errorf("network %q: %w", name, compute.ErrNetworkExists)
 		}
 		if err := b.client.CreateNetwork(api.NetworksPost{
 			Name: name, Type: "macvlan",
@@ -299,7 +299,7 @@ func (b *IncusBackend) CreateNetwork(req models.CreateNetworkRequest) (models.Ne
 		return models.Network{}, fmt.Errorf("Incus networks support kind nat, isolated or direct (got %q)", req.Kind)
 	}
 	if _, _, err := b.client.GetNetwork(name); err == nil {
-		return models.Network{}, fmt.Errorf("network %q already exists", name)
+		return models.Network{}, fmt.Errorf("network %q: %w", name, compute.ErrNetworkExists)
 	}
 	cidr := strings.TrimSpace(req.CIDR)
 	if cidr != "" {
