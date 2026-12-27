@@ -52,7 +52,7 @@ import (
 
 // Set by -ldflags at build time. Defaults are used for `go run`.
 var (
-	Version   = "0.1.24"
+	Version   = "0.1.25"
 	BuildTime = "unknown"
 	Commit    = ""
 )

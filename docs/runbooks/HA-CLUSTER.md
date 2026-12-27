@@ -1319,6 +1319,10 @@ No HA code paths changed in this patch (`git diff v0.1.23..v0.1.23-fix01 -- back
 
 Validated on a real three-node Debian 13 cluster (Pacemaker, SBD, DRBD 8.4): formation from scratch, a node lost to its watchdog and the takeover of its workload, the panel in HA with a virtual IP, and a KVM VM under HA (8.6). The v0.1.21 cut above still applies.
 
+### 10.20 Scope of v0.1.25 (2026-12-27)
+
+No HA code paths changed in this release (`git diff v0.1.24..HEAD -- backend/internal/ha` is empty). The v0.1.24 cut above still applies. This release covers native host/libvirt/Incus networking with protected external networks, the ZimaOS Incus sysext compatible with kernels 6.12 and 6.18 (gzip SquashFS and bundled AppArmor 5 parser), VM serial console binary frames and stream lifecycle fixes, USB passthrough ID parsing and 4xx status codes, Incus duplicate-network 409 responses, and the ZimaOS App Store/LXC/backup validation fixes.
+
 ## 11. Troubleshooting
 
 | Symptom | Cause | Fix |

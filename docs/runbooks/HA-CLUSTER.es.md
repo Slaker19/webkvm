@@ -1367,6 +1367,10 @@ Este parche no toca rutas de HA (`git diff v0.1.23..v0.1.23-fix01 -- backend/int
 
 Validado en un clúster real de tres nodos Debian 13 (Pacemaker, SBD, DRBD 8.4): formación desde cero, un nodo perdido por su watchdog y la toma de su carga, el panel en HA con IP virtual y una VM KVM en HA (8.6). Sigue vigente el corte de v0.1.21 de arriba.
 
+### 10.20 Alcance de v0.1.25 (2026-12-27)
+
+Esta versión no toca rutas de HA (`git diff v0.1.24..HEAD -- backend/internal/ha` está vacío). Sigue vigente el corte de v0.1.24 de arriba. Esta versión cubre redes nativas del host/libvirt/Incus con redes externas protegidas, el sysext Incus de ZimaOS compatible con los kernels 6.12 y 6.18 (SquashFS gzip y parser AppArmor 5 empaquetado), la consola serie de VM con frames binarios y ciclo de vida de stream corregido, el parseo de IDs y códigos 4xx del passthrough USB, las respuestas 409 de redes Incus duplicadas y las correcciones de validación de la tienda/LXC/copias en ZimaOS.
+
 ## 11. Resolución de problemas
 
 | Síntoma | Causa | Solución |

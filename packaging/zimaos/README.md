@@ -26,7 +26,7 @@ docker compose -f packaging/zimaos/docker-compose.yml up -d
 ```
 
 - Set `WEBKVM_BIND_ADDR=127.0.0.1` if you only access WebKVM through an SSH tunnel or local reverse proxy.
-- Set `WEBKVM_IMAGE=<repo>:<tag>` to pin a specific release or lab image (default: `slaker1908/webkvm:0.1.24`).
+- Set `WEBKVM_IMAGE=<repo>:<tag>` to pin a specific release or lab image (default: `slaker1908/webkvm:0.1.25`).
 - HTTPS uses a self-signed certificate on port `8443` (`WEBKVM_PORT`).
 
 ## Install from a ZimaOS store (end-user guide, KVM only)
@@ -44,7 +44,7 @@ The `webkvm-zimaos-compose.yml` asset includes the `x-casaos` block for ZimaOS/C
 4. Log in as `admin` with that password; WebKVM asks to change it immediately.
 5. Create a VM and pick a network: a libvirt NAT network (such as `default` / `virbr0`), a libvirt isolated/L2 network, a host bridge or a physical NIC for `macvtap` (`direct`). For LAN connectivity without creating a bridge on ZimaOS, pick the physical interface (`eth0`) as a `direct`/`macvtap` network (or create an Incus `macvlan` network from *Networks*). WebKVM creates `webkvm-disks` and `webkvm-isos` automatically under `/DATA/WebKVM/pools`; it does not manage the ZimaOS host firewall.
 
-**Upgrading from an old image:** the Compose profile and the public store pin WebKVM `0.1.24` (Docker Hub: `slaker1908/webkvm:0.1.24`, digest `sha256:44e83d6cee7a402d488acab42ed2a3942a05521d8b43ef6f04d5bd52e29c99c8`). If a locally cached older image or an old container (for example `0.1.23`) is still in use, update/recreate the app from the store instead of reusing it, then confirm the UI footer (or `GET /api/health`) reports `0.1.24`. Do not use the in-app updater in Docker.
+**Upgrading from an old image:** the Compose profile and the public store pin WebKVM `0.1.25` (Docker Hub: `slaker1908/webkvm:0.1.25`). If a locally cached older image or an old container (for example `0.1.23`) is still in use, update/recreate the app from the store instead of reusing it, then confirm the UI footer (or `GET /api/health`) reports `0.1.25`. Do not use the in-app updater in Docker.
 
 ## Full one-time Incus setup (copy and paste)
 
@@ -53,10 +53,10 @@ Choose the **WebKVM + Incus** variant in the store only **after** this one-time 
 ```bash
 mkdir -p /DATA/webkvm-incus && cd /DATA/webkvm-incus
 for f in webkvm_incus.raw webkvm-install-incus-sysext.sh SHA256SUMS; do
-  curl -fLO "https://github.com/Slaker19/webkvm/releases/download/v0.1.24/$f"
+  curl -fLO "https://github.com/Slaker19/webkvm/releases/download/v0.1.25/$f"
 done
 # Optional: keep the third-party notices with any copy you redistribute.
-curl -fLO "https://github.com/Slaker19/webkvm/releases/download/v0.1.24/webkvm-incus-notices.tar.gz"
+curl -fLO "https://github.com/Slaker19/webkvm/releases/download/v0.1.25/webkvm-incus-notices.tar.gz"
 sha256sum --check --ignore-missing SHA256SUMS
 WEBKVM_INCUS_VERIFY_ONLY=1 bash webkvm-install-incus-sysext.sh
 sudo bash webkvm-install-incus-sysext.sh
@@ -72,7 +72,7 @@ sudo /usr/lib/webkvm-incus/bin/incus network create incusbr0 --type=bridge ipv4.
 
 - **Nested ZimaOS guest:** if you deploy the `zimaos` installer from WebKVM's App Store onto a `192.168.122.0/24` NAT bridge, the nested ZimaOS creates its own `virbr0` at `192.168.122.1/24` and ignores IPv4 ARP/traffic from the outer `192.168.122.1` gateway (because of `arp_ignore=1` and `rp_filter=1`). Use a bridge on a different IPv4 subnet or connect via IPv6.
 - **Snapshots:** shutoff internal disk-only snapshots create, revert, and delete cleanly on ZimaOS (libvirt 10.2.0). External disk-only snapshots taken while running cannot be reverted directly via libvirt's `RevertToSnapshot` (returns HTTP 409).
-- **Publishing:** the matching image tag `0.1.24` is published on Docker Hub (`slaker1908/webkvm`). A private store can reuse `webkvm-zimaos-compose.yml` directly; keep the image pinned and update the digest/tag when publishing a newer release.
+- **Publishing:** the matching image tag `0.1.25` is published on Docker Hub (`slaker1908/webkvm`). A private store can reuse `webkvm-zimaos-compose.yml` directly; keep the image pinned and update the digest/tag when publishing a newer release.
 
 ## Optional Incus via `systemd-sysext` (validated on ZimaOS 1.8.1 and 1.5.4)
 
