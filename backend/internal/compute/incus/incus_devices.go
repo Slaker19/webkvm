@@ -45,7 +45,7 @@ func (b *IncusBackend) incusNICForNetwork(name, nicName string, vlan *int) (map[
 			}
 			parent := strings.TrimSpace(n.Config["parent"])
 			if parent == "" {
-				return nil, fmt.Errorf("Incus macvlan network %q has no parent interface", name)
+				return nil, fmt.Errorf("incus macvlan network %q has no parent interface", name)
 			}
 			dev := map[string]string{"type": "nic", "nictype": "macvlan", "parent": parent, "name": nicName}
 			if vlan != nil && *vlan > 0 {

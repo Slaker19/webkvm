@@ -296,7 +296,7 @@ func (b *IncusBackend) CreateNetwork(req models.CreateNetworkRequest) (models.Ne
 		return models.Network{Name: name, Kind: "direct", Forward: "direct", Bridge: parent, Interface: parent, Backend: "incus", Type: "macvlan", Active: true}, nil
 	}
 	if kind != "nat" && kind != "isolated" {
-		return models.Network{}, fmt.Errorf("Incus networks support kind nat, isolated or direct (got %q)", req.Kind)
+		return models.Network{}, fmt.Errorf("incus networks support kind nat, isolated or direct (got %q)", req.Kind)
 	}
 	if _, _, err := b.client.GetNetwork(name); err == nil {
 		return models.Network{}, fmt.Errorf("network %q: %w", name, compute.ErrNetworkExists)
@@ -405,7 +405,7 @@ func (b *IncusBackend) UpdateNetwork(name string, req models.UpdateNetworkReques
 		(req.MTU != nil && *req.MTU > 0) ||
 		(req.VLanAware != nil && *req.VLanAware) ||
 		len(req.AddSlaves) > 0 || len(req.RemoveSlaves) > 0 {
-		return models.Network{}, errors.New("Incus networks only support DHCP settings from here; edit gateway/DNS in Incus")
+		return models.Network{}, errors.New("incus networks only support DHCP settings from here; edit gateway/DNS in Incus")
 	}
 	if err := b.client.UpdateNetwork(name, api.NetworkPut{Config: cfg, Description: cur.Description}, etag); err != nil {
 		return models.Network{}, err

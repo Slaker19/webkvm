@@ -25,9 +25,12 @@ func TestSerialProxyStreamsRawNonUTF8BytesAsBinary(t *testing.T) {
 	ts := httptest.NewServer(r)
 	t.Cleanup(ts.Close)
 
-	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http")+"/api/vms/v1/serial", nil)
+	ws, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http")+"/api/vms/v1/serial", nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if resp != nil && resp.Body != nil {
+		defer resp.Body.Close()
 	}
 	defer ws.Close()
 
@@ -121,9 +124,12 @@ func TestSerialProxyReconnectsAfterRebootWithoutDuplicateReadersOrFinish(t *test
 	ts := httptest.NewServer(r)
 	t.Cleanup(ts.Close)
 
-	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http")+"/api/vms/v1/serial", nil)
+	ws, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http")+"/api/vms/v1/serial", nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if resp != nil && resp.Body != nil {
+		defer resp.Body.Close()
 	}
 	defer ws.Close()
 

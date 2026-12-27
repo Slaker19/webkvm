@@ -1423,8 +1423,8 @@ func (c *Connector) UpdateNetwork(name string, req models.UpdateNetworkRequest) 
 			(req.DHCP == nil || *req.DHCP == (rec.DHCPStart != "")) &&
 			(req.DHCPStart == "" || req.DHCPStart == rec.DHCPStart) &&
 			(req.DHCPEnd == "" || req.DHCPEnd == rec.DHCPEnd) &&
-			(req.DNS == nil || len(req.DNS) == 0) &&
-			(req.Reservations == nil || len(req.Reservations) == 0) &&
+			len(req.DNS) == 0 &&
+			len(req.Reservations) == 0 &&
 			(req.MTU == nil || *req.MTU == 0) &&
 			(req.VLanAware == nil || !*req.VLanAware) &&
 			len(req.AddSlaves) == 0 && len(req.RemoveSlaves) == 0

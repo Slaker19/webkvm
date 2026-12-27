@@ -260,11 +260,9 @@ func incusMainBridge() string {
 			return preferred
 		}
 	}
-	if entries != nil {
-		for _, e := range entries {
-			if isPhysicalBridge(e.Name()) {
-				return e.Name()
-			}
+	for _, e := range entries {
+		if isPhysicalBridge(e.Name()) {
+			return e.Name()
 		}
 	}
 	return ""
