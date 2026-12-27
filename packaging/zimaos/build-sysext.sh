@@ -177,12 +177,14 @@ SH
 chmod 0755 "$STAGE/usr/lib/webkvm-incus/libexec/prepare.sh"
 
 # 7) Systemd units shipped inside the sysext (never modifies /etc/systemd/system).
-cat > "$STAGE/usr/lib/systemd/system/webkvm-incus-lxcfs.service" <<'UNIT'
+cat > /etc/systemd/system/webkvm-incus-lxcfs.service <<'UNIT'
 [Unit]
 Description=WebKVM Incus LXCFS FUSE filesystem
 After=local-fs.target systemd-sysext.service
+Requires=systemd-sysext.service
 RequiresMountsFor=/DATA /var/lib/extensions
-Before=webkvm-incus.service
+ConditionPathExists=/usr/lib/webkvm-incus/bin/lxcfs
+Before=webkvm-incus.service docker.service
 
 [Service]
 OOMScoreAdjust=-1000
@@ -198,12 +200,15 @@ RestartSec=2s
 WantedBy=multi-user.target
 UNIT
 
-cat > "$STAGE/usr/lib/systemd/system/webkvm-incus.service" <<'UNIT'
+cat > /etc/systemd/system/webkvm-incus.service <<'UNIT'
 [Unit]
 Description=WebKVM Incus container daemon (systemd-sysext)
 After=local-fs.target network-online.target systemd-sysext.service webkvm-incus-lxcfs.service
 Wants=network-online.target webkvm-incus-lxcfs.service
+Requires=systemd-sysext.service
 RequiresMountsFor=/DATA /var/lib/extensions
+ConditionPathExists=/usr/lib/webkvm-incus/bin/incusd
+Before=docker.service
 
 [Service]
 Environment="INCUS_DIR=/DATA/.incus"

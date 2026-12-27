@@ -32,5 +32,36 @@ if grep -q 'apparmor_parser.*|| true' "$W/build-sysext.sh"; then
   echo "AppArmor profile loading still fails open" >&2
   exit 1
 fi
+
+# Both the sysext image and the optional /etc installer must ship identical
+# unit definitions so /etc overrides never diverge from /usr/lib/systemd after
+# an OS update, rollback or /etc reset.
+for svc in webkvm-incus-lxcfs.service webkvm-incus.service; do
+  u_build="$(awk -v s="$svc" '$0 ~ "cat > .*" s ".*<<.UNIT." {f=1; next} f && /^UNIT$/ {exit} f {print}' "$W/build-sysext.sh")"
+  u_inst="$(awk -v s="$svc" '$0 ~ "cat > .*" s ".*<<.UNIT." {f=1; next} f && /^UNIT$/ {exit} f {print}' "$W/install-incus-sysext.sh")"
+  [ -n "$u_build" ] || { echo "missing unit $svc in build-sysext.sh" >&2; exit 1; }
+  if [ "$u_build" != "$u_inst" ]; then
+    echo "unit $svc differs between build-sysext.sh and install-incus-sysext.sh" >&2
+    exit 1
+  fi
+done
+
+
+# The pinned prebuilt image shipped by release packaging must carry the same
+# unit definitions and pass its SHA256SUMS.
+if [ -f "$W/validated/webkvm_incus.raw" ]; then
+  (cd "$W/validated" && sha256sum -c SHA256SUMS >/dev/null)
+  if command -v unsquashfs >/dev/null 2>&1; then
+    for svc in webkvm-incus-lxcfs.service webkvm-incus.service; do
+      u_img="$(unsquashfs -cat "$W/validated/webkvm_incus.raw" "usr/lib/systemd/system/$svc" 2>/dev/null)"
+      u_inst="$(awk -v s="$svc" '$0 ~ "cat > .*" s ".*<<.UNIT." {f=1; next} f && /^UNIT$/ {exit} f {print}' "$W/install-incus-sysext.sh")"
+      if [ "$u_img" != "$u_inst" ]; then
+        echo "unit $svc inside validated/webkvm_incus.raw differs from install-incus-sysext.sh" >&2
+        exit 1
+      fi
+    done
+  fi
+fi
+
 bash -n "$W/build-sysext.sh" "$W/install-incus-sysext.sh"
 echo "OK: sysext integrity tests passed"
