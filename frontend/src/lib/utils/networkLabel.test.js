@@ -81,7 +81,7 @@ describe('preselectNetwork', () => {
       { name: 'lxcbr0', bridge: 'lxcbr0' },
       { name: 'incusbr0', bridge: 'incusbr0' },
       { name: 'docker0', bridge: 'docker0' },
-      { name: 'br-custom', bridge: 'br-custom' },
+      { name: 'br-1a2b3c4d5e6f', bridge: 'br-1a2b3c4d5e6f' },
     ];
     expect(preselectNetwork(virtualOnly)).toBe('');
   });
@@ -106,6 +106,14 @@ describe('preselectNetwork', () => {
       { name: 'corp_lan', bridge: 'eth0_br' },
     ];
     expect(preselectNetwork(nets)).toBe('corp_lan');
+  });
+
+  it('treats br-lan style names as real host bridges, not virtual ones', () => {
+    const nets = [
+      { name: 'virbr0', bridge: 'virbr0' },
+      { name: 'br-lan', bridge: 'br-lan', kind: 'isolated' },
+    ];
+    expect(preselectNetwork(nets)).toBe('br-lan');
   });
 
   it('skips invalid items in the array gracefully', () => {

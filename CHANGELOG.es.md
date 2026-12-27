@@ -8,6 +8,8 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Sin publicar]
 
+- **Redes nativas y puentes de capa 2**: WebKVM descubre y ofrece las redes nativas del host en lugar de imponer un único modelo de puente Linux con capa 3. Los puentes Linux del host se listan según su estado real como puente (cualquier nombre válido, también `br-lan`; solo se excluyen los de Docker, `docker0` y `br-<12hex>`), junto con las redes virtuales de libvirt y las interfaces físicas/bond para NICs KVM `direct`/macvtap, y los puentes gestionados/no gestionados y redes `macvlan` de Incus. KVM elige el XML nativo según la selección (`bridge`, `network` o `direct`) y conserva interfaces `direct` existentes como `28535b7e`; Incus conecta puentes o macvlan de forma nativa. Las redes descubiertas que WebKVM no creó se marcan como externas/protegidas: se listan y usan, pero nunca se editan, inician, detienen ni borran desde el panel. Al crear una red se puede delegar en un puente Linux del host (incluidos puentes L2 puros sin IP/DHCP/NAT del host), en una red libvirt o en una red Incus; las creadas por WebKVM admiten los campos soportados por cada backend. Los puentes `nat`/`isolated` existentes (`vmbr1..5`, `br1..5`) mantienen su comportamiento y desaparece el filtro de ZimaOS que solo dejaba `virbr0`.
+
 ## [0.1.24] — 2026-12-26
 
 - **Estado de sincronización de cuentas**: la página de Usuarios muestra el estado por nodo (sincronizado, pendiente, conflicto o actualización requerida), con `GET /api/users/sync/status` y `webkvm-cli users sync-status`. Los nodos que responden HTTP 405 al endpoint de sincronización aparecen como pendientes de actualizar mientras los cambios locales permanecen en cola y se reintentan automáticamente.

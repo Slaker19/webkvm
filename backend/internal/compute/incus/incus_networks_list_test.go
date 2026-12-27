@@ -21,7 +21,7 @@ func TestListNetworksLeavesTheBridgesOfOthersOut(t *testing.T) {
 	}
 	b := &IncusBackend{client: networkListStub{nets: []api.Network{
 		{Name: "eth0", Type: "physical"},
-		bridge("virbr0", false), bridge("docker0", false), bridge("br-1a2b3c", false),
+		bridge("virbr0", false), bridge("docker0", false), bridge("br-1a2b3c4d5e6f", false),
 		bridge("incusbr0", true), bridge("casa", false),
 	}}}
 	nets, err := b.ListNetworks()
@@ -32,7 +32,15 @@ func TestListNetworksLeavesTheBridgesOfOthersOut(t *testing.T) {
 	for _, n := range nets {
 		names = append(names, n.Name)
 	}
-	if len(names) != 2 || names[0] != "incusbr0" || names[1] != "casa" {
-		t.Errorf("networks = %v", names)
+	// Native Incus networks include unmanaged Linux bridges (they can be
+	// used as parent); Docker's own bridges stay out.
+	want := []string{"virbr0", "incusbr0", "casa"}
+	if len(names) != len(want) {
+		t.Fatalf("networks = %v, want %v", names, want)
+	}
+	for i := range want {
+		if names[i] != want[i] {
+			t.Errorf("networks = %v, want %v", names, want)
+		}
 	}
 }

@@ -28,6 +28,7 @@ import (
 	"webkvm/internal/events"
 	"webkvm/internal/incusremote"
 	"webkvm/internal/models"
+	"webkvm/internal/netstore"
 	"webkvm/internal/safego"
 	"webkvm/internal/sysutil"
 )
@@ -231,18 +232,39 @@ func (b *IncusBackend) bridgeForNetwork(name string) (string, error) {
 }
 
 func incusMainBridge() string {
+	// Any Linux bridge with a physical/bond port is a LAN bridge: the name
+	// (vmbr0, br0, casa, br-lan, …) is only a convention.
+	entries, err := os.ReadDir("/sys/class/net")
+	if err != nil {
+		entries = nil
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if !isPhysicalBridge(name) {
+			continue
+		}
+		if ports, rerr := os.ReadDir("/sys/class/net/" + name + "/brif"); rerr == nil {
+			for _, p := range ports {
+				pn := p.Name()
+				if _, err := os.Stat("/sys/class/net/" + pn + "/bonding"); err == nil {
+					return name
+				}
+				if _, err := os.Stat("/sys/class/net/" + pn + "/device"); err == nil {
+					return name
+				}
+			}
+		}
+	}
 	for _, preferred := range []string{"vmbr0", "br0"} {
 		if isPhysicalBridge(preferred) {
 			return preferred
 		}
 	}
-	entries, err := os.ReadDir("/sys/class/net")
-	if err != nil {
-		return ""
-	}
-	for _, e := range entries {
-		if isPhysicalBridge(e.Name()) {
-			return e.Name()
+	if entries != nil {
+		for _, e := range entries {
+			if isPhysicalBridge(e.Name()) {
+				return e.Name()
+			}
 		}
 	}
 	return ""
@@ -252,15 +274,27 @@ func isPhysicalBridge(name string) bool {
 	return isLinuxBridge(name) && isPhysicalBridgeName(name)
 }
 
-// isPhysicalBridgeName tells whether the name is not one that a virtualization
-// or container service gives to its own bridge.
+// isPhysicalBridgeName excludes bridges owned by Docker, which are not
+// guest networks. Other prefix conventions (virbr, incusbr, br-lan, …)
+// are only names: ownership and context decide their use.
 func isPhysicalBridgeName(name string) bool {
-	for _, p := range []string{"virbr", "lxdbr", "lxcbr", "incusbr", "docker", "br-"} {
-		if strings.HasPrefix(name, p) {
-			return false
-		}
+	return name != "docker0" && !dockerBridgeRE.MatchString(name)
+}
+
+var dockerBridgeRE = regexp.MustCompile(`^br-[0-9a-f]{12}$`)
+
+// netStoreVar receives the shared network ownership store at startup.
+var netStoreVar *netstore.Store
+
+// SetNetStore wires the persisted ownership records (set from main.go).
+func SetNetStore(s *netstore.Store) { netStoreVar = s }
+
+func incusNetworkOwned(name string) bool {
+	if netStoreVar == nil {
+		return false
 	}
-	return true
+	rec, ok := netStoreVar.Get(name)
+	return ok && rec.Backend == "incus"
 }
 
 func isLinuxBridge(name string) bool {

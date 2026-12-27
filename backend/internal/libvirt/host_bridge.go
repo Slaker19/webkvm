@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -172,12 +173,21 @@ func defaultUplink() string {
 // networks to so VMs and containers share the same physical L2 (Proxmox
 // philosophy) instead of isolated NAT.
 func mainBridge() string {
+	all := listLinuxBridges()
+	// A bridge that already carries a physical/bond port is the host's LAN
+	// bridge regardless of its name (br0 and vmbr0 are only conventions).
+	for _, b := range all {
+		for _, s := range readBridgeSlaves(b) {
+			if isPhysicalOrBondInterface(s) {
+				return b
+			}
+		}
+	}
 	for _, preferred := range []string{"vmbr0", "br0"} {
 		if isLinuxBridge(preferred) {
 			return preferred
 		}
 	}
-	all := listLinuxBridges()
 	if len(all) > 0 {
 		return all[0]
 	}
@@ -193,10 +203,6 @@ func mainBridge() string {
 // callers that need the full set (slaves, IPs, etc.) should use
 // api.ListHostBridges instead.
 func listLinuxBridges() []string {
-	// The NAS owns the default NAT bridge. Only offer it for attachment.
-	if zimaHost() && isLinuxBridge("virbr0") {
-		return []string{"virbr0"}
-	}
 	entries, err := os.ReadDir("/sys/class/net")
 	if err != nil {
 		return nil
@@ -204,11 +210,11 @@ func listLinuxBridges() []string {
 	out := []string{}
 	for _, e := range entries {
 		name := e.Name()
-		// docker* — Docker's default bridge (docker0) and
-		// user-defined Docker bridges (br-<name>). virbr* is libvirt's
-		// own NAT bridge; suggesting it to the operator is always wrong.
-		if strings.HasPrefix(name, "docker") || strings.HasPrefix(name, "br-") ||
-			strings.HasPrefix(name, "virbr") {
+		// Docker's own bridges are not guest networks: docker0 and the
+		// auto-generated br-<12 hex>. Other names (br-lan, virbr0,
+		// incusbr0, …) are real Linux bridges and must stay visible;
+		// ownership, not the name, decides whether WebKVM may edit them.
+		if name == "docker0" || isDockerBridgeName(name) {
 			continue
 		}
 		if _, err := os.Stat("/sys/class/net/" + name + "/bridge"); err == nil {
@@ -218,6 +224,10 @@ func listLinuxBridges() []string {
 	sort.Strings(out)
 	return out
 }
+
+var dockerBridgeRE = regexp.MustCompile(`^br-[0-9a-f]{12}$`)
+
+func isDockerBridgeName(name string) bool { return dockerBridgeRE.MatchString(name) }
 
 // isPhysicalInterface reports whether name is a real physical (or
 // wireless) network interface on the host: it has a backing device

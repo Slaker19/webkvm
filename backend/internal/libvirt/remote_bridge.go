@@ -155,10 +155,18 @@ type libvirtNetXML struct {
 }
 
 // networkFromLibvirtXML maps a libvirt <network> definition to the API view.
-// Like local bridges, a libvirt network is addressed by its bridge name.
+// Name is the libvirt network name (attached with <interface type='network'>)
+// and Bridge is the kernel bridge libvirt creates for it.
 func networkFromLibvirtXML(xmlDesc string, active, autostart bool) (models.Network, bool) {
 	var x libvirtNetXML
 	if err := xml.Unmarshal([]byte(xmlDesc), &x); err != nil || x.Bridge.Name == "" || !validNetLabel(x.Bridge.Name) {
+		return models.Network{}, false
+	}
+	name := strings.TrimSpace(x.Name)
+	if name == "" {
+		name = x.Bridge.Name
+	}
+	if !validNetLabel(name) {
 		return models.Network{}, false
 	}
 	kind := "isolated"
@@ -178,14 +186,69 @@ func networkFromLibvirtXML(xmlDesc string, active, autostart bool) (models.Netwo
 		}
 	}
 	n := models.Network{
-		Name: x.Bridge.Name, Kind: kind, Forward: kind, Bridge: x.Bridge.Name,
+		Name: name, Kind: kind, Forward: kind, Bridge: x.Bridge.Name,
+		Backend: "libvirt", Type: "network",
 		CIDR: cidr, Gateway: x.IP.Address, DHCP: x.IP.DHCP != nil,
 		Active: active, Autostart: autostart, Protected: true,
 	}
 	if x.IP.DHCP != nil {
 		n.DHCPStart, n.DHCPEnd = x.IP.DHCP.Range.Start, x.IP.DHCP.Range.End
 	}
+	markOwnership(&n)
+	if n.External {
+		n.Protected = true
+	}
 	return n, true
+}
+
+// libvirtNetworksFromConn enumerates native libvirt networks on conn.
+func libvirtNetworksFromConn(conn *libvirt.Connect) []models.Network {
+	if conn == nil {
+		return nil
+	}
+	nets, err := conn.ListAllNetworks(0)
+	if err != nil {
+		return nil
+	}
+	var out []models.Network
+	seen := map[string]bool{}
+	for i := range nets {
+		nw := nets[i]
+		xmlDesc, xerr := nw.GetXMLDesc(0)
+		active, _ := nw.IsActive()
+		auto, _ := nw.GetAutostart()
+		_ = nw.Free()
+		if xerr != nil {
+			continue
+		}
+		if n, ok := networkFromLibvirtXML(xmlDesc, active, auto); ok && !seen[n.Name] {
+			seen[n.Name] = true
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// libvirtNetworks lists native libvirt networks on this connector's host.
+func (c *Connector) libvirtNetworks() []models.Network {
+	return libvirtNetworksFromConn(c.Get())
+}
+
+// libvirtNetworkName reports whether name is a defined libvirt network.
+func (c *Connector) libvirtNetworkName(name string) bool {
+	if name == "" || strings.ContainsAny(name, "/\\") || strings.Contains(name, "..") {
+		return false
+	}
+	conn := c.Get()
+	if conn == nil {
+		return false
+	}
+	nw, err := conn.LookupNetworkByName(name)
+	if err != nil {
+		return false
+	}
+	_ = nw.Free()
+	return true
 }
 
 func validNetLabel(s string) bool {
@@ -203,20 +266,10 @@ func (c *Connector) remoteNetworks() []models.Network {
 	}
 	var out []models.Network
 	seen := map[string]bool{}
-	if nets, err := conn.ListAllNetworks(0); err == nil {
-		for i := range nets {
-			nw := nets[i]
-			xmlDesc, xerr := nw.GetXMLDesc(0)
-			active, _ := nw.IsActive()
-			auto, _ := nw.GetAutostart()
-			_ = nw.Free()
-			if xerr != nil {
-				continue
-			}
-			if n, ok := networkFromLibvirtXML(xmlDesc, active, auto); ok && !seen[n.Name] {
-				seen[n.Name] = true
-				out = append(out, n)
-			}
+	for _, n := range libvirtNetworksFromConn(conn) {
+		if !seen[n.Name] {
+			seen[n.Name] = true
+			out = append(out, n)
 		}
 	}
 	if ifaces, err := conn.ListAllInterfaces(0); err == nil {
@@ -227,7 +280,9 @@ func (c *Connector) remoteNetworks() []models.Network {
 			_ = ifc.Free()
 			if name != "" && !seen[name] && interfaceXMLIsBridge(xmlDesc) {
 				seen[name] = true
-				out = append(out, models.Network{Name: name, Kind: "direct", Forward: "direct", Bridge: name, Active: true, Autostart: true})
+				n := models.Network{Name: name, Kind: "direct", Forward: "direct", Bridge: name, Backend: "linux", Type: "bridge", Active: true, Autostart: true}
+				markOwnership(&n)
+				out = append(out, n)
 			}
 		}
 	}

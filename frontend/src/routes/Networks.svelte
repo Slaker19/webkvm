@@ -31,6 +31,7 @@
   let showCreate = $state(false);
   let editingNet = $state(null);
   let name = $state('');
+  let backend = $state('linux');
   let cidr = $state('');
   // mode: 'l2' (Layer 2 Pure Switch), 'isolated' (L3 Host-Only), 'nat' (L3 NAT), 'direct' (Physical bridge)
   let mode = $state('l2');
@@ -185,6 +186,7 @@
 
   function resetForm() {
     name = '';
+    backend = 'linux';
     mode = 'l2';
     kind = 'isolated';
     cidr = '';
@@ -214,6 +216,7 @@
 
   function onModeChange(newMode) {
     mode = newMode;
+    if (backend !== 'linux' && mode === 'direct') mode = 'l2';
     if (mode === 'l2') {
       kind = 'isolated';
       cidr = '';
@@ -540,6 +543,7 @@
       const dnsList = [dns1.trim(), dns2.trim()].filter(Boolean);
       payload = {
         name: name.trim(),
+        backend,
         kind,
         autostart: autostart && !takesHostAddress,
         interface: directInterface,
@@ -559,6 +563,7 @@
       const dnsList = dnsText ? parseDNSList(dnsText) : [dns1.trim(), dns2.trim()].filter(Boolean);
       payload = {
         name: name.trim(),
+        backend,
         kind,
         autostart,
         cidr: cidr ? cidr.trim() : '',
@@ -770,6 +775,21 @@
             <Input id="net-name" bind:value={name} placeholder="my-network" />
           </div>
           <div>
+            <label for="net-backend" class="block text-sm font-medium mb-1.5"
+              >{t('networks.backendLabel')}</label
+            >
+            <select
+              id="net-backend"
+              bind:value={backend}
+              onchange={() => backend !== 'linux' && mode === 'direct' && onModeChange('l2')}
+              class="input"
+            >
+              <option value="linux">{t('networks.backendLinux')}</option>
+              <option value="libvirt">{t('networks.backendLibvirt')}</option>
+              <option value="incus">{t('networks.backendIncus')}</option>
+            </select>
+          </div>
+          <div>
             <label for="net-mode" class="block text-sm font-medium mb-1.5"
               >{t('networks.forwardMode')}</label
             >
@@ -782,7 +802,9 @@
               <option value="l2">{t('networks.modeL2')}</option>
               <option value="isolated">{t('networks.modeL3Isolated')}</option>
               <option value="nat">{t('networks.modeL3Nat')}</option>
-              <option value="direct">{t('networks.modeDirect')}</option>
+              {#if backend === 'linux'}
+                <option value="direct">{t('networks.modeDirect')}</option>
+              {/if}
             </select>
           </div>
         </div>
@@ -1993,7 +2015,14 @@
     <div class="min-w-0">
       <div class="font-medium truncate flex items-center gap-2" title={row.name}>
         {row.name}
-        {#if row.protected}
+        {#if row.external}
+          <span
+            class="text-[10px] uppercase font-semibold px-1.5 py-0.5 rounded bg-info/10 text-info border border-info/20 whitespace-nowrap"
+            title={t('networks.externalTooltip')}
+          >
+            {t('networks.externalBadge')}
+          </span>
+        {:else if row.protected}
           <span class="shrink-0" title={t('networks.managedTooltip')}>
             <Icon name="lock" size={14} class="text-info" />
           </span>
@@ -2109,7 +2138,7 @@
     {#if row.active}
       <button
         onclick={() => toggleNet(row)}
-        disabled={toggling[row.name] || row.protected}
+        disabled={toggling[row.name] || row.protected || row.external}
         class="p-1.5 rounded-md text-warning hover:bg-warning/10 transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         aria-label={`${t('networks.stop')} ${row.name}`}
         title={t('networks.stop')}
@@ -2123,7 +2152,7 @@
     {:else}
       <button
         onclick={() => toggleNet(row)}
-        disabled={toggling[row.name]}
+        disabled={toggling[row.name] || row.external}
         class="p-1.5 rounded-md text-success hover:bg-success/10 transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         aria-label={`${t('networks.start')} ${row.name}`}
         title={t('networks.start')}
@@ -2147,10 +2176,14 @@
     {/if}
     <button
       onclick={() => startEdit(row)}
-      disabled={!auth.isAdmin()}
+      disabled={row.external || !auth.isAdmin()}
       class="p-1.5 rounded-md text-muted-foreground hover:text-accent hover:bg-muted transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-muted-foreground disabled:hover:bg-transparent"
       aria-label={`${t('common.edit')} ${row.name}`}
-      title={auth.isAdmin() ? t('common.edit') : t('networks.networkAdminOnly')}
+      title={!auth.isAdmin()
+        ? t('networks.networkAdminOnly')
+        : row.external
+          ? t('networks.externalTooltip')
+          : t('common.edit')}
     >
       <Icon name="pencil" size={16} />
     </button>

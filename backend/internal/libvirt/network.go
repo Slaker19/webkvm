@@ -73,15 +73,65 @@ var natChecker func(bridge string) bool
 // rule" check used for Kind inference. Called once at startup.
 func SetNATChecker(fn func(bridge string) bool) { natChecker = fn }
 
-// IsManagedNetwork reports whether a network id is WebKVM-managed in
-// the sense of "protected from deletion" — the host's primary bridge,
-// or (defensively) any bridge WebKVM did not create itself.
+// IsManagedNetwork reports whether a network id must be protected from
+// deletion: the host's primary bridge, or any network WebKVM did not
+// create itself (discovered natively on the host, libvirt or Incus).
 func IsManagedNetwork(id string) bool {
-	return IsManagedBridge(id)
+	if IsManagedBridge(id) {
+		return true
+	}
+	// No store (legacy/tests): cannot prove ownership, keep old behavior.
+	return netStoreVar != nil && !networkOwned(id)
 }
 
-// ListNetworks returns the host's Linux bridges, including native virtualization
-// bridges (virbr*, incusbr*).
+// networkOwned reports whether WebKVM created this network (a netStore
+// record exists for it). Without a store ownership cannot be checked and
+// legacy behavior applies.
+func networkOwned(name string) bool {
+	if netStoreVar == nil {
+		return true
+	}
+	_, ok := netStoreVar.Get(name)
+	return ok
+}
+
+// backendOwned reports whether WebKVM created name through backend
+// ("" / "linux" for host bridges, "libvirt" or "incus" for native ones).
+func backendOwned(name, backend string) bool {
+	if backend == "" {
+		backend = "linux"
+	}
+	if netStoreVar == nil {
+		return backend == "linux"
+	}
+	rec, ok := netStoreVar.Get(name)
+	if !ok {
+		return false
+	}
+	if rec.Backend == "" {
+		return backend == "linux"
+	}
+	return rec.Backend == backend
+}
+
+// markOwnership fills External/Protected/Backend/Type for a network view.
+func markOwnership(n *models.Network) {
+	if n.Backend == "" {
+		n.Backend = "linux"
+	}
+	if n.Type == "" {
+		n.Type = "bridge"
+	}
+	n.External = !backendOwned(n.Name, n.Backend)
+	if n.External {
+		n.Protected = true
+	}
+}
+
+// ListNetworks returns every guest network this host can offer natively:
+// host Linux bridges (including virbr*, incusbr*, br-lan, …), libvirt
+// virtual networks and direct physical interfaces (macvtap). Existing
+// networks are marked External unless WebKVM created them.
 func (c *Connector) ListNetworks() ([]models.Network, error) {
 	if c.isRemote() {
 		// The host's /sys describes the WebKVM machine, not the node.
@@ -92,14 +142,58 @@ func (c *Connector) ListNetworks() ([]models.Network, error) {
 		return nets, nil
 	}
 	bridges := listLinuxBridges()
+	seen := make(map[string]bool, len(bridges))
 	result := make([]models.Network, 0, len(bridges))
 	for _, b := range bridges {
+		seen[b] = true
 		result = append(result, networkView(b))
 	}
 	for _, b := range stoppedBridges() {
-		result = append(result, stoppedNetwork(b))
+		if !seen[b] {
+			seen[b] = true
+			result = append(result, stoppedNetwork(b))
+		}
+	}
+	for _, n := range c.libvirtNetworks() {
+		if !seen[n.Name] {
+			seen[n.Name] = true
+			result = append(result, n)
+		}
+	}
+	for _, n := range directInterfaceNetworks() {
+		if !seen[n.Name] {
+			seen[n.Name] = true
+			result = append(result, n)
+		}
 	}
 	return result, nil
+}
+
+// directInterfaceNetworks lists free physical/bond interfaces as native
+// macvtap (libvirt type='direct') options. The host's own management
+// uplink is included but protected: attaching it only creates a macvtap
+// port and never edits the interface.
+func directInterfaceNetworks() []models.Network {
+	entries, err := os.ReadDir("/sys/class/net")
+	if err != nil {
+		return nil
+	}
+	var out []models.Network
+	for _, e := range entries {
+		name := e.Name()
+		if !isPhysicalOrBondInterface(name) {
+			continue
+		}
+		if _, err := os.Stat("/sys/class/net/" + name + "/brport"); err == nil {
+			continue // already a bridge port, not directly usable
+		}
+		out = append(out, models.Network{
+			Name: name, Kind: "direct", Forward: "direct", Bridge: name,
+			Backend: "linux", Type: "direct", External: true, Protected: true,
+			Active: true, Slaves: []string{name},
+		})
+	}
+	return out
 }
 
 // networkView builds the API-facing Network for one existing bridge,
@@ -154,11 +248,13 @@ func networkView(name string) models.Network {
 	if !dhcp && (strings.HasPrefix(name, "virbr") || strings.HasPrefix(name, "incusbr") || strings.HasPrefix(name, "lxdbr")) && cidr != "" {
 		dhcp = true
 	}
-	return models.Network{
+	n := models.Network{
 		Name:         name,
 		Kind:         kind,
 		Forward:      kind, // deprecated alias, kept for old clients
 		Bridge:       name,
+		Backend:      "linux",
+		Type:         "bridge",
 		Interface:    iface,
 		CIDR:         cidr,
 		DHCP:         dhcp,
@@ -174,6 +270,8 @@ func networkView(name string) models.Network {
 		Autostart:    startsAtBoot(name),
 		Protected:    IsManagedBridge(name),
 	}
+	markOwnership(&n)
+	return n
 }
 
 // bridgeUp reports whether a network was started: one without ports has no
@@ -250,7 +348,7 @@ func validBridgeName(name string) bool {
 	if name == "" || name == "." || name == ".." || strings.Contains(name, "/") || strings.Contains(name, "\\") || strings.Contains(name, "..") || strings.ContainsAny(name, " \t\n\r") || name == "lo" {
 		return false
 	}
-	for _, p := range []string{"virbr", "lxdbr", "lxcbr", "incusbr", "docker", "br-"} {
+	for _, p := range []string{"virbr", "lxdbr", "lxcbr", "incusbr", "docker"} {
 		if strings.HasPrefix(name, p) {
 			return false
 		}
@@ -274,11 +372,16 @@ func validBridgeName(name string) bool {
 // (the pre-v2.5 behavior of forward="bridge"/"").
 func resolveKind(req models.CreateNetworkRequest) string {
 	k := strings.TrimSpace(req.Kind)
-	if k != "" {
+	switch k {
+	case "l2":
+		return "isolated"
+	case "":
+		// fall through to the legacy Forward alias below
+	default:
 		return k
 	}
 	switch strings.TrimSpace(req.Forward) {
-	case "", "bridge", "isolated":
+	case "", "bridge", "isolated", "l2":
 		return "isolated"
 	case "nat":
 		return "nat"
@@ -307,6 +410,9 @@ func (c *Connector) CreateNetwork(req models.CreateNetworkRequest) (models.Netwo
 	name := strings.TrimSpace(req.Name)
 	if !validBridgeName(name) {
 		return models.Network{}, badNetwork("invalid bridge name %q — WebKVM only manages real Linux bridges, and virtual/NAT bridge names are not allowed", name)
+	}
+	if digits := strings.TrimSpace(strings.ToLower(req.Backend)); digits == "libvirt" {
+		return c.createLibvirtNetwork(name, kind, req)
 	}
 	if kept, _ := bridgeKept(name); kept || isLinuxBridge(name) {
 		return models.Network{}, fmt.Errorf("bridge %q %w", name, ErrNetworkExists)
@@ -470,6 +576,215 @@ func (c *Connector) createDirectNetwork(name string, req models.CreateNetworkReq
 	}
 	keepNewBridge(name, req.Autostart)
 	return networkView(name), nil
+}
+
+// libvirtNetworkBackend returns the netStore record when name is a
+// WebKVM-created libvirt network.
+func libvirtNetworkRecord(name string) (netstore.Record, bool) {
+	if netStoreVar == nil {
+		return netstore.Record{}, false
+	}
+	rec, ok := netStoreVar.Get(name)
+	if !ok || rec.Backend != "libvirt" {
+		return netstore.Record{}, false
+	}
+	return rec, true
+}
+
+func netRecordView(name string, rec netstore.Record, active, autostart bool) models.Network {
+	kind := rec.Kind
+	if kind == "" {
+		kind = "isolated"
+	}
+	return models.Network{
+		Name: name, Kind: kind, Forward: kind, Bridge: rec.Bridge,
+		Backend: "libvirt", Type: "network",
+		CIDR: rec.CIDR, Gateway: rec.Gateway, DHCP: rec.DHCPStart != "",
+		DHCPStart: rec.DHCPStart, DHCPEnd: rec.DHCPEnd, DNS: rec.DNS,
+		MTU: rec.MTU, Active: active, Autostart: autostart, External: false,
+	}
+}
+
+// createLibvirtNetwork defines and starts a native libvirt virtual
+// network (NAT or isolated), delegating bridge/DHCP/firewall to libvirt.
+func (c *Connector) createLibvirtNetwork(name, kind string, req models.CreateNetworkRequest) (models.Network, error) {
+	conn := c.Get()
+	if conn == nil {
+		return models.Network{}, fmt.Errorf("libvirt is not connected")
+	}
+	if kind != "nat" && kind != "isolated" {
+		return models.Network{}, badNetwork("libvirt networks support kind nat or isolated (got %q)", kind)
+	}
+	if nw, err := conn.LookupNetworkByName(name); err == nil {
+		_ = nw.Free()
+		return models.Network{}, fmt.Errorf("libvirt network %q %w", name, ErrNetworkExists)
+	}
+	if isLinuxBridge(name) {
+		return models.Network{}, fmt.Errorf("interface %q %w", name, ErrNetworkExists)
+	}
+	cidr := strings.TrimSpace(req.CIDR)
+	if kind == "nat" && cidr == "" {
+		return models.Network{}, badNetwork("kind=nat requires cidr (e.g. 10.20.0.0/24)")
+	}
+	if cidr != "" {
+		if ip, _, perr := net.ParseCIDR(cidr); perr != nil || ip == nil {
+			return models.Network{}, badNetwork("invalid CIDR %q", cidr)
+		}
+	}
+	gateway := strings.TrimSpace(req.Gateway)
+	if gateway != "" && net.ParseIP(gateway) == nil {
+		return models.Network{}, badNetwork("invalid gateway IP %q", gateway)
+	}
+	dhcp := req.DHCP != nil && *req.DHCP
+	var dhcpStart, dhcpEnd string
+	var reservations []models.DHCPReservation
+	if len(req.Reservations) > 0 && !dhcp {
+		return models.Network{}, badNetwork("DHCP reservations require DHCP to be enabled")
+	}
+	if dhcp && cidr == "" {
+		return models.Network{}, badNetwork("DHCP requires a CIDR to be configured")
+	}
+	if dhcp {
+		var err error
+		if dhcpStart, dhcpEnd, err = resolveDHCPRange(cidr, req.DHCPStart, req.DHCPEnd); err != nil {
+			return models.Network{}, err
+		}
+		if reservations, err = normalizeReservations(cidr, req.Reservations); err != nil {
+			return models.Network{}, err
+		}
+		if err := validDNSList(req.DNS); err != nil {
+			return models.Network{}, err
+		}
+	}
+	xmlConf := buildLibvirtNetworkXML(libvirtNetworkSpec{
+		Name: name, Kind: kind, CIDR: cidr, Gateway: gateway, DHCP: dhcp,
+		DHCPStart: dhcpStart, DHCPEnd: dhcpEnd, DNS: req.DNS, Reservations: reservations,
+	})
+	nw, err := conn.NetworkDefineXML(xmlConf)
+	if err != nil {
+		return models.Network{}, fmt.Errorf("define libvirt network %q: %w", name, err)
+	}
+	defer nw.Free()
+	if err := nw.Create(); err != nil {
+		_ = nw.Undefine()
+		return models.Network{}, fmt.Errorf("start libvirt network %q: %w", name, err)
+	}
+	if req.Autostart == nil || *req.Autostart {
+		_ = nw.SetAutostart(true)
+	}
+	xmlDesc, _ := nw.GetXMLDesc(0)
+	view, ok := networkFromLibvirtXML(xmlDesc, true, req.Autostart == nil || *req.Autostart)
+	if !ok {
+		view = models.Network{Name: name, Bridge: name, Backend: "libvirt", Type: "network", Kind: kind, Forward: kind}
+	}
+	rec := netstore.Record{
+		Name: name, Kind: kind, Backend: "libvirt", Bridge: view.Bridge,
+		CIDR: cidr, Gateway: gateway, DHCPStart: dhcpStart, DHCPEnd: dhcpEnd,
+		DNS: req.DNS, MTU: req.MTU, Reservations: reservations,
+	}
+	if netStoreVar != nil {
+		_ = netStoreVar.Save(rec)
+	}
+	view.External = false
+	view.Protected = false
+	return view, nil
+}
+
+type libvirtNetworkSpec struct {
+	Name, Kind, CIDR, Gateway string
+	DHCP                      bool
+	DHCPStart, DHCPEnd        string
+	DNS                       []string
+	Reservations              []models.DHCPReservation
+}
+
+func buildLibvirtNetworkXML(s libvirtNetworkSpec) string {
+	var b strings.Builder
+	b.WriteString("<network>\n  <name>" + xmlEscape(s.Name) + "</name>\n")
+	if s.Kind == "nat" {
+		b.WriteString("  <forward mode='nat'/>\n")
+	}
+	if s.CIDR != "" {
+		_, ipnet, err := net.ParseCIDR(s.CIDR)
+		gw := s.Gateway
+		if gw == "" {
+			gw = gatewayFromCIDR(s.CIDR)
+		}
+		if err == nil && ipnet != nil {
+			ones, _ := ipnet.Mask.Size()
+			b.WriteString(fmt.Sprintf("  <ip address='%s' prefix='%d'>\n", xmlEscape(gw), ones))
+			if s.DHCP && s.DHCPStart != "" && s.DHCPEnd != "" {
+				b.WriteString(fmt.Sprintf("    <dhcp>\n      <range start='%s' end='%s'/>\n", xmlEscape(s.DHCPStart), xmlEscape(s.DHCPEnd)))
+				for _, r := range s.Reservations {
+					b.WriteString(fmt.Sprintf("      <host mac='%s' ip='%s'", xmlEscape(r.MAC), xmlEscape(r.IP)))
+					if r.Name != "" {
+						b.WriteString(" name='" + xmlEscape(r.Name) + "'")
+					}
+					b.WriteString("/>\n")
+				}
+				b.WriteString("    </dhcp>\n")
+			}
+			b.WriteString("  </ip>\n")
+		}
+	}
+	if s.DHCP && len(s.DNS) > 0 {
+		b.WriteString("  <dns>\n")
+		for _, d := range s.DNS {
+			if strings.TrimSpace(d) != "" {
+				b.WriteString("    <forwarder addr='" + xmlEscape(strings.TrimSpace(d)) + "'/>\n")
+			}
+		}
+		b.WriteString("  </dns>\n")
+	}
+	b.WriteString("</network>\n")
+	return b.String()
+}
+
+func (c *Connector) libvirtNetworkOp(name string, rec netstore.Record, op string) (models.Network, error) {
+	conn := c.Get()
+	if conn == nil {
+		return models.Network{}, fmt.Errorf("libvirt is not connected")
+	}
+	nw, err := conn.LookupNetworkByName(name)
+	if err != nil {
+		return models.Network{}, fmt.Errorf("libvirt network %q not found: %w", name, ErrNetworkNotFound)
+	}
+	defer nw.Free()
+	switch op {
+	case "start":
+		if active, _ := nw.IsActive(); !active {
+			if err := nw.Create(); err != nil {
+				return models.Network{}, fmt.Errorf("start libvirt network %q: %w", name, err)
+			}
+		}
+	case "stop":
+		if active, _ := nw.IsActive(); active {
+			if err := nw.Destroy(); err != nil {
+				return models.Network{}, fmt.Errorf("stop libvirt network %q: %w", name, err)
+			}
+		}
+	case "delete":
+		if active, _ := nw.IsActive(); active {
+			if err := nw.Destroy(); err != nil {
+				return models.Network{}, fmt.Errorf("stop libvirt network %q: %w", name, err)
+			}
+		}
+		if err := nw.Undefine(); err != nil {
+			return models.Network{}, fmt.Errorf("undefine libvirt network %q: %w", name, err)
+		}
+		if netStoreVar != nil {
+			_ = netStoreVar.Delete(name)
+		}
+		return models.Network{}, nil
+	}
+	active, _ := nw.IsActive()
+	auto, _ := nw.GetAutostart()
+	xmlDesc, _ := nw.GetXMLDesc(0)
+	if view, ok := networkFromLibvirtXML(xmlDesc, active, auto); ok {
+		view.External, view.Protected = false, false
+		return view, nil
+	}
+	return netRecordView(name, rec, active, auto), nil
 }
 
 // createIsolatedOrNATNetwork creates a bare bridge (no physical NIC),
@@ -949,6 +1264,13 @@ func dhcpRangeFor(cidr string) (start, end string) {
 // physical NIC it enslaved (kind=="direct") and removing its NAT rule
 // (kind=="nat"), for any of the 3 kinds through one code path.
 func (c *Connector) DeleteNetwork(id string) error {
+	if rec, ok := libvirtNetworkRecord(id); ok {
+		_, err := c.libvirtNetworkOp(id, rec, "delete")
+		return err
+	}
+	if c.belongsToIncus(id) {
+		return fmt.Errorf("network %q not found on KVM: %w", id, ErrNetworkNotFound)
+	}
 	if kept, _ := bridgeKept(id); kept && !isLinuxBridge(id) {
 		removeDnsmasqUnit(id)
 		forgetBridge(id)
@@ -963,6 +1285,9 @@ func (c *Connector) DeleteNetwork(id string) error {
 	}
 	if IsManagedBridge(id) {
 		return fmt.Errorf("bridge %q is the host's primary bridge and cannot be deleted via the API; tear it down on the host (ip link del %s) if you really want it gone", id, id)
+	}
+	if netStoreVar != nil && !backendOwned(id, "linux") {
+		return fmt.Errorf("bridge %q is external (not created by WebKVM) and cannot be deleted from the panel", id)
 	}
 
 	var rec netstore.Record
@@ -1026,12 +1351,55 @@ func (c *Connector) DeleteNetwork(id string) error {
 // UpdateNetwork updates a bridge's DHCP settings (isolated/nat) or
 // VLAN-awareness (direct, or any bridge). Kind/CIDR/Interface are
 // immutable after creation — change them by deleting and recreating.
+func (c *Connector) belongsToIncus(name string) bool {
+	if netStoreVar == nil {
+		return false
+	}
+	rec, ok := netStoreVar.Get(name)
+	return ok && rec.Backend == "incus"
+}
+
 func (c *Connector) UpdateNetwork(name string, req models.UpdateNetworkRequest) (models.Network, error) {
+	if rec, ok := libvirtNetworkRecord(name); ok {
+		unchanged := (req.Gateway == nil || strings.TrimSpace(*req.Gateway) == rec.Gateway) &&
+			(req.DHCP == nil || *req.DHCP == (rec.DHCPStart != "")) &&
+			(req.DHCPStart == "" || req.DHCPStart == rec.DHCPStart) &&
+			(req.DHCPEnd == "" || req.DHCPEnd == rec.DHCPEnd) &&
+			(req.DNS == nil || len(req.DNS) == 0) &&
+			(req.Reservations == nil || len(req.Reservations) == 0) &&
+			(req.MTU == nil || *req.MTU == 0) &&
+			(req.VLanAware == nil || !*req.VLanAware) &&
+			len(req.AddSlaves) == 0 && len(req.RemoveSlaves) == 0
+		if unchanged {
+			if req.Autostart != nil {
+				conn := c.Get()
+				if conn == nil {
+					return models.Network{}, fmt.Errorf("libvirt is not connected")
+				}
+				nw, err := conn.LookupNetworkByName(name)
+				if err != nil {
+					return models.Network{}, fmt.Errorf("libvirt network %q not found: %w", name, ErrNetworkNotFound)
+				}
+				defer nw.Free()
+				if err := nw.SetAutostart(*req.Autostart); err != nil {
+					return models.Network{}, err
+				}
+			}
+			return c.libvirtNetworkOp(name, rec, "view")
+		}
+		return models.Network{}, badNetwork("libvirt network %q: DHCP/gateway/DNS changes are managed in libvirt; from here only autostart, start, stop and delete", name)
+	}
+	if c.belongsToIncus(name) {
+		return models.Network{}, fmt.Errorf("network %q not found on KVM: %w", name, ErrNetworkNotFound)
+	}
 	if !isLinuxBridge(name) {
 		if kept, _ := bridgeKept(name); kept {
 			return models.Network{}, fmt.Errorf("bridge %q is stopped: %w", name, ErrNetworkStopped)
 		}
 		return models.Network{}, fmt.Errorf("bridge %q not found: %w", name, ErrNetworkNotFound)
+	}
+	if netStoreVar != nil && !backendOwned(name, "linux") {
+		return models.Network{}, badNetwork("bridge %q is external (not created by WebKVM) and cannot be modified from the panel", name)
 	}
 	for _, sl := range req.AddSlaves {
 		sl = strings.TrimSpace(sl)
@@ -1260,6 +1628,12 @@ func (c *Connector) updateNetwork(name string, req models.UpdateNetworkRequest) 
 
 // StartNetwork/StopNetwork bring a bridge up/down at the OS level.
 func (c *Connector) StartNetwork(name string) (models.Network, error) {
+	if rec, ok := libvirtNetworkRecord(name); ok {
+		return c.libvirtNetworkOp(name, rec, "start")
+	}
+	if c.belongsToIncus(name) {
+		return models.Network{}, fmt.Errorf("network %q not found on KVM: %w", name, ErrNetworkNotFound)
+	}
 	if kept, _ := bridgeKept(name); kept && !isLinuxBridge(name) {
 		if err := c.makeKeptBridge(name); err != nil {
 			return models.Network{}, err
@@ -1268,6 +1642,9 @@ func (c *Connector) StartNetwork(name string) (models.Network, error) {
 	if !isLinuxBridge(name) {
 		return models.Network{}, fmt.Errorf("bridge %q not found: %w", name, ErrNetworkNotFound)
 	}
+	if netStoreVar != nil && !backendOwned(name, "linux") {
+		return models.Network{}, badNetwork("bridge %q is external (not created by WebKVM) and cannot be started from the panel", name)
+	}
 	if out, err := exec.Command("ip", "link", "set", name, "up").CombinedOutput(); err != nil {
 		return models.Network{}, fmt.Errorf("ip link set %s up: %v: %s", name, err, strings.TrimSpace(string(out)))
 	}
@@ -1275,11 +1652,20 @@ func (c *Connector) StartNetwork(name string) (models.Network, error) {
 }
 
 func (c *Connector) StopNetwork(name string) (models.Network, error) {
+	if rec, ok := libvirtNetworkRecord(name); ok {
+		return c.libvirtNetworkOp(name, rec, "stop")
+	}
+	if c.belongsToIncus(name) {
+		return models.Network{}, fmt.Errorf("network %q not found on KVM: %w", name, ErrNetworkNotFound)
+	}
 	if !isLinuxBridge(name) {
 		return models.Network{}, fmt.Errorf("bridge %q not found: %w", name, ErrNetworkNotFound)
 	}
 	if IsManagedBridge(name) || tookHostAddress(name) {
 		return models.Network{}, fmt.Errorf("bridge %q is the host's primary bridge and cannot be stopped", name)
+	}
+	if netStoreVar != nil && !backendOwned(name, "linux") {
+		return models.Network{}, badNetwork("bridge %q is external (not created by WebKVM) and cannot be stopped from the panel", name)
 	}
 	if out, err := exec.Command("ip", "link", "set", name, "down").CombinedOutput(); err != nil {
 		return models.Network{}, fmt.Errorf("ip link set %s down: %v: %s", name, err, strings.TrimSpace(string(out)))

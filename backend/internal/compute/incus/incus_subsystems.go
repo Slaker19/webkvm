@@ -30,6 +30,7 @@ import (
 	"webkvm/internal/compute"
 	"webkvm/internal/models"
 	"webkvm/internal/netfile"
+	"webkvm/internal/netstore"
 )
 
 // --- Snapshots ---
@@ -191,9 +192,21 @@ func (b *IncusBackend) ListNetworks() ([]models.Network, error) {
 	}
 	var result []models.Network
 	for _, n := range nets {
-		// Incus also names the bridges that others keep for themselves, such as
-		// the ones of libvirt and Docker. The panel does not offer them.
-		if n.Type != "bridge" || (!n.Managed && !isPhysicalBridgeName(n.Name)) {
+		if n.Type != "bridge" && n.Type != "macvlan" {
+			continue
+		}
+		if !isPhysicalBridgeName(n.Name) {
+			continue
+		}
+		owned := incusNetworkOwned(n.Name) || n.Config["user.webkvm"] == "1"
+		if n.Type == "macvlan" {
+			parent := n.Config["parent"]
+			result = append(result, models.Network{
+				Name: n.Name, Kind: "direct", Forward: "direct", Bridge: parent,
+				Backend: "incus", Type: "macvlan", Interface: parent,
+				Active:    n.Status == "Created" || n.Status == "",
+				Autostart: true, External: !owned, Protected: !owned,
+			})
 			continue
 		}
 		kind := "isolated"
@@ -201,36 +214,269 @@ func (b *IncusBackend) ListNetworks() ([]models.Network, error) {
 			kind = "nat"
 		}
 		cidr := n.Config["ipv4.address"]
-		dhcp := n.Config["ipv4.dhcp"] != "false" && cidr != "" && cidr != "none"
-		result = append(result, models.Network{
+		if cidr == "none" {
+			cidr = ""
+		}
+		dhcp := n.Config["ipv4.dhcp"] != "false" && cidr != ""
+		view := models.Network{
 			Name:      n.Name,
 			Kind:      kind,
 			Forward:   kind,
 			Bridge:    n.Name,
+			Backend:   "incus",
+			Type:      "bridge",
 			CIDR:      cidr,
 			DHCP:      dhcp,
 			Active:    n.Status == "Created" || n.Status == "",
 			Autostart: true,
-		})
+			External:  !owned,
+			Protected: !owned,
+		}
+		if cidr != "" {
+			if gw := n.Config["ipv4.gateway"]; gw != "" && gw != "auto" {
+				view.Gateway = gw
+			} else {
+				view.Gateway = gatewayFromCIDRIncus(cidr)
+			}
+		}
+		if ranges := n.Config["ipv4.dhcp.ranges"]; ranges != "" {
+			if parts := strings.SplitN(ranges, "-", 2); len(parts) == 2 {
+				view.DHCPStart, view.DHCPEnd = strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
+			}
+		}
+		result = append(result, view)
 	}
 	return result, nil
 }
+
+func gatewayFromCIDRIncus(cidr string) string {
+	_, ipnet, err := net.ParseCIDR(cidr)
+	if err != nil || ipnet == nil {
+		return ""
+	}
+	ip := ipnet.IP.To4()
+	if ip == nil {
+		return ""
+	}
+	next := make(net.IP, len(ip))
+	copy(next, ip)
+	next[len(next)-1]++
+	return next.String()
+}
+
 func (b *IncusBackend) CreateNetwork(req models.CreateNetworkRequest) (models.Network, error) {
-	return models.Network{}, compute.ErrNotImplemented
+	if b.client == nil {
+		return models.Network{}, compute.ErrNotImplemented
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		return models.Network{}, errors.New("name is required")
+	}
+	kind := strings.ToLower(strings.TrimSpace(req.Kind))
+	if kind == "" || kind == "l2" || kind == "bridge" {
+		kind = "isolated"
+	}
+	if kind == "direct" {
+		parent := strings.TrimSpace(req.Interface)
+		if parent == "" {
+			return models.Network{}, errors.New("kind=direct requires interface (the parent NIC for macvlan)")
+		}
+		if _, _, err := b.client.GetNetwork(name); err == nil {
+			return models.Network{}, fmt.Errorf("network %q already exists", name)
+		}
+		if err := b.client.CreateNetwork(api.NetworksPost{
+			Name: name, Type: "macvlan",
+			NetworkPut: api.NetworkPut{Config: map[string]string{"parent": parent, "user.webkvm": "1"}, Description: "WebKVM"},
+		}); err != nil {
+			return models.Network{}, err
+		}
+		if netStoreVar != nil {
+			_ = netStoreVar.Save(netstore.Record{Name: name, Kind: "direct", Backend: "incus", Bridge: parent, Interface: parent})
+		}
+		return models.Network{Name: name, Kind: "direct", Forward: "direct", Bridge: parent, Interface: parent, Backend: "incus", Type: "macvlan", Active: true}, nil
+	}
+	if kind != "nat" && kind != "isolated" {
+		return models.Network{}, fmt.Errorf("Incus networks support kind nat, isolated or direct (got %q)", req.Kind)
+	}
+	if _, _, err := b.client.GetNetwork(name); err == nil {
+		return models.Network{}, fmt.Errorf("network %q already exists", name)
+	}
+	cidr := strings.TrimSpace(req.CIDR)
+	if cidr != "" {
+		if _, _, err := net.ParseCIDR(cidr); err != nil {
+			return models.Network{}, fmt.Errorf("invalid CIDR %q", cidr)
+		}
+	}
+	if kind == "nat" && cidr == "" {
+		return models.Network{}, errors.New("kind=nat requires cidr")
+	}
+	if len(req.Reservations) > 0 {
+		return models.Network{}, errors.New("DHCP reservations are not supported on Incus networks")
+	}
+	cfg := map[string]string{
+		"user.webkvm":  "1",
+		"ipv6.address": "none",
+	}
+	dhcp := req.DHCP != nil && *req.DHCP
+	if cidr == "" {
+		// Pure layer 2 bridge: no host address, no DHCP, no NAT.
+		cfg["ipv4.address"] = "none"
+		cfg["ipv4.nat"] = "false"
+		cfg["ipv4.dhcp"] = "false"
+	} else {
+		ip, ipnet, _ := net.ParseCIDR(cidr)
+		ones, _ := ipnet.Mask.Size()
+		gw := strings.TrimSpace(req.Gateway)
+		if gw == "" {
+			gw = gatewayFromCIDRIncus(cidr)
+		}
+		_ = ip
+		if gw != "" {
+			cfg["ipv4.address"] = gw + "/" + strconv.Itoa(ones)
+		}
+		if kind == "nat" {
+			cfg["ipv4.nat"] = "true"
+		} else {
+			cfg["ipv4.nat"] = "false"
+		}
+		if dhcp {
+			cfg["ipv4.dhcp"] = "true"
+			if req.DHCPStart != "" || req.DHCPEnd != "" {
+				if req.DHCPStart == "" || req.DHCPEnd == "" {
+					return models.Network{}, errors.New("dhcp_start and dhcp_end must both be set")
+				}
+				cfg["ipv4.dhcp.ranges"] = strings.TrimSpace(req.DHCPStart) + "-" + strings.TrimSpace(req.DHCPEnd)
+			}
+		} else {
+			cfg["ipv4.dhcp"] = "false"
+		}
+	}
+	if err := b.client.CreateNetwork(api.NetworksPost{
+		Name: name, Type: "bridge",
+		NetworkPut: api.NetworkPut{Config: cfg, Description: "WebKVM"},
+	}); err != nil {
+		return models.Network{}, err
+	}
+	if netStoreVar != nil {
+		_ = netStoreVar.Save(netstore.Record{Name: name, Kind: kind, Backend: "incus", Bridge: name, CIDR: cidr, Gateway: cfg["ipv4.address"]})
+	}
+	nets, err := b.ListNetworks()
+	if err != nil {
+		return models.Network{}, err
+	}
+	for _, n := range nets {
+		if n.Name == name {
+			return n, nil
+		}
+	}
+	return models.Network{Name: name, Kind: kind, Forward: kind, Bridge: name, Backend: "incus", Type: "bridge", CIDR: cidr, Active: true}, nil
 }
+
 func (b *IncusBackend) UpdateNetwork(name string, req models.UpdateNetworkRequest) (models.Network, error) {
-	return models.Network{}, compute.ErrNotImplemented
+	if b.client == nil {
+		return models.Network{}, compute.ErrNotImplemented
+	}
+	cur, etag, err := b.client.GetNetwork(name)
+	if err != nil {
+		return models.Network{}, compute.ErrNetworkNotFound
+	}
+	if cur.Config["user.webkvm"] != "1" || !incusNetworkOwned(name) {
+		return models.Network{}, fmt.Errorf("network %q is external (not created by WebKVM) and cannot be modified", name)
+	}
+	cfg := make(map[string]string, len(cur.Config))
+	for k, v := range cur.Config {
+		cfg[k] = v
+	}
+	if req.DHCP != nil {
+		if *req.DHCP {
+			cfg["ipv4.dhcp"] = "true"
+		} else {
+			cfg["ipv4.dhcp"] = "false"
+		}
+	}
+	if req.DHCPStart != "" || req.DHCPEnd != "" {
+		if req.DHCPStart == "" || req.DHCPEnd == "" {
+			return models.Network{}, errors.New("dhcp_start and dhcp_end must both be set")
+		}
+		cfg["ipv4.dhcp.ranges"] = strings.TrimSpace(req.DHCPStart) + "-" + strings.TrimSpace(req.DHCPEnd)
+	}
+	if (req.Gateway != nil && strings.TrimSpace(*req.Gateway) != "") ||
+		len(req.DNS) > 0 || len(req.Reservations) > 0 ||
+		(req.MTU != nil && *req.MTU > 0) ||
+		(req.VLanAware != nil && *req.VLanAware) ||
+		len(req.AddSlaves) > 0 || len(req.RemoveSlaves) > 0 {
+		return models.Network{}, errors.New("Incus networks only support DHCP settings from here; edit gateway/DNS in Incus")
+	}
+	if err := b.client.UpdateNetwork(name, api.NetworkPut{Config: cfg, Description: cur.Description}, etag); err != nil {
+		return models.Network{}, err
+	}
+	nets, lerr := b.ListNetworks()
+	if lerr != nil {
+		return models.Network{}, lerr
+	}
+	for _, n := range nets {
+		if n.Name == name {
+			return n, nil
+		}
+	}
+	return models.Network{}, fmt.Errorf("network %q not found after update", name)
 }
-func (b *IncusBackend) DeleteNetwork(id string) error { return compute.ErrNotImplemented }
+
+func (b *IncusBackend) DeleteNetwork(id string) error {
+	if b.client == nil {
+		return compute.ErrNotImplemented
+	}
+	cur, _, err := b.client.GetNetwork(id)
+	if err != nil {
+		return compute.ErrNetworkNotFound
+	}
+	if cur.Config["user.webkvm"] != "1" || !incusNetworkOwned(id) {
+		return fmt.Errorf("network %q is external (not created by WebKVM) and cannot be deleted", id)
+	}
+	if err := b.client.DeleteNetwork(id); err != nil {
+		return err
+	}
+	if netStoreVar != nil {
+		_ = netStoreVar.Delete(id)
+	}
+	return nil
+}
+
 func (b *IncusBackend) StartNetwork(name string) (models.Network, error) {
-	return models.Network{}, compute.ErrNotImplemented
+	// Incus managed networks are started by the daemon; report its state.
+	if b.client == nil {
+		return models.Network{}, compute.ErrNotImplemented
+	}
+	nets, err := b.ListNetworks()
+	if err != nil {
+		return models.Network{}, err
+	}
+	for _, n := range nets {
+		if n.Name == name {
+			return n, nil
+		}
+	}
+	return models.Network{}, compute.ErrNetworkNotFound
 }
+
 func (b *IncusBackend) StopNetwork(name string) (models.Network, error) {
-	return models.Network{}, compute.ErrNotImplemented
+	if b.client == nil {
+		return models.Network{}, compute.ErrNotImplemented
+	}
+	cur, _, err := b.client.GetNetwork(name)
+	if err != nil {
+		return models.Network{}, compute.ErrNetworkNotFound
+	}
+	if cur.Config["user.webkvm"] != "1" || !incusNetworkOwned(name) {
+		return models.Network{}, fmt.Errorf("network %q is external (not created by WebKVM) and cannot be stopped", name)
+	}
+	return models.Network{}, errors.New("an Incus managed network is kept running by Incus; delete it instead")
 }
+
 func (b *IncusBackend) CheckVLANSupport(networkName string) (models.VlanSupport, error) {
 	return models.VlanSupport{}, compute.ErrNotImplemented
 }
+
 func (b *IncusBackend) NetworkLeases(name string) ([]models.DHCPLease, error) {
 	if b.client == nil {
 		return nil, compute.ErrNotImplemented

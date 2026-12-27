@@ -28,7 +28,9 @@ import (
 // POST /api/networks.
 type Record struct {
 	Name      string   `json:"name"`
-	Kind      string   `json:"kind"` // "nat" | "isolated" | "direct"
+	Kind      string   `json:"kind"`              // "nat" | "isolated" | "direct"
+	Backend   string   `json:"backend,omitempty"` // "" / "linux", "libvirt", "incus"
+	Bridge    string   `json:"bridge,omitempty"`  // native bridge for libvirt/incus networks
 	CIDR      string   `json:"cidr,omitempty"`
 	Gateway   string   `json:"gateway,omitempty"`
 	Interface string   `json:"interface,omitempty"`  // direct only

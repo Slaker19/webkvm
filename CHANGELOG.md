@@ -8,6 +8,8 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 ## [Unreleased]
 
+- **Native networks and Layer 2 bridges**: WebKVM now discovers and offers the host's native networks instead of forcing a single Layer 3 Linux-bridge model. Host Linux bridges are listed by real bridge state (any valid name, including `br-lan`; only Docker's own `docker0`/`br-<12hex>` are left out), alongside libvirt virtual networks and physical/bond interfaces for KVM `direct`/macvtap NICs, and Incus managed/unmanaged bridges and `macvlan` networks. KVM chooses the native XML per selection (`bridge`, `network` or `direct`) and preserves existing `direct` interfaces such as `28535b7e`; Incus attaches bridges or macvlan natively. Networks discovered on the host but not created by WebKVM are marked external/protected: they can be listed and used, never edited, started, stopped or deleted from the panel. Creating a network can delegate to a host Linux bridge (including pure L2 bridges with no host IP/DHCP/NAT), a libvirt network or an Incus network; those created by WebKVM are editable inside their supported fields. Existing `nat`/`isolated` bridges (`vmbr1..5`, `br1..5`) keep their behavior, and the ZimaOS `virbr0`-only filter is gone.
+
 ## [0.1.24] — 2026-12-26
 
 - **Cluster account sync status**: the Users page shows per-peer sync state (synced, pending, conflict or upgrade required), with `GET /api/users/sync/status` and `webkvm-cli users sync-status`. Peers returning HTTP 405 on the sync endpoint are reported as requiring an upgrade while local changes stay pending and retry automatically.

@@ -2702,6 +2702,13 @@ export const messages = {
       vlanAware: 'VLAN-aware',
       subtitle: 'Manage virtual networks',
       vlanAwareLabel: 'VLAN-aware bridge',
+      externalBadge: 'External',
+      externalTooltip:
+        'Discovered on the host, libvirt or Incus. WebKVM did not create it: guests can use it, but it cannot be edited, stopped or deleted from here.',
+      backendLabel: 'Create with',
+      backendLinux: 'Linux host bridge (L2 / L3)',
+      backendLibvirt: 'libvirt network',
+      backendIncus: 'Incus network',
       managedTooltip:
         "The host's primary bridge (holds its own LAN IP); deletion via the UI is disabled to prevent breaking connectivity",
       managedDeleteTooltip2:
@@ -9904,6 +9911,13 @@ export const messages = {
       vlanAware: 'Consciente de VLAN',
       subtitle: 'Gestiona redes virtuales',
       vlanAwareLabel: 'Bridge consciente de VLAN',
+      externalBadge: 'Externa',
+      externalTooltip:
+        'Descubierta en el host, libvirt o Incus. WebKVM no la creó: las máquinas pueden usarla, pero no se puede editar, detener ni borrar desde aquí.',
+      backendLabel: 'Crear con',
+      backendLinux: 'Bridge Linux del host (L2 / L3)',
+      backendLibvirt: 'Red libvirt',
+      backendIncus: 'Red Incus',
       managedTooltip:
         'Bridge principal del host (tiene su propia IP de LAN); el borrado desde la UI está desactivado para no romper la conectividad',
       managedDeleteTooltip2:
@@ -17182,6 +17196,13 @@ export const messages = {
       vlanAware: 'Conscient de VLAN',
       subtitle: 'Gestiona xarxes virtuals',
       vlanAwareLabel: 'Bridge conscient de VLAN',
+      externalBadge: 'Externa',
+      externalTooltip:
+        "Descoberta a l'host, libvirt o Incus. WebKVM no la va crear: les màquines la poden fer servir, però no es pot editar, aturar ni esborrar des d'aquí.",
+      backendLabel: 'Crea amb',
+      backendLinux: "Bridge Linux de l'host (L2 / L3)",
+      backendLibvirt: 'Xarxa libvirt',
+      backendIncus: 'Xarxa Incus',
       managedTooltip:
         "Bridge principal de l'host (té la seva pròpia IP de LAN); l'esborrat des de la UI està desactivat per no trencar la connectivitat",
       managedDeleteTooltip2:

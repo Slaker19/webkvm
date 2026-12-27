@@ -615,6 +615,52 @@ func isReadOnlyFileCDROM(diskXML string) bool {
 		disk.Device == "cdrom" && disk.Type == "file" && disk.ReadOnly != nil && disk.Driver.Type == "raw"
 }
 
+var ifaceBlockRE = regexp.MustCompile(`<interface\b[^>]*>[\s\S]*?</interface>`)
+
+// rewriteInterfaceSource updates one interface block to attach to network
+// through its native kind (bridge, libvirt network or direct/macvtap).
+func (c *Connector) rewriteInterfaceSource(iface, network string) (string, error) {
+	kind := c.resolveNetworkKind(network)
+	if kind == "" {
+		return "", fmt.Errorf("network %q is not a host Linux bridge, libvirt network or physical interface", network)
+	}
+	if kind == "bridge" {
+		if err := c.vlanWorks(network, nil); err != nil {
+			return "", err
+		}
+	}
+	openRe := regexp.MustCompile(`<interface\b[^>]*>`)
+	open := openRe.FindString(iface)
+	if open == "" {
+		return "", fmt.Errorf("no interface element found")
+	}
+	typeRe := regexp.MustCompile(`\btype=['"][^'"]*['"]`)
+	newOpen := typeRe.ReplaceAllString(open, "type='"+kind+"'")
+	out := strings.Replace(iface, open, newOpen, 1)
+	var src string
+	switch kind {
+	case "network":
+		src = fmt.Sprintf("<source network='%s'/>", xmlEscape(network))
+	case "direct":
+		mode := "bridge"
+		if regexp.MustCompile(`<source\b[^>]*\bdev=['"]` + regexp.QuoteMeta(network) + `['"][^>]*>`).MatchString(out) {
+			if m := regexp.MustCompile(`\bmode=['"]([^'"]+)['"]`).FindStringSubmatch(out); len(m) > 1 {
+				mode = m[1]
+			}
+		}
+		src = fmt.Sprintf("<source dev='%s' mode='%s'/>", xmlEscape(network), xmlEscape(mode))
+	default:
+		src = fmt.Sprintf("<source bridge='%s'/>", xmlEscape(network))
+	}
+	srcRe := regexp.MustCompile(`<source\b[^>]*/>`)
+	if srcRe.MatchString(out) {
+		out = srcRe.ReplaceAllString(out, src)
+	} else {
+		out = strings.Replace(out, open, open+"\n      "+src, 1)
+	}
+	return out, nil
+}
+
 func (c *Connector) AttachNetworkIface(id string, req models.AttachNetRequest) error {
 	dom, err := c.lookupDomain(id)
 	if err != nil {
@@ -626,14 +672,21 @@ func (c *Connector) AttachNetworkIface(id string, req models.AttachNetRequest) e
 	if model == "" {
 		model = "virtio"
 	}
-	if req.Network == "" || !c.bridgeExists(req.Network) {
-		return fmt.Errorf("network %q is not a host Linux bridge; WebKVM only attaches to real bridges (vmbr0, vmbr1, …)", req.Network)
+	if req.Network == "" {
+		return fmt.Errorf("network is required")
 	}
-
-	if err := c.vlanWorks(req.Network, req.VLANTag); err != nil {
+	if c.resolveNetworkKind(req.Network) == "" {
+		return fmt.Errorf("network %q is not a host Linux bridge, libvirt network or physical interface", req.Network)
+	}
+	if c.resolveNetworkKind(req.Network) == "bridge" {
+		if err := c.vlanWorks(req.Network, req.VLANTag); err != nil {
+			return err
+		}
+	}
+	ifaceXML, err := c.interfaceXMLFor(req.Network, model, req.VLANTag)
+	if err != nil {
 		return err
 	}
-	ifaceXML := interfaceXMLWithVLAN(req.Network, model, req.VLANTag)
 
 	flags := libvirt.DOMAIN_DEVICE_MODIFY_CONFIG
 	domState, _, err := dom.GetState()
@@ -767,17 +820,12 @@ func (c *Connector) UpdateNetworkIface(id, oldMAC string, req models.UpdateNetIf
 			ReplaceAllString(updated, "<mac address='"+xmlEscape(*req.MAC)+"'/>")
 	}
 
-	// Patch the <source> element (libvirt network or host Linux bridge).
+	// Patch the <source> element (libvirt network, host bridge or direct).
 	if req.Network != nil && *req.Network != "" {
-		newSrc := fmt.Sprintf("<source network='%s'/>", xmlEscape(*req.Network))
-		if c.bridgeExists(*req.Network) {
-			newSrc = fmt.Sprintf("<source bridge='%s'/>", xmlEscape(*req.Network))
-		}
-		srcRe := regexp.MustCompile(`<source\s+(network|bridge)='[^']*'\s*/>`)
-		if srcRe.MatchString(updated) {
-			updated = srcRe.ReplaceAllString(updated, newSrc)
-		} else {
-			return fmt.Errorf("no source element found on the interface")
+		var rerr error
+		updated, rerr = c.rewriteInterfaceSource(updated, *req.Network)
+		if rerr != nil {
+			return rerr
 		}
 	}
 

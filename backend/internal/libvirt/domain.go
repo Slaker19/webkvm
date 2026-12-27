@@ -234,18 +234,24 @@ func (c *Connector) CreateDomain(req models.CreateVMRequest) (models.VM, error) 
 		return models.VM{}, err
 	}
 
-	// WebKVM v2.4 (Proxmox-style): KVM always attaches to a REAL OS-level
-	// Linux bridge (vmbr0, vmbr1, …). A provided network must be an existing
-	// host bridge; an empty selection lands on the main bridge. Never a
-	// libvirt virtual/NAT network.
-	if req.Network != "" && !c.bridgeExists(req.Network) {
-		return models.VM{}, fmt.Errorf("network %q is not a host Linux bridge; WebKVM only uses real bridges (vmbr0, vmbr1, …)", req.Network)
+	// Attach through whichever native network exists: a host Linux bridge,
+	// a libvirt network or a physical interface (macvtap/direct). An empty
+	// selection still lands on the host's main bridge.
+	netKind := c.resolveNetworkKind(req.Network)
+	if req.Network != "" && netKind == "" {
+		return models.VM{}, fmt.Errorf("network %q is not a host Linux bridge, libvirt network or physical interface", req.Network)
 	}
-	if req.Network == "" && mainBridge() == "" {
+	if req.Network == "" && netKind == "" {
 		return models.VM{}, errNoPhysicalBridge
 	}
-	if err := c.vlanWorks(cmp.Or(req.Network, mainBridge()), req.VLANTag); err != nil {
-		return models.VM{}, err
+	selectedNet := req.Network
+	if selectedNet == "" {
+		selectedNet = mainBridge()
+	}
+	if netKind == "bridge" {
+		if err := c.vlanWorks(selectedNet, req.VLANTag); err != nil {
+			return models.VM{}, err
+		}
 	}
 
 	isoXML := ""
@@ -458,11 +464,9 @@ func (c *Connector) CreateDomain(req models.CreateVMRequest) (models.VM, error) 
 		memoryXML += fmt.Sprintf("\n  <currentMemory unit='MiB'>%d</currentMemory>", req.RAMMB)
 	}
 
-	ifaceXML := interfaceXMLWithVLAN(req.Network, networkModel, req.VLANTag)
-	if c.isRemote() && req.Network != "" {
-		// bridgeExists already validated it on the remote host; the local
-		// /sys check in interfaceXMLWithVLAN would replace it with ours.
-		ifaceXML = interfaceXMLForBridge(req.Network, networkModel, req.VLANTag)
+	ifaceXML, err := c.interfaceXMLFor(req.Network, networkModel, req.VLANTag)
+	if err != nil {
+		return models.VM{}, err
 	}
 	xmlConfig := buildDomainXML(req.Name, uuidStr, title, memoryXML, req.VCPUs, iothreadsXML, cputuneXML, osXML, featuresXML, cpuXML, controllerXML, diskDriverAttrs, diskFullPath, targetDev, diskBus, isoXML, virtioISOXML, ifaceXML, serialXML, graphicsXML, videoXML, devicesExtra)
 
@@ -809,14 +813,13 @@ func (c *Connector) UpdateDomain(id string, req models.UpdateVMRequest) (models.
 		xmlDesc = regexp.MustCompile(`<boot dev='[^']*'/>`).ReplaceAllString(xmlDesc, bootDeviceAttr(*req.BootOrder))
 	}
 	if req.Network != nil {
-		// Rewrite the interface <source> element: a host Linux bridge
-		// becomes <source bridge='…'/>, anything else stays a libvirt
-		// <source network='…'/>.
-		newSrc := fmt.Sprintf("<source network='%s'/>", xmlEscape(*req.Network))
-		if c.bridgeExists(*req.Network) {
-			newSrc = fmt.Sprintf("<source bridge='%s'/>", xmlEscape(*req.Network))
+		if loc := ifaceBlockRE.FindStringIndex(xmlDesc); loc != nil {
+			rewritten, rerr := c.rewriteInterfaceSource(xmlDesc[loc[0]:loc[1]], *req.Network)
+			if rerr != nil {
+				return models.VM{}, rerr
+			}
+			xmlDesc = xmlDesc[:loc[0]] + rewritten + xmlDesc[loc[1]:]
 		}
-		xmlDesc = regexp.MustCompile(`<source (network|bridge)='[^']*'/>`).ReplaceAllString(xmlDesc, newSrc)
 	}
 	if req.NetworkModel != nil {
 		if err := validateNetworkModel(*req.NetworkModel); err != nil {

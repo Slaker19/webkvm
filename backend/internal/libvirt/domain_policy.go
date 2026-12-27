@@ -676,8 +676,8 @@ func validateDisk(d *xnode, pol DomainPolicy) error {
 }
 
 func validateInterface(i *xnode) error {
-	if t := mustAttr(i, "type"); t != "bridge" && t != "network" {
-		return fmt.Errorf("<interface type=%q> is not allowed (only bridge or network)", t)
+	if t := mustAttr(i, "type"); t != "bridge" && t != "network" && t != "direct" {
+		return fmt.Errorf("<interface type=%q> is not allowed (only bridge, network or direct)", t)
 	}
 	kept := i.Kids[:0]
 	for _, k := range i.Kids {

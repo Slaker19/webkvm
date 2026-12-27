@@ -394,14 +394,73 @@ func interfaceXMLWithVLAN(net, model string, vlanTag *int) string {
 }
 
 func interfaceXMLBlock(net, model string, vlanTag *int) string {
+	return interfaceXMLBlockKind("bridge", net, model, "", vlanTag)
+}
+
+func interfaceXMLBlockKind(kind, net, model, mode string, vlanTag *int) string {
 	var vlanBlock string
 	if vlanTag != nil && *vlanTag > 0 && *vlanTag <= 4094 {
 		vlanBlock = fmt.Sprintf("\n      <vlan><tag id='%d'/></vlan>", *vlanTag)
 	}
-	return fmt.Sprintf(`<interface type='bridge'>
-      <source bridge='%s'/>%s
+	var src string
+	switch kind {
+	case "network":
+		src = fmt.Sprintf("<source network='%s'/>", xmlEscape(net))
+	case "direct":
+		if mode == "" || mode == "bridge" {
+			mode = "bridge"
+		}
+		src = fmt.Sprintf("<source dev='%s' mode='%s'/>", xmlEscape(net), xmlEscape(mode))
+	default:
+		src = fmt.Sprintf("<source bridge='%s'/>", xmlEscape(net))
+	}
+	return fmt.Sprintf(`<interface type='%s'>
+      %s%s
       <model type='%s'/>
-    </interface>`, xmlEscape(net), vlanBlock, xmlEscape(model))
+    </interface>`, xmlEscape(kind), src, vlanBlock, xmlEscape(model))
+}
+
+// resolveNetworkKind tells how a selected network name attaches natively:
+// "bridge" (host Linux bridge), "network" (libvirt network), "direct"
+// (physical/bond NIC through macvtap) or "" when it is none of them.
+func (c *Connector) resolveNetworkKind(name string) string {
+	if name == "" {
+		if mainBridge() != "" {
+			return "bridge"
+		}
+		return ""
+	}
+	if c.bridgeExists(name) {
+		return "bridge"
+	}
+	if c.libvirtNetworkName(name) {
+		return "network"
+	}
+	if isPhysicalOrBondInterface(name) {
+		return "direct"
+	}
+	return ""
+}
+
+// interfaceXMLFor renders the guest NIC for any native network kind. When
+// net is empty the host's main bridge is used; an unknown explicit name
+// fails instead of silently falling back to another network.
+func (c *Connector) interfaceXMLFor(net, model string, vlanTag *int) (string, error) {
+	kind := c.resolveNetworkKind(net)
+	if kind == "" {
+		if net == "" {
+			return "", errNoPhysicalBridge
+		}
+		return "", fmt.Errorf("network %q is not a host Linux bridge, libvirt network or physical interface", net)
+	}
+	if net == "" {
+		net = mainBridge()
+	}
+	mode := ""
+	if kind == "direct" {
+		mode = "bridge"
+	}
+	return interfaceXMLBlockKind(kind, net, model, mode, vlanTag), nil
 }
 
 func attrValue(xml, attr string) string {
@@ -655,49 +714,89 @@ func (c *Connector) parseDisksFiltered(xmlDesc string, disksOnly bool) []models.
 }
 
 func parseNetworks(xmlDesc string) []models.NetIface {
+	type xmlNetIface struct {
+		Type string `xml:"type,attr"`
+		MAC  struct {
+			Address string `xml:"address,attr"`
+		} `xml:"mac"`
+		Source struct {
+			Network string `xml:"network,attr"`
+			Bridge  string `xml:"bridge,attr"`
+			Dev     string `xml:"dev,attr"`
+			Mode    string `xml:"mode,attr"`
+		} `xml:"source"`
+		Model struct {
+			Type string `xml:"type,attr"`
+		} `xml:"model"`
+		VLAN struct {
+			Tags []struct {
+				ID int `xml:"id,attr"`
+			} `xml:"tag"`
+		} `xml:"vlan"`
+		Link struct {
+			State string `xml:"state,attr"`
+		} `xml:"link"`
+	}
 	ifaces := make([]models.NetIface, 0)
-	// Use [\s\S]*? to match multiline XML (Go regex default is DOTALL=false)
-	re := regexp.MustCompile(`<interface\b([^>]*)>[\s\S]*?</interface>`)
-	matches := re.FindAllString(xmlDesc, -1)
-	for _, i := range matches {
+	blockRe := regexp.MustCompile(`<interface\b[^>]*>([\s\S]*?)</interface>`)
+	openRe := regexp.MustCompile(`<interface\b[^>]*>`)
+	for _, block := range blockRe.FindAllString(xmlDesc, -1) {
+		open := openRe.FindString(block)
+		var x xmlNetIface
+		if err := xml.Unmarshal([]byte(block), &x); err != nil {
+			continue
+		}
 		iface := models.NetIface{
-			Type:    attrValue(i, "type"),
-			MAC:     attrValue(i, "address"),
-			Model:   attrValue(i, "type"),
-			Network: attrValue(i, "network"),
-			Source:  attrValue(i, "bridge"),
+			Type:    x.Type,
+			MAC:     x.MAC.Address,
+			Model:   x.Model.Type,
+			Mode:    x.Source.Mode,
+			Network: x.Source.Network,
+			Source:  x.Source.Bridge,
 		}
-		// also check <source network='xxx'>
-		if iface.Network == "" {
-			iface.Network = extractTagAttr(i, "network")
+		if iface.Type == "" {
+			iface.Type = extractTagAttr(open, "type")
 		}
-		if iface.Source == "" {
-			iface.Source = extractTagAttr(i, "bridge")
+		if iface.MAC == "" {
+			iface.MAC = extractTagAttr(open, "address")
 		}
-		// A bridge-attached interface has no <source network='...'>, only
-		// <source bridge='...'>. The UI's network label reads Network, so
-		// without this a VM attached to br0 is displayed as the libvirt
-		// "default" network.
+		switch x.Type {
+		case "direct":
+			if iface.Source == "" {
+				iface.Source = x.Source.Dev
+			}
+			if iface.Network == "" {
+				iface.Network = x.Source.Dev
+			}
+		case "network":
+			if iface.Source == "" {
+				iface.Source = x.Source.Network
+			}
+		default: // bridge (and legacy entries without a type)
+			if iface.Source == "" {
+				iface.Source = x.Source.Network
+			}
+			if iface.Network == "" {
+				iface.Network = iface.Source
+			}
+		}
 		if iface.Network == "" {
 			iface.Network = iface.Source
 		}
-		// model from <model type='xxx'>
-		modelRe := regexp.MustCompile(`<model\b[^>]*type='([^']+)'`)
-		mm := modelRe.FindStringSubmatch(i)
-		if len(mm) > 1 {
-			iface.Model = mm[1]
+		if iface.Source == "" {
+			iface.Source = iface.Network
 		}
-		// vlan from <vlan><tag id='X'/>
-		vlanRe := regexp.MustCompile(`<vlan>\s*<tag\s+id='(\d+)'`)
-		if vm := vlanRe.FindStringSubmatch(i); len(vm) > 1 {
-			if tagVal, err := strconv.Atoi(vm[1]); err == nil {
-				iface.VLANTag = &tagVal
+		if iface.Type == "" {
+			if iface.Source != "" {
+				iface.Type = "bridge"
 			}
 		}
-		// link state from <link state='up|down'/>
-		linkRe := regexp.MustCompile(`<link\b[^>]*state='([^']+)'`)
-		if lm := linkRe.FindStringSubmatch(i); len(lm) > 1 {
-			iface.LinkState = lm[1]
+		if len(x.VLAN.Tags) > 0 && x.VLAN.Tags[0].ID > 0 {
+			tag := x.VLAN.Tags[0].ID
+			iface.VLANTag = &tag
+		}
+		if x.Link.State != "" {
+			iface.LinkState = x.Link.State
 		} else {
 			iface.LinkState = "up"
 		}

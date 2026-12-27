@@ -27,6 +27,30 @@ func incusBridgedNIC(name, parent string, vlan *int) map[string]string {
 	return device
 }
 
+// incusNICForNetwork builds the native NIC device for a selected network:
+// a bridge NIC (host/Linux or managed Incus bridge) or a macvlan NIC when
+// the selected Incus network is of type macvlan.
+func (b *IncusBackend) incusNICForNetwork(name, nicName string, vlan *int) (map[string]string, error) {
+	if name != "" && b.client != nil {
+		if n, _, err := b.client.GetNetwork(name); err == nil && n != nil && n.Type == "macvlan" {
+			parent := strings.TrimSpace(n.Config["parent"])
+			if parent == "" {
+				return nil, fmt.Errorf("Incus macvlan network %q has no parent interface", name)
+			}
+			dev := map[string]string{"type": "nic", "nictype": "macvlan", "parent": parent, "name": nicName}
+			if vlan != nil && *vlan > 0 {
+				dev["vlan"] = strconv.Itoa(*vlan)
+			}
+			return dev, nil
+		}
+	}
+	bridge, err := b.bridgeForNetwork(name)
+	if err != nil {
+		return nil, err
+	}
+	return incusBridgedNIC(nicName, bridge, vlan), nil
+}
+
 func (b *IncusBackend) AttachDisk(id string, req models.AttachDiskRequest) error {
 	if req.SharedMediaOnly {
 		return fmt.Errorf("%w: shared ISO media requires a read-only CD-ROM", compute.ErrInvalidInput)
@@ -175,16 +199,19 @@ func (b *IncusBackend) ResizeDomainDisk(ctx context.Context, id, target string, 
 }
 
 func (b *IncusBackend) AttachNetworkIface(id string, req models.AttachNetRequest) error {
-	bridge, err := b.bridgeForNetwork(req.Network)
-	if err != nil {
-		return err
+	if b.client == nil {
+		return compute.ErrNotImplemented
 	}
 	inst, etag, err := b.client.GetInstance(id)
 	if err != nil {
 		return err
 	}
 	nicName := nextNicName(inst.Devices)
-	inst.Devices[nicName] = incusBridgedNIC(nicName, bridge, req.VLANTag)
+	dev, err := b.incusNICForNetwork(req.Network, nicName, req.VLANTag)
+	if err != nil {
+		return err
+	}
+	inst.Devices[nicName] = dev
 	inst.Config["user.network-config"] = lxdNetworkConfig(inst.Devices, nil)
 	if err := b.updateInstance(id, api.InstancePut{
 		Config:      inst.Config,
@@ -314,11 +341,17 @@ func (b *IncusBackend) UpdateNetworkIface(id, oldMAC string, req models.UpdateNe
 		needsUpdate = true
 	}
 	if req.Network != nil && *req.Network != "" {
-		bridge, err := b.bridgeForNetwork(*req.Network)
+		dev, err := b.incusNICForNetwork(*req.Network, devName, req.VLANTag)
 		if err != nil {
 			return err
 		}
-		inst.Devices[devName]["parent"] = bridge
+		delete(inst.Devices[devName], "network")
+		for k, v := range dev {
+			if k == "type" || k == "name" {
+				continue
+			}
+			inst.Devices[devName][k] = v
+		}
 		needsUpdate = true
 	}
 

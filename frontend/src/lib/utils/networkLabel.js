@@ -44,12 +44,15 @@ export function networkLabelFor(ident, networks) {
  */
 export function preselectNetwork(nets, { allowIncus = false } = {}) {
   if (!Array.isArray(nets)) return '';
-  const virt = /^(virbr|lxdbr|lxcbr|incusbr|docker|br-)/;
+  const virt = /^(virbr|lxdbr|lxcbr|incusbr|docker0)/;
+  const isVirt = (v) => virt.test(v || '') || /^br-[0-9a-f]{12}$/.test(v || '');
   const named = nets.filter((n) => n && typeof n.name === 'string');
-  const physical = (n) => !virt.test(n.name) && !virt.test(n.bridge || '');
+  const physical = (n) => !isVirt(n.name) && !isVirt(n.bridge || '') && n.type !== 'direct';
+  const notExternal = (n) => !n.external;
   const hit =
-    named.find((n) => n.name === 'vmbr0' || n.bridge === 'vmbr0') ||
-    named.find((n) => n.name === 'br0' || n.bridge === 'br0') ||
+    named.find((n) => (n.name === 'vmbr0' || n.bridge === 'vmbr0') && physical(n)) ||
+    named.find((n) => (n.name === 'br0' || n.bridge === 'br0') && physical(n)) ||
+    named.find((n) => n.bridge && physical(n) && notExternal(n)) ||
     named.find((n) => n.bridge && physical(n)) ||
     named.find((n) => n.forward === 'bridge' && physical(n)) ||
     (allowIncus
@@ -59,7 +62,7 @@ export function preselectNetwork(nets, { allowIncus = false } = {}) {
 }
 
 // Virtual bridges that never put a VM on the LAN by themselves.
-const VIRTUAL_BRIDGE_RE = /^(virbr|lxdbr|lxcbr|incusbr|docker|br-)/;
+const VIRTUAL_BRIDGE_RE = /^(virbr|lxdbr|lxcbr|incusbr|docker0|br-[0-9a-f]{12}$)/;
 // Incus/LXD bridges look like NAT to libvirt but belong to another daemon:
 // calling them "libvirt networks" sends the operator to the wrong place.
 const INCUS_BRIDGE_RE = /^(incusbr|lxdbr)/;
@@ -73,11 +76,12 @@ const INCUS_BRIDGE_RE = /^(incusbr|lxdbr)/;
  */
 export function networkKind(net) {
   const name = String(net?.bridge || net?.name || '');
-  if (INCUS_BRIDGE_RE.test(name) || INCUS_BRIDGE_RE.test(String(net?.name || ''))) return 'incus';
+  if (net?.backend === 'incus' || INCUS_BRIDGE_RE.test(name) || INCUS_BRIDGE_RE.test(String(net?.name || ''))) return 'incus';
   const kind = String(net?.kind || net?.forward || net?.mode || '').toLowerCase();
   if (kind === 'isolated') return 'isolated';
   if (kind === 'nat' || kind === 'route') return 'nat';
   if (kind === 'direct' || kind === 'bridge') return 'host';
+  if (net?.type === 'network' || net?.backend === 'libvirt') return 'nat';
   const dev = net?.bridge || net?.name || '';
   return VIRTUAL_BRIDGE_RE.test(dev) || VIRTUAL_BRIDGE_RE.test(net?.name || '') ? 'nat' : 'host';
 }

@@ -854,6 +854,7 @@ func main() {
 		netStore = nil
 	}
 	libvirt.SetNetStore(netStore)
+	incus.SetNetStore(netStore)
 	libvirt.SetNATChecker(firewall.HasNATRuleForBridge)
 	if fwMgr != nil {
 		libvirt.SetFirewallReapply(func() error {
@@ -866,7 +867,9 @@ func main() {
 				libvirt.AdoptInstallerNetwork()
 				var out []firewall.NATBridge
 				for _, rec := range netStore.All() {
-					if rec.Kind == "nat" && rec.CIDR != "" {
+					// Only host Linux bridges get WebKVM's nftables NAT;
+					// libvirt/Incus networks handle their own NAT.
+					if rec.Kind == "nat" && rec.CIDR != "" && (rec.Backend == "" || rec.Backend == "linux") {
 						out = append(out, firewall.NATBridge{Name: rec.Name, CIDR: rec.CIDR})
 					}
 				}

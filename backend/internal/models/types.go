@@ -696,8 +696,9 @@ type NetIface struct {
 	MAC       string `json:"mac"`
 	Network   string `json:"network"`
 	Model     string `json:"model"`
-	Type      string `json:"type"` // network, bridge
+	Type      string `json:"type"` // network, bridge, direct
 	Source    string `json:"source,omitempty"`
+	Mode      string `json:"mode,omitempty"` // direct only: bridge, private, vepa, passthrough
 	VLANTag   *int   `json:"vlan_tag,omitempty"`
 	LinkState string `json:"link_state,omitempty"` // "up" or "down"
 	// IPs holds only THIS interface's own IPv4 addresses (matched by
@@ -920,6 +921,16 @@ type Network struct {
 	Kind    string `json:"kind"` // "nat" | "isolated" | "direct"
 	Forward string `json:"forward"`
 	Bridge  string `json:"bridge"`
+	// Backend is where the network lives natively: "linux" (host
+	// bridge), "libvirt" (libvirt network) or "incus" (Incus network).
+	Backend string `json:"backend,omitempty"`
+	// Type is the native interface kind: "bridge" or "network" (and
+	// "direct" for macvlan/macvtap networks).
+	Type string `json:"type,omitempty"`
+	// External marks a network WebKVM did not create: discovered from
+	// the host, libvirt or Incus, usable by guests but never edited,
+	// stopped or deleted from the panel.
+	External bool `json:"external,omitempty"`
 	// Interface is the physical/wireless host NIC enslaved into a
 	// "direct" bridge, e.g. "eth0". Empty for "nat"/"isolated".
 	Interface string   `json:"interface,omitempty"`
@@ -956,7 +967,11 @@ type DHCPReservation struct {
 
 type CreateNetworkRequest struct {
 	Name string `json:"name"`
-	Kind string `json:"kind"` // "nat" | "isolated" | "direct"; falls back to Forward when empty
+	Kind string `json:"kind"` // "nat" | "isolated" | "direct" | "l2"; falls back to Forward when empty
+	// Backend selects the native owner: "" / "linux" creates a host
+	// bridge (default), "libvirt" defines a libvirt network, "incus"
+	// creates an Incus network.
+	Backend string `json:"backend,omitempty"`
 	// Forward is a deprecated alias for Kind ("" / "bridge" == "isolated").
 	Forward string `json:"forward"`
 	CIDR    string `json:"cidr"`              // required for "nat"/"isolated", optional for "direct"

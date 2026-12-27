@@ -337,7 +337,7 @@ func stoppedBridges() []string {
 
 // stoppedNetwork is the view of a network that has no bridge now.
 func stoppedNetwork(name string) models.Network {
-	n := models.Network{Name: name, Kind: "isolated", Bridge: name, Autostart: startsAtBoot(name)}
+	n := models.Network{Name: name, Kind: "isolated", Bridge: name, Backend: "linux", Type: "bridge", Autostart: startsAtBoot(name)}
 	if netStoreVar != nil {
 		if rec, ok := netStoreVar.Get(name); ok {
 			n.Kind, n.Interface, n.CIDR, n.Gateway = rec.Kind, rec.Interface, rec.CIDR, rec.Gateway
@@ -347,6 +347,7 @@ func stoppedNetwork(name string) models.Network {
 		}
 	}
 	n.Forward = n.Kind
+	markOwnership(&n)
 	return n
 }
 

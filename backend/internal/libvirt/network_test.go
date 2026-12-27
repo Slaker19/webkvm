@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"webkvm/internal/models"
+	"webkvm/internal/netstore"
 )
 
 // WebKVM uses ONE network model — real OS-level Linux bridges (vmbr0,
@@ -21,13 +22,13 @@ import (
 // OS-level bridge creation. Virtual/NAT prefixes and unsafe names are
 // rejected outright.
 func TestValidBridgeName(t *testing.T) {
-	for _, good := range []string{"vmbr0", "vmbr1", "vmbr2", "br0", "br1", "lan0", "my-bridge", "webkvm_lan"} {
+	for _, good := range []string{"vmbr0", "vmbr1", "vmbr2", "br0", "br1", "br-lan", "br-foo", "lan0", "my-bridge", "webkvm_lan"} {
 		if !validBridgeName(good) {
 			t.Errorf("validBridgeName(%q) = false, want true", good)
 		}
 	}
 	for _, bad := range []string{
-		"", "lo", "virbr0", "lxdbr0", "lxcbr1", "docker0", "br-foo",
+		"", "lo", "virbr0", "lxdbr0", "lxcbr1", "docker0",
 		"has space", "tab\there", "../evil", "net/eth0", "a\\b",
 	} {
 		if validBridgeName(bad) {
@@ -287,5 +288,79 @@ func TestBridgeUpFollowsTheKernel(t *testing.T) {
 	}
 	if bridgeUp("wk-missing0") {
 		t.Error("an interface that does not exist is up")
+	}
+}
+
+func TestParseNetworksDirect(t *testing.T) {
+	xmlDesc := `<domain><devices>
+  <interface type='direct'>
+    <mac address='52:54:00:6b:a7:51'/>
+    <source dev='eth0' mode='bridge'/>
+    <model type='e1000e'/>
+  </interface>
+  <interface type='network'>
+    <mac address='52:54:00:aa:bb:cc'/>
+    <source network='default'/>
+    <model type='virtio'/>
+  </interface>
+</devices></domain>`
+	ifaces := parseNetworks(xmlDesc)
+	if len(ifaces) != 2 {
+		t.Fatalf("expected 2 interfaces, got %d", len(ifaces))
+	}
+	d := ifaces[0]
+	if d.Type != "direct" || d.Source != "eth0" || d.Network != "eth0" || d.Mode != "bridge" || d.Model != "e1000e" || d.MAC != "52:54:00:6b:a7:51" {
+		t.Errorf("direct iface parsed wrong: %+v", d)
+	}
+	n := ifaces[1]
+	if n.Type != "network" || n.Network != "default" || n.Source != "default" {
+		t.Errorf("network iface parsed wrong: %+v", n)
+	}
+}
+
+func TestInterfaceXMLBlockKind(t *testing.T) {
+	out := interfaceXMLBlockKind("network", "default", "virtio", "", nil)
+	if !strings.Contains(out, "<interface type='network'>") || !strings.Contains(out, "<source network='default'/>") {
+		t.Errorf("network XML wrong:\n%s", out)
+	}
+	out = interfaceXMLBlockKind("direct", "eth0", "e1000e", "bridge", nil)
+	if !strings.Contains(out, "<interface type='direct'>") || !strings.Contains(out, "<source dev='eth0' mode='bridge'/>") {
+		t.Errorf("direct XML wrong:\n%s", out)
+	}
+}
+
+func TestResolveKindL2(t *testing.T) {
+	if got := resolveKind(models.CreateNetworkRequest{Kind: "l2"}); got != "isolated" {
+		t.Errorf("l2 kind = %q, want isolated", got)
+	}
+}
+
+func TestOwnershipMarksExternalNetworks(t *testing.T) {
+	store, err := netstore.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := netStoreVar
+	SetNetStore(store)
+	defer SetNetStore(prev)
+	_ = store.Save(netstore.Record{Name: "wk0", Kind: "isolated", Backend: "linux"})
+	_ = store.Save(netstore.Record{Name: "lib1", Kind: "nat", Backend: "libvirt"})
+	owned := models.Network{Name: "wk0", Backend: "linux", Type: "bridge"}
+	markOwnership(&owned)
+	if owned.External || owned.Protected {
+		t.Errorf("owned bridge marked external: %+v", owned)
+	}
+	ext := models.Network{Name: "br-lan", Backend: "linux", Type: "bridge"}
+	markOwnership(&ext)
+	if !ext.External || !ext.Protected {
+		t.Errorf("discovered bridge not external: %+v", ext)
+	}
+	if !IsManagedNetwork("br-lan") || IsManagedNetwork("wk0") {
+		t.Errorf("IsManagedNetwork ownership wrong")
+	}
+	lib := models.Network{Name: "lib1", Backend: "libvirt", Type: "network"}
+	markOwnership(&lib)
+	if lib.External {
+		t.Errorf("WebKVM-created libvirt network marked external: %+v", lib)
 	}
 }

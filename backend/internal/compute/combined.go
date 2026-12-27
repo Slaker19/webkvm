@@ -471,16 +471,65 @@ func (c *Combined) ListNetworks() ([]models.Network, error) {
 			primaryNets = append(primaryNets, secNets...)
 		}
 	}
-	seen := make(map[string]bool, len(primaryNets))
+	idx := make(map[string]int, len(primaryNets))
 	deduped := make([]models.Network, 0, len(primaryNets))
 	for _, n := range primaryNets {
-		if seen[n.Name] {
+		if i, ok := idx[n.Name]; ok {
+			// The same bridge appears in both backends (Incus lists host
+			// bridges as unmanaged). Prefer the entry WebKVM owns.
+			if deduped[i].External && !n.External {
+				deduped[i] = n
+			}
 			continue
 		}
-		seen[n.Name] = true
+		idx[n.Name] = len(deduped)
 		deduped = append(deduped, n)
 	}
 	return deduped, nil
+}
+
+// CreateNetwork creates host/Linux bridges and libvirt networks on the
+// primary backend, or delegates to Incus when req.Backend == "incus".
+func (c *Combined) CreateNetwork(req models.CreateNetworkRequest) (models.Network, error) {
+	if strings.EqualFold(strings.TrimSpace(req.Backend), "incus") {
+		if c.secondary == nil {
+			return models.Network{}, ErrNotImplemented
+		}
+		return c.secondary.CreateNetwork(req)
+	}
+	return c.Backend.CreateNetwork(req)
+}
+
+func (c *Combined) UpdateNetwork(name string, req models.UpdateNetworkRequest) (models.Network, error) {
+	net, err := c.Backend.UpdateNetwork(name, req)
+	if err != nil && errors.Is(err, ErrNetworkNotFound) && c.secondary != nil {
+		return c.secondary.UpdateNetwork(name, req)
+	}
+	return net, err
+}
+
+func (c *Combined) DeleteNetwork(id string) error {
+	err := c.Backend.DeleteNetwork(id)
+	if err != nil && errors.Is(err, ErrNetworkNotFound) && c.secondary != nil {
+		return c.secondary.DeleteNetwork(id)
+	}
+	return err
+}
+
+func (c *Combined) StartNetwork(name string) (models.Network, error) {
+	net, err := c.Backend.StartNetwork(name)
+	if err != nil && errors.Is(err, ErrNetworkNotFound) && c.secondary != nil {
+		return c.secondary.StartNetwork(name)
+	}
+	return net, err
+}
+
+func (c *Combined) StopNetwork(name string) (models.Network, error) {
+	net, err := c.Backend.StopNetwork(name)
+	if err != nil && errors.Is(err, ErrNetworkNotFound) && c.secondary != nil {
+		return c.secondary.StopNetwork(name)
+	}
+	return net, err
 }
 
 func (c *Combined) NetworkLeases(name string) ([]models.DHCPLease, error) {

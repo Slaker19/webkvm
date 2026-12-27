@@ -35,11 +35,11 @@ func TestConnectorIsRemote(t *testing.T) {
 
 func TestNetworkFromLibvirtXML(t *testing.T) {
 	n, ok := networkFromLibvirtXML(`<network><name>default</name><forward mode='nat'/><bridge name='virbr0' stp='on' delay='0'/><ip address='192.168.122.1' netmask='255.255.255.0'><dhcp><range start='192.168.122.2' end='192.168.122.254'/></dhcp></ip></network>`, true, true)
-	if !ok || n.Name != "virbr0" || n.Bridge != "virbr0" || n.Kind != "nat" || n.CIDR != "192.168.122.1/24" || !n.DHCP || !n.Active || !n.Autostart {
+	if !ok || n.Name != "default" || n.Bridge != "virbr0" || n.Backend != "libvirt" || n.Type != "network" || n.Kind != "nat" || n.CIDR != "192.168.122.1/24" || !n.DHCP || !n.Active || !n.Autostart || !n.External || !n.Protected {
 		t.Fatalf("got %+v ok=%v", n, ok)
 	}
 	n, ok = networkFromLibvirtXML(`<network><name>iso</name><bridge name='virbr5'/></network>`, false, false)
-	if !ok || n.Kind != "isolated" || n.Active {
+	if !ok || n.Name != "iso" || n.Bridge != "virbr5" || n.Kind != "isolated" || n.Active {
 		t.Fatalf("isolated: %+v", n)
 	}
 	if _, ok := networkFromLibvirtXML(`<network><name>x</name><forward mode='bridge'/></network>`, true, true); ok {

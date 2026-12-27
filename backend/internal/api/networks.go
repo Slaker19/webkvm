@@ -36,7 +36,7 @@ func validateNetworkName(name string) error {
 	if name == "." || name == ".." {
 		return fmt.Errorf("invalid network name %q", name)
 	}
-	for _, p := range []string{"virbr", "lxdbr", "lxcbr", "incusbr", "docker", "br-"} {
+	for _, p := range []string{"virbr", "lxdbr", "lxcbr", "incusbr", "docker"} {
 		if strings.HasPrefix(name, p) {
 			return fmt.Errorf("invalid network name %q: reserved prefix %q", name, p)
 		}
@@ -98,6 +98,12 @@ func (h *Handler) CreateNetwork(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	switch strings.ToLower(strings.TrimSpace(req.Backend)) {
+	case "", "linux", "libvirt", "incus":
+	default:
+		jsonErr(w, http.StatusBadRequest, fmt.Sprintf("invalid backend %q (must be linux, libvirt or incus)", req.Backend))
+		return
+	}
 	// Fail fast with 400 on malformed CIDR instead of a 500 from the
 	// libvirt layer after partial work.
 	if err := validateNetworkCIDR(req.CIDR); err != nil {
@@ -146,6 +152,10 @@ func (h *Handler) UpdateNetwork(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "id")
 	if name == "" {
 		jsonErr(w, http.StatusBadRequest, "name is required")
+		return
+	}
+	if h.networkExternal(name) {
+		jsonErr(w, http.StatusForbidden, fmt.Sprintf("network %q is external (not created by WebKVM) and cannot be modified from the panel", name))
 		return
 	}
 	var req models.UpdateNetworkRequest
@@ -202,6 +212,10 @@ func (h *Handler) DeleteNetwork(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusForbidden, fmt.Sprintf("network %q holds the address of this host, so it cannot be deleted from here: the host would be left without network", id))
 		return
 	}
+	if h.networkExternal(id) {
+		jsonErr(w, http.StatusForbidden, fmt.Sprintf("network %q is external (not created by WebKVM) and cannot be deleted from the panel", id))
+		return
+	}
 	if err := h.compute.DeleteNetwork(id); err != nil {
 		// A bridge still carrying a live VM/container tap is an expected,
 		// caller-actionable guard (detach the interface first), not a
@@ -222,6 +236,22 @@ func (h *Handler) DeleteNetwork(w http.ResponseWriter, r *http.Request) {
 	jsonResp(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
+// networkExternal reports whether the current inventory marks name as
+// discovered (not created by WebKVM). Such networks are listed/usable but
+// never edited, stopped or deleted from the panel.
+func (h *Handler) networkExternal(name string) bool {
+	nets, err := h.compute.ListNetworks()
+	if err != nil {
+		return false
+	}
+	for _, n := range nets {
+		if n.Name == name {
+			return n.External
+		}
+	}
+	return false
+}
+
 func (h *Handler) checkNetworkAccess(r *http.Request, network string) error {
 	user, role, _ := audit.FromRequest(r)
 	if role == models.RoleAdmin || user == "" {
@@ -238,6 +268,10 @@ func (h *Handler) StartNetwork(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if err := h.checkNetworkAccess(r, id); err != nil {
 		jsonErr(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if h.networkExternal(id) {
+		jsonErr(w, http.StatusForbidden, fmt.Sprintf("network %q is external (not created by WebKVM) and cannot be started from the panel", id))
 		return
 	}
 	net, err := h.compute.StartNetwork(id)
@@ -257,6 +291,10 @@ func (h *Handler) StopNetwork(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if err := h.checkNetworkAccess(r, id); err != nil {
 		jsonErr(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if h.networkExternal(id) {
+		jsonErr(w, http.StatusForbidden, fmt.Sprintf("network %q is external (not created by WebKVM) and cannot be stopped from the panel", id))
 		return
 	}
 	net, err := h.compute.StopNetwork(id)
