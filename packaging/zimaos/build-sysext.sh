@@ -8,6 +8,19 @@ STAGE="$W/stage"
 PATCHELF="$W/tools/usr/bin/patchelf"
 OUT="$W/webkvm_incus.raw"
 
+# Expected workspace layout:
+#   $EXT/   unpacked Incus 6.0.5-8 and dependency .debs PLUS the `apparmor` package
+#           matching the bundled `libapparmor1` (validated with
+#           apparmor/libapparmor1 5.0.2-0ubuntu1~26.04.1 from Ubuntu 26.04).
+#   $PATCHELF  patchelf binary used to point ELF binaries/libs at our private libdir.
+# Ship the matching `apparmor` copyright file inside webkvm-incus-notices.tar.gz.
+for f in "$PATCHELF" "$EXT/usr/sbin/apparmor_parser" "$EXT/usr/libexec/incus/incusd"; do
+  if [ ! -e "$f" ]; then
+    echo "build-sysext: missing required input $f (prepare extract/ and tools/ first; see header)" >&2
+    exit 1
+  fi
+done
+
 rm -rf "$STAGE" "$OUT"
 rm -f "$W/SHA256SUMS"
 mkdir -p \
@@ -34,6 +47,9 @@ cp -a "$EXT/usr/bin/newuidmap" "$STAGE/usr/lib/webkvm-incus/bin/newuidmap"
 cp -a "$EXT/usr/bin/newgidmap" "$STAGE/usr/lib/webkvm-incus/bin/newgidmap"
 cp -a "$EXT/usr/sbin/nft" "$STAGE/usr/lib/webkvm-incus/bin/nft"
 cp -a "$EXT/usr/sbin/init.lxc" "$STAGE/usr/lib/webkvm-incus/bin/init.lxc"
+# Bundle apparmor_parser (5.x) so profiles from Incus 6 work even on hosts
+# shipping AppArmor 3.x parsers (e.g. ZimaOS 1.5.x).
+cp -a "$EXT/usr/sbin/apparmor_parser" "$STAGE/usr/lib/webkvm-incus/bin/apparmor_parser"
 cp -a "$EXT/usr/libexec/lxc/lxc-monitord" "$STAGE/usr/libexec/lxc/lxc-monitord"
 cp -a "$EXT/usr/libexec/lxc/lxc-user-nic" "$STAGE/usr/libexec/lxc/lxc-user-nic"
 cp -a "$EXT/usr/libexec/lxc/hooks/unmount-namespace" "$STAGE/usr/libexec/lxc/hooks/unmount-namespace"
@@ -83,6 +99,7 @@ targets = [
     os.path.join(stage, 'usr/lib/webkvm-incus/bin/newgidmap'),
     os.path.join(stage, 'usr/lib/webkvm-incus/bin/nft'),
     os.path.join(stage, 'usr/lib/webkvm-incus/bin/init.lxc'),
+    os.path.join(stage, 'usr/lib/webkvm-incus/bin/apparmor_parser'),
     os.path.join(stage, 'usr/libexec/lxc/lxc-monitord'),
     os.path.join(stage, 'usr/libexec/lxc/lxc-user-nic'),
     os.path.join(stage, 'usr/libexec/lxc/hooks/unmount-namespace'),
@@ -166,9 +183,11 @@ for f in /etc/subuid /etc/subgid; do
 done
 
 # Never start with a missing or rejected mandatory AppArmor profile.
+# Use our bundled AppArmor 5 parser (and in $PATH first for incusd's own
+# per-container profiles): older ZimaOS releases ship parser 3.1.7 which
+# rejects AppArmor 4/5 rules such as userns, and signal (receive).
 if [ -f /sys/kernel/security/apparmor/features/mount/mask ]; then
-  command -v apparmor_parser >/dev/null 2>&1
-  apparmor_parser -r -W -I /usr/lib/webkvm-incus/apparmor.d /usr/lib/webkvm-incus/apparmor.d/lxc-containers
+  /usr/lib/webkvm-incus/bin/apparmor_parser -r -W -I /usr/lib/webkvm-incus/apparmor.d /usr/lib/webkvm-incus/apparmor.d/lxc-containers
 fi
 
 # Ensure incus CLI convenience symlink exists on tmpfs/overlay? Avoid touching /usr.
@@ -177,7 +196,8 @@ SH
 chmod 0755 "$STAGE/usr/lib/webkvm-incus/libexec/prepare.sh"
 
 # 7) Systemd units shipped inside the sysext (never modifies /etc/systemd/system).
-cat > /etc/systemd/system/webkvm-incus-lxcfs.service <<'UNIT'
+# Kept identical to install-incus-sysext.sh bodies (verified by test-incus-sysext.sh).
+cat > "$STAGE/usr/lib/systemd/system/webkvm-incus-lxcfs.service" <<'UNIT'
 [Unit]
 Description=WebKVM Incus LXCFS FUSE filesystem
 After=local-fs.target systemd-sysext.service
@@ -200,7 +220,7 @@ RestartSec=2s
 WantedBy=multi-user.target
 UNIT
 
-cat > /etc/systemd/system/webkvm-incus.service <<'UNIT'
+cat > "$STAGE/usr/lib/systemd/system/webkvm-incus.service" <<'UNIT'
 [Unit]
 Description=WebKVM Incus container daemon (systemd-sysext)
 After=local-fs.target network-online.target systemd-sysext.service webkvm-incus-lxcfs.service
@@ -234,7 +254,9 @@ UNIT
 ln -s ../webkvm-incus-lxcfs.service "$STAGE/usr/lib/systemd/system/multi-user.target.wants/webkvm-incus-lxcfs.service"
 ln -s ../webkvm-incus.service "$STAGE/usr/lib/systemd/system/multi-user.target.wants/webkvm-incus.service"
 
-# 8) Build SquashFS sysext image (zstd, root-owned entries).
-mksquashfs "$STAGE" "$OUT" -comp zstd -all-root -noappend -quiet
+# 8) Build SquashFS sysext image (gzip, root-owned entries).
+# SquashFS gzip: older ZimaOS kernels (e.g. 1.5.x on kernel 6.12) only enable
+# SQUASHFS_ZLIB, not zstd or xz; gzip mounts on every ZimaOS SquashFS kernel.
+mksquashfs "$STAGE" "$OUT" -comp gzip -all-root -noappend -quiet
 (cd "$W" && sha256sum "$(basename "$OUT")" > SHA256SUMS)
 ls -lh "$OUT" "$W/SHA256SUMS"

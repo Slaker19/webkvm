@@ -32,6 +32,8 @@ if grep -q 'apparmor_parser.*|| true' "$W/build-sysext.sh"; then
   echo "AppArmor profile loading still fails open" >&2
   exit 1
 fi
+grep -q 'usr/sbin/apparmor_parser' "$W/build-sysext.sh"
+grep -q -- '-comp gzip' "$W/build-sysext.sh"
 
 # Both the sysext image and the optional /etc installer must ship identical
 # unit definitions so /etc overrides never diverge from /usr/lib/systemd after
@@ -61,6 +63,11 @@ if [ -f "$W/validated/webkvm_incus.raw" ]; then
       fi
     done
   fi
+fi
+
+if grep -q 'cat > /etc/systemd/system/webkvm-incus' "$W/build-sysext.sh"; then
+  echo "build-sysext.sh writes units into host /etc" >&2
+  exit 1
 fi
 
 bash -n "$W/build-sysext.sh" "$W/install-incus-sysext.sh"
