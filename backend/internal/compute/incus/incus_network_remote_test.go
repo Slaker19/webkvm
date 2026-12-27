@@ -66,3 +66,18 @@ func TestRemoteIncusBridgeRejectsNonBridgeNetwork(t *testing.T) {
 		t.Fatal("non-bridge Incus network should not be attached as a Linux bridge")
 	}
 }
+
+func TestManagedMacvlanKeepsNetworkIdentity(t *testing.T) {
+	n := api.Network{Name: "qa-lan", Type: "macvlan", Managed: true}
+	n.Config = map[string]string{"parent": "eth0"}
+	b := &IncusBackend{client: selectedRemoteNetworkClient{remoteNetworkClientStub: remoteNetworkClientStub{apiNetwork: n}, name: n.Name}}
+	d, err := b.incusNICForNetwork(n.Name, "eth0", nil)
+	if err != nil || d["network"] != n.Name || d["parent"] != "" || d["nictype"] != "" {
+		t.Fatalf("device %v, error %v", d, err)
+	}
+	var inst api.Instance
+	inst.ExpandedDevices = map[string]map[string]string{"eth0": d}
+	if got := instanceToVM(&inst).Networks[0].Network; got != n.Name {
+		t.Fatalf("inventory network = %q", got)
+	}
+}

@@ -47,7 +47,8 @@ export function preselectNetwork(nets, { allowIncus = false } = {}) {
   const virt = /^(virbr|lxdbr|lxcbr|incusbr|docker0)/;
   const isVirt = (v) => virt.test(v || '') || /^br-[0-9a-f]{12}$/.test(v || '');
   const named = nets.filter((n) => n && typeof n.name === 'string');
-  const physical = (n) => !isVirt(n.name) && !isVirt(n.bridge || '') && n.type !== 'direct';
+  const physical = (n) =>
+    !isVirt(n.name) && !isVirt(n.bridge || '') && n.type !== 'direct' && n.type !== 'macvlan';
   const notExternal = (n) => !n.external;
   const hit =
     named.find((n) => (n.name === 'vmbr0' || n.bridge === 'vmbr0') && physical(n)) ||
@@ -76,7 +77,12 @@ const INCUS_BRIDGE_RE = /^(incusbr|lxdbr)/;
  */
 export function networkKind(net) {
   const name = String(net?.bridge || net?.name || '');
-  if (net?.backend === 'incus' || INCUS_BRIDGE_RE.test(name) || INCUS_BRIDGE_RE.test(String(net?.name || ''))) return 'incus';
+  if (
+    net?.backend === 'incus' ||
+    INCUS_BRIDGE_RE.test(name) ||
+    INCUS_BRIDGE_RE.test(String(net?.name || ''))
+  )
+    return 'incus';
   const kind = String(net?.kind || net?.forward || net?.mode || '').toLowerCase();
   if (kind === 'isolated') return 'isolated';
   if (kind === 'nat' || kind === 'route') return 'nat';
@@ -105,4 +111,33 @@ export function networkOptionLabel(t, net) {
     isolated: 'netOptIsolated',
   }[networkKind(net)];
   return t(`vmCreate.${key}`, { name: networkLabel(net) });
+}
+
+// A libvirt network name is not an Incus NIC parent. Its Linux bridge
+// is listed separately and can be shared by both backends.
+export function guestNetworks(networks, type) {
+  const out = [];
+  const seen = new Set();
+  for (const n of Array.isArray(networks) ? networks : []) {
+    if (!n || n.active === false || typeof n.name !== 'string') continue;
+    if (type === 'container') {
+      if (n.type === 'direct') continue; // physical NIC, not an L2 bridge
+      let opt = n;
+      if (n.backend === 'libvirt') {
+        // Incus NICs attach to a Linux bridge parent, not a libvirt network
+        // name. Offer the bridge, labelled with the libvirt network.
+        if (!n.bridge) continue;
+        opt = { ...n, name: n.bridge };
+      }
+      if (seen.has(opt.name)) continue;
+      seen.add(opt.name);
+      out.push(opt);
+    } else {
+      if (n.type === 'macvlan') continue; // Incus macvlan network, not a bridge
+      if (seen.has(n.name)) continue;
+      seen.add(n.name);
+      out.push(n);
+    }
+  }
+  return out;
 }

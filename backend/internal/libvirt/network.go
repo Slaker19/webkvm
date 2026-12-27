@@ -131,9 +131,9 @@ func markOwnership(n *models.Network) {
 		n.Type = "bridge"
 	}
 	n.External = !backendOwned(n.Name, n.Backend)
-	if n.External {
-		n.Protected = true
-	}
+	// Owned libvirt/Incus-style records must not inherit Protected=true from
+	// the parser's initial "external" literal, or the UI disables delete.
+	n.Protected = n.External || (n.Backend == "linux" && n.Type == "bridge" && IsManagedBridge(n.Bridge))
 }
 
 // ListNetworks returns every guest network this host can offer natively:
@@ -147,14 +147,36 @@ func (c *Connector) ListNetworks() ([]models.Network, error) {
 		if nets == nil {
 			nets = []models.Network{}
 		}
-		return nets, nil
+		return collapseLibvirtBridges(nets), nil
 	}
 	bridges := listLinuxBridges()
+	lvNets := c.libvirtNetworks()
+	lvBridgeKind := map[string]string{}
+	for _, ln := range lvNets {
+		if ln.Bridge != "" {
+			lvBridgeKind[ln.Bridge] = ln.Kind
+		}
+	}
 	seen := make(map[string]bool, len(bridges))
-	result := make([]models.Network, 0, len(bridges))
+	result := make([]models.Network, 0, len(bridges)+len(lvNets))
 	for _, b := range bridges {
+		n := networkView(b)
+		// A bridge libvirt created purely as a virtual network (no WebKVM
+		// Linux bridge ownership) is presented as its libvirt network so
+		// the operator does not see two rows for the same L2 domain.
+		ownedLinux := netStoreVar != nil && backendOwned(b, "linux")
+		if !ownedLinux {
+			if _, backed := lvBridgeKind[b]; backed {
+				continue
+			}
+		}
 		seen[b] = true
-		result = append(result, networkView(b))
+		if !ownedLinux {
+			if k, ok := lvBridgeKind[n.Name]; ok {
+				n.Kind, n.Forward = k, k
+			}
+		}
+		result = append(result, n)
 	}
 	for _, b := range stoppedBridges() {
 		if !seen[b] {
@@ -162,7 +184,7 @@ func (c *Connector) ListNetworks() ([]models.Network, error) {
 			result = append(result, stoppedNetwork(b))
 		}
 	}
-	for _, n := range c.libvirtNetworks() {
+	for _, n := range lvNets {
 		if !seen[n.Name] {
 			seen[n.Name] = true
 			result = append(result, n)
@@ -174,7 +196,29 @@ func (c *Connector) ListNetworks() ([]models.Network, error) {
 			result = append(result, n)
 		}
 	}
-	return result, nil
+	return collapseLibvirtBridges(result), nil
+}
+
+// collapseLibvirtBridges removes external Linux-bridge rows that duplicate a
+// libvirt network's own bridge (including unmanaged copies reported by Incus).
+func collapseLibvirtBridges(nets []models.Network) []models.Network {
+	lvBridges := map[string]bool{}
+	for _, n := range nets {
+		if n.Backend == "libvirt" && n.Type == "network" && n.Bridge != "" && n.Bridge != n.Name {
+			lvBridges[n.Bridge] = true
+		}
+	}
+	if len(lvBridges) == 0 {
+		return nets
+	}
+	out := make([]models.Network, 0, len(nets))
+	for _, n := range nets {
+		if (n.Type == "bridge" || n.Type == "") && n.External && n.Backend != "libvirt" && lvBridges[n.Name] {
+			continue
+		}
+		out = append(out, n)
+	}
+	return out
 }
 
 // directInterfaceNetworks lists free physical/bond interfaces as native
@@ -325,7 +369,10 @@ func inferKind(name string, realSlaves []string) (kind, iface string) {
 		}
 	}
 	if strings.HasPrefix(name, "virbr") || strings.HasPrefix(name, "incusbr") || strings.HasPrefix(name, "lxdbr") {
-		return "nat", ""
+		if bridgeIPv4(name) != "" {
+			return "nat", ""
+		}
+		return "isolated", ""
 	}
 	if natChecker != nil && natChecker(name) {
 		return "nat", ""

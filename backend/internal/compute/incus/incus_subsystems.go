@@ -559,6 +559,18 @@ func (s *lxdConsoleStream) Free() {
 	}
 }
 
+func incusConsoleCommand() []string {
+	return []string{"/bin/sh", "-c", "if [ -x /bin/bash ]; then exec /bin/bash -l; else exec /bin/sh; fi"}
+}
+
+func watchIncusConsoleDone(done <-chan bool, stdinW *io.PipeWriter, stdoutW *io.PipeWriter) {
+	go func() {
+		<-done
+		_ = stdoutW.Close()
+		_ = stdinW.Close()
+	}()
+}
+
 func (b *IncusBackend) OpenSerialConsole(id string) (compute.ConsoleStream, error) {
 	state, _, err := b.client.GetInstanceState(id)
 	if err != nil {
@@ -572,9 +584,15 @@ func (b *IncusBackend) OpenSerialConsole(id string) (compute.ConsoleStream, erro
 	stdoutR, stdoutW := io.Pipe()
 	done := make(chan bool)
 	stream := &lxdConsoleStream{stdin: stdinW, stdout: stdoutR, done: done}
+	// When exec finishes (e.g. the user types `exit` or the shell is missing)
+	// Incus closes DataDone. Close the pipe writers too so Recv returns EOF
+	// instead of blocking forever on an open pipe nobody will write to again.
+	watchIncusConsoleDone(done, stdinW, stdoutW)
 
 	post := api.InstanceExecPost{
-		Command:     []string{"bash"},
+		// BusyBox and minimal Alpine images do not ship bash; use bash where
+		// executable and fall back to /bin/sh otherwise.
+		Command:     incusConsoleCommand(),
 		Interactive: true,
 		WaitForWS:   true,
 		Environment: map[string]string{"TERM": "xterm-256color"},
@@ -585,6 +603,7 @@ func (b *IncusBackend) OpenSerialConsole(id string) (compute.ConsoleStream, erro
 	args := incus.InstanceExecArgs{
 		Stdin:    stdinR,
 		Stdout:   stdoutW,
+		Stderr:   stdoutW,
 		Control:  stream.setControl,
 		DataDone: done,
 	}
@@ -1303,6 +1322,22 @@ func (b *IncusBackend) ImportDomain(tarPath, newName, poolName string, opts comp
 				changed = true
 			}
 			if nic, update := restoreNIC(inst.Devices["eth0"], opts); update {
+				if opts.Network != "" {
+					// Honour managed Incus networks and macvlan targets instead of
+					// forcing them as a bridged parent.
+					if nd, nerr := b.incusNICForNetwork(opts.Network, "eth0", nil); nerr == nil && (nd["network"] != "" || nd["nictype"] == "macvlan") {
+						clean := map[string]string{"type": "nic"}
+						for k, v := range nd {
+							if k != "name" {
+								clean[k] = v
+							}
+						}
+						if hw := nic["hwaddr"]; hw != "" {
+							clean["hwaddr"] = hw
+						}
+						nic = clean
+					}
+				}
 				if inst.Devices == nil {
 					inst.Devices = map[string]map[string]string{}
 				}

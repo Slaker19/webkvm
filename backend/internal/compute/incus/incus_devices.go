@@ -32,7 +32,17 @@ func incusBridgedNIC(name, parent string, vlan *int) map[string]string {
 // the selected Incus network is of type macvlan.
 func (b *IncusBackend) incusNICForNetwork(name, nicName string, vlan *int) (map[string]string, error) {
 	if name != "" && b.client != nil {
-		if n, _, err := b.client.GetNetwork(name); err == nil && n != nil && n.Type == "macvlan" {
+		if n, _, err := b.client.GetNetwork(name); err == nil && n != nil {
+			// Use the managed network reference so Incus applies its settings,
+			// tracks consumers and keeps the network identity visible. An
+			// explicit VLAN override still uses a physical parent.
+			if n.Managed && n.Name == name && (vlan == nil || *vlan == 0) {
+				return map[string]string{"type": "nic", "network": name, "name": nicName}, nil
+			}
+			if n.Type != "macvlan" {
+				// Fall through to a plain Linux bridge parent below.
+				return b.linuxBridgeNIC(name, nicName, vlan)
+			}
 			parent := strings.TrimSpace(n.Config["parent"])
 			if parent == "" {
 				return nil, fmt.Errorf("Incus macvlan network %q has no parent interface", name)
@@ -44,6 +54,10 @@ func (b *IncusBackend) incusNICForNetwork(name, nicName string, vlan *int) (map[
 			return dev, nil
 		}
 	}
+	return b.linuxBridgeNIC(name, nicName, vlan)
+}
+
+func (b *IncusBackend) linuxBridgeNIC(name, nicName string, vlan *int) (map[string]string, error) {
 	bridge, err := b.bridgeForNetwork(name)
 	if err != nil {
 		return nil, err
@@ -346,6 +360,11 @@ func (b *IncusBackend) UpdateNetworkIface(id, oldMAC string, req models.UpdateNe
 			return err
 		}
 		delete(inst.Devices[devName], "network")
+		delete(inst.Devices[devName], "parent")
+		delete(inst.Devices[devName], "nictype")
+		if dev["network"] != "" {
+			delete(inst.Devices[devName], "vlan")
+		}
 		for k, v := range dev {
 			if k == "type" || k == "name" {
 				continue

@@ -48,6 +48,9 @@ describe('incusImages', () => {
     expect(isValidImageRef('images:ubuntu/24.04')).toBe(true);
     expect(isValidImageRef('845ea2433473')).toBe(true);
     expect(isValidImageRef('ubuntu')).toBe(false);
+    expect(isValidImageRef('qa', [{ ref: 'qa', is_local: true }])).toBe(true);
+    expect(isValidImageRef('ubuntu/24.04', [{ ref: 'ubuntu/24.04', is_local: true }])).toBe(true);
+    expect(isValidImageRef('ubuntu', [{ ref: 'qa', is_local: true }])).toBe(false);
     expect(isValidImageRef('   ')).toBe(false);
   });
 

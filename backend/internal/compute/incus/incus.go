@@ -607,7 +607,10 @@ func instanceToVM(i *api.Instance) models.VM {
 				Name:      fmt.Sprintf("USB Device %s:%s", dev["vendorid"], dev["productid"]),
 			})
 		case "nic":
-			parent := dev["parent"]
+			parent := dev["network"]
+			if parent == "" {
+				parent = dev["parent"]
+			}
 			netIface := models.NetIface{
 				MAC:     i.Config["volatile."+name+".hwaddr"],
 				Network: parent,
@@ -771,6 +774,29 @@ var imageRemotes = map[string]string{
 }
 
 var imageFingerprintRE = regexp.MustCompile(`^[0-9a-f]{12}$|^[0-9a-f]{64}$`)
+
+// localImageByBareRef resolves a reference without a remote prefix ("qa",
+// "ubuntu/24.04", a short fingerprint) against images already in the local
+// Incus store. Returns ok=false when the ref contains a remote prefix or URL.
+func (b *IncusBackend) localImageByBareRef(ref string) (fingerprint string, ok bool, err error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || strings.Contains(ref, ":") || strings.HasPrefix(ref, "http://") || strings.HasPrefix(ref, "https://") {
+		return "", false, nil
+	}
+	if b.client == nil {
+		return "", false, nil
+	}
+	if entry, _, aerr := b.client.GetImageAlias(ref); aerr == nil && entry != nil && entry.Target != "" {
+		if _, _, ierr := b.client.GetImage(entry.Target); ierr == nil {
+			return entry.Target, true, nil
+		}
+	}
+	img, _, ierr := b.client.GetImage(ref)
+	if ierr == nil && img != nil && img.Fingerprint != "" {
+		return img.Fingerprint, true, nil
+	}
+	return "", false, fmt.Errorf("no local image with alias or fingerprint %q (use <remote>:<alias> to pull from an image server)", ref)
+}
 
 func isImageFingerprint(ref string) bool {
 	return imageFingerprintRE.MatchString(strings.ToLower(strings.TrimSpace(ref)))

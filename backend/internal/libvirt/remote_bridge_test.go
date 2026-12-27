@@ -45,6 +45,14 @@ func TestNetworkFromLibvirtXML(t *testing.T) {
 	if _, ok := networkFromLibvirtXML(`<network><name>x</name><forward mode='bridge'/></network>`, true, true); ok {
 		t.Fatal("network without a <bridge name> must be skipped")
 	}
+	dual, ok := networkFromLibvirtXML(`<network><name>default</name><forward mode='nat'/><bridge name='virbr0'/><ip address='192.168.122.1' netmask='255.255.255.0'><dhcp><range start='192.168.122.2' end='192.168.122.254'/></dhcp></ip><ip family='ipv6' address='fd8d:4bc9:7f1a:122::1' prefix='64'><dhcp><range start='fd8d:4bc9:7f1a:122::10' end='fd8d:4bc9:7f1a:122::20'/></dhcp></ip></network>`, true, true)
+	if !ok || dual.CIDR != "192.168.122.1/24" || dual.Gateway != "192.168.122.1" || dual.DHCPStart != "192.168.122.2" || !dual.DHCP {
+		t.Fatalf("dual-stack IPv4 selection wrong: %+v", dual)
+	}
+	br, ok := networkFromLibvirtXML(`<network><name>host-br</name><forward mode='bridge'/><bridge name='br-lan'/></network>`, true, true)
+	if !ok || br.Kind != "direct" {
+		t.Fatalf("forward bridge kind = %+v ok=%v", br, ok)
+	}
 }
 
 func TestIsNoSupport(t *testing.T) {

@@ -1131,10 +1131,14 @@ func (h *Handler) RestoreAsVM(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	poolExplicit := strings.TrimSpace(req.Pool) != ""
 	if req.Pool == "" {
 		req.Pool = config.DiskPoolName
 	}
-	if !h.requireDiskPool(w, req.Pool) {
+	purpose, found := h.lookupPoolPurpose(req.Pool)
+	containerPool := found && compute.HasPurpose(purpose, compute.PoolPurposeContainer)
+	if !found || (!containerPool && !compute.HasPurpose(purpose, compute.PoolPurposeDisk)) {
+		jsonErr(w, http.StatusBadRequest, fmt.Sprintf("pool %q cannot store virtual machines or containers", req.Pool))
 		return
 	}
 	importOpts := compute.ImportOpts{
@@ -1326,10 +1330,26 @@ func (h *Handler) RestoreAsVM(w http.ResponseWriter, r *http.Request) {
 		if ierr == nil {
 			ierr = backupstore.CheckRestoreArchive(sourcePath, sourceFilename)
 		}
+		// Only the verified, decrypted archive identifies the backend reliably.
+		pool := req.Pool
+		poolIsContainer := containerPool
+		if ierr == nil {
+			isIncusArchive := compute.IsIncusBackupArchive(sourcePath)
+			if !poolExplicit && isIncusArchive && !poolIsContainer {
+				if cp := h.firstContainerPoolName(); cp != "" {
+					pool, poolIsContainer = cp, true
+				}
+			}
+			if poolIsContainer && !isIncusArchive {
+				ierr = fmt.Errorf("pool %q requires an Incus backup", pool)
+			} else if !poolIsContainer && isIncusArchive {
+				ierr = fmt.Errorf("pool %q stores virtual machine disks; choose a container pool for this Incus backup", pool)
+			}
+		}
 		if ierr == nil {
 			uuid, resolvedName, warnings, _, ierr = h.importLocalArchive(
 				sourcePath, sourceFilename, fi.Size(),
-				strings.TrimSpace(req.Name), req.Pool, false, opts, vzdump.NetPlan{},
+				strings.TrimSpace(req.Name), pool, false, opts, vzdump.NetPlan{},
 			)
 		}
 		if ierr != nil {

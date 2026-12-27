@@ -147,11 +147,11 @@ func (b *IncusBackend) CloneDomain(id string, req models.CloneVMRequest) (models
 		devices[rootName] = root
 	}
 	if req.Network != "" {
-		bridge, err := b.bridgeForNetwork(req.Network)
+		nic, err := b.incusNICForNetwork(req.Network, "eth0", nil)
 		if err != nil {
 			return models.VM{}, err
 		}
-		devices["eth0"] = incusBridgedNIC("eth0", bridge, nil)
+		devices["eth0"] = nic
 	}
 	source.Devices = devices
 
@@ -245,6 +245,10 @@ func (b *IncusBackend) CreateDomain(req models.CreateVMRequest) (models.VM, erro
 		if _, _, err := b.client.GetImage(fingerprint); err != nil {
 			return models.VM{}, fmt.Errorf("no local image with fingerprint %q", req.Image)
 		}
+	} else if fp, ok, err := b.localImageByBareRef(req.Image); err != nil {
+		return models.VM{}, err
+	} else if ok {
+		fingerprint = fp
 	} else {
 		var err error
 		server, alias, err = parseImageRef(req.Image)
@@ -255,7 +259,7 @@ func (b *IncusBackend) CreateDomain(req models.CreateVMRequest) (models.VM, erro
 	if needsCloudInit(req.CloudInit) && fingerprint == "" {
 		alias = cloudVariantAlias(server, alias)
 	}
-	bridge, err := b.bridgeForNetwork(req.Network)
+	nic, err := b.incusNICForNetwork(req.Network, "eth0", req.VLANTag)
 	if err != nil {
 		return models.VM{}, err
 	}
@@ -316,7 +320,7 @@ func (b *IncusBackend) CreateDomain(req models.CreateVMRequest) (models.VM, erro
 			}
 		}
 	}
-	devices["eth0"] = incusBridgedNIC("eth0", bridge, req.VLANTag)
+	devices["eth0"] = nic
 	if req.GPU != nil && *req.GPU {
 		devices["gpu0"] = map[string]string{"type": "gpu"}
 	}
@@ -326,7 +330,7 @@ func (b *IncusBackend) CreateDomain(req models.CreateVMRequest) (models.VM, erro
 		if err := ci.Validate(); err != nil {
 			return models.VM{}, err
 		}
-		cloudKeys, _ := lxdCloudInitConfig(ci, bridge)
+		cloudKeys, _ := lxdCloudInitConfig(ci, req.Network)
 		for k, v := range cloudKeys {
 			config[k] = v
 		}

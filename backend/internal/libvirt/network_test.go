@@ -358,9 +358,21 @@ func TestOwnershipMarksExternalNetworks(t *testing.T) {
 	if IsManagedNetwork("wk0") || IsManagedNetwork("does-not-exist") {
 		t.Errorf("IsManagedNetwork ownership wrong")
 	}
-	lib := models.Network{Name: "lib1", Backend: "libvirt", Type: "network"}
+	lib := models.Network{Name: "lib1", Backend: "libvirt", Type: "network", Protected: true}
 	markOwnership(&lib)
-	if lib.External {
-		t.Errorf("WebKVM-created libvirt network marked external: %+v", lib)
+	if lib.External || lib.Protected {
+		t.Errorf("WebKVM-created libvirt network marked external/protected: %+v", lib)
+	}
+}
+
+func TestCollapseLibvirtBridges(t *testing.T) {
+	in := []models.Network{
+		{Name: "virbr1", Bridge: "virbr1", Backend: "linux", Type: "bridge", Kind: "nat", External: true},
+		{Name: "qa-l2", Bridge: "virbr1", Backend: "libvirt", Type: "network", Kind: "isolated"},
+		{Name: "wm0", Bridge: "wm0", Backend: "linux", Type: "bridge", Kind: "nat"},
+	}
+	out := collapseLibvirtBridges(in)
+	if len(out) != 2 || out[0].Name != "qa-l2" || out[1].Name != "wm0" {
+		t.Fatalf("collapseLibvirtBridges = %+v", out)
 	}
 }

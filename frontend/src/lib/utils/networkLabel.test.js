@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { networkLabel, networkLabelFor, preselectNetwork } from './networkLabel.js';
+import { guestNetworks, networkLabel, networkLabelFor, preselectNetwork } from './networkLabel.js';
 
 describe('networkLabel', () => {
   it('returns empty string for nil input', () => {
@@ -108,6 +108,15 @@ describe('preselectNetwork', () => {
     expect(preselectNetwork(nets)).toBe('corp_lan');
   });
 
+  it('never preselects an Incus macvlan network for a KVM VM by its parent NIC', () => {
+    const nets = [
+      { name: 'qa-lan', backend: 'incus', type: 'macvlan', kind: 'direct', bridge: 'eth0' },
+      { name: 'default', backend: 'libvirt', type: 'network', kind: 'nat', bridge: 'virbr0' },
+      { name: 'eth0', backend: 'linux', type: 'direct', kind: 'direct', bridge: 'eth0' },
+    ];
+    expect(preselectNetwork(nets)).toBe('');
+  });
+
   it('treats br-lan style names as real host bridges, not virtual ones', () => {
     const nets = [
       { name: 'virbr0', bridge: 'virbr0' },
@@ -166,4 +175,30 @@ describe('networkKind / networkGroups / networkOptionLabel', () => {
       'vmCreate.netOptIncus|incusbr0'
     );
   });
+});
+
+it('offers only usable native networks and shared bridges per guest type', () => {
+  const nets = [
+    { name: 'qa-lan', backend: 'incus', type: 'macvlan' },
+    { name: 'qa-inc', backend: 'incus', type: 'bridge' },
+    { name: 'qa-nat', backend: 'libvirt', type: 'network', bridge: 'virbr2' },
+    { name: 'eth0', backend: 'linux', type: 'direct' },
+    { name: 'virbr2', type: 'bridge' },
+    { name: 'down', active: false },
+  ];
+  // Containers attach to the bridge backing a libvirt network, never to its
+  // libvirt network name; the mapped bridge dedupes against a bridge row.
+  expect(guestNetworks(nets, 'container').map((n) => n.name)).toEqual([
+    'qa-lan',
+    'qa-inc',
+    'virbr2',
+  ]);
+  expect(guestNetworks(nets, 'container')[2].name).toBe('virbr2');
+  expect(networkLabel(guestNetworks(nets, 'container')[2])).toBe('virbr2');
+  expect(guestNetworks(nets, 'vm').map((n) => n.name)).toEqual([
+    'qa-inc',
+    'qa-nat',
+    'eth0',
+    'virbr2',
+  ]);
 });

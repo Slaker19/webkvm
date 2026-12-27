@@ -31,7 +31,7 @@
   let showCreate = $state(false);
   let editingNet = $state(null);
   let name = $state('');
-  let backend = $state('linux');
+  let backend = $state('libvirt');
   let cidr = $state('');
   // mode: 'l2' (Layer 2 Pure Switch), 'isolated' (L3 Host-Only), 'nat' (L3 NAT), 'direct' (Physical bridge)
   let mode = $state('l2');
@@ -57,6 +57,7 @@
   // A bridge that takes the address of the server is not made again at boot.
   const takesHostAddress = $derived(
     !editingNet &&
+      backend === 'linux' &&
       mode === 'direct' &&
       !!hostInterfaces.find((i) => i.name === directInterface)?.ipv4
   );
@@ -64,6 +65,7 @@
   let toggling = $state({});
   let leasesByNetwork = $state({}); // { [networkName]: DHCPLease[] }
   let viewingLeasesFor = $state(null); // network name, or null
+  const viewingLeasesNetwork = $derived(networks.find((n) => n.name === viewingLeasesFor));
   let leases = $state([]);
   let loadingLeases = $state(false);
 
@@ -186,7 +188,7 @@
 
   function resetForm() {
     name = '';
-    backend = 'linux';
+    backend = 'libvirt';
     mode = 'l2';
     kind = 'isolated';
     cidr = '';
@@ -214,9 +216,23 @@
     showCreate = true;
   }
 
+  function onBackendChange() {
+    if (backend !== 'linux' && backend !== 'incus' && mode === 'direct') {
+      onModeChange('l2');
+    } else if (backend === 'incus' && mode === 'direct') {
+      cidr = '';
+      gateway = '';
+      dnsText = '';
+      dhcp = false;
+    }
+  }
+
   function onModeChange(newMode) {
+    // A Linux bridge wired straight to a physical NIC (including the quick
+    // "Create Direct Bridge" button) runs on the host's Linux backend.
+    if (newMode === 'direct' && backend !== 'incus') backend = 'linux';
     mode = newMode;
-    if (backend !== 'linux' && mode === 'direct') mode = 'l2';
+    if (backend !== 'linux' && backend !== 'incus' && mode === 'direct') mode = 'l2';
     if (mode === 'l2') {
       kind = 'isolated';
       cidr = '';
@@ -232,6 +248,11 @@
     } else if (mode === 'direct') {
       kind = 'direct';
       dhcp = false;
+      if (backend === 'incus') {
+        cidr = '';
+        gateway = '';
+        dnsText = '';
+      }
     }
   }
 
@@ -539,7 +560,15 @@
     error = '';
     saving = true;
     let payload;
-    if (kind === 'direct') {
+    if (kind === 'direct' && backend === 'incus') {
+      payload = {
+        name: name.trim(),
+        backend,
+        kind: 'direct',
+        interface: directInterface,
+        autostart: true,
+      };
+    } else if (kind === 'direct') {
       const dnsList = [dns1.trim(), dns2.trim()].filter(Boolean);
       payload = {
         name: name.trim(),
@@ -778,12 +807,7 @@
             <label for="net-backend" class="block text-sm font-medium mb-1.5"
               >{t('networks.backendLabel')}</label
             >
-            <select
-              id="net-backend"
-              bind:value={backend}
-              onchange={() => backend !== 'linux' && mode === 'direct' && onModeChange('l2')}
-              class="input"
-            >
+            <select id="net-backend" bind:value={backend} onchange={onBackendChange} class="input">
               <option value="linux">{t('networks.backendLinux')}</option>
               <option value="libvirt">{t('networks.backendLibvirt')}</option>
               <option value="incus">{t('networks.backendIncus')}</option>
@@ -802,9 +826,11 @@
               <option value="l2">{t('networks.modeL2')}</option>
               <option value="isolated">{t('networks.modeL3Isolated')}</option>
               <option value="nat">{t('networks.modeL3Nat')}</option>
-              {#if backend === 'linux'}
-                <option value="direct">{t('networks.modeDirect')}</option>
-              {/if}
+              <option value="direct"
+                >{backend === 'incus'
+                  ? t('networks.modeMacvlan')
+                  : t('networks.modeDirect')}</option
+              >
             </select>
           </div>
         </div>
@@ -824,63 +850,77 @@
                 >
               {/each}
             </select>
-            <p class="text-xs text-muted-foreground mt-1">{t('networks.directHelp')}</p>
+            <p class="text-xs text-muted-foreground mt-1">
+              {backend === 'incus' ? t('networks.modeMacvlanHelp') : t('networks.directHelp')}
+            </p>
           </div>
-          <label class="flex items-center gap-2 text-sm cursor-pointer">
-            <input
-              type="checkbox"
-              bind:checked={vlanAware}
-              class="w-4 h-4 rounded border-border bg-background text-accent focus:ring-accent"
-            />
-            {t('networks.vlanAwareLabel')}
-          </label>
+          {#if backend === 'linux'}
+            <label class="flex items-center gap-2 text-sm cursor-pointer">
+              <input
+                type="checkbox"
+                bind:checked={vlanAware}
+                class="w-4 h-4 rounded border-border bg-background text-accent focus:ring-accent"
+              />
+              {t('networks.vlanAwareLabel')}
+            </label>
 
-          <div class="pt-3 border-t border-border space-y-3">
-            <div>
-              <span class="text-sm font-medium">{t('networks.directStaticConfigTitle')}</span>
-              <p class="text-xs text-muted-foreground">{t('networks.directStaticConfigDesc')}</p>
+            <div class="pt-3 border-t border-border space-y-3">
+              <div>
+                <span class="text-sm font-medium">{t('networks.directStaticConfigTitle')}</span>
+                <p class="text-xs text-muted-foreground">{t('networks.directStaticConfigDesc')}</p>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label for="net-direct-cidr" class="block text-sm font-medium mb-1.5"
+                    >{t('networks.ipSubnet')}</label
+                  >
+                  <Input
+                    id="net-direct-cidr"
+                    bind:value={cidr}
+                    placeholder="192.168.50.50/24"
+                    class="tnum"
+                  />
+                  <p class="text-xs text-muted-foreground mt-1">{t('networks.directCidrHelp')}</p>
+                </div>
+                <div>
+                  <label for="net-direct-gw" class="block text-sm font-medium mb-1.5"
+                    >{t('networks.gateway')}</label
+                  >
+                  <Input
+                    id="net-direct-gw"
+                    bind:value={gateway}
+                    placeholder="192.168.1.1"
+                    class="tnum"
+                  />
+                  <p class="text-xs text-muted-foreground mt-1">{t('networks.gatewayHelp')}</p>
+                </div>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label for="net-direct-dns1" class="block text-sm font-medium mb-1.5"
+                    >{t('networks.dns1')}</label
+                  >
+                  <Input
+                    id="net-direct-dns1"
+                    bind:value={dns1}
+                    placeholder="1.1.1.1"
+                    class="tnum"
+                  />
+                </div>
+                <div>
+                  <label for="net-direct-dns2" class="block text-sm font-medium mb-1.5"
+                    >{t('networks.dns2')}</label
+                  >
+                  <Input
+                    id="net-direct-dns2"
+                    bind:value={dns2}
+                    placeholder="8.8.8.8"
+                    class="tnum"
+                  />
+                </div>
+              </div>
             </div>
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label for="net-direct-cidr" class="block text-sm font-medium mb-1.5"
-                  >{t('networks.ipSubnet')}</label
-                >
-                <Input
-                  id="net-direct-cidr"
-                  bind:value={cidr}
-                  placeholder="192.168.50.50/24"
-                  class="tnum"
-                />
-                <p class="text-xs text-muted-foreground mt-1">{t('networks.directCidrHelp')}</p>
-              </div>
-              <div>
-                <label for="net-direct-gw" class="block text-sm font-medium mb-1.5"
-                  >{t('networks.gateway')}</label
-                >
-                <Input
-                  id="net-direct-gw"
-                  bind:value={gateway}
-                  placeholder="192.168.1.1"
-                  class="tnum"
-                />
-                <p class="text-xs text-muted-foreground mt-1">{t('networks.gatewayHelp')}</p>
-              </div>
-            </div>
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label for="net-direct-dns1" class="block text-sm font-medium mb-1.5"
-                  >{t('networks.dns1')}</label
-                >
-                <Input id="net-direct-dns1" bind:value={dns1} placeholder="1.1.1.1" class="tnum" />
-              </div>
-              <div>
-                <label for="net-direct-dns2" class="block text-sm font-medium mb-1.5"
-                  >{t('networks.dns2')}</label
-                >
-                <Input id="net-direct-dns2" bind:value={dns2} placeholder="8.8.8.8" class="tnum" />
-              </div>
-            </div>
-          </div>
+          {/if}
         {:else if mode === 'l2'}
           <div class="space-y-3">
             <p
@@ -1675,6 +1715,7 @@
                     variant="outline"
                     onclick={() => {
                       resetForm();
+                      backend = 'linux';
                       name = `br-${iface.name.slice(0, 8)}`;
                       onModeChange('direct');
                       directInterface = iface.name;
@@ -2176,14 +2217,19 @@
     {/if}
     <button
       onclick={() => startEdit(row)}
-      disabled={row.external || !auth.isAdmin()}
+      disabled={row.external ||
+        row.type === 'macvlan' ||
+        row.backend === 'libvirt' ||
+        !auth.isAdmin()}
       class="p-1.5 rounded-md text-muted-foreground hover:text-accent hover:bg-muted transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-muted-foreground disabled:hover:bg-transparent"
       aria-label={`${t('common.edit')} ${row.name}`}
       title={!auth.isAdmin()
         ? t('networks.networkAdminOnly')
         : row.external
           ? t('networks.externalTooltip')
-          : t('common.edit')}
+          : row.type === 'macvlan' || row.backend === 'libvirt'
+            ? t('networks.cannotChange')
+            : t('common.edit')}
     >
       <Icon name="pencil" size={16} />
     </button>
@@ -2223,14 +2269,16 @@
 {/snippet}
 
 {#snippet leaseActionsCell(row)}
-  <button
-    onclick={() => releaseLease(row)}
-    class="p-1.5 rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-    aria-label={`${t('networks.release')} ${row.ip}`}
-    title={t('networks.release')}
-  >
-    <Icon name="trash" size={16} />
-  </button>
+  {#if viewingLeasesNetwork?.backend !== 'libvirt'}
+    <button
+      onclick={() => releaseLease(row)}
+      class="p-1.5 rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+      aria-label={`${t('networks.release')} ${row.ip}`}
+      title={t('networks.release')}
+    >
+      <Icon name="trash" size={16} />
+    </button>
+  {/if}
 {/snippet}
 
 <ConfirmDialog

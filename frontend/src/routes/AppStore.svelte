@@ -16,13 +16,13 @@
   import HelperScriptsPanel from '$lib/components/HelperScriptsPanel.svelte';
   import { t } from '$lib/i18n.svelte.js';
   import { navigate } from '$lib/router.svelte.js';
-  import { networkLabel } from '$lib/utils/networkLabel.js';
+  import { networkLabel, guestNetworks } from '$lib/utils/networkLabel.js';
   import { deployablePools } from '$lib/purpose.js';
   import { safeHref } from '$lib/utils/safeHref.js';
 
   let loading = $state(true);
   let appliances = $state([]);
-  let networks = $state([]);
+  let allNetworks = $state([]);
   let pools = $state([]);
   let incusProfiles = $state([]);
   let hostHasGPU = $state(false);
@@ -53,6 +53,7 @@
   let deployName = $state('');
   let deployNetwork = $state('');
   let deployType = $state('container'); // 'container' | 'vm'
+  const networks = $derived(guestNetworks(allNetworks, deployType));
   let deployVcpus = $state(2);
   let deployRamMB = $state(2048);
   let deployDiskGB = $state(10);
@@ -131,16 +132,12 @@
         api.me().catch(() => null),
       ]);
       appliances = appRes?.appliances || [];
-      networks = (netRes || []).filter((n) => n.active !== false);
+      allNetworks = netRes || [];
       pools = poolRes || [];
       hostHasGPU = !!capRes?.has_gpu;
       gpuRenderNodes = capRes?.gpu_render_nodes || [];
       incusProfiles = profRes?.profiles || [];
       myAllowedPools = meRes?.allowed_pools || [];
-
-      if (networks.length > 0 && !deployNetwork) {
-        deployNetwork = networks[0].name;
-      }
     } catch (err) {
       toast.error(err.message || t('appstore.loadError'));
     } finally {
@@ -223,6 +220,13 @@
   // Keep dependent state honest when the target type changes: options
   // that do not apply to the new type must not survive in the payload.
   $effect(() => {
+    if (!networks.some((n) => n.name === deployNetwork)) {
+      deployNetwork =
+        networks.find((n) => n.dhcp && n.backend === 'incus')?.name ||
+        networks.find((n) => n.dhcp)?.name ||
+        networks[0]?.name ||
+        '';
+    }
     if (!canUseGPU && deployGPU) deployGPU = false;
     if (!isContainerDeploy && deployProfiles.length) deployProfiles = [];
   });

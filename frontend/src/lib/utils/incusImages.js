@@ -567,10 +567,14 @@ export function isImageFingerprint(ref) {
  * True when ref is something Incus can resolve to an image: either
  * <remote>:<alias>, or a local image fingerprint.
  */
-export function isValidImageRef(ref) {
+export function isValidImageRef(ref, localImages = null) {
   const value = (ref || '').trim();
   if (!value) return false;
-  return value.includes(':') || isImageFingerprint(value);
+  if (value.includes(':') || isImageFingerprint(value)) return true;
+  // Bare names are valid only when they name a cached local Incus image.
+  return (
+    Array.isArray(localImages) && localImages.some((img) => img?.is_local && img.ref === value)
+  );
 }
 
 /**

@@ -497,6 +497,22 @@ func (h *Handler) poolPurposeFor(name string) string {
 	return purpose
 }
 
+func (h *Handler) firstContainerPoolName() string {
+	if h.compute == nil {
+		return ""
+	}
+	pools, err := h.compute.ListStoragePools()
+	if err != nil {
+		return ""
+	}
+	for _, p := range pools {
+		if compute.HasPurpose(p.Purpose, compute.PoolPurposeContainer) {
+			return p.Name
+		}
+	}
+	return ""
+}
+
 func (h *Handler) lookupPoolPurpose(name string) (string, bool) {
 	if h.compute == nil {
 		return "", false

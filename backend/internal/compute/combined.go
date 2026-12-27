@@ -485,7 +485,23 @@ func (c *Combined) ListNetworks() ([]models.Network, error) {
 		idx[n.Name] = len(deduped)
 		deduped = append(deduped, n)
 	}
-	return deduped, nil
+	lvBridges := map[string]bool{}
+	for _, n := range deduped {
+		if n.Backend == "libvirt" && n.Type == "network" && n.Bridge != "" && n.Bridge != n.Name {
+			lvBridges[n.Bridge] = true
+		}
+	}
+	if len(lvBridges) == 0 {
+		return deduped, nil
+	}
+	out := make([]models.Network, 0, len(deduped))
+	for _, n := range deduped {
+		if (n.Type == "bridge" || n.Type == "") && n.External && n.Backend != "libvirt" && lvBridges[n.Name] {
+			continue
+		}
+		out = append(out, n)
+	}
+	return out, nil
 }
 
 // CreateNetwork creates host/Linux bridges and libvirt networks on the

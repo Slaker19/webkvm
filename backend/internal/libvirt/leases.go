@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	libvirt "libvirt.org/go/libvirt"
+
 	"webkvm/internal/models"
 )
 
@@ -256,12 +258,67 @@ func readLeases(br string) ([]models.DHCPLease, error) {
 // here (no dnsmasq unit for this bridge).
 func (c *Connector) NetworkLeases(name string) ([]models.DHCPLease, error) {
 	if !isLinuxBridge(name) {
+		// Native libvirt network name (e.g. "default", "qa-nat"): libvirt runs
+		// its own dnsmasq, so ask libvirt rather than looking for our unit.
+		if conn := c.Get(); conn != nil && validNetLabel(name) {
+			if nw, err := conn.LookupNetworkByName(name); err == nil {
+				defer nw.Free()
+				return libvirtNetworkLeases(nw), nil
+			}
+		}
 		return nil, fmt.Errorf("bridge %q not found: %w", name, ErrNetworkNotFound)
 	}
 	if !dnsmasqUnitExists(name) {
+		// Linux bridge backing a libvirt virtual network without a WebKVM unit.
+		for _, ln := range c.libvirtNetworks() {
+			if ln.Bridge == name {
+				if conn := c.Get(); conn != nil {
+					if nw, err := conn.LookupNetworkByName(ln.Name); err == nil {
+						defer nw.Free()
+						return libvirtNetworkLeases(nw), nil
+					}
+				}
+				break
+			}
+		}
 		return []models.DHCPLease{}, nil
 	}
 	return readLeases(name)
+}
+
+// libvirtNetworkLeases returns the leases reported by libvirt's own dnsmasq.
+// Drivers or permissions that do not expose lease listing yield an empty list
+// rather than turning a valid network's page into a 404/500 error.
+func libvirtNetworkLeases(nw *libvirt.Network) []models.DHCPLease {
+	if active, _ := nw.IsActive(); !active {
+		return []models.DHCPLease{}
+	}
+	raw, err := nw.GetDHCPLeases()
+	if err != nil {
+		return []models.DHCPLease{}
+	}
+	return libvirtLeasesFromList(raw)
+}
+
+func libvirtLeasesFromList(raw []libvirt.NetworkDHCPLease) []models.DHCPLease {
+	out := make([]models.DHCPLease, 0, len(raw))
+	for _, l := range raw {
+		if l.IPaddr == "" || net.ParseIP(l.IPaddr) == nil {
+			continue
+		}
+		hostname := l.Hostname
+		if hostname == "*" {
+			hostname = ""
+		}
+		out = append(out, models.DHCPLease{
+			IP:       l.IPaddr,
+			MAC:      strings.ToLower(l.Mac),
+			Hostname: hostname,
+			ClientID: l.Clientid,
+			Expiry:   l.ExpiryTime,
+		})
+	}
+	return out
 }
 
 // ErrLeaseNotFound is returned by ReleaseNetworkLease when the given

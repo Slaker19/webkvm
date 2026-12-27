@@ -2729,6 +2729,9 @@ export const messages = {
       modeL3NatHelp:
         'Private subnet with DHCP and outbound internet routing via host masquerading.',
       modeDirect: 'Bridge to Physical NIC (LAN Trunk / Uplink)',
+      modeMacvlan: 'Direct to LAN (macvlan)',
+      modeMacvlanHelp:
+        'Incus creates a macvlan network on the chosen interface. Containers get an IP directly from the LAN DHCP. Note: by design, macvlan guests cannot talk directly to the host through this interface (use a bridge NIC to reach the host).',
       isolated: 'Layer 2 Switch',
       isolatedHelp:
         'A private virtual switch (Layer 2) with no internet. Leave CIDR empty for pure L2 bridge (pfSense, VLAN trunks, internal labs).',
@@ -9938,6 +9941,9 @@ export const messages = {
       modeL3NatHelp:
         'Subred privada con DHCP y salida a Internet mediante enmascaramiento en el host.',
       modeDirect: 'Bridge a NIC Física (Troncal LAN / Uplink)',
+      modeMacvlan: 'Directo a la LAN (macvlan)',
+      modeMacvlanHelp:
+        'Incus crea una red macvlan sobre la interfaz elegida. Los contenedores obtienen IP directamente del DHCP de la LAN. Por diseño, los invitados macvlan no pueden hablar directamente con el host por esta interfaz (usa una NIC bridge para llegar al NAS).',
       isolated: 'Switch Capa 2',
       isolatedHelp:
         'Un switch virtual privado (Capa 2) sin Internet. Deja el CIDR vacío para un bridge L2 puro (pfSense, VLAN trunks, laboratorios internos).',
@@ -17223,6 +17229,9 @@ export const messages = {
       modeL3NatHelp:
         'Subxarxa privada amb DHCP i sortida a Internet mitjançant emmascarament a l’host.',
       modeDirect: 'Bridge a NIC Física (Troncal LAN / Uplink)',
+      modeMacvlan: 'Directe a la LAN (macvlan)',
+      modeMacvlanHelp:
+        "Incus crea una xarxa macvlan sobre la interfície triada. Els contenidors obtenen IP directament del DHCP de la LAN. Per disseny, els hostes macvlan no poden parlar directament amb l'amfitrió per aquesta interfície (fes servir una NIC bridge per arribar al NAS).",
       isolated: 'Switch Capa 2',
       isolatedHelp:
         'Un switch virtual privat (Capa 2) sense Internet. Deixa el CIDR buit per a un bridge L2 pur (pfSense, trunks VLAN, laboratoris interns).',

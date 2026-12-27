@@ -37,7 +37,7 @@
   import { progressLabel } from '$lib/progress.js';
   import { colorForKey } from '$lib/utils/chartColors.js';
   import { t } from '../lib/i18n.svelte.js';
-  import { purposeLabel, vmDiskPools } from '$lib/purpose.js';
+  import { purposeLabel, vmDiskPools, containerPools } from '$lib/purpose.js';
 
   let targets = $state([]);
   let schedules = $state([]);
@@ -1187,12 +1187,8 @@
     // available".
     const [all, nets] = await Promise.allSettled([api.listPools(), api.listNetworks()]);
     if (all.status === 'fulfilled') {
-      // This list feeds the RESTORE dialog, which recreates a VM's disk
-      // images — so it must match what the backend accepts there
-      // (requireDiskPool). It used to add backup pools and let
-      // container pools through via usableForDisks, and every one of
-      // those choices came back as a 400 from the server.
-      restorePools = vmDiskPools(all.value || []);
+      const pools = all.value || [];
+      restorePools = [...vmDiskPools(pools), ...containerPools(pools)];
       if (restorePools.length > 0 && !restoreForm?.pool) {
         const def = restorePools.find((p) => p.name === 'webkvm-disks') || restorePools[0];
         if (restoreForm) restoreForm.pool = def.name;
@@ -1246,7 +1242,11 @@
       const m = base.match(/-([0-9a-f-]{36})$/i);
       if (m) defaultName = `restored-${m[1].slice(0, 8)}`;
     }
-    const defPool = restorePools.find((p) => p.name === 'webkvm-disks') || restorePools[0];
+    const source = vms.find((v) => v.id === vmNameOf(filename));
+    const defPool =
+      (source?.type === 'container' && containerPools(restorePools)[0]) ||
+      restorePools.find((p) => p.name === 'webkvm-disks') ||
+      restorePools[0];
     restoreForm = {
       target,
       filename,

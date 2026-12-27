@@ -141,7 +141,8 @@ type libvirtNetXML struct {
 	Bridge struct {
 		Name string `xml:"name,attr"`
 	} `xml:"bridge"`
-	IP struct {
+	IPs []struct {
+		Family  string `xml:"family,attr"`
 		Address string `xml:"address,attr"`
 		Netmask string `xml:"netmask,attr"`
 		Prefix  int    `xml:"prefix,attr"`
@@ -170,29 +171,58 @@ func networkFromLibvirtXML(xmlDesc string, active, autostart bool) (models.Netwo
 		return models.Network{}, false
 	}
 	kind := "isolated"
-	if x.Forward.Mode == "nat" || x.Forward.Mode == "route" {
+	switch x.Forward.Mode {
+	case "nat", "route":
 		kind = "nat"
+	case "bridge":
+		kind = "direct"
 	}
-	cidr := ""
-	if x.IP.Address != "" {
-		ones := x.IP.Prefix
-		if ones == 0 && x.IP.Netmask != "" {
-			if m := net.ParseIP(x.IP.Netmask); m != nil && m.To4() != nil {
+	// Prefer the IPv4 <ip> block: dual-stack libvirt networks (like default)
+	// often carry an IPv6 <ip> too, which must not overwrite the IPv4 CIDR.
+	var ip4 *struct {
+		Family  string `xml:"family,attr"`
+		Address string `xml:"address,attr"`
+		Netmask string `xml:"netmask,attr"`
+		Prefix  int    `xml:"prefix,attr"`
+		DHCP    *struct {
+			Range struct {
+				Start string `xml:"start,attr"`
+				End   string `xml:"end,attr"`
+			} `xml:"range"`
+		} `xml:"dhcp"`
+	}
+	for i := range x.IPs {
+		ip := &x.IPs[i]
+		if ip.Family != "ipv6" && net.ParseIP(ip.Address) != nil && strings.Contains(ip.Address, ".") {
+			ip4 = ip
+			break
+		}
+	}
+	cidr, gateway := "", ""
+	dhcp := false
+	dhcpStart, dhcpEnd := "", ""
+	if ip4 != nil {
+		ones := ip4.Prefix
+		if ones == 0 && ip4.Netmask != "" {
+			if m := net.ParseIP(ip4.Netmask); m != nil && m.To4() != nil {
 				ones, _ = net.IPMask(m.To4()).Size()
 			}
 		}
 		if ones > 0 {
-			cidr = x.IP.Address + "/" + itoa(ones)
+			cidr = ip4.Address + "/" + itoa(ones)
+		}
+		gateway = ip4.Address
+		dhcp = ip4.DHCP != nil
+		if ip4.DHCP != nil {
+			dhcpStart, dhcpEnd = ip4.DHCP.Range.Start, ip4.DHCP.Range.End
 		}
 	}
 	n := models.Network{
 		Name: name, Kind: kind, Forward: kind, Bridge: x.Bridge.Name,
 		Backend: "libvirt", Type: "network",
-		CIDR: cidr, Gateway: x.IP.Address, DHCP: x.IP.DHCP != nil,
+		CIDR: cidr, Gateway: gateway, DHCP: dhcp,
+		DHCPStart: dhcpStart, DHCPEnd: dhcpEnd,
 		Active: active, Autostart: autostart, Protected: true,
-	}
-	if x.IP.DHCP != nil {
-		n.DHCPStart, n.DHCPEnd = x.IP.DHCP.Range.Start, x.IP.DHCP.Range.End
 	}
 	markOwnership(&n)
 	if n.External {

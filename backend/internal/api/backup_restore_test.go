@@ -32,6 +32,9 @@ type backupRestoreBackend struct {
 }
 
 func (b *backupRestoreBackend) ListStoragePools() ([]models.StoragePool, error) {
+	if b.kind == "incus" {
+		return []models.StoragePool{{Name: "qa-incus", Purpose: compute.PoolPurposeContainer}}, nil
+	}
 	return []models.StoragePool{{Name: config.DiskPoolName, Purpose: compute.PoolPurposeDisk}}, nil
 }
 
@@ -48,7 +51,11 @@ func (b *backupRestoreBackend) GetDomain(id string) (models.VM, error) {
 
 func (b *backupRestoreBackend) ImportDomain(file, name, pool string, opts compute.ImportOpts) (string, string, []string, error) {
 	b.calls <- b.kind
-	if name != "restored" || pool != config.DiskPoolName || !opts.Admin {
+	wantPool := config.DiskPoolName
+	if b.kind == "incus" {
+		wantPool = "qa-incus"
+	}
+	if name != "restored" || pool != wantPool || !opts.Admin {
 		return "", "", nil, fmt.Errorf("unexpected import arguments: %q, %q, admin=%t", name, pool, opts.Admin)
 	}
 	f, err := os.Open(file)
@@ -178,8 +185,12 @@ func TestBackupRestoreJobWithFakeCompute(t *testing.T) {
 			h := &Handler{backupStore: store, compute: compute.NewCombined(kvm, incus)}
 			router := chi.NewRouter()
 			router.Post("/{id}/restore-as-vm", h.RestoreAsVM)
+			pool := config.DiskPoolName
+			if tc.kind == "incus" {
+				pool = "qa-incus"
+			}
 			req := httptest.NewRequest(http.MethodPost, "/"+target.ID+"/restore-as-vm",
-				strings.NewReader(fmt.Sprintf(`{"filename":%q,"name":"restored"}`, file.Filename)))
+				strings.NewReader(fmt.Sprintf(`{"filename":%q,"name":"restored","pool":%q}`, file.Filename, pool)))
 			req.Header.Set("X-Role", models.RoleAdmin)
 			rec := httptest.NewRecorder()
 			router.ServeHTTP(rec, req)

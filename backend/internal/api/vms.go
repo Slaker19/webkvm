@@ -1128,7 +1128,11 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 			strings.Contains(err.Error(), "standalone qcow2") ||
 			strings.Contains(err.Error(), "is not a host Linux bridge") ||
 			strings.Contains(err.Error(), "unknown LXD image remote") ||
+			strings.Contains(err.Error(), "invalid LXD image reference") ||
 			strings.Contains(err.Error(), "no local image with fingerprint") ||
+			strings.Contains(err.Error(), "no local image with alias or fingerprint") ||
+			strings.Contains(err.Error(), "Failed getting image") ||
+			strings.Contains(err.Error(), "The requested image couldn't be found") ||
 			strings.Contains(err.Error(), "is required to create a container") {
 			jsonErr(w, http.StatusBadRequest, err.Error())
 			return

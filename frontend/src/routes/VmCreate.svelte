@@ -71,6 +71,7 @@
   } from '$lib/utils/incusImages.js';
   import {
     networkLabel,
+    guestNetworks,
     networkLabelFor,
     preselectNetwork,
     networkGroups,
@@ -245,11 +246,12 @@
   // Networks visible to the current user for the VM's NIC. Mirrors vmPools
   // exactly (empty/absent allowlist or admin = every network).
   const vmNetworks = $derived.by(() => {
-    if (auth.role === 'admin') return networks;
+    const usable = guestNetworks(networks, instanceType);
+    if (auth.role === 'admin') return usable;
     if (myAllowedNetworks && myAllowedNetworks.length) {
-      return networks.filter((n) => myAllowedNetworks.includes(n.name));
+      return usable.filter((n) => myAllowedNetworks.includes(n.name));
     }
-    return networks;
+    return usable;
   });
   // Host bridges (VM on the LAN) vs libvirt NAT/isolated networks.
   const netGroups = $derived(networkGroups(vmNetworks));
@@ -629,7 +631,7 @@
       ? ''
       : !containerImage.trim()
         ? t('vmCreate.containerImageRequired')
-        : !isValidImageRef(containerImage)
+        : !isValidImageRef(containerImage, combinedIncusImages)
           ? t('vmCreate.imageFormatError')
           : ''
   );

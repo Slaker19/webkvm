@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"runtime"
@@ -513,7 +514,7 @@ func defaultIncusCatalog() []models.IncusImageItem {
 			RecDiskGB:   20,
 		},
 		{
-			Ref:         "images:gentoo",
+			Ref:         "images:gentoo/openrc",
 			Label:       "Gentoo Linux",
 			Category:    "dev",
 			Distro:      "gentoo",
@@ -567,38 +568,32 @@ func fetchDynamicSimplestreamsImagesForArch(targetArch string) []models.IncusIma
 	}
 	ssCache.RUnlock()
 
-	client := &http.Client{Timeout: 3 * time.Second}
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://images.linuxcontainers.org/streams/v1/index.json", nil)
+	// images.json carries the real aliases and ftype list per product, so every
+	// catalog ref below is an alias the server actually publishes, and VM-only
+	// products (FreeBSD, NetBSD: only disk-kvm.img, no container rootfs) are
+	// never offered as LXC container templates.
+	client := &http.Client{Timeout: 6 * time.Second}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://images.linuxcontainers.org/streams/v1/images.json", nil)
 	if err != nil {
 		return defaultIncusCatalog()
 	}
 	req.Header.Set("User-Agent", "WebKVM/2.4")
-
 	resp, err := client.Do(req)
 	if err != nil {
 		return defaultIncusCatalog()
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
 		return defaultIncusCatalog()
 	}
-
-	var idx simplestreamsIndex
-	if err := json.NewDecoder(resp.Body).Decode(&idx); err != nil {
+	var doc simplestreamsImagesDoc
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&doc); err != nil || len(doc.Products) == 0 {
 		return defaultIncusCatalog()
 	}
-
-	imgNode, ok := idx.Index["images"]
-	if !ok || len(imgNode.Products) == 0 {
-		return defaultIncusCatalog()
-	}
-
-	items := parseSimplestreamsProductsForArch(imgNode.Products, targetArch)
+	items := parseSimplestreamsImagesDocForArch(doc, targetArch)
 	if len(items) == 0 {
 		return defaultIncusCatalog()
 	}
-
 	ssCache.Lock()
 	if ssCache.entries == nil {
 		ssCache.entries = make(map[string]simplestreamsCacheEntry)
@@ -611,7 +606,77 @@ func fetchDynamicSimplestreamsImagesForArch(targetArch string) []models.IncusIma
 	return res
 }
 
+type simplestreamsImagesDoc struct {
+	Products map[string]struct {
+		Aliases  string `json:"aliases"`
+		Versions map[string]struct {
+			Items map[string]struct {
+				Ftype string `json:"ftype"`
+			} `json:"items"`
+		} `json:"versions"`
+	} `json:"products"`
+}
+
+func parseSimplestreamsImagesDocForArch(doc simplestreamsImagesDoc, targetArch string) []models.IncusImageItem {
+	ids := make([]string, 0, len(doc.Products))
+	for id := range doc.Products {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	metas := make([]simplestreamsProductMeta, 0, len(ids))
+	for _, id := range ids {
+		prod := doc.Products[id]
+		parts := strings.SplitN(id, ":", 4)
+		if len(parts) < 4 || parts[2] != targetArch {
+			continue
+		}
+		hasRootfs := false
+		for _, ver := range prod.Versions {
+			for _, it := range ver.Items {
+				if it.Ftype == "root.tar.xz" || it.Ftype == "squashfs" {
+					hasRootfs = true
+					break
+				}
+			}
+			if hasRootfs {
+				break
+			}
+		}
+		if !hasRootfs {
+			continue // VM-only product (disk-kvm.img), not an LXC container image
+		}
+		var aliases []string
+		for _, al := range strings.Split(prod.Aliases, ",") {
+			if al = strings.TrimSpace(al); al != "" {
+				aliases = append(aliases, al)
+			}
+		}
+		metas = append(metas, simplestreamsProductMeta{
+			distro: parts[0], release: parts[1], variant: parts[3], aliases: aliases, hasRootfs: true,
+		})
+	}
+	return buildSimplestreamsCatalog(metas)
+}
+
+type simplestreamsProductMeta struct {
+	distro, release, variant string
+	aliases                  []string
+	hasRootfs                bool
+}
+
 func parseSimplestreamsProductsForArch(products []string, targetArch string) []models.IncusImageItem {
+	metas := make([]simplestreamsProductMeta, 0, len(products))
+	for _, p := range products {
+		parts := strings.Split(p, ":")
+		if len(parts) < 4 || parts[2] != targetArch {
+			continue
+		}
+		metas = append(metas, simplestreamsProductMeta{distro: parts[0], release: parts[1], variant: parts[3], hasRootfs: true})
+	}
+	return buildSimplestreamsCatalog(metas)
+}
+
+func buildSimplestreamsCatalog(metas []simplestreamsProductMeta) []models.IncusImageItem {
 
 	type key struct {
 		distro  string
@@ -628,6 +693,7 @@ func parseSimplestreamsProductsForArch(products []string, targetArch string) []m
 		variant     string
 		origDistro  string
 		origRelease string
+		aliases     []string
 	}
 
 	variantScore := func(v string) int {
@@ -646,19 +712,14 @@ func parseSimplestreamsProductsForArch(products []string, targetArch string) []m
 	}
 
 	bestVariants := make(map[key]best)
-	for _, p := range products {
-		parts := strings.Split(p, ":")
-		if len(parts) < 4 {
+	for _, m := range metas {
+		if !m.hasRootfs {
 			continue
 		}
-		distro, release, arch, variant := parts[0], parts[1], parts[2], parts[3]
-		if arch != targetArch {
-			continue
-		}
-		k := key{distro: strings.ToLower(distro), release: strings.ToLower(release)}
+		k := key{distro: strings.ToLower(m.distro), release: strings.ToLower(m.release)}
 		curr, exists := bestVariants[k]
-		if !exists || variantScore(variant) > variantScore(curr.variant) {
-			bestVariants[k] = best{variant: variant, origDistro: distro, origRelease: release}
+		if !exists || variantScore(m.variant) > variantScore(curr.variant) {
+			bestVariants[k] = best{variant: m.variant, origDistro: m.distro, origRelease: m.release, aliases: m.aliases}
 		}
 	}
 
@@ -889,7 +950,7 @@ func parseSimplestreamsProductsForArch(products []string, targetArch string) []m
 		case "gentoo":
 			item.Distro = "gentoo"
 			item.Category = "dev"
-			item.Ref = "images:gentoo"
+			item.Ref = "images:gentoo/openrc"
 			item.Label = "Gentoo Linux"
 			item.Badge = "Source"
 			item.Description = "Highly customizable source-based distribution using Portage."
@@ -954,10 +1015,54 @@ func parseSimplestreamsProductsForArch(products []string, targetArch string) []m
 			item.Description = fmt.Sprintf("%s %s template from the official images: catalog.", titleCase(d), r)
 		}
 
+		item.Ref = resolveSimplestreamsRef(item.Ref, orig.aliases, orig.origDistro, orig.origRelease)
 		out = append(out, item)
 	}
 
 	return out
+}
+
+// resolveSimplestreamsRef returns a ref whose alias is actually published in
+// the product's aliases list. An override (or default distro/release ref) is
+// only used when present there; otherwise we pick the shortest real alias of
+// that product (e.g. gentoo/openrc instead of a nonexistent images:gentoo).
+func resolveSimplestreamsRef(override string, aliases []string, origDistro, origRelease string) string {
+	has := func(a string) bool {
+		for _, x := range aliases {
+			if x == a {
+				return true
+			}
+		}
+		return false
+	}
+	baseAlias := origDistro + "/" + origRelease
+	if len(aliases) == 0 {
+		if override != "" {
+			return override
+		}
+		return "images:" + baseAlias
+	}
+	if override != "" {
+		if al := strings.TrimPrefix(override, "images:"); has(al) {
+			return "images:" + al
+		}
+	}
+	if has(baseAlias) {
+		return "images:" + baseAlias
+	}
+	prefixes := []string{baseAlias + "/", origDistro + "/"}
+	for _, pref := range prefixes {
+		best := ""
+		for _, a := range aliases {
+			if strings.HasPrefix(a, pref) && (best == "" || len(a) < len(best)) {
+				best = a
+			}
+		}
+		if best != "" {
+			return "images:" + best
+		}
+	}
+	return "images:" + baseAlias
 }
 
 func simplestreamsArchitecture(arch string) (string, error) {
@@ -1126,6 +1231,14 @@ func (b *IncusBackend) PullIncusImage(ref string) error {
 			return nil
 		}
 		return fmt.Errorf("no local image with fingerprint %q", ref)
+	}
+	if strings.TrimSpace(ref) != "" && !strings.Contains(ref, ":") && !strings.HasPrefix(ref, "http://") && !strings.HasPrefix(ref, "https://") {
+		// A bare alias names a local Incus alias/fingerprint, never a remote.
+		if _, ok, lerr := b.localImageByBareRef(ref); lerr != nil {
+			return lerr
+		} else if ok {
+			return nil
+		}
 	}
 	server, alias, err := parseImageRef(ref)
 	if err != nil {
@@ -1310,11 +1423,13 @@ func mergeLocalImages(catalog []models.IncusImageItem, localImages []api.Image) 
 		if distro == "" {
 			distro = "linux"
 		}
+		// A cached image without a local alias is referenced by its local
+		// fingerprint. Never invent an "images:<os>/<release>" ref here: that
+		// is a REMOTE image URL and would download from the network (or fail
+		// when that alias does not exist on the server) despite being cached.
 		ref := shortFP
 		if primaryAlias != "" {
 			ref = primaryAlias
-		} else if img.Properties["os"] != "" && img.Properties["release"] != "" {
-			ref = fmt.Sprintf("images:%s/%s", strings.ToLower(img.Properties["os"]), strings.ToLower(img.Properties["release"]))
 		}
 		// A ref already taken by a catalog entry would make this image
 		// indistinguishable from it. Fall back to the fingerprint, which
