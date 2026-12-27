@@ -98,19 +98,32 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y libvirt-daemon-system
           sudo systemctl start libvirtd
+          for i in $(seq 1 10); do
+            [ -S /var/run/libvirt/libvirt-sock ] && break
+            [ "$i" = "10" ] && { sudo systemctl status libvirtd --no-pager || true; sudo ls -l /var/run/libvirt || true; exit 1; }
+            sleep 1
+          done
           sudo mkdir -p /tmp/smoke-data
           sudo docker run -d --name webkvm-smoke \
             -v /tmp/smoke-data:/opt/webkvm \
             -v /var/run/libvirt:/var/run/libvirt \
             -p 18080:8080 \
             slaker1908/webkvm:${{ steps.ver.outputs.version }}
+          ready=false
           for i in $(seq 1 20); do
             sleep 6
-            code=$(curl -k -s -o /dev/null -w '%{http_code}' --max-time 5 https://127.0.0.1:18080/api/health || true)
-            [ "$code" = "200" ] && break
-            if [ "$i" = "20" ]; then docker logs webkvm-smoke; exit 1; fi
+            body=$(curl -k -s --max-time 10 https://127.0.0.1:18080/api/health || true)
+            if printf '%s' "$body" | grep -q '"libvirt":"ok"'; then
+              ready=true
+              break
+            fi
+            if [ "$i" = "20" ]; then
+              echo "health response: $body"
+              docker logs webkvm-smoke || true
+              exit 1
+            fi
           done
-          curl -k -s --max-time 10 https://127.0.0.1:18080/api/health | grep -q '"libvirt":"ok"'
+          [ "$ready" = "true" ]
           PASS=$(sudo cat /tmp/smoke-data/admin-password.initial)
           curl -k -s --max-time 10 -X POST https://127.0.0.1:18080/api/auth/login \
             -H 'Content-Type: application/json' \
