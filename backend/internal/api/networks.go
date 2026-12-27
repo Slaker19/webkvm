@@ -208,12 +208,12 @@ func (h *Handler) DeleteNetwork(w http.ResponseWriter, r *http.Request) {
 	// layer also enforces this as defense in depth — see
 	// libvirt.IsManagedNetwork and the check inside
 	// Connector.DeleteNetwork.
-	if compute.IsManagedNetwork(id) {
-		jsonErr(w, http.StatusForbidden, fmt.Sprintf("network %q holds the address of this host, so it cannot be deleted from here: the host would be left without network", id))
-		return
-	}
 	if h.networkExternal(id) {
 		jsonErr(w, http.StatusForbidden, fmt.Sprintf("network %q is external (not created by WebKVM) and cannot be deleted from the panel", id))
+		return
+	}
+	if compute.IsManagedNetwork(id) {
+		jsonErr(w, http.StatusForbidden, fmt.Sprintf("network %q holds the address of this host, so it cannot be deleted from here: the host would be left without network", id))
 		return
 	}
 	if err := h.compute.DeleteNetwork(id); err != nil {

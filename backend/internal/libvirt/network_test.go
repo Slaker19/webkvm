@@ -355,7 +355,7 @@ func TestOwnershipMarksExternalNetworks(t *testing.T) {
 	if !ext.External || !ext.Protected {
 		t.Errorf("discovered bridge not external: %+v", ext)
 	}
-	if !IsManagedNetwork("br-lan") || IsManagedNetwork("wk0") {
+	if IsManagedNetwork("wk0") || IsManagedNetwork("does-not-exist") {
 		t.Errorf("IsManagedNetwork ownership wrong")
 	}
 	lib := models.Network{Name: "lib1", Backend: "libvirt", Type: "network"}

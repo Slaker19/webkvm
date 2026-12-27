@@ -80,8 +80,16 @@ func IsManagedNetwork(id string) bool {
 	if IsManagedBridge(id) {
 		return true
 	}
-	// No store (legacy/tests): cannot prove ownership, keep old behavior.
-	return netStoreVar != nil && !networkOwned(id)
+	if netStoreVar == nil {
+		return false
+	}
+	if _, ok := netStoreVar.Get(id); ok {
+		return false
+	}
+	// A real host bridge with no ownership record is a discovered external
+	// network. Unknown/nonexistent names stay unprotected so the backend
+	// answers 404 instead of claiming they hold the host address.
+	return isLinuxBridge(id)
 }
 
 // networkOwned reports whether WebKVM created this network (a netStore
@@ -1270,6 +1278,9 @@ func (c *Connector) DeleteNetwork(id string) error {
 	}
 	if c.belongsToIncus(id) {
 		return fmt.Errorf("network %q not found on KVM: %w", id, ErrNetworkNotFound)
+	}
+	if c.libvirtNetworkName(id) {
+		return fmt.Errorf("libvirt network %q is external (not created by WebKVM) and cannot be deleted from the panel", id)
 	}
 	if kept, _ := bridgeKept(id); kept && !isLinuxBridge(id) {
 		removeDnsmasqUnit(id)
