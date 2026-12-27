@@ -101,12 +101,14 @@ func parseUSBHostdevs(xmlDesc string) []models.USBDevice {
 }
 
 func usbHostdevXML(vendorID, productID string) string {
+	// libvirt parses id attributes with strtoul(..., 0): without 0x a value
+	// such as "0627" is read as octal (0x197). Always emit 0x-prefixed hex.
 	return fmt.Sprintf(`<hostdev mode='subsystem' type='usb' managed='yes'>
   <source>
     <vendor id='%s'/>
     <product id='%s'/>
   </source>
-</hostdev>`, xmlEscape(vendorID), xmlEscape(productID))
+</hostdev>`, xmlEscape(normalizeUSBID(vendorID)), xmlEscape(normalizeUSBID(productID)))
 }
 
 // AttachUSBDevice passes a host USB device (identified by vendor and
