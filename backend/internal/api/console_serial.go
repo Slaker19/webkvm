@@ -87,41 +87,30 @@ func (h *Handler) SerialProxy(w http.ResponseWriter, r *http.Request) {
 	grace := 30 * time.Second // covers a full guest reboot cycle
 	deadline := time.Now().Add(grace)
 
-	var stream compute.ConsoleStream
-	var oerr error
-	for {
-		stream, oerr = target.backend.OpenSerialConsole(target.id)
-		if oerr == nil {
-			break
-		}
-		// A VM with no serial device can never produce a console. It used
-		// to fall through to the generic branch, which reported the VM as
-		// "powered off or still booting" — about a running VM — and the
-		// client then reconnected on a loop, filling the log with a
-		// warning nobody could act on. Say what is actually wrong, once.
-		if errors.Is(oerr, compute.ErrNoSerialDevice) {
-			slog.Info("serial_no_device", "vm_id", id)
-			ws.WriteMessage(websocket.TextMessage,
-				[]byte("\r\n[this VM has no serial console device. Add one in its hardware settings to use the text console.]\r\n"))
-			return
-		}
-		retryable := errors.Is(oerr, compute.ErrDomainNotRunning) ||
-			strings.Contains(oerr.Error(), "Active console session")
-		if !retryable || time.Now().After(deadline) {
-			slog.Warn("serial_grace_exhausted", "vm_id", id, "err", oerr)
-			ws.WriteMessage(websocket.TextMessage,
-				[]byte("\r\n[console unavailable: the VM is powered off or still booting]\r\n"))
-			return
-		}
-		select {
-		case <-r.Context().Done():
-			return
-		case <-time.After(500 * time.Millisecond):
-		}
-	}
-	defer func() {
-		if stream != nil {
-			stream.Free()
+	// Single reader of the client WebSocket for the whole connection: keystrokes
+	// go to whichever stream is currently active. Spawning one ws.ReadMessage
+	// reader per reacquire left the previous reader parked on the same conn,
+	// producing concurrent-read errors and eating input after guest reboots.
+	var curMu sync.Mutex
+	var cur compute.ConsoleStream
+	clientGone := make(chan error, 1)
+	go func() {
+		defer safego.Recover("serial_ws_to_stream")
+		for {
+			_, msg, err := ws.ReadMessage()
+			if err != nil {
+				select {
+				case clientGone <- err:
+				default:
+				}
+				return
+			}
+			curMu.Lock()
+			s := cur
+			curMu.Unlock()
+			if s != nil {
+				_, _ = s.Send(msg)
+			}
 		}
 	}()
 
@@ -133,21 +122,132 @@ func (h *Handler) SerialProxy(w http.ResponseWriter, r *http.Request) {
 		_ = ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		return ws.WriteMessage(msgType, data)
 	}
-	slog.Info("serial_proxy_connected", "vm_id", id)
+
+	// runAttempt owns s exclusively: one Finish and one Free, called from this
+	// goroutine only (never concurrently from Recv/Send goroutines, which used
+	// to call Finish() three times on the same libvirt stream and kill the
+	// shared connection socket).
+	runAttempt := func(s compute.ConsoleStream) bool {
+		recvDone := make(chan struct{})
+		curMu.Lock()
+		cur = s
+		curMu.Unlock()
+		defer func() {
+			curMu.Lock()
+			if cur == s {
+				cur = nil
+			}
+			curMu.Unlock()
+			_ = s.Finish()
+			select {
+			case <-recvDone:
+			case <-time.After(3 * time.Second):
+			}
+			s.Free()
+		}()
+
+		errc := make(chan error, 1)
+		// backend stream → websocket
+		go func() {
+			defer close(recvDone)
+			defer safego.Recover("serial_stream_to_ws")
+			buf := make([]byte, 65536)
+			for {
+				n, err := s.Recv(buf)
+				if err != nil {
+					slog.Warn("serial_stream_recv_end", "vm_id", id, "err", err)
+					select {
+					case errc <- err:
+					default:
+					}
+					return
+				}
+				if n == 0 {
+					continue
+				}
+				// Raw serial bytes are not guaranteed valid UTF-8 (split
+				// multibyte sequences, BIOS/boot output): TextMessage frames
+				// make clients close with 1007. Binary matches host PTY and
+				// xterm's incremental Uint8Array decoder.
+				if err := writeWS(websocket.BinaryMessage, buf[:n]); err != nil {
+					select {
+					case errc <- err:
+					default:
+					}
+					return
+				}
+			}
+		}()
+
+		var reason error
+		select {
+		case reason = <-errc:
+		case <-clientGone:
+			wsDead.Store(true)
+			return false
+		case <-r.Context().Done():
+			wsDead.Store(true)
+			return false
+		}
+		select {
+		case <-clientGone:
+			wsDead.Store(true)
+		default:
+		}
+		if wsDead.Load() || reason == nil || errors.Is(reason, websocket.ErrCloseSent) {
+			return false
+		}
+		// If read on websocket failed, the client is disconnected.
+		if websocket.IsCloseError(reason, websocket.CloseNormalClosure, websocket.CloseGoingAway, 4409) ||
+			websocket.IsUnexpectedCloseError(reason) || strings.Contains(reason.Error(), "closed network connection") ||
+			strings.Contains(reason.Error(), "use of closed network connection") {
+			return false
+		}
+		// Stream-side failure (guest rebooting): loop and reattach.
+		return true
+	}
 
 	// Session loop: the web session OUTLIVES guest reboots. When the
 	// serial stream dies (domain shutdown/reboot), we re-open it as soon
 	// as the domain runs again — the browser never notices.
+	var stream compute.ConsoleStream
+	var oerr error
 	for attempt := 0; ; attempt++ {
-		if attempt > 0 {
+		if attempt == 0 {
+			for {
+				if stream, oerr = target.backend.OpenSerialConsole(target.id); oerr == nil {
+					break
+				}
+				if errors.Is(oerr, compute.ErrNoSerialDevice) {
+					slog.Info("serial_no_device", "vm_id", id)
+					_ = writeWS(websocket.TextMessage,
+						[]byte("\r\n[this VM has no serial console device. Add one in its hardware settings to use the text console.]\r\n"))
+					return
+				}
+				retryable := errors.Is(oerr, compute.ErrDomainNotRunning) ||
+					strings.Contains(oerr.Error(), "Active console session")
+				if !retryable || time.Now().After(deadline) {
+					slog.Warn("serial_grace_exhausted", "vm_id", id, "err", oerr)
+					_ = writeWS(websocket.TextMessage,
+						[]byte("\r\n[console unavailable: the VM is powered off or still booting]\r\n"))
+					return
+				}
+				select {
+				case <-r.Context().Done():
+					return
+				case <-clientGone:
+					return
+				case <-time.After(500 * time.Millisecond):
+				}
+			}
+		} else {
 			select {
 			case <-r.Context().Done():
 				return
+			case <-clientGone:
+				return
 			case <-time.After(500 * time.Millisecond):
 			}
-		}
-		if attempt > 0 {
-			var oerr error
 			ok := false
 			for i := 0; i < 40; i++ { // ~30s grace per reacquire
 				stream, oerr = target.backend.OpenSerialConsole(target.id)
@@ -162,6 +262,8 @@ func (h *Handler) SerialProxy(w http.ResponseWriter, r *http.Request) {
 				select {
 				case <-r.Context().Done():
 					return
+				case <-clientGone:
+					return
 				case <-time.After(600 * time.Millisecond):
 				}
 			}
@@ -175,79 +277,9 @@ func (h *Handler) SerialProxy(w http.ResponseWriter, r *http.Request) {
 			slog.Info("serial_reacquired_after_reboot", "vm_id", id, "attempt", attempt)
 		}
 
-		errc := make(chan error, 3)
-
-		// libvirt stream → websocket
-		go func() {
-			defer safego.Recover("serial_stream_to_ws")
-			buf := make([]byte, 65536)
-			defer func() {
-				if stream != nil {
-					_ = stream.Finish()
-				}
-			}()
-			for {
-				if stream == nil {
-					return
-				}
-				n, err := stream.Recv(buf)
-				if err != nil {
-					slog.Warn("serial_stream_recv_end", "vm_id", id, "err", err)
-					errc <- err
-					return
-				}
-				if err := writeWS(websocket.TextMessage, buf[:n]); err != nil {
-					errc <- err
-					return
-				}
-			}
-		}()
-
-		// websocket → libvirt stream
-		go func() {
-			defer safego.Recover("serial_ws_to_stream")
-			defer func() {
-				if stream != nil {
-					_ = stream.Finish()
-				}
-			}()
-			for {
-				_, msg, err := ws.ReadMessage()
-				if err != nil {
-					wsDead.Store(true) // client went away: end session
-					errc <- err
-					return
-				}
-				if stream == nil {
-					return
-				}
-				if _, err := stream.Send(msg); err != nil {
-					errc <- err
-					return
-				}
-			}
-		}()
-
-		reason := <-errc
-		// Unblock the sibling parked in Recv/Send so its defer Free() runs.
-		select {
-		case errc <- nil:
-		default:
-		}
-		if stream != nil {
-			_ = stream.Finish()
-		}
-		if wsDead.Load() || reason == nil || errors.Is(reason, websocket.ErrCloseSent) {
+		if !runAttempt(stream) {
 			break
 		}
-		// If read on websocket failed, the client is disconnected.
-		// Do not loop spawning new libvirt streams for a closed websocket.
-		if websocket.IsCloseError(reason, websocket.CloseNormalClosure, websocket.CloseGoingAway, 4409) ||
-			websocket.IsUnexpectedCloseError(reason) || strings.Contains(reason.Error(), "closed network connection") ||
-			strings.Contains(reason.Error(), "use of closed network connection") {
-			break
-		}
-		// Stream-side failure (guest rebooting): loop and reattach.
 	}
 	slog.Info("serial_proxy_disconnected", "vm_id", id)
 }
