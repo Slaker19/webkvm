@@ -21,34 +21,60 @@ type serviceSpec struct {
 // errors the whole endpoint: a host without systemd, or a unit that
 // can't be probed, becomes Found:false/State:"unknown" rows instead of
 // failing SystemStatus.
-func (h *Handler) collectServiceStatuses(ctx context.Context) []ServiceInfo {
+func (h *Handler) collectServiceStatuses(ctx context.Context, platform PlatformInfo) []ServiceInfo {
 	specs := []serviceSpec{
 		{key: "libvirt", candidates: []string{"libvirtd.service", "virtqemud.service"}},
 	}
 	if h.cfg.IncusEnabled {
-		specs = append(specs, serviceSpec{key: "incus", candidates: []string{"incus.service"}})
+		specs = append(specs, serviceSpec{key: "incus", candidates: []string{"incus.service", "webkvm-incus.service"}})
 	}
 
 	out := make([]ServiceInfo, 0, len(specs)+2)
 	for _, s := range specs {
-		out = append(out, probeUnit(ctx, s))
+		row := probeUnit(ctx, s)
+		// Inside a container systemctl talks to the container's systemd (or
+		// none), not the host's, so every host unit would read "not installed"
+		// even while libvirt/Incus serve requests. Trust the live connections
+		// instead: they are the same signal the platform card shows.
+		if runningInContainer() && !row.Found {
+			switch s.key {
+			case "libvirt":
+				if h.lv != nil && h.lv.IsConnected() {
+					row = activeServiceRow(s.key, "virtqemud.service")
+				}
+			case "incus":
+				if platform.IncusVersion != "" {
+					row = activeServiceRow(s.key, "webkvm-incus.service")
+				}
+			}
+		}
+		out = append(out, row)
 	}
 
 	// Per-bridge dnsmasq units: there is no single generic "dnsmasq"
 	// unit in this codebase — one is created only for a nat/isolated
 	// network that has DHCP enabled (see internal/libvirt/network.go).
+	// Libvirt and Incus networks run their own dnsmasq, not these units.
 	if nets, err := h.lv.ListNetworks(); err == nil {
 		for _, n := range nets {
-			if (n.Kind == "nat" || n.Kind == "isolated") && n.DHCP {
+			if n.Backend == "linux" && !n.External && (n.Kind == "nat" || n.Kind == "isolated") && n.DHCP {
 				unit := "webkvm-" + n.Bridge + "-dnsmasq.service"
-				out = append(out, probeUnit(ctx, serviceSpec{
+				row := probeUnit(ctx, serviceSpec{
 					key:        "dnsmasq:" + n.Bridge,
 					candidates: []string{unit},
-				}))
+				})
+				if runningInContainer() && !row.Found && n.Active {
+					row = activeServiceRow("dnsmasq:"+n.Bridge, unit)
+				}
+				out = append(out, row)
 			}
 		}
 	}
 	return out
+}
+
+func activeServiceRow(key, unit string) ServiceInfo {
+	return ServiceInfo{Key: key, Unit: unit, Active: true, State: "active", Found: true}
 }
 
 // probeUnit tries each candidate unit name in order and returns the

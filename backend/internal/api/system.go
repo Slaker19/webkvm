@@ -213,8 +213,8 @@ func (h *Handler) SystemStatus(w http.ResponseWriter, r *http.Request) {
 
 	si.Load = readLoadAvg()
 	si.HostUptimeSec = readHostUptimeSec()
-	si.Services = h.collectServiceStatuses(r.Context())
 	si.Platform = h.collectPlatformInfo()
+	si.Services = h.collectServiceStatuses(r.Context(), si.Platform)
 
 	jsonResp(w, http.StatusOK, si)
 }

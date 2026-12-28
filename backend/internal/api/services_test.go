@@ -121,3 +121,28 @@ func TestProbeUnitFallsBackWhenNoneActive(t *testing.T) {
 		t.Fatalf("expected the found-but-inactive libvirtd.service, got: %+v", got)
 	}
 }
+
+func TestActiveServiceRow(t *testing.T) {
+	row := activeServiceRow("incus", "webkvm-incus.service")
+	if !row.Found || !row.Active || row.State != "active" || row.Unit != "webkvm-incus.service" || row.Key != "incus" {
+		t.Fatalf("unexpected active row: %+v", row)
+	}
+}
+
+func TestProbeUnitFindsWebkvmIncusUnit(t *testing.T) {
+	orig := systemctlShowRunner
+	defer func() { systemctlShowRunner = orig }()
+	systemctlShowRunner = func(ctx context.Context, unit string) ([]byte, error) {
+		if unit == "webkvm-incus.service" {
+			return []byte("LoadState=loaded\nActiveState=active\nDescription=WebKVM Incus daemon\n"), nil
+		}
+		return []byte("LoadState=not-found\n"), nil
+	}
+	got := probeUnit(context.Background(), serviceSpec{
+		key:        "incus",
+		candidates: []string{"incus.service", "webkvm-incus.service"},
+	})
+	if got.Unit != "webkvm-incus.service" || !got.Found || !got.Active {
+		t.Fatalf("expected webkvm-incus.service active, got %+v", got)
+	}
+}
