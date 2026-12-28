@@ -131,6 +131,19 @@ it('shows only the release tag and asks for confirmation before starting the upd
   expect(api.systemUpdate).toHaveBeenCalledOnce();
 });
 
+it('points container installs to the App Store instead of an in-app update', async () => {
+  showStatus({
+    update_mode: 'container',
+    update_check_ok: true,
+    update_available: true,
+    latest_version: '0.1.26',
+  });
+  await vi.waitFor(() => expect(target.textContent).toContain('Update from the ZimaOS App Store'));
+  expect(target.textContent).toContain('v0.1.26 available');
+  expect(findButton(target, 'Update')).toBeUndefined();
+  expect(api.systemUpdate).not.toHaveBeenCalled();
+});
+
 it('shows the upstream commit for a source update without displaying a release tag', async () => {
   showStatus({
     update_mode: 'source',

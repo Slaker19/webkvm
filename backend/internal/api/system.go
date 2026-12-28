@@ -793,6 +793,10 @@ const updateLogPath = "/var/log/webkvm/update.log"
 //     when REPO_DIR really is a checkout, so a bare DATA_DIR/source directory
 //     (the install.sh default) can never select it.
 func (h *Handler) SystemUpdate(w http.ResponseWriter, r *http.Request) {
+	if runningInContainer() {
+		jsonErrCode(w, http.StatusConflict, "container_update", "WebKVM is running in a container; update it from the ZimaOS App Store or pull the newer image instead of the in-app updater")
+		return
+	}
 	if !isRoot() {
 		jsonErr(w, http.StatusForbidden, "update requires the backend to run as root")
 		return
@@ -981,6 +985,13 @@ var isRoot = func() bool {
 	return os.Geteuid() == 0
 }
 
+// runningInContainer detects a Docker/OCI runtime where the in-app updater
+// cannot replace the image; updates go through the App Store/image registry.
+var runningInContainer = func() bool {
+	_, err := os.Stat("/.dockerenv")
+	return err == nil
+}
+
 func readKernel() string {
 	out, err := os.ReadFile("/proc/sys/kernel/osrelease")
 	if err != nil {
@@ -1079,7 +1090,9 @@ func sourceCommitAPI(ctx context.Context, repoDir string) string {
 func (si *SystemInfo) checkUpdate(ctx context.Context, cl *http.Client, repoDir string) {
 	commitAPI := ""
 	si.UpdateMode = "release"
-	if repoDir != "" && pathExists(filepath.Join(repoDir, ".git")) {
+	if runningInContainer() {
+		si.UpdateMode = "container"
+	} else if repoDir != "" && pathExists(filepath.Join(repoDir, ".git")) {
 		si.UpdateMode = "source"
 		gitCtx, cancel := context.WithTimeout(ctx, time.Second)
 		commitAPI = sourceCommitAPI(gitCtx, repoDir)

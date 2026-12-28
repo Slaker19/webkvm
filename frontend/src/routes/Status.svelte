@@ -41,9 +41,12 @@
   let dashboardError = $state('');
 
   const sourceUpdate = $derived(status?.update_mode === 'source');
+  const containerUpdate = $derived(status?.update_mode === 'container');
   const updateChecked = $derived(status?.update_check_ok === true);
   const updateAvailable = $derived(updateChecked && status.update_available);
-  const canUpdate = $derived(updateAvailable || (sourceUpdate && !updateChecked));
+  const canUpdate = $derived(
+    !containerUpdate && (updateAvailable || (sourceUpdate && !updateChecked))
+  );
 
   async function clearResolved() {
     clearingResolved = true;
@@ -703,11 +706,13 @@
               ? t('status.updateFromSource')
               : t('status.updateAvailable', { version: status.latest_version })
             : t('status.upToDate')}
-        hint={updateAvailable && sourceUpdate
-          ? status.latest_commit
-          : t('status.currentVersion', {
-              version: status.backend?.version ? status.backend.version.replace(/^v/, '') : '',
-            })}
+        hint={updateAvailable && containerUpdate
+          ? t('status.updateFromStoreTitle')
+          : updateAvailable && sourceUpdate
+            ? status.latest_commit
+            : t('status.currentVersion', {
+                version: status.backend?.version ? status.backend.version.replace(/^v/, '') : '',
+              })}
       />
     </div>
 
@@ -886,6 +891,19 @@
               </div>
             </div>
           </button>
+          {#if containerUpdate && updateAvailable}
+            <div
+              class="w-full flex items-start gap-3 px-3 py-2.5 text-sm rounded-md border border-border bg-muted/40"
+            >
+              <Icon name="download" size={16} class="text-muted-foreground mt-0.5 shrink-0" />
+              <div class="min-w-0 flex-1">
+                <div class="font-medium">{t('status.updateFromStoreTitle')}</div>
+                <div class="text-xs text-muted-foreground mt-0.5">
+                  {t('status.updateFromStoreDesc')}
+                </div>
+              </div>
+            </div>
+          {/if}
           {#if canUpdate}
             <button
               onclick={() => (showUpdateConfirm = true)}

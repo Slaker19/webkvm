@@ -3727,6 +3727,9 @@ export const messages = {
       updateTo: 'Update to v{version}',
       updateFromSource: 'Rebuild from source',
       updateDescRelease: 'Downloads the verified release, installs it and restarts',
+      updateFromStoreTitle: 'Update from the ZimaOS App Store',
+      updateFromStoreDesc:
+        'Update or recreate WebKVM from the App Store; it pulls the latest image.',
       updateDescSource: 'Pulls the checkout, rebuilds it and restarts',
       backupShareUnmounted: 'SMB share not mounted (configure fstab to enable)',
       hostDetails: 'Host details',
@@ -10956,6 +10959,9 @@ export const messages = {
       updateTo: 'Actualizar a v{version}',
       updateFromSource: 'Recompilar desde el código',
       updateDescRelease: 'Descarga el release verificado, lo instala y reinicia',
+      updateFromStoreTitle: 'Actualizar desde la App Store de ZimaOS',
+      updateFromStoreDesc:
+        'Actualiza o recrea WebKVM desde la App Store; descargará la última imagen.',
       updateDescSource: 'Actualiza el checkout, lo recompila y reinicia',
       backupShareUnmounted: 'Compartición SMB no montada (configura fstab para activarla)',
       hostDetails: 'Detalles del host',
@@ -18244,6 +18250,9 @@ export const messages = {
       updateTo: 'Actualitza a v{version}',
       updateFromSource: 'Recompila des del codi',
       updateDescRelease: "Descarrega el release verificat, l'instal·la i reinicia",
+      updateFromStoreTitle: "Actualitza des de l'App Store de ZimaOS",
+      updateFromStoreDesc:
+        "Actualitza o recrea WebKVM des de l'App Store; descarregarà la última imatge.",
       updateDescSource: 'Actualitza el checkout, el recompila i reinicia',
       backupShareUnmounted: 'Compartició SMB no muntada (configura fstab per activar-la)',
       hostDetails: "Detalls de l'host",

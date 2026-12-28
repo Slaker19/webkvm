@@ -350,3 +350,24 @@ func TestSystemUpdateSourceModeWithoutToolchainRefused(t *testing.T) {
 	default:
 	}
 }
+
+func TestSystemUpdate_ContainerPointsToAppStore(t *testing.T) {
+	origContainer := runningInContainer
+	runningInContainer = func() bool { return true }
+	t.Cleanup(func() { runningInContainer = origContainer })
+	launched := withStubbedUpdater(t, writeUpdater(t, t.TempDir()))
+	t.Setenv("WEBKVM_ALLOW_UPDATE", "1")
+
+	rec := postUpdate(newUpdateHandler(t, t.TempDir()))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409; body %s", rec.Code, rec.Body)
+	}
+	if !strings.Contains(rec.Body.String(), "App Store") {
+		t.Errorf("body %s should point container installs to the App Store", rec.Body)
+	}
+	select {
+	case lu := <-launched:
+		t.Errorf("updater was launched in a container: %v", lu)
+	default:
+	}
+}
