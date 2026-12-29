@@ -149,8 +149,10 @@ func probe() *Capabilities {
 	// domcapabilities needs a machine/arch/virttype triple. q35 + x86_64
 	// + kvm is what WebKVM targets; on a non-x86 host libvirt returns an
 	// error and we fall back to curated defaults.
-	out, err := exec.CommandContext(ctx, "virsh", "domcapabilities",
-		"--machine", "q35", "--arch", "x86_64", "--virttype", "kvm").Output()
+	domCmd := exec.CommandContext(ctx, "virsh", "domcapabilities",
+		"--machine", "q35", "--arch", "x86_64", "--virttype", "kvm")
+	domCmd.Env = libvirtEnv()
+	out, err := domCmd.Output()
 	if err == nil && len(out) > 0 {
 		xml := string(out)
 		c.VideoModels = enumValues(xml, "video", "modelType")
@@ -160,13 +162,18 @@ func probe() *Capabilities {
 		c.DiskDevices = enumValues(xml, "disk", "diskDevice")
 		c.SoundModels = enumValues(xml, "sound", "model")
 		c.Parsed = len(c.VideoModels) > 0 || len(c.GraphicsTypes) > 0
+		if m := q35MachineVersionRE.FindStringSubmatch(xml); len(m) == 2 {
+			c.QEMUVersion = m[1]
+		}
 	}
 
 	// CPU models are NOT in domcapabilities on this libvirt (there is no
 	// <cpu> block); `virsh cpu-models <arch>` is the authoritative list.
 	// CPU modes, by contrast, are a fixed libvirt concept and do not need
 	// probing — see curatedCPUModes.
-	if out, cerr := exec.CommandContext(ctx, "virsh", "cpu-models", "x86_64").Output(); cerr == nil {
+	cpuCmd := exec.CommandContext(ctx, "virsh", "cpu-models", "x86_64")
+	cpuCmd.Env = libvirtEnv()
+	if out, cerr := cpuCmd.Output(); cerr == nil {
 		c.CPUModels = parseLines(string(out))
 	}
 	c.CPUModes = append([]string(nil), curatedCPUModes...)
@@ -257,6 +264,22 @@ func renderNodes() []string {
 	}
 	sort.Strings(nodes)
 	return nodes
+}
+
+var q35MachineVersionRE = regexp.MustCompile(`<machine>pc-q35-([0-9][0-9.]*)</machine>`)
+
+// libvirtEnv makes raw `virsh` probes use the same connection the server
+// already configured. Containers set LIBVIRT_URI (for the Go backend), while
+// the virsh CLI reads LIBVIRT_DEFAULT_URI; without this, domcapabilities fails
+// inside Docker and hides host features such as SPICE/QXL.
+func libvirtEnv() []string {
+	env := os.Environ()
+	if os.Getenv("LIBVIRT_DEFAULT_URI") == "" {
+		if uri := os.Getenv("LIBVIRT_URI"); uri != "" {
+			env = append(env, "LIBVIRT_DEFAULT_URI="+uri)
+		}
+	}
+	return env
 }
 
 func probeQEMU(ctx context.Context) qemuProbeResult {

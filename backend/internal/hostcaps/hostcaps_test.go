@@ -258,3 +258,28 @@ func TestCPUFlagsDeduplicatesAndSorts(t *testing.T) {
 		t.Fatalf("cpuFlags = %v, want %s", got, want)
 	}
 }
+
+func TestLibvirtEnvMapsURIForVirsh(t *testing.T) {
+	t.Setenv("LIBVIRT_URI", "qemu:///system?mode=direct")
+	t.Setenv("LIBVIRT_DEFAULT_URI", "")
+	env := libvirtEnv()
+	found := false
+	for _, e := range env {
+		if e == "LIBVIRT_DEFAULT_URI=qemu:///system?mode=direct" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("libvirtEnv did not map LIBVIRT_URI for virsh: %v", env)
+	}
+	t.Setenv("LIBVIRT_DEFAULT_URI", "qemu:///session")
+	found = false
+	for _, e := range libvirtEnv() {
+		if e == "LIBVIRT_DEFAULT_URI=qemu:///session" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("libvirtEnv must respect an explicit LIBVIRT_DEFAULT_URI")
+	}
+}
