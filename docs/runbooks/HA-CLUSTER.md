@@ -1323,6 +1323,10 @@ Validated on a real three-node Debian 13 cluster (Pacemaker, SBD, DRBD 8.4): for
 
 No HA code paths changed in this release (`git diff v0.1.24..HEAD -- backend/internal/ha` is empty). The v0.1.24 cut above still applies. This release covers native host/libvirt/Incus networking with protected external networks, the ZimaOS Incus sysext compatible with kernels 6.12 and 6.18 (gzip SquashFS and bundled AppArmor 5 parser), VM serial console binary frames and stream lifecycle fixes, USB passthrough ID parsing and 4xx status codes, Incus duplicate-network 409 responses, and the ZimaOS App Store/LXC/backup validation fixes.
 
+### 10.21 Scope of v0.1.26 (2026-12-30)
+
+No HA code paths changed in this release (`git diff v0.1.25..HEAD -- backend/internal/ha` is empty). The v0.1.24 cut above still applies. This release covers the jail ban-release fix, the Docker/App Store update path and service-status fallbacks, host capability probing through the explicitly configured libvirt URI, the embedded ZimaOS Incus bootstrap with Status reporting, the ZimaOS documentation reorganization, faster test-only bcrypt cost and the i18n checker's computed-prefix detection.
+
 ## 11. Troubleshooting
 
 | Symptom | Cause | Fix |

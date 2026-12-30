@@ -93,7 +93,7 @@ WebKVM itself installs on Arch with the standalone installer. The AUR package in
 
 ### Distribution support
 
-WebKVM runs on Debian/Ubuntu, the Fedora/RHEL family and Arch Linux. **v0.1.25** keeps the cross-distro build validated for v0.1.24 on Ubuntu 24.04 LTS, Debian 13, Fedora 44 and Arch Linux with the standalone installer and the native packages (`.deb`, `.rpm` and the reference `packaging/arch/PKGBUILD`) — including KVM lifecycle and bridge network wiring. The precompiled binary opens libvirt dynamically, so one amd64 build works across those libvirt versions.
+WebKVM runs on Debian/Ubuntu, the Fedora/RHEL family and Arch Linux. **v0.1.26** keeps the cross-distro build validated for v0.1.24 on Ubuntu 24.04 LTS, Debian 13, Fedora 44 and Arch Linux with the standalone installer and the native packages (`.deb`, `.rpm` and the reference `packaging/arch/PKGBUILD`) — including KVM lifecycle and bridge network wiring. The precompiled binary opens libvirt dynamically, so one amd64 build works across those libvirt versions.
 
 **HA/clustering is validated on Ubuntu LTS only.** Arch and Fedora are community-supported and experimental for clustering: packages, versions and rolling updates can break the stack. Clusters must be homogeneous (one distribution, one Incus version); mixing distributions is not supported. Use Arch/Fedora as managed standalone nodes unless you accept the risk.
 

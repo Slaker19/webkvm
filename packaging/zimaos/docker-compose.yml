@@ -1,7 +1,7 @@
 name: webkvm
 services:
   webkvm:
-    image: ${WEBKVM_IMAGE:-slaker1908/webkvm:0.1.25}
+    image: ${WEBKVM_IMAGE:-slaker1908/webkvm:0.1.26}
     restart: unless-stopped
     network_mode: host
     healthcheck:
@@ -35,8 +35,8 @@ x-casaos:
   main: webkvm
   index: /
   icon: https://raw.githubusercontent.com/Slaker19/webkvm/main/frontend/public/favicon-512.png
-  version: "0.1.25"
-  update_at: "2026-12-27"
+  version: "0.1.26"
+  update_at: "2026-12-30"
   architectures:
     - amd64
   author: Slaker19

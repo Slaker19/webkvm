@@ -2,7 +2,7 @@
 
 [**English**](RELEASING.md) • [**Español**](RELEASING.es.md)
 
-Checklist para mantenedores. El objetivo actual es **`v0.1.25`**; los workflows
+Checklist para mantenedores. El objetivo actual es **`v0.1.26`**; los workflows
 de release y Docker se disparan con tags `v*`.
 
 > Los comandos de abajo son documentación. No ejecutes el commit, el tag ni el
@@ -63,9 +63,9 @@ git diff --check
 
 ## 3. Versión y changelog
 
-Todo debe decir `0.1.25` (el tag de git conserva la `v`):
+Todo debe decir `0.1.26` (el tag de git conserva la `v`):
 
-- `CHANGELOG.md` / `CHANGELOG.es.md` — sección `[0.1.25]`, fechada y con las
+- `CHANGELOG.md` / `CHANGELOG.es.md` — sección `[0.1.26]`, fechada y con las
   novedades de migración, errores accionables y usuarios de clúster.
 - `frontend/package.json` y `package-lock.json`.
 - `packaging/arch/PKGBUILD` (`_pkgver`, URL de origen).
@@ -89,24 +89,24 @@ git diff --cached --stat
 El índice no debe contener artefactos internos ignorados. Commit de release:
 
 ```bash
-if git show-ref --verify --quiet refs/tags/v0.1.25; then
-  git log -1 --oneline v0.1.25
+if git show-ref --verify --quiet refs/tags/v0.1.26; then
+  git log -1 --oneline v0.1.26
   exit 1
 fi
-git commit -m "chore(release): v0.1.25" || exit 1
-git tag -a v0.1.25 -m "WebKVM v0.1.25" || exit 1
-git push --atomic origin main refs/tags/v0.1.25
+git commit -m "chore(release): v0.1.26" || exit 1
+git tag -a v0.1.26 -m "WebKVM v0.1.26" || exit 1
+git push --atomic origin main refs/tags/v0.1.26
 ```
 
 ## 5. Release de GitHub y assets
 
-Al empujar el tag `v0.1.25`, `.github/workflows/release.yml` genera:
+Al empujar el tag `v0.1.26`, `.github/workflows/release.yml` genera:
 
-- `webkvm-0.1.25-linux_amd64`
-- `webkvm-cli-0.1.25-linux_amd64`
-- `webkvm-0.1.25.tar.gz`
-- `webkvm_0.1.25_amd64.deb`
-- `webkvm-0.1.25-1.x86_64.rpm`
+- `webkvm-0.1.26-linux_amd64`
+- `webkvm-cli-0.1.26-linux_amd64`
+- `webkvm-0.1.26.tar.gz`
+- `webkvm_0.1.26_amd64.deb`
+- `webkvm-0.1.26-1.x86_64.rpm`
 - `webkvm-update`
 - `PKGBUILD` y `webkvm-bin.install`, con el checksum de este tarball
 - `webkvm_incus.raw`, `webkvm-install-incus-sysext.sh` y
@@ -125,12 +125,12 @@ Marca la release como **latest**. El updater de la UI e `install.sh` leen
 En una instalación nativa 0.1.11:
 
 1. Abre `/#/status` como admin; la tarjeta de actualización debe ofrecer
-   `v0.1.25`.
+   `v0.1.26`.
 2. Ejecuta la actualización. El modo release descarga
-   `webkvm-0.1.25-linux_amd64`, verifica su entrada en `SHA256SUMS`, conserva
+   `webkvm-0.1.26-linux_amd64`, verifica su entrada en `SHA256SUMS`, conserva
    `webkvm.previous`, reinicia el servicio y hace health check. El modo source
    hace pull y recompila.
-3. Confirma que `webkvm version` dice `0.1.25` y que `/api/health` responde OK.
+3. Confirma que `webkvm version` dice `0.1.26` y que `/api/health` responde OK.
 4. Arranca o borra un snapshot de una VM existente: la etiqueta AppArmor se
    añade de forma perezosa; no hay que editar el XML a mano.
 5. Prueba el rollback con `webkvm.previous` (o `make rollback`) y confirma que
