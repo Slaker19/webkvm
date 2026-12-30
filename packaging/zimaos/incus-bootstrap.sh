@@ -93,6 +93,6 @@ nsenter -t 1 -m -u -i -n -p -- /bin/bash -c '
 ' || log "warning: Incus daemon not ready yet; WebKVM will retry"
 
 date -u +%Y-%m-%dT%H:%M:%SZ >"$READY"
+printf '[incus-bootstrap] Ready\n'
 write_status ready "Incus is ready"
-log "Ready"
 exec sleep infinity
