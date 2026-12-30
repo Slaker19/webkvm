@@ -449,3 +449,40 @@ func TestJail_WebBanIsScopedToTheWebSet(t *testing.T) {
 		t.Fatalf("ssh jail: web=%d blanket=%d, want web=1 blanket=1", web, blanket)
 	}
 }
+
+func TestJail_DisablingClearsExistingBans(t *testing.T) {
+	dir := t.TempDir()
+	j, err := New(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.applyBan = func(string, time.Duration) {}
+	j.applyWebBan = func(string, time.Duration) {}
+
+	ip := "198.51.100.77"
+	for i := 0; i < 5; i++ {
+		j.RecordFailure(ip, "bad password")
+	}
+	if !j.IsBanned(ip) {
+		t.Fatal("expected IP to be banned")
+	}
+	cfg := j.GetConfig()
+	cfg.Enabled = false
+	if err := j.UpdateConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if j.IsBanned(ip) {
+		t.Fatal("disabled jail must not keep rejecting an existing ban")
+	}
+	if bans := j.ListBanned(); len(bans) != 0 {
+		t.Fatalf("disabling jail left %d bans: %+v", len(bans), bans)
+	}
+	// Re-enabling must start clean too (bans persisted file is empty).
+	cfg.Enabled = true
+	if err := j.UpdateConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if j.IsBanned(ip) {
+		t.Fatal("ban reappeared after re-enabling the jail")
+	}
+}

@@ -573,6 +573,9 @@ func (j *Jail) IsBanned(ipStr string) bool {
 	}
 	j.mu.RLock()
 	defer j.mu.RUnlock()
+	if !j.cfg.Enabled {
+		return false
+	}
 	entry, ok := j.banned[cleanIP]
 	if !ok {
 		return false
@@ -745,6 +748,8 @@ func (j *Jail) UpdateConfig(newCfg JailConfig) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 
+	wasWebEnabled := j.cfg.WebKVMJail.Enabled
+	wasSSHEnabled := j.cfg.SSHJail.Enabled
 	j.cfg.Enabled = newCfg.Enabled
 	if newCfg.WebKVMJail.Name != "" {
 		j.cfg.WebKVMJail = newCfg.WebKVMJail
@@ -754,6 +759,38 @@ func (j *Jail) UpdateConfig(newCfg JailConfig) error {
 	}
 	if newCfg.CustomJails != nil {
 		j.cfg.CustomJails = newCfg.CustomJails
+	}
+
+	// Disabling the perimeter (or a specific jail) must release the bans it
+	// already created: otherwise a disabled jail keeps rejecting requests from
+	// the old ban list until they expire, which looked like the switch did
+	// nothing.
+	if !j.cfg.Enabled {
+		for ip := range j.banned {
+			_ = j.removeNftSet("jail_blacklist", ip)
+			_ = j.removeNftSet("jail_blacklist_web", ip)
+		}
+		j.banned = make(map[string]JailEntry)
+		j.attempts = make(map[string][]time.Time)
+		if err := j.saveBansLocked(); err != nil {
+			return err
+		}
+	} else {
+		released := false
+		for ip, e := range j.banned {
+			if (e.Jail == "webkvm" && wasWebEnabled && !j.cfg.WebKVMJail.Enabled) ||
+				(e.Jail == "ssh" && wasSSHEnabled && !j.cfg.SSHJail.Enabled) {
+				delete(j.banned, ip)
+				_ = j.removeNftSet("jail_blacklist", ip)
+				_ = j.removeNftSet("jail_blacklist_web", ip)
+				released = true
+			}
+		}
+		if released {
+			if err := j.saveBansLocked(); err != nil {
+				return err
+			}
+		}
 	}
 
 	return j.saveConfig()
