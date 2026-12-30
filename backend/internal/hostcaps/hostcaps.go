@@ -268,16 +268,36 @@ func renderNodes() []string {
 
 var q35MachineVersionRE = regexp.MustCompile(`<machine>pc-q35-([0-9][0-9.]*)</machine>`)
 
+var (
+	uriMu         sync.RWMutex
+	configuredURI string
+)
+
+// SetURI records the backend's configured libvirt URI so raw virsh probes do
+// not depend on environment variables (which may be absent or stale when the
+// URI is set from config/UI).
+func SetURI(uri string) {
+	uriMu.Lock()
+	configuredURI = strings.TrimSpace(uri)
+	uriMu.Unlock()
+	Invalidate()
+}
+
 // libvirtEnv makes raw `virsh` probes use the same connection the server
 // already configured. Containers set LIBVIRT_URI (for the Go backend), while
 // the virsh CLI reads LIBVIRT_DEFAULT_URI; without this, domcapabilities fails
 // inside Docker and hides host features such as SPICE/QXL.
 func libvirtEnv() []string {
 	env := os.Environ()
-	if os.Getenv("LIBVIRT_DEFAULT_URI") == "" {
-		if uri := os.Getenv("LIBVIRT_URI"); uri != "" {
-			env = append(env, "LIBVIRT_DEFAULT_URI="+uri)
-		}
+	uri := ""
+	uriMu.RLock()
+	uri = configuredURI
+	uriMu.RUnlock()
+	if uri == "" {
+		uri = os.Getenv("LIBVIRT_URI")
+	}
+	if os.Getenv("LIBVIRT_DEFAULT_URI") == "" && uri != "" {
+		env = append(env, "LIBVIRT_DEFAULT_URI="+uri)
 	}
 	return env
 }

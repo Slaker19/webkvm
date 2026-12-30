@@ -27,6 +27,7 @@ import (
 	"webkvm/internal/events"
 	"webkvm/internal/firewall"
 	"webkvm/internal/ha"
+	"webkvm/internal/hostcaps"
 	"webkvm/internal/hostsched"
 	"webkvm/internal/incusremote"
 	"webkvm/internal/libvirt"
@@ -154,6 +155,7 @@ func main() {
 		logger.Error("config_load_failed", "err", err)
 		os.Exit(1)
 	}
+	hostcaps.SetURI(cfg.LibvirtURI)
 	if cfg.DisableAppArmor && libvirt.AppArmorActive() {
 		logger.Warn("apparmor_disabled_for_webkvm_domains",
 			"reason", "libvirt marks external snapshot backing files read-only under AppArmor",
