@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -32,16 +33,28 @@ import (
 // offline cost of a stolen users.json.
 const passwordBcryptCost = 12
 
+// bcryptCost returns the cost for new hashes. Test binaries may lower it with
+// WEBKVM_TEST_BCRYPT_COST so the race suite does not spend minutes in bcrypt;
+// production always hashes at passwordBcryptCost.
+func bcryptCost() int {
+	if strings.HasSuffix(os.Args[0], ".test") {
+		if v, err := strconv.Atoi(os.Getenv("WEBKVM_TEST_BCRYPT_COST")); err == nil && v >= bcrypt.MinCost && v <= passwordBcryptCost {
+			return v
+		}
+	}
+	return passwordBcryptCost
+}
+
 // dummyPasswordHash is compared when the account is missing, disabled or
 // still carries a cheaper legacy hash, so the response time does not reveal
 // which accounts exist or which ones have not logged in since the upgrade.
-var dummyPasswordHash = func() []byte {
-	h, err := bcrypt.GenerateFromPassword([]byte("webkvm-timing-equalizer"), passwordBcryptCost)
+var dummyPasswordHash = sync.OnceValue(func() []byte {
+	h, err := bcrypt.GenerateFromPassword([]byte("webkvm-timing-equalizer"), bcryptCost())
 	if err != nil {
 		return nil
 	}
 	return h
-}()
+})
 
 type tombstone struct {
 	Revision     uint64
@@ -112,7 +125,7 @@ func NewStore(dataDir string) (*Store, error) {
 				"saved_to", pwPath,
 				"msg", "the initial admin password was generated randomly and saved with restricted permissions; retrieve it from the indicated file and change it after first login.")
 		}
-		hash, err := bcrypt.GenerateFromPassword([]byte(adminPassword), passwordBcryptCost)
+		hash, err := bcrypt.GenerateFromPassword([]byte(adminPassword), bcryptCost())
 		if err != nil {
 			return nil, fmt.Errorf("hash default password: %w", err)
 		}
@@ -269,7 +282,7 @@ func (s *Store) Create(req models.CreateUserRequest) (*models.User, error) {
 		return nil, fmt.Errorf("invalid role %q (must be admin/operator/viewer)", role)
 	}
 
-	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), passwordBcryptCost)
+	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcryptCost())
 	if err != nil {
 		return nil, fmt.Errorf("hash password: %w", err)
 	}
@@ -399,7 +412,7 @@ func (s *Store) Update(username string, req models.UpdateUserRequest) (*models.U
 		if err := validatePasswordStrength(*req.Password); err != nil {
 			return nil, err
 		}
-		hash, err := bcrypt.GenerateFromPassword([]byte(*req.Password), passwordBcryptCost)
+		hash, err := bcrypt.GenerateFromPassword([]byte(*req.Password), bcryptCost())
 		if err != nil {
 			return nil, fmt.Errorf("hash password: %w", err)
 		}
@@ -583,7 +596,7 @@ func (s *Store) ChangePassword(username, oldPassword, newPassword string) error 
 	if err := validatePasswordStrength(newPassword); err != nil {
 		return err
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), passwordBcryptCost)
+	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcryptCost())
 	if err != nil {
 		return err
 	}
@@ -697,13 +710,13 @@ func (s *Store) UpgradePasswordHash(username, password string) error {
 		return nil
 	}
 	cost, err := bcrypt.Cost([]byte(u.PasswordHash))
-	if err != nil || cost >= passwordBcryptCost {
+	if err != nil || cost >= bcryptCost() {
 		return nil
 	}
 	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)) != nil {
 		return nil
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), passwordBcryptCost)
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost())
 	if err != nil {
 		return err
 	}
@@ -727,17 +740,17 @@ func (s *Store) Validate(username, password string) (*models.User, bool) {
 	if !ok {
 		// Pay the current cost for an unknown account: a cheaper dummy than
 		// the real hashes is itself the oracle this is meant to remove.
-		_ = bcrypt.CompareHashAndPassword(dummyPasswordHash, []byte(password))
+		_ = bcrypt.CompareHashAndPassword(dummyPasswordHash(), []byte(password))
 		return nil, false
 	}
 	if !u.Active {
-		_ = bcrypt.CompareHashAndPassword(dummyPasswordHash, []byte(password))
+		_ = bcrypt.CompareHashAndPassword(dummyPasswordHash(), []byte(password))
 		return nil, false
 	}
 	// A hash created before the cost bump is cheaper to verify, so pad it to
 	// the target cost until the account logs in and gets rehashed.
-	if cost, cerr := bcrypt.Cost([]byte(u.PasswordHash)); cerr == nil && cost < passwordBcryptCost {
-		_ = bcrypt.CompareHashAndPassword(dummyPasswordHash, []byte(password))
+	if cost, cerr := bcrypt.Cost([]byte(u.PasswordHash)); cerr == nil && cost < bcryptCost() {
+		_ = bcrypt.CompareHashAndPassword(dummyPasswordHash(), []byte(password))
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)); err != nil {
 		return nil, false
@@ -807,7 +820,7 @@ func (s *Store) load() error {
 					return rerr
 				}
 				adminPassword := base64.RawURLEncoding.EncodeToString(raw)
-				hash, herr := bcrypt.GenerateFromPassword([]byte(adminPassword), passwordBcryptCost)
+				hash, herr := bcrypt.GenerateFromPassword([]byte(adminPassword), bcryptCost())
 				if herr != nil {
 					return herr
 				}
@@ -1002,7 +1015,7 @@ func hashBackupCodes(codes []string) []string {
 		if c == "" {
 			continue
 		}
-		h, err := bcrypt.GenerateFromPassword([]byte(c), passwordBcryptCost)
+		h, err := bcrypt.GenerateFromPassword([]byte(c), bcryptCost())
 		if err != nil {
 			continue
 		}

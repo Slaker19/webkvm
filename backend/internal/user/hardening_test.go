@@ -16,6 +16,7 @@ import (
 // New passwords must carry the target cost; a weaker hash is what an offline
 // attacker gets out of a stolen users.json.
 func TestNewPasswordsUseTheTargetCost(t *testing.T) {
+	t.Setenv("WEBKVM_TEST_BCRYPT_COST", "12")
 	s, _, _ := seedStore(t)
 	mkUser(t, s, "dave")
 	u, err := s.Get("dave")
@@ -34,6 +35,7 @@ func TestNewPasswordsUseTheTargetCost(t *testing.T) {
 // A successful login upgrades a legacy cost-10 hash without touching the
 // password, and a stale upgrade cannot overwrite a newer password.
 func TestUpgradePasswordHash(t *testing.T) {
+	t.Setenv("WEBKVM_TEST_BCRYPT_COST", "12")
 	s, _, _ := seedStore(t)
 	mkUser(t, s, "erin")
 

@@ -20,6 +20,9 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	// Keep the API suite fast under -race: bcrypt at production cost inside
+	// every seeded user store dominated the run. Production cost is unchanged.
+	_ = os.Setenv("WEBKVM_TEST_BCRYPT_COST", "4")
 	dir, err := os.MkdirTemp("", "webkvm-api-test-pve-*")
 	if err != nil {
 		panic(err)
