@@ -707,7 +707,7 @@
               : t('status.updateAvailable', { version: status.latest_version })
             : t('status.upToDate')}
         hint={updateAvailable && containerUpdate
-          ? t('status.updateFromStoreTitle')
+          ? t('status.updateFromStoreHint', { version: status.latest_version })
           : updateAvailable && sourceUpdate
             ? status.latest_commit
             : t('status.currentVersion', {
@@ -807,6 +807,25 @@
               <dt class="text-muted-foreground shrink-0">{t('status.platformIncus')}</dt>
               <dd class="font-mono truncate text-right">{status.platform.incus_version || '—'}</dd>
             </div>
+            {#if status.platform.incus_bootstrap}
+              <div class="flex justify-between gap-2">
+                <dt class="text-muted-foreground shrink-0">{t('status.platformIncusBootstrap')}</dt>
+                <dd
+                  class="text-right text-xs {status.platform.incus_bootstrap.state === 'ready'
+                    ? 'text-success'
+                    : status.platform.incus_bootstrap.state === 'error'
+                      ? 'text-destructive'
+                      : 'text-warning'}"
+                  title={status.platform.incus_bootstrap.message || ''}
+                >
+                  {status.platform.incus_bootstrap.state === 'ready'
+                    ? t('status.incusBootstrapReady')
+                    : status.platform.incus_bootstrap.state === 'error'
+                      ? t('status.incusBootstrapError')
+                      : t('status.incusBootstrapPreparing')}
+                </dd>
+              </div>
+            {/if}
           {/if}
           <div class="flex justify-between gap-2">
             <dt class="text-muted-foreground shrink-0">{t('status.platformNested')}</dt>
@@ -897,9 +916,14 @@
             >
               <Icon name="download" size={16} class="text-muted-foreground mt-0.5 shrink-0" />
               <div class="min-w-0 flex-1">
-                <div class="font-medium">{t('status.updateFromStoreTitle')}</div>
+                <div class="font-medium">
+                  {t('status.updateFromStoreTitle')} · v{status.latest_version}
+                </div>
                 <div class="text-xs text-muted-foreground mt-0.5">
                   {t('status.updateFromStoreDesc')}
+                </div>
+                <div class="text-xs font-mono text-muted-foreground mt-1 break-all">
+                  docker compose pull &amp;&amp; docker compose up -d
                 </div>
               </div>
             </div>

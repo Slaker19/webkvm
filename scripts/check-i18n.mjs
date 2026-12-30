@@ -170,6 +170,14 @@ for (const file of walk(srcDir)) {
   for (const m of text.matchAll(T_TEMPLATE)) {
     if (m[1].includes(".")) prefixes.add(m[1]);
   }
+  // Prefixes stored in variables: const K = 'nodes.haCompat.'; t(K + key),
+  // or const key = `remote.errors.${code}`; t(key).
+  for (const m of text.matchAll(/\bconst\s+\w+\s*=\s*(['"`])([A-Za-z][\w.]*\.)\1/g)) {
+    if ([...keys.en].some((k) => k.startsWith(m[2]))) prefixes.add(m[2]);
+  }
+  for (const m of text.matchAll(/`([A-Za-z][\w.]*\.)\$\{/g)) {
+    if ([...keys.en].some((k) => k.startsWith(m[1]))) prefixes.add(m[1]);
+  }
   for (const m of text.matchAll(KEY_LITERAL)) {
     if (keys.en.has(m[2]) && !used.has(m[2])) used.set(m[2], rel);
   }

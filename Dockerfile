@@ -99,7 +99,12 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
 COPY --from=backend-builder /out/webkvm /usr/local/bin/webkvm
 COPY --from=backend-builder /out/webkvm-cli /usr/local/bin/webkvm-cli
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-RUN chmod 0755 /usr/local/bin/webkvm /usr/local/bin/webkvm-cli /usr/local/bin/docker-entrypoint.sh
+# Optional Incus sysext and bootstrap for the ZimaOS "+ Incus" compose variant.
+# The sidecar runs /usr/share/webkvm-incus/incus-bootstrap.sh; embedding the
+# asset makes first boot/offline installation independent of GitHub downloads.
+COPY packaging/zimaos/validated/webkvm_incus.raw packaging/zimaos/validated/SHA256SUMS packaging/zimaos/install-incus-sysext.sh packaging/zimaos/incus-bootstrap.sh /usr/share/webkvm-incus/
+RUN chmod 0755 /usr/local/bin/webkvm /usr/local/bin/webkvm-cli /usr/local/bin/docker-entrypoint.sh \
+    /usr/share/webkvm-incus/incus-bootstrap.sh /usr/share/webkvm-incus/install-incus-sysext.sh
 
 ENV DATA_DIR=/opt/webkvm \
     BIND_ADDR=0.0.0.0 \

@@ -2,6 +2,42 @@
 
 `docker-compose.yml` is the ZimaOS / CasaOS v2 App Store profile for running WebKVM on ZimaOS alongside native ZVM (`zimaos-virt-management`) without modifying the read-only Buildroot/SquashFS host OS.
 
+## Install from the ZimaOS App Store (recommended)
+
+The easiest way to install WebKVM on ZimaOS is from the App Store; no SSH is needed. Two variants are published:
+
+| Variant | Use it for |
+| --- | --- |
+| **WebKVM** | QEMU/KVM virtual machines only (`WEBKVM_INCUS_ENABLED=false`). |
+| **WebKVM + Incus** | VMs plus Incus/LXC containers. Its `incus-bootstrap` sidecar embeds the validated sysext in the image, installs or updates it automatically (no download or SSH needed), creates `incusbr0` on first start and reports progress in WebKVM's **Status** page. |
+
+1. Install **WebKVM** or **WebKVM + Incus** from the store and wait for the container to become healthy.
+2. Open `https://<ZIMAOS-IP>:8443` and accept the self-signed certificate warning.
+3. Read the one-time initial password for `admin`. The container log only prints the **path**, not the password:
+   - ZimaOS Files app: enable *Show hidden files*, open `/DATA/.webkvm/admin-password.initial` and view its contents.
+   - Terminal/SSH: `cat /DATA/.webkvm/admin-password.initial`
+   - Through the container: `sudo docker exec "$(sudo docker ps -qf label=com.docker.compose.service=webkvm)" cat /DATA/.webkvm/admin-password.initial`
+
+   The file is removed after the first password change; save the new password in a password manager.
+4. Log in as `admin` with that password; WebKVM asks to change it immediately.
+5. Create a VM and pick a network: a libvirt NAT network (such as `default` / `virbr0`), a libvirt isolated/L2 network, a host bridge or a physical NIC for `macvtap` (`direct`). For LAN connectivity without creating a bridge on ZimaOS, pick the physical interface (`eth0`) as a `direct`/`macvtap` network (or create a `macvlan` network from *Networks*). WebKVM creates `webkvm-disks` and `webkvm-isos` automatically under `/DATA/WebKVM/pools`; it does not manage the ZimaOS host firewall.
+
+Install only **one** WebKVM variant (both share port `8443` and `/DATA/.webkvm`). When switching between them, keep `/DATA/.webkvm`, `/DATA/WebKVM` and `/DATA/.incus`.
+
+**Upgrading:** the public App Store pins the WebKVM image digest; when a new release is published, update or recreate the app from the store. The store repository is synchronized automatically with the `slaker1908/webkvm:latest` digest (the store index may stay cached for a few minutes). Do not use the in-app updater in Docker: it shows a notice pointing to the App Store (or run `docker compose pull && docker compose up -d` in your own compose folder).
+
+**Upgrading from an old image:** if a locally cached older image or an old container (for example `0.1.23`) is still in use, update/recreate the app from the store instead of reusing it, then confirm the UI footer (or `GET /api/health`) reports the expected version.
+
+## Custom install without the store
+
+```bash
+docker compose -f packaging/zimaos/docker-compose.yml up -d
+```
+
+- Set `WEBKVM_BIND_ADDR=127.0.0.1` if you only access WebKVM through an SSH tunnel or local reverse proxy.
+- Set `WEBKVM_IMAGE=<repo>:<tag>` to pin a specific release or lab image (default: `slaker1908/webkvm:0.1.25`).
+- HTTPS uses a self-signed certificate on port `8443` (`WEBKVM_PORT`).
+
 ## What `WEBKVM_ZIMAOS=1` changes
 
 - Connects to ZimaOS's modular libvirt daemons via `LIBVIRT_URI=qemu:///system?mode=direct` and `/run/libvirt:/run/libvirt:ro`.
@@ -19,54 +55,27 @@ WebKVM and `zimaos-virt-management` share `virtqemud` and `virtstoraged`:
 - ZVM only lists libvirt domains containing `<x-casaos xmlns="http://casaos.io/XMLSchema/virt-management/info">`, so it leaves WebKVM-only domains untouched.
 - WebKVM lists all libvirt domains and stores its own metadata under `https://webvm.local/ns`, preserving ZVM's `<x-casaos>` element verbatim.
 
-## Quick start (Custom Install)
+## Manual Incus setup (advanced, without the `+ Incus` variant)
 
-```bash
-docker compose -f packaging/zimaos/docker-compose.yml up -d
-```
-
-- Set `WEBKVM_BIND_ADDR=127.0.0.1` if you only access WebKVM through an SSH tunnel or local reverse proxy.
-- Set `WEBKVM_IMAGE=<repo>:<tag>` to pin a specific release or lab image (default: `slaker1908/webkvm:0.1.25`).
-- HTTPS uses a self-signed certificate on port `8443` (`WEBKVM_PORT`).
-
-## Install from a ZimaOS store (end-user guide, KVM only)
-
-The `webkvm-zimaos-compose.yml` asset includes the `x-casaos` block for ZimaOS/CasaOS v2 stores. A user who installs **WebKVM** from the store does not need SSH for the KVM-only variant:
-
-1. Install **WebKVM** (not the `+ Incus` variant) from the store and wait for the container to become healthy.
-2. Open `https://<ZIMAOS-IP>:8443` and accept the self-signed certificate warning.
-3. Read the one-time initial password for `admin`. The container log only prints the **path**, not the password:
-   - ZimaOS Files app: enable *Show hidden files*, open `/DATA/.webkvm/admin-password.initial` and view its contents.
-   - Terminal/SSH: `cat /DATA/.webkvm/admin-password.initial`
-   - Through the container: `sudo docker exec "$(sudo docker ps -qf label=com.docker.compose.service=webkvm)" cat /DATA/.webkvm/admin-password.initial`
-
-   The file is removed after the first password change; save the new password in a password manager.
-4. Log in as `admin` with that password; WebKVM asks to change it immediately.
-5. Create a VM and pick a network: a libvirt NAT network (such as `default` / `virbr0`), a libvirt isolated/L2 network, a host bridge or a physical NIC for `macvtap` (`direct`). For LAN connectivity without creating a bridge on ZimaOS, pick the physical interface (`eth0`) as a `direct`/`macvtap` network (or create an Incus `macvlan` network from *Networks*). WebKVM creates `webkvm-disks` and `webkvm-isos` automatically under `/DATA/WebKVM/pools`; it does not manage the ZimaOS host firewall.
-
-**Upgrading from an old image:** the Compose profile and the public store pin WebKVM `0.1.25` (Docker Hub: `slaker1908/webkvm:0.1.25`). If a locally cached older image or an old container (for example `0.1.23`) is still in use, update/recreate the app from the store instead of reusing it, then confirm the UI footer (or `GET /api/health`) reports `0.1.25`. Do not use the in-app updater in Docker.
-
-## Full one-time Incus setup (copy and paste)
-
-Choose the **WebKVM + Incus** variant in the store only **after** this one-time host setup on ZimaOS 1.8.1. This installs the signed-off extension and creates a dedicated Incus bridge; it needs terminal/SSH only once:
+The **WebKVM + Incus** store variant performs all of this automatically (embeds `webkvm_incus.raw` in its image, installs/updates the sysext through `incus-bootstrap`, creates `incusbr0`, and shows progress on the Status page). Use these steps only if you run the KVM-only variant or prefer to prepare the host manually from a terminal:
 
 ```bash
 mkdir -p /DATA/webkvm-incus && cd /DATA/webkvm-incus
 for f in webkvm_incus.raw webkvm-install-incus-sysext.sh SHA256SUMS; do
-  curl -fLO "https://github.com/Slaker19/webkvm/releases/download/v0.1.25/$f"
+  curl -fLO "https://github.com/Slaker19/webkvm/releases/latest/download/$f"
 done
 # Optional: keep the third-party notices with any copy you redistribute.
-curl -fLO "https://github.com/Slaker19/webkvm/releases/download/v0.1.25/webkvm-incus-notices.tar.gz"
+curl -fLO "https://github.com/Slaker19/webkvm/releases/latest/download/webkvm-incus-notices.tar.gz"
 sha256sum --check --ignore-missing SHA256SUMS
 WEBKVM_INCUS_VERIFY_ONLY=1 bash webkvm-install-incus-sysext.sh
 sudo bash webkvm-install-incus-sysext.sh
 sudo /usr/lib/webkvm-incus/bin/incus network create incusbr0 --type=bridge ipv4.address=10.188.0.1/24 ipv4.nat=true ipv6.address=none
 ```
 
-- The installer is named `webkvm-install-incus-sysext.sh` in the release. In this repository the source copy is `packaging/zimaos/install-incus-sysext.sh`; the packaging script publishes it under the `webkvm-` name.
+- The installer is named `webkvm-install-incus-sysext.sh` in the release. In this repository the source copy is `packaging/zimaos/install-incus-sysext.sh`; the packaging script publishes it under the `webkvm-` name. `incus-bootstrap.sh` is the script embedded in the image and published as `webkvm-incus-bootstrap.sh`.
 - If `incusbr0` already exists, skip the last command and check its subnet with `sudo /usr/lib/webkvm-incus/bin/incus network list`. Do not use `192.168.122.0/24`; that is ZimaOS's `virbr0` network.
-- Install **WebKVM + Incus** from the store now. If WebKVM was already installed without Incus, switch to the `+ Incus` variant keeping `/DATA/.webkvm` and `/DATA/WebKVM`; the Compose adds `/DATA/.incus:/DATA/.incus`, `WEBKVM_INCUS_ENABLED=true` and `INCUS_SOCKET=/DATA/.incus/unix.socket`. If `server.incus_enabled` is still `false` in `/DATA/.webkvm/config.json`, set it to `true` (or toggle it in Settings) and restart the app.
-- After login, containers can use the `incusbr0` network. To check the daemon and instances after a reboot, run `systemctl status webkvm-incus --no-pager` and `sudo /usr/lib/webkvm-incus/bin/incus list`.
+- Then install/switch to **WebKVM + Incus** from the store (or set the equivalent `WEBKVM_INCUS_ENABLED=true`, `INCUS_SOCKET=/DATA/.incus/unix.socket`, `/DATA/.incus:/DATA/.incus` and `"server.incus_enabled": true` in `/DATA/.webkvm/config.json`, then restart). If `server.incus_enabled` is still `false`, set it to `true` (or toggle it in Settings) and restart the app.
+- After login, containers can use the `incusbr0` network. To check the daemon and instances after a reboot, run `systemctl status webkvm-incus --no-pager` and `sudo HOME=/DATA PATH=/usr/lib/webkvm-incus/bin:$PATH incus list`.
 
 ## Notes
 

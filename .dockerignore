@@ -4,6 +4,5 @@ frontend/dist
 backend/internal/frontend/dist
 backend/webkvm-cli
 backend/webkvm
-packaging/zimaos/validated
 dist
 CLAUDE.md

@@ -92,13 +92,22 @@ type ServiceInfo struct {
 
 // PlatformInfo is the hypervisor-platform card.
 type PlatformInfo struct {
-	Kernel         string         `json:"kernel"`
-	QEMUVersion    string         `json:"qemu_version,omitempty"`
-	LibvirtVersion string         `json:"libvirt_version,omitempty"`
-	IncusVersion   string         `json:"incus_version,omitempty"` // omitted entirely when !IncusEnabled
-	IncusEnabled   bool           `json:"incus_enabled"`
-	NestedVirt     NestedVirtInfo `json:"nested_virt"`
-	IOMMU          IOMMUInfo      `json:"iommu"`
+	Kernel         string              `json:"kernel"`
+	QEMUVersion    string              `json:"qemu_version,omitempty"`
+	LibvirtVersion string              `json:"libvirt_version,omitempty"`
+	IncusVersion   string              `json:"incus_version,omitempty"` // omitted entirely when !IncusEnabled
+	IncusEnabled   bool                `json:"incus_enabled"`
+	IncusBootstrap *IncusBootstrapInfo `json:"incus_bootstrap,omitempty"`
+	NestedVirt     NestedVirtInfo      `json:"nested_virt"`
+	IOMMU          IOMMUInfo           `json:"iommu"`
+}
+
+// IncusBootstrapInfo mirrors /DATA/.webkvm/incus-bootstrap/status.json written
+// by packaging/zimaos/incus-bootstrap.sh in the ZimaOS + Incus sidecar.
+type IncusBootstrapInfo struct {
+	State     string `json:"state"`
+	Message   string `json:"message,omitempty"`
+	UpdatedAt string `json:"updated_at,omitempty"`
 }
 
 type NestedVirtInfo struct {
@@ -331,6 +340,7 @@ func (h *Handler) collectPlatformInfo() PlatformInfo {
 		}
 	}
 	if p.IncusEnabled {
+		p.IncusBootstrap = readIncusBootstrap(h.cfg.DataDir)
 		if combined, ok := h.compute.(*compute.Combined); ok {
 			if sec := combined.Secondary(); sec != nil {
 				if vr, ok := sec.(interface{ ServerInfo() (string, error) }); ok {
@@ -352,6 +362,21 @@ func (h *Handler) collectPlatformInfo() PlatformInfo {
 		}
 	}
 	return p
+}
+
+func readIncusBootstrap(dataDir string) *IncusBootstrapInfo {
+	if dataDir == "" {
+		return nil
+	}
+	data, err := os.ReadFile(filepath.Join(dataDir, "incus-bootstrap", "status.json"))
+	if err != nil {
+		return nil
+	}
+	var info IncusBootstrapInfo
+	if err := json.Unmarshal(data, &info); err != nil || info.State == "" {
+		return nil
+	}
+	return &info
 }
 
 // SystemCert serves the backend's TLS certificate so the user can download
