@@ -34,7 +34,7 @@ bash packaging/zimaos/test-incus-sysext.sh
 go run github.com/rhysd/actionlint/cmd/actionlint@latest
 ```
 
-Esperado: lint 0, tests Go con race OK, 478 unitarios + 546 DOM de frontend,
+Esperado: lint 0, tests Go con race OK, 478 unitarios + 548 DOM de frontend,
 i18n simétrico en `en/es/ca`, pruebas de integridad del sysext y build correcto.
 
 ## 2. Revisión de contenido público

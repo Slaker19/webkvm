@@ -36,7 +36,7 @@ x-casaos:
   index: /
   icon: https://raw.githubusercontent.com/Slaker19/webkvm/main/frontend/public/favicon-512.png
   version: "0.1.26"
-  update_at: "2026-12-30"
+  update_at: "2026-12-31"
   architectures:
     - amd64
   author: Slaker19

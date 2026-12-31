@@ -1371,7 +1371,7 @@ Validado en un clúster real de tres nodos Debian 13 (Pacemaker, SBD, DRBD 8.4):
 
 Esta versión no toca rutas de HA (`git diff v0.1.24..HEAD -- backend/internal/ha` está vacío). Sigue vigente el corte de v0.1.24 de arriba. Esta versión cubre redes nativas del host/libvirt/Incus con redes externas protegidas, el sysext Incus de ZimaOS compatible con los kernels 6.12 y 6.18 (SquashFS gzip y parser AppArmor 5 empaquetado), la consola serie de VM con frames binarios y ciclo de vida de stream corregido, el parseo de IDs y códigos 4xx del passthrough USB, las respuestas 409 de redes Incus duplicadas y las correcciones de validación de la tienda/LXC/copias en ZimaOS.
 
-### 10.21 Alcance de v0.1.26 (2026-12-30)
+### 10.21 Alcance de v0.1.26 (2026-12-31)
 
 Esta versión no toca rutas de HA (`git diff v0.1.25..HEAD -- backend/internal/ha` está vacío). Sigue vigente el corte de v0.1.24 de arriba. Esta versión cubre la liberación de baneos al desactivar el Jail, la ruta de actualización Docker/App Store y los respaldos de estado de servicios, el sondeo de capacidades del host con la URI de libvirt configurada explícitamente, el bootstrap de Incus de ZimaOS embebido con su estado en la UI, la reorganización de la documentación de ZimaOS, el coste de bcrypt reducido solo en tests y la detección de prefijos calculados en el comprobador i18n.
 
