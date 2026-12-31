@@ -132,6 +132,10 @@ var (
 	// ErrNetworkNotFound is returned when the named bridge does not
 	// exist. Handlers map it to HTTP 404, not 500.
 	ErrNetworkNotFound = errors.New("bridge not found")
+	// ErrNetworkManagedByDaemon is returned when a network is owned and
+	// kept running by the hypervisor daemon (Incus), so it can only be
+	// deleted, not stopped. Handlers map it to HTTP 409.
+	ErrNetworkManagedByDaemon = errors.New("network is managed by the daemon")
 	// ErrLeaseNotFound is returned by ReleaseNetworkLease when the given
 	// (ip, mac) pair isn't in the bridge's current lease table — dhcp_release
 	// itself can't tell a real release apart from a no-op (it just fires a

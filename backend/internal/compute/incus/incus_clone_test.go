@@ -16,6 +16,13 @@ func TestIncusBackendCloneDomainCopiesStoppedInstance(t *testing.T) {
 		Type:   "container",
 		Status: "Stopped",
 		InstancePut: api.InstancePut{
+			Config: map[string]string{
+				"volatile.base_image":  "abc123",
+				"volatile.eth0.hwaddr": "10:66:6a:d1:7b:54",
+				"volatile.uuid":        "11111111-2222-3333-4444-555555555555",
+				"volatile.idmap.base":  "0",
+				"user.webkvm.desc":     "{}",
+			},
 			Devices: map[string]map[string]string{
 				"root": {"type": "disk", "path": "/", "pool": "webkvm-incus"},
 				"eth0": {"type": "nic", "nictype": "bridged", "parent": "br0"},
@@ -50,6 +57,20 @@ func TestIncusBackendCloneDomainCopiesStoppedInstance(t *testing.T) {
 	if post.Devices["root"]["pool"] != "target-pool" {
 		t.Fatalf("copy root pool = %q, want target-pool", post.Devices["root"]["pool"])
 	}
+	if _, ok := post.Config["volatile.eth0.hwaddr"]; ok {
+		t.Fatal("copy request must not carry the source NIC MAC")
+	}
+	for _, key := range []string{"volatile.uuid", "volatile.idmap.base"} {
+		if _, ok := post.Config[key]; ok {
+			t.Fatalf("copy request must not carry %s", key)
+		}
+	}
+	if post.Config["volatile.base_image"] != "abc123" {
+		t.Fatalf("copy request should keep volatile.base_image, got %q", post.Config["volatile.base_image"])
+	}
+	if post.Config["user.webkvm.desc"] != "{}" {
+		t.Fatal("copy request should keep user config")
+	}
 }
 
 func TestIncusBackendCloneDomainRejectsLinkedAndRunningInstances(t *testing.T) {
@@ -83,5 +104,21 @@ func TestIncusBackendCloneDomainRejectsLinkedAndRunningInstances(t *testing.T) {
 				t.Fatal("rejected clone sent a create request")
 			}
 		})
+	}
+}
+
+func TestMapStateConflict(t *testing.T) {
+	if err := mapStateConflict(nil); err != nil {
+		t.Fatalf("nil error changed: %v", err)
+	}
+	if err := mapStateConflict(errors.New("The instance is already running")); !errors.Is(err, compute.ErrDomainAlreadyRunning) {
+		t.Fatalf("running conflict = %v", err)
+	}
+	if err := mapStateConflict(errors.New("The instance is already stopped")); !errors.Is(err, compute.ErrDomainNotRunning) {
+		t.Fatalf("stopped conflict = %v", err)
+	}
+	other := errors.New("boom")
+	if err := mapStateConflict(other); err != other {
+		t.Fatalf("unrelated error changed: %v", err)
 	}
 }

@@ -154,6 +154,16 @@ func (b *IncusBackend) CloneDomain(id string, req models.CloneVMRequest) (models
 		devices["eth0"] = nic
 	}
 	source.Devices = devices
+	// Do not carry the source's volatile identity into the copy: the copy
+	// request sends this config, and keeping volatile.eth0.hwaddr made the
+	// clone reuse the source MAC, so starting it failed with "MAC address
+	// already defined on another NIC". UUID, idmap and cloud-init id must be
+	// generated fresh by Incus too; the base image reference stays.
+	for k := range source.Config {
+		if strings.HasPrefix(k, "volatile.") && k != "volatile.base_image" {
+			delete(source.Config, k)
+		}
+	}
 
 	finish := b.trackInstanceMutation(name, api.EventLifecycleInstanceCreated)
 	op, err := b.client.CopyInstance(b.client, *source, &incusclient.InstanceCopyArgs{
@@ -169,12 +179,30 @@ func (b *IncusBackend) CloneDomain(id string, req models.CloneVMRequest) (models
 	return b.GetDomain(name)
 }
 
-func (b *IncusBackend) StartDomain(id string) error { return b.setState(id, "start", -1, false) }
+func (b *IncusBackend) StartDomain(id string) error {
+	return mapStateConflict(b.setState(id, "start", -1, false))
+}
 
 func (b *IncusBackend) ShutdownDomain(id string) error {
 	// Timeout 30s matches KVM graceful shutdown window; force=false requests
 	// clean guest OS shutdown via SIGPWR/systemd rather than hard kill.
-	return b.setState(id, "stop", 30, false)
+	return mapStateConflict(b.setState(id, "stop", 30, false))
+}
+
+// mapStateConflict turns Incus's human-phrased lifecycle errors into the
+// compute sentinels so handlers answer 409 instead of 500, matching KVM.
+func mapStateConflict(err error) error {
+	if err == nil {
+		return nil
+	}
+	low := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(low, "already running"):
+		return compute.ErrDomainAlreadyRunning
+	case strings.Contains(low, "already stopped"):
+		return compute.ErrDomainNotRunning
+	}
+	return err
 }
 
 func (b *IncusBackend) ForceOffDomain(id string) error {

@@ -303,6 +303,10 @@ func (h *Handler) StopNetwork(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, http.StatusNotFound, err.Error())
 			return
 		}
+		if errors.Is(err, compute.ErrNetworkManagedByDaemon) {
+			jsonErr(w, http.StatusConflict, err.Error())
+			return
+		}
 		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}

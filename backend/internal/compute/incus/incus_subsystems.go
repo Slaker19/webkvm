@@ -470,7 +470,7 @@ func (b *IncusBackend) StopNetwork(name string) (models.Network, error) {
 	if cur.Config["user.webkvm"] != "1" || !incusNetworkOwned(name) {
 		return models.Network{}, fmt.Errorf("network %q is external (not created by WebKVM) and cannot be stopped", name)
 	}
-	return models.Network{}, errors.New("an Incus managed network is kept running by Incus; delete it instead")
+	return models.Network{}, fmt.Errorf("%w: an Incus managed network is kept running by Incus; delete it instead", compute.ErrNetworkManagedByDaemon)
 }
 
 func (b *IncusBackend) CheckVLANSupport(networkName string) (models.VlanSupport, error) {
