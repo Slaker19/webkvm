@@ -102,8 +102,13 @@ func TestShimIsEmbedded(t *testing.T) {
 		"customize",
 		"verb_ip6",
 		"_webkvm_bootstrap_prereqs",
-		"get_lxc_ip",
+		"_webkvm_primary_ip",
 		"LOCAL_IP",
+		"var_external_installer",
+		"CURL_HOME",
+		"bzip2",
+		"/etc/timezone",
+		"validate_tz",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("shim does not define %q", want)

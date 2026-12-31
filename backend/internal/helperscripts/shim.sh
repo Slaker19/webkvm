@@ -82,6 +82,25 @@ export CACHER CACHER_IP
 
 export DEBIAN_FRONTEND=noninteractive
 
+# Minimal cloud images (Alpine) have no /etc/timezone; several installers
+# read it as the default for their timezone prompt and exit if empty.
+[[ -s /etc/timezone ]] || printf 'Etc/UTC\n' >/etc/timezone 2>/dev/null || true
+
+# WebKVM deploys from the App Store without an interactive terminal. This
+# is upstream's documented switch for scripts that ask before running a
+# third-party installer; an admin already chose Deploy.
+var_external_installer="${var_external_installer:-yes}"
+export var_external_installer
+
+# Some forges (Codeberg) answer 403 to curl's default User-Agent; upstream
+# curl calls otherwise work. Give every curl in the installer a stable UA.
+_webkvm_curl_home=/usr/local/share/webkvm/curlhome
+mkdir -p "$_webkvm_curl_home"
+cat >"$_webkvm_curl_home/.curlrc" <<'CURLRC'
+user-agent = "webkvm/0.1.26"
+CURLRC
+export CURL_HOME="$_webkvm_curl_home"
+
 # ---------------------------------------------------------------------
 # Upstream halves.
 # ---------------------------------------------------------------------
@@ -106,6 +125,8 @@ _webkvm_bootstrap_prereqs() {
   command -v gpg >/dev/null 2>&1 || missing+=(gnupg)
   command -v jq >/dev/null 2>&1 || missing+=(jq)
   command -v file >/dev/null 2>&1 || missing+=(file)
+  command -v bzip2 >/dev/null 2>&1 || missing+=(bzip2)
+  command -v unzip >/dev/null 2>&1 || missing+=(unzip)
   command -v sudo >/dev/null 2>&1 || missing+=(sudo)
   [[ -e /usr/share/ca-certificates ]] || missing+=(ca-certificates)
   ((${#missing[@]} == 0)) && return 0
@@ -186,14 +207,29 @@ verb_ip6() { :; }
 # address. WebKVM's container is already up, but the wait is still worth
 # keeping: cloud-init can start this script microseconds before the
 # interface is ready, and every install that follows needs the network.
+_webkvm_primary_ip() {
+  local ip=""
+  # BusyBox hostname (Alpine) has no -I: use ip/route first everywhere.
+  ip=$(ip -4 -o addr show eth0 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1)
+  if [[ -z "$ip" ]]; then
+    ip=$(ip -4 route get 1 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "src") { print $(i + 1); exit }}')
+  fi
+  if [[ -z "$ip" ]]; then
+    ip=$(hostname -I 2>/dev/null | awk '{print $1}')
+  fi
+  printf '%s' "$ip"
+}
+
 setting_up_container() {
   msg_info "Waiting for network"
   local i
+  LOCAL_IP=""
   for ((i = RETRY_NUM; i > 0; i--)); do
-    [[ -n "$(hostname -I 2>/dev/null)" ]] && break
+    LOCAL_IP="$(_webkvm_primary_ip)"
+    [[ -n "$LOCAL_IP" ]] && break
     sleep "$RETRY_EVERY"
   done
-  if [[ -z "$(hostname -I 2>/dev/null)" ]]; then
+  if [[ -z "$LOCAL_IP" ]]; then
     msg_error "No network after $((RETRY_NUM * RETRY_EVERY))s"
     return 121
   fi
@@ -201,16 +237,20 @@ setting_up_container() {
   # marker is removed; several installers assume upstream cleared it.
   rm -rf /usr/lib/python3.*/EXTERNALLY-MANAGED 2>/dev/null || true
   # Upstream installers build URLs from $LOCAL_IP (177 scripts). The
-  # launcher normally provides it; inside WebKVM the shim must do so
-  # after the interface has an address, or URLs collapse to http://.
-  if declare -F get_lxc_ip >/dev/null 2>&1; then
-    get_lxc_ip || true
-  fi
-  if [[ -z "${LOCAL_IP:-}" ]]; then
-    LOCAL_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
-  fi
+  # launcher normally provides it; export it once the interface has an
+  # address or URLs collapse to http://.
   export LOCAL_IP
-  msg_ok "Network ready: ${LOCAL_IP:-unknown}"
+  # OpenRC (Alpine) may still be bringing up sysfs/cgroups while cloud-init
+  # runs; Docker refuses to start until the cgroups service is started.
+  if command -v rc-service >/dev/null 2>&1; then
+    local rc_i
+    for rc_i in 1 2 3 4 5 6 7 8 9 10; do
+      rc-service cgroups status >/dev/null 2>&1 && break
+      rc-service cgroups start >/dev/null 2>&1 || true
+      sleep 1
+    done
+  fi
+  msg_ok "Network ready: ${LOCAL_IP}"
 }
 
 # network_check: upstream pings public resolvers and aborts without
@@ -270,6 +310,25 @@ customize() {
   mkdir -p /usr/local/share/webkvm
   printf 'app=%s\nprovisioned_by=webkvm\ninstaller=community-scripts\n' \
     "${APP}" >/usr/local/share/webkvm/provenance
+}
+
+# Timezone helpers live in lxc/install.func, which the shim does not
+# source (it also owns container lifecycle). npmplus and others call
+# validate_tz directly to check a timezone before configuring the app.
+validate_tz() {
+  local tz="$1"
+  [[ -f "/usr/share/zoneinfo/$tz" ]]
+}
+
+set_timezone() {
+  local tz="$1"
+  if validate_tz "$tz"; then
+    ln -sf "/usr/share/zoneinfo/$tz" /etc/localtime
+    echo "$tz" >/etc/timezone 2>/dev/null || true
+    msg_ok "Timezone set to $tz"
+  else
+    msg_warn "Invalid timezone: $tz"
+  fi
 }
 
 # cleanup_lxc exists in core.func, but only when that half loaded. A
