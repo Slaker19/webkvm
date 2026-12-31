@@ -1,14 +1,24 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount, unmount, flushSync } from 'svelte';
 
-const fx = vi.hoisted(() => ({ applyCalls: 0, pending: false, confirmCalls: 0 }));
+const fx = vi.hoisted(() => ({
+  applyCalls: 0,
+  pending: false,
+  confirmCalls: 0,
+  fwUnavailable: false,
+}));
 
 vi.mock('$lib/stores/auth.svelte.js', () => {
   const base = {
     getHAModule: () =>
       Promise.resolve({ enabled: true, busy: false, status: { state: 'installed', steps: [] } }),
     listVMs: () => Promise.resolve([]),
-    getHostFirewall: () => Promise.resolve({ firewall: { input: [], forwards: [] } }),
+    getHostFirewall: () =>
+      fx.fwUnavailable
+        ? Promise.reject(
+            Object.assign(new Error('firewall subsystem not initialized'), { status: 503 })
+          )
+        : Promise.resolve({ firewall: { input: [], forwards: [] } }),
     getClusterFirewall: () =>
       Promise.resolve({
         profile: { default: 'deny' },
@@ -53,6 +63,7 @@ beforeEach(() => {
   fx.applyCalls = 0;
   fx.pending = false;
   fx.confirmCalls = 0;
+  fx.fwUnavailable = false;
 });
 afterEach(() => {
   if (mounted) {
@@ -61,6 +72,21 @@ afterEach(() => {
     mounted = null;
   }
   document.body.innerHTML = '';
+});
+
+describe('firewall unavailable on this host', () => {
+  it('shows a clear notice and hides the editor actions on HTTP 503', async () => {
+    fx.fwUnavailable = true;
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    const app = mount(Firewall, { target });
+    mounted = { app, target };
+    await settle();
+    expect(target.textContent).toContain('Host firewall management is not available on this host');
+    expect(target.textContent).not.toContain('Always reachable from the management networks');
+    expect(btn(target, 'Preview')).toBeUndefined();
+    expect(document.body.textContent).not.toContain('firewall subsystem not initialized');
+  });
 });
 
 describe('cluster firewall apply (M21)', () => {

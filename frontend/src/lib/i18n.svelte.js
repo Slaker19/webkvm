@@ -4103,6 +4103,9 @@ export const messages = {
       title: 'Firewall',
       subtitle:
         'Host-level nftables rules. Forward rules publish host ports to your VMs; Input rules filter traffic destined to this host.',
+      unavailableTitle: 'Host firewall management is not available on this host',
+      unavailableDesc:
+        'WebKVM disables host firewall management on ZimaOS because the host OS owns its firewall. Your VMs and containers keep working with the networks configured in WebKVM.',
       forwardTitle: 'Forward (VM traffic)',
       forwardDesc:
         'DNAT port forwards: host port → VM IP:port. Order does not matter for these — each host port can be published once.',
@@ -11343,6 +11346,9 @@ export const messages = {
       title: 'Firewall',
       subtitle:
         'Reglas nftables a nivel de host. Las reglas Forward publican puertos del host hacia tus VMs; las reglas Input filtran el tráfico destinado a este host.',
+      unavailableTitle: 'La gestión del firewall del host no está disponible en este equipo',
+      unavailableDesc:
+        'WebKVM desactiva la gestión del firewall del host en ZimaOS porque el sistema anfitrión controla el suyo. Tus VMs y contenedores siguen funcionando con las redes configuradas en WebKVM.',
       forwardTitle: 'Forward (tráfico de VMs)',
       forwardDesc:
         'Redirección DNAT de puertos: puerto del host → IP:puerto de la VM. El orden no importa aquí: cada puerto del host solo se puede publicar una vez.',
@@ -18643,6 +18649,9 @@ export const messages = {
       title: 'Firewall',
       subtitle:
         'Regles nftables a nivell de host. Les regles Forward publiquen ports del host cap a les teves VMs; les regles Input filtren el trànsit destinat a aquest host.',
+      unavailableTitle: 'La gestió del tallafoc del host no està disponible en aquest equip',
+      unavailableDesc:
+        'WebKVM desactiva la gestió del tallafoc del host a ZimaOS perquè el sistema amfitrió controla el seu. Les teves VMs i contenidors continuen funcionant amb les xarxes configurades a WebKVM.',
       forwardTitle: 'Forward (trànsit de VMs)',
       forwardDesc:
         "Redirecció DNAT de ports: port del host → IP:port de la VM. L'ordre no importa aquí: cada port del host només es pot publicar una vegada.",

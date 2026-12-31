@@ -61,6 +61,7 @@
   } from '$lib/utils/firewallTemplates.js';
 
   let loading = $state(true);
+  let fwAvailable = $state(true);
   let inputRules = $state([]);
   let forwardRules = $state([]);
   let protectedPorts = $state([]);
@@ -97,6 +98,7 @@
     }
     try {
       const r = await api.getHostFirewall();
+      fwAvailable = true;
       inputRules = (r.firewall?.input || []).map((x) => ({ ...x }));
       forwardRules = (r.firewall?.forwards || []).map((x) => ({ ...x }));
       protectedPorts = r.protected_ports || [];
@@ -107,7 +109,10 @@
         pendingDeadline = 0;
       }
     } catch (err) {
-      toast.error(err.message);
+      // ZimaOS disables host firewall management: show a clear notice
+      // instead of a red "subsystem not initialized" error on every visit.
+      if (err?.status === 503) fwAvailable = false;
+      else toast.error(err.message);
     } finally {
       loading = false;
     }
@@ -517,36 +522,38 @@
 <div class="max-w-[1700px] w-full mx-auto p-3 sm:p-5 space-y-5">
   <PageHeader title={t('firewall.title')} subtitle={t('firewall.subtitle')}>
     {#snippet actions()}
-      <div class="flex flex-wrap items-center gap-2">
-        <Button size="sm" variant="outline" onclick={preview} disabled={previewing || loading}>
-          <Eye class="w-4 h-4 mr-1.5" />{previewing
-            ? t('firewall.previewing')
-            : t('firewall.preview')}
-        </Button>
-        <Button size="sm" variant="outline" onclick={exportFirewall} disabled={loading}>
-          <Download class="w-4 h-4 mr-1.5" />{t('firewall.export')}
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          onclick={pickImportFile}
-          disabled={importing || loading}
-        >
-          <Upload class="w-4 h-4 mr-1.5" />{importing
-            ? t('firewall.importing')
-            : t('firewall.import')}
-        </Button>
-        <input
-          bind:this={fileInputEl}
-          type="file"
-          accept="application/json,.json"
-          class="hidden"
-          onchange={onImportFile}
-        />
-        <Button size="sm" onclick={applyNow} disabled={applying || hasPending || loading}>
-          {applying ? t('firewall.applying') : t('firewall.apply')}
-        </Button>
-      </div>
+      {#if fwAvailable}
+        <div class="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="outline" onclick={preview} disabled={previewing || loading}>
+            <Eye class="w-4 h-4 mr-1.5" />{previewing
+              ? t('firewall.previewing')
+              : t('firewall.preview')}
+          </Button>
+          <Button size="sm" variant="outline" onclick={exportFirewall} disabled={loading}>
+            <Download class="w-4 h-4 mr-1.5" />{t('firewall.export')}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            onclick={pickImportFile}
+            disabled={importing || loading}
+          >
+            <Upload class="w-4 h-4 mr-1.5" />{importing
+              ? t('firewall.importing')
+              : t('firewall.import')}
+          </Button>
+          <input
+            bind:this={fileInputEl}
+            type="file"
+            accept="application/json,.json"
+            class="hidden"
+            onchange={onImportFile}
+          />
+          <Button size="sm" onclick={applyNow} disabled={applying || hasPending || loading}>
+            {applying ? t('firewall.applying') : t('firewall.apply')}
+          </Button>
+        </div>
+      {/if}
     {/snippet}
   </PageHeader>
 
@@ -564,6 +571,11 @@
           rows={4}
         />
       </div>
+    </div>
+  {:else if !fwAvailable}
+    <div class="rounded-xl border border-border bg-card/60 p-4" role="status">
+      <p class="text-sm font-semibold text-foreground">{t('firewall.unavailableTitle')}</p>
+      <p class="text-xs text-muted-foreground mt-1">{t('firewall.unavailableDesc')}</p>
     </div>
   {:else}
     <!-- Safe Apply bar -->
