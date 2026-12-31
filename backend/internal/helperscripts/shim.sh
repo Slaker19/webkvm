@@ -137,7 +137,7 @@ _webkvm_source_remote() {
 }
 
 _WEBKVM_CORE_URL="${WEBKVM_CORE_URL:-https://raw.githubusercontent.com/community-scripts/core/main/core/core.func}"
-_WEBKVM_TOOLS_URL="${WEBKVM_TOOLS_URL:-https://raw.githubusercontent.com/community-scripts/ProxmoxVE/main/misc/tools.func}"
+_WEBKVM_TOOLS_URL="${WEBKVM_TOOLS_URL:-https://raw.githubusercontent.com/community-scripts/core/main/lib/tools.func}"
 _WEBKVM_ERRH_URL="${WEBKVM_ERRH_URL:-https://raw.githubusercontent.com/community-scripts/core/main/core/error_handler.func}"
 
 _webkvm_source_remote "core.func" "$_WEBKVM_CORE_URL" || exit 90
@@ -200,7 +200,17 @@ setting_up_container() {
   # Debian/Ubuntu images refuse pip installs outside a venv unless this
   # marker is removed; several installers assume upstream cleared it.
   rm -rf /usr/lib/python3.*/EXTERNALLY-MANAGED 2>/dev/null || true
-  msg_ok "Network ready: $(hostname -I | awk '{print $1}')"
+  # Upstream installers build URLs from $LOCAL_IP (177 scripts). The
+  # launcher normally provides it; inside WebKVM the shim must do so
+  # after the interface has an address, or URLs collapse to http://.
+  if declare -F get_lxc_ip >/dev/null 2>&1; then
+    get_lxc_ip || true
+  fi
+  if [[ -z "${LOCAL_IP:-}" ]]; then
+    LOCAL_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+  fi
+  export LOCAL_IP
+  msg_ok "Network ready: ${LOCAL_IP:-unknown}"
 }
 
 # network_check: upstream pings public resolvers and aborts without

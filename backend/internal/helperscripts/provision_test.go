@@ -67,6 +67,14 @@ func TestBuildProvisionScript_Structure(t *testing.T) {
 	if !strings.Contains(out, "error_handler.func") {
 		t.Error("the shim must load error_handler.func for catch_errors")
 	}
+	// tools.func moved from ProxmoxVE/misc (404 since Oct 2026) to
+	// core/lib; the shim must fetch the library that still exists.
+	if !strings.Contains(out, "community-scripts/core/main/lib/tools.func") {
+		t.Error("the shim must load tools.func from the community-scripts core library")
+	}
+	if strings.Contains(out, "ProxmoxVE/main/misc/tools.func") {
+		t.Error("the shim still points at the removed ProxmoxVE/misc/tools.func")
+	}
 }
 
 // App names come from upstream APP= and routinely contain spaces and
@@ -94,6 +102,8 @@ func TestShimIsEmbedded(t *testing.T) {
 		"customize",
 		"verb_ip6",
 		"_webkvm_bootstrap_prereqs",
+		"get_lxc_ip",
+		"LOCAL_IP",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("shim does not define %q", want)
