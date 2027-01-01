@@ -634,6 +634,10 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "vcpus, ram_mb and disk_gb must be non-negative")
 		return
 	}
+	if req.VCPUs > maxVCPUs {
+		jsonErr(w, http.StatusBadRequest, fmt.Sprintf("vcpus must be between 1 and %d", maxVCPUs))
+		return
+	}
 	if req.RAMMB == 0 {
 		req.RAMMB = 2048
 	}
@@ -1039,6 +1043,11 @@ func (h *Handler) CreateVM(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.RawIDMap != "" {
+		// It can give the container the root of the host.
+		if _, role, _ := audit.FromRequest(r); role != models.RoleAdmin {
+			jsonErr(w, http.StatusForbidden, "raw.idmap requires an administrator")
+			return
+		}
 		rawIDMap, err := compute.ValidateRawIDMap(req.RawIDMap)
 		if err != nil {
 			jsonErr(w, http.StatusBadRequest, err.Error())
@@ -1217,6 +1226,9 @@ func (h *Handler) canCreateContainers() bool {
 	return ok && c.HasContainerBackend()
 }
 
+// maxVCPUs is the limit of QEMU. Incus takes any number, however absurd.
+const maxVCPUs = 4096
+
 func (h *Handler) UpdateVM(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	// Bound the JSON decoder even when this handler is mounted separately.
@@ -1336,11 +1348,43 @@ func (h *Handler) UpdateVM(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		// It can give the container the root of the host.
+		if _, role, _ := audit.FromRequest(r); role != models.RoleAdmin && rawIDMap != before.RawIDMap {
+			jsonErr(w, http.StatusForbidden, "raw.idmap requires an administrator")
+			return
+		}
 		if rawIDMap != "" && req.Privileged != nil && *req.Privileged {
 			jsonErr(w, http.StatusBadRequest, "raw.idmap cannot be used on privileged containers")
 			return
 		}
 		req.RawIDMap = &rawIDMap
+	}
+
+	if req.Network != nil {
+		if err := h.checkNetworkAccess(r, *req.Network); err != nil {
+			jsonErr(w, http.StatusForbidden, err.Error())
+			return
+		}
+	}
+	// The size of a disk changes on the disk itself. Taking the field and
+	// doing nothing told the caller it had worked.
+	if req.DiskGB != nil && *req.DiskGB != before.DiskGB {
+		jsonErr(w, http.StatusBadRequest, "disk_gb cannot be changed here: resize the disk with POST /api/vms/{id}/disks/{dev}/resize")
+		return
+	}
+	if req.VCPUs != nil && (*req.VCPUs < 1 || *req.VCPUs > maxVCPUs) {
+		jsonErr(w, http.StatusBadRequest, fmt.Sprintf("vcpus must be between 1 and %d", maxVCPUs))
+		return
+	}
+	// The hypervisors do not know the names of each other.
+	if req.Name != nil && *req.Name != "" && readErr == nil && *req.Name != before.Name && h.compute != nil {
+		if exists, err := h.compute.DomainExists(*req.Name); err != nil {
+			jsonErr(w, http.StatusServiceUnavailable, "cannot verify the new name: "+err.Error())
+			return
+		} else if exists {
+			jsonErr(w, http.StatusConflict, "a VM named "+*req.Name+" already exists")
+			return
+		}
 	}
 
 	req.Scope = h.mediaScope(r)
@@ -1374,11 +1418,49 @@ func (h *Handler) UpdateVM(w http.ResponseWriter, r *http.Request) {
 			jsonErrCode(w, http.StatusConflict, "spice_unavailable", err.Error())
 			return
 		}
-		jsonErr(w, http.StatusInternalServerError, err.Error())
+		writeDeviceError(w, err)
 		return
+	}
+	if vm.ID != "" && vm.ID != targetID && before.ID == targetID {
+		h.moveInstanceState(vm.Hypervisor, targetID, vm.ID)
 	}
 	h.audit.Log(auditFor(r, "vm.update", targetID, vmUpdateAudit(vm, before, req)))
 	jsonResp(w, http.StatusOK, vm)
+}
+
+// moveInstanceState gives what the server keeps for an instance to its new ID.
+// The ID of a container is its name: a rename left its schedule, alerts and
+// backups behind, for the next container with the old name to take.
+func (h *Handler) moveInstanceState(hypervisor, oldID, newID string) {
+	if h.vmSchedStore != nil {
+		if sch := h.vmSchedStore.Get(h.schedScope(), oldID); sch.Enabled() {
+			err := h.vmSchedStore.Set(h.schedScope(), newID, sch)
+			if err == nil {
+				err = h.vmSchedStore.Set(h.schedScope(), oldID, vmsched.Schedule{})
+			}
+			if err != nil {
+				h.logError("vmsched_rename_failed", err, newID)
+			}
+			if h.vmScheduler != nil {
+				h.vmScheduler.Rebuild()
+			}
+		}
+	}
+	if h.backupStore != nil {
+		if err := h.backupStore.RenameVM(oldID, newID); err != nil {
+			h.logError("backup_targets_rename_failed", err, newID)
+		}
+	}
+	if h.alerter != nil {
+		if err := h.alerter.RenameVM(oldID, newID); err != nil {
+			h.logError("alert_rules_rename_failed", err, newID)
+		}
+	}
+	if h.metricHist != nil {
+		if err := h.metricHist.RenameWorkload(hypervisor, oldID, newID); err != nil {
+			h.logError("vm_metrics_rename_failed", err, newID)
+		}
+	}
 }
 
 func (h *Handler) DeleteVM(w http.ResponseWriter, r *http.Request) {
@@ -1494,15 +1576,14 @@ func (h *Handler) DeleteVM(w http.ResponseWriter, r *http.Request) {
 		h.vmActionErr(w, err, nil)
 		return
 	}
-	if h.metricHist != nil {
-		metricID := vm.ID
-		if vm.Hypervisor == "incus" {
-			metricID = vm.Name
+	if h.metricHist != nil && vm.ID != "" {
+		if err := h.metricHist.DeleteWorkload(vm.Hypervisor, vm.ID); err != nil {
+			h.logError("vm_metrics_cleanup_failed", err, vm.ID)
 		}
-		if metricID != "" {
-			if err := h.metricHist.Delete(metricID); err != nil {
-				h.logError("vm_metrics_cleanup_failed", err, metricID)
-			}
+	}
+	if h.alerter != nil && vm.ID != "" {
+		if err := h.alerter.SetRules(vm.ID, nil); err != nil {
+			h.logError("alert_rules_cleanup_failed", err, vm.ID)
 		}
 	}
 	var disksDeleted, disksKept []string

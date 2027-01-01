@@ -1,4 +1,5 @@
 <script>
+  import { roleLabel } from '$lib/utils/permissions.js';
   import { onMount } from 'svelte';
   import Spinner from '$lib/components/Spinner.svelte';
   import Icon from '$lib/components/Icon.svelte';
@@ -13,7 +14,7 @@
   import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
   import * as Dialog from '$lib/components/ui/dialog';
   import EmptyState from '$lib/components/EmptyState.svelte';
-  import { t, htmlVar, getLocale } from '../lib/i18n.svelte.js';
+  import { t, tHtml, htmlVar, getLocale } from '../lib/i18n.svelte.js';
   import {
     theme,
     setTheme,
@@ -32,6 +33,7 @@
     setTerminalFnKeys,
   } from '$lib/stores/terminalSettings.svelte.js';
   import { TERMINAL_THEMES } from '$lib/utils/terminalConfig.js';
+  import { CONSOLE_KEYBOARDS } from '$lib/utils/consoleKeymap.js';
   import Switch from '$lib/components/Switch.svelte';
   import QRCode from 'qrcode';
   import {
@@ -62,6 +64,7 @@
     Globe,
     PanelLeft,
     Activity,
+    Keyboard,
     Terminal,
     Image,
     Fingerprint,
@@ -135,6 +138,22 @@
     oldPassword.length > 0 && newPassword.length >= 12 && newPassword === confirmPassword
   );
   const canManageTokens = $derived(me?.role === 'admin' || me?.role === 'operator');
+
+  let savingKeyboard = $state(false);
+  async function setConsoleKeyboard(event) {
+    const select = event.currentTarget;
+    savingKeyboard = true;
+    try {
+      const saved = await api.updateMyPreferences({ console_keyboard: select.value });
+      me = { ...me, console_keyboard: saved.console_keyboard };
+      toast.success(t('account.consoleKeyboardSaved'));
+    } catch (e) {
+      select.value = me?.console_keyboard || '';
+      toast.error(e.message || t('account.consoleKeyboardFailed'));
+    } finally {
+      savingKeyboard = false;
+    }
+  }
 
   async function load() {
     loading = true;
@@ -499,7 +518,7 @@
                     : 'secondary'}
                 class="uppercase text-[10px] tracking-wider font-semibold"
               >
-                {me.role}
+                {roleLabel(me.role)}
               </Badge>
               {#if me.totp_enabled}
                 <Badge variant="success" class="text-[11px] gap-1 py-0.5">
@@ -1402,6 +1421,39 @@
           </div>
         </div>
 
+        <!-- Console keyboard -->
+        <div class="rounded-2xl border border-border bg-card p-5 sm:p-6 shadow-sm">
+          <div class="flex items-center gap-2.5 mb-4">
+            <div class="p-2 rounded-xl bg-accent/10 text-accent">
+              <Keyboard class="w-5 h-5" aria-hidden="true" />
+            </div>
+            <div>
+              <h3 class="text-base font-semibold tracking-tight">
+                {t('account.consoleKeyboardTitle')}
+              </h3>
+              <p class="text-xs text-muted-foreground mt-0.5">
+                {t('account.consoleKeyboardDesc')}
+              </p>
+            </div>
+          </div>
+          <label for="console-keyboard" class="block text-xs font-medium mb-1.5">
+            {t('account.consoleKeyboardLabel')}
+          </label>
+          <select
+            id="console-keyboard"
+            class="input w-full sm:max-w-sm text-sm"
+            value={me.console_keyboard || ''}
+            disabled={savingKeyboard}
+            onchange={setConsoleKeyboard}
+          >
+            <option value="">{t('account.consoleKeyboardNone')}</option>
+            {#each CONSOLE_KEYBOARDS as k (k.id)}
+              <option value={k.id}>{k.name}</option>
+            {/each}
+          </select>
+          <p class="text-xs text-muted-foreground mt-2">{t('account.consoleKeyboardHint')}</p>
+        </div>
+
         <!-- Web Terminal Preferences Card -->
         <div class="rounded-2xl border border-border bg-card p-5 sm:p-6 shadow-sm">
           <div class="flex items-center gap-2.5 mb-2">
@@ -1501,7 +1553,7 @@
               <div>
                 <h3 class="text-base font-semibold tracking-tight">{t('account.apiTokens')}</h3>
                 <p class="text-xs sm:text-sm text-muted-foreground mt-1 leading-relaxed">
-                  {@html t('account.tokenHelp', {
+                  {@html tHtml('account.tokenHelp', {
                     code: htmlVar(
                       '<code class="text-xs bg-muted font-mono px-1.5 py-0.5 rounded text-accent font-medium">Authorization: Bearer wvmb_…</code>'
                     ),

@@ -1,4 +1,5 @@
 <script lang="ts" module>
+  import { t } from '$lib/i18n.svelte.js';
   import { type VariantProps, tv } from 'tailwind-variants';
 
   export const sheetVariants = tv({
@@ -61,7 +62,7 @@
         {#snippet child({ props })}
           <Button variant="ghost" class="absolute top-3 right-3" size="icon-sm" {...props}>
             <XIcon />
-            <span class="sr-only">Close</span>
+            <span class="sr-only">{t('common.close')}</span>
           </Button>
         {/snippet}
       </DialogPrimitive.Close>

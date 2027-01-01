@@ -7,8 +7,14 @@
  * the same seven checkboxes with subtly different defaults.
  */
 
+import { t } from '../i18n.svelte.js';
+
 /** Roles, ordered from least to most privileged. */
 export const ROLES = ['viewer', 'operator', 'admin'];
+
+/** The name of a role for people; an unknown one stays as it is. */
+export const roleLabel = (role) =>
+  ROLES.includes(role) ? t(`users.roleInfo.${role}.title`) : role || '—';
 
 /**
  * The capabilities, in the order they are presented.

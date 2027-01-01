@@ -18,10 +18,13 @@ import (
 
 func TestDeleteVMCleansMetricHistory(t *testing.T) {
 	dir := t.TempDir()
-	store := metrics.NewTimeSeriesStore(dir)
+	store := metrics.NewWorkloadTimeSeriesStore(dir)
 	at := time.Now().Add(-2 * time.Hour)
-	store.Record("c1", at, models.VMMetrics{})
+	store.RecordWorkload("incus", "c1", at, models.VMMetrics{})
 	if err := store.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "metrics", "scoped", "history", "incus-c1.jsonl")); err != nil {
 		t.Fatal(err)
 	}
 	h := &Handler{
@@ -33,7 +36,7 @@ func TestDeleteVMCleansMetricHistory(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("delete: %d %s", rec.Code, rec.Body.String())
 	}
-	if _, err := os.Stat(filepath.Join(dir, "metrics", "history", "c1.jsonl")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(dir, "metrics", "scoped", "history", "incus-c1.jsonl")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("history remains: %v", err)
 	}
 }

@@ -72,6 +72,9 @@ func (b *IncusBackend) AttachDisk(id string, req models.AttachDiskRequest) error
 	if b.client == nil {
 		return compute.ErrNotImplemented
 	}
+	if strings.TrimSpace(req.Source) == "" {
+		return fmt.Errorf("%w: an Incus disk requires a source directory or volume", compute.ErrInvalidInput)
+	}
 	mountPath, err := compute.ValidateContainerMountPath(req.Path)
 	if err != nil {
 		return err
@@ -332,6 +335,9 @@ func (b *IncusBackend) DetachNetworkIfaceConfigOnly(id, mac string) error {
 }
 
 func (b *IncusBackend) UpdateNetworkIface(id, oldMAC string, req models.UpdateNetIfaceRequest) error {
+	if req.LinkState != nil && *req.LinkState != "" {
+		return fmt.Errorf("%w: Incus does not support changing NIC link state", compute.ErrInvalidInput)
+	}
 	if req.MAC != nil && *req.MAC != oldMAC {
 		return fmt.Errorf("changing a container NIC MAC is not supported: %w", compute.ErrNotImplemented)
 	}
@@ -371,15 +377,6 @@ func (b *IncusBackend) UpdateNetworkIface(id, oldMAC string, req models.UpdateNe
 			}
 			inst.Devices[devName][k] = v
 		}
-		needsUpdate = true
-	}
-
-	if req.LinkState != nil && *req.LinkState != "" {
-		ls := strings.ToLower(strings.TrimSpace(*req.LinkState))
-		if ls != "up" && ls != "down" {
-			return fmt.Errorf("invalid link state %q (expected 'up' or 'down')", *req.LinkState)
-		}
-		inst.Devices[devName]["link_state"] = ls
 		needsUpdate = true
 	}
 

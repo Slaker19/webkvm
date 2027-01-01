@@ -1,11 +1,15 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { mount, unmount, flushSync } from 'svelte';
 
-const fx = vi.hoisted(() => ({ role: 'admin', navigated: [] }));
+const fx = vi.hoisted(() => ({ role: 'admin', navigated: [], vms: [], stopped: [] }));
 
 vi.mock('$lib/stores/auth.svelte.js', () => ({
   api: {
-    listVMs: () => Promise.resolve([]),
+    listVMs: () => Promise.resolve(fx.vms),
+    shutdownVM: (...a) => {
+      fx.stopped.push(a);
+      return Promise.resolve({ confirmed: true });
+    },
     listPools: () => Promise.resolve([]),
     listNetworks: () => Promise.resolve([]),
   },
@@ -34,6 +38,8 @@ afterEach(() => {
   cleanup?.();
   cleanup = null;
   fx.navigated = [];
+  fx.vms = [];
+  fx.stopped = [];
 });
 
 async function openPalette(role) {
@@ -95,5 +101,43 @@ describe('CommandPalette', () => {
     const all = labels(root).join('\n');
     expect(all).toContain('Users');
     expect(all).toContain('Settings');
+  });
+
+  // Enter on a search for a running machine used to shut it down: the first
+  // entry was "Stop". It went to the wrong node as well, without a word.
+  it('opens the machine that was searched for, and stops it only when chosen', async () => {
+    fx.vms = [
+      {
+        id: 'web1',
+        name: 'web1',
+        state: 'running',
+        type: 'container',
+        hypervisor: 'incus',
+        node: 'none',
+        ip: '10.0.0.5',
+      },
+    ];
+    const root = await openPalette('admin');
+    const input = root.querySelector('[role="dialog"] input');
+    input.value = 'web1';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+    expect(labels(root)[0]).toContain('web1');
+    expect(labels(root)[0]).not.toContain('Stop');
+    press(input, 'Enter');
+    await settle();
+    expect(fx.navigated).toEqual(['/vms/web1']);
+    expect(fx.stopped).toEqual([]);
+
+    window.dispatchEvent(new Event('open-command-palette'));
+    await settle();
+    const again = root.querySelector('[role="dialog"] input');
+    again.value = 'web1';
+    again.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+    press(again, 'ArrowDown');
+    press(again, 'Enter');
+    await settle();
+    expect(fx.stopped).toEqual([['web1', 'none', 'incus']]);
   });
 });

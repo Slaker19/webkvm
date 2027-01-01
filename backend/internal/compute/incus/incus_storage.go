@@ -292,10 +292,13 @@ func (b *IncusBackend) DeleteIncusImage(fingerprint string) error {
 		return compute.ErrNotImplemented
 	}
 	op, err := b.client.DeleteImage(fingerprint)
-	if err != nil {
-		return err
+	if err == nil {
+		err = op.Wait()
 	}
-	return op.Wait()
+	if api.StatusErrorCheck(err, 404) {
+		return compute.ErrImageNotFound
+	}
+	return err
 }
 
 // GetIncusImagesVolume reports where Incus caches downloaded images.

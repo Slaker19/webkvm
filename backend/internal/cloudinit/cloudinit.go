@@ -82,6 +82,11 @@ type Config struct {
 	MACs []string `json:"-"`
 	// KeepNetwork leaves the network of the guest as it is.
 	KeepNetwork bool `json:"-"`
+	// FreeBSD writes the document for nuageinit, which FreeBSD has instead of
+	// cloud-init and understands only a part of it.
+	FreeBSD bool `json:"-"`
+	// Flatcar writes an Ignition document, the only one that it reads.
+	Flatcar bool `json:"-"`
 }
 
 // FromRequest is the configuration that a request of the API asks for.
@@ -345,6 +350,12 @@ func BuildNoCloudISO(isoPath string, cfg Config) (string, error) {
 
 	// user-data: create the user, inject password/SSH key, grant sudo.
 	ud := buildUserData(cfg)
+	if cfg.Flatcar {
+		var err error
+		if ud, err = ignitionUserData(cfg); err != nil {
+			return "", err
+		}
+	}
 
 	// meta-data. A changed instance-id tells cloud-init this is new
 	// configuration to (re-)apply, instead of skipping it as an
@@ -360,11 +371,16 @@ func BuildNoCloudISO(isoPath string, cfg Config) (string, error) {
 
 	// network-config: default to DHCP or user-specified static IPs.
 	nc := buildNetworkConfig(cfg)
+	if cfg.FreeBSD {
+		nc = freeBSDNetworkConfig(cfg)
+	}
 
 	files := map[string]string{
-		"user-data":      ud,
-		"meta-data":      md,
-		"network-config": nc,
+		"user-data": ud,
+		"meta-data": md,
+	}
+	if nc != "" {
+		files["network-config"] = nc
 	}
 	for name, content := range files {
 		if err := os.WriteFile(filepath.Join(work, name), []byte(content), 0o644); err != nil {
@@ -419,13 +435,30 @@ func (c Config) CheckUserData() error {
 // to avoid YAML quoting issues) and runs it on first boot.
 func buildUserData(cfg Config) string {
 	extra := cfg.extraUserData()
+	resolv := ""
+	if cfg.FreeBSD {
+		resolv = freeBSDResolvConf(cfg)
+	}
 	// Without a user nor a script of WebKVM, what the operator gives is all.
 	if len(extra) > 0 && cfg.User == "" && cfg.Password == "" && cfg.SSHKey == "" && cfg.ProvisionScript == "" {
+		if resolv != "" {
+			extra = append([]string{cloudConfigHeader + "\n" + resolv}, extra...)
+		}
 		if doc := strings.TrimSpace(extra[0]); len(extra) == 1 && strings.HasPrefix(doc, cloudConfigHeader) {
 			return doc + "\n"
 		}
 		merged, _ := mergeUserData(extra...) // Validate refuses what cannot be read
 		return merged
+	}
+
+	if cfg.FreeBSD {
+		doc := freeBSDUserData(cfg) + resolv
+		if len(extra) > 0 {
+			if merged, err := mergeUserData(append([]string{doc}, extra...)...); err == nil {
+				return merged
+			}
+		}
+		return doc
 	}
 
 	var ud strings.Builder
@@ -625,6 +658,59 @@ fi
 		if merged, err := mergeUserData(append([]string{ud.String()}, extra...)...); err == nil {
 			return merged
 		}
+	}
+	return ud.String()
+}
+
+// freeBSDUserData is the document for nuageinit. Differences that matter: the
+// hash goes in passwd, each runcmd is a string (a list aborts the script), and
+// neither bash nor sudo come with the system. sshd rejects a user whose shell
+// does not exist, whatever the key or password.
+func freeBSDUserData(cfg Config) string {
+	var ud strings.Builder
+	ud.WriteString("#cloud-config\n")
+	hash := ""
+	if cfg.Password != "" {
+		hash = cryptSHA512(cfg.Password, "")
+	}
+	name := cfg.User
+	if name == "" {
+		name = "root"
+	}
+	if cfg.User != "" || cfg.SSHKey != "" {
+		fmt.Fprintf(&ud, "users:\n  - name: %s\n", name)
+		if cfg.SSHKey != "" {
+			fmt.Fprintf(&ud, "    ssh_authorized_keys:\n      - %s\n", yamlSingleQuote(cfg.SSHKey))
+		}
+	}
+	if cfg.User != "" {
+		if hash != "" {
+			fmt.Fprintf(&ud, "    passwd: %s\n", yamlSingleQuote(hash))
+		}
+		rule := "ALL=(ALL) ALL"
+		if cfg.SudoNoPassword {
+			rule = "ALL=(ALL) NOPASSWD:ALL"
+		}
+		fmt.Fprintf(&ud, "    sudo: %s\n    groups: wheel\n    shell: /bin/sh\n", rule)
+	} else if hash != "" {
+		// passwd is only for new users, and root always exists.
+		fmt.Fprintf(&ud, "chpasswd:\n  expire: false\n  users:\n    - name: root\n      type: hash\n      password: %s\n", yamlSingleQuote(hash))
+	}
+	var packages []string
+	if cfg.User != "" {
+		packages = append(packages, "sudo")
+	}
+	if !cfg.SkipGuestAgent {
+		packages = append(packages, "qemu-guest-agent")
+	}
+	if len(packages) > 0 {
+		ud.WriteString("packages:\n")
+		for _, p := range packages {
+			ud.WriteString("  - " + p + "\n")
+		}
+	}
+	if !cfg.SkipGuestAgent {
+		ud.WriteString("runcmd:\n  - sysrc qemu_guest_agent_enable=YES\n  - service qemu-guest-agent start\n")
 	}
 	return ud.String()
 }

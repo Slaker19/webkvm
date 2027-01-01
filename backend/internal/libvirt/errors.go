@@ -12,6 +12,9 @@ import (
 // Domain and storage operational errors. Handlers map them to specific
 // HTTP response codes (e.g. 409 Conflict) instead of a generic 500.
 var (
+	ErrInvalidInput   = errors.New("invalid input")
+	ErrDeviceNotFound = errors.New("device not found")
+
 	ErrDomainNotPaused             = errors.New("the VM is not paused")
 	ErrDomainAlreadyPaused         = errors.New("the VM is already paused")
 	ErrDomainAlreadyRunning        = errors.New("the VM is already running")

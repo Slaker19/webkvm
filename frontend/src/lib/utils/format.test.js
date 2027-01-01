@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { formatRate, formatBytes, formatETA, formatTransferSummary } from './format.js';
+import {
+  formatRate,
+  formatBytes,
+  formatETA,
+  formatTransferSummary,
+  formatResources,
+} from './format.js';
 
 describe('formatRate', () => {
   it('handles null/undefined defensively', () => {
@@ -56,4 +62,12 @@ describe('formatTransferSummary', () => {
     expect(formatTransferSummary(0, 10)).toBe('');
     expect(formatTransferSummary(null, 10)).toBe('');
   });
+});
+
+it('formatResources says when a container has no limits', () => {
+  const t = (k) => k;
+  expect(formatResources(t, { vcpus: 2, ram_mb: 2048 })).toBe('2 vCPU · 2.0 GB');
+  expect(formatResources(t, { vcpus: 0, ram_mb: 0 })).toBe('common.noLimits');
+  expect(formatResources(t, { ram_mb: 512 })).toBe('common.noCpuLimit · 512 MB');
+  expect(formatResources(t, { vcpus: 1 })).toBe('1 vCPU · common.noRamLimit');
 });

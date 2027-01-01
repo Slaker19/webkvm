@@ -2,7 +2,9 @@ package api
 
 import (
 	"fmt"
+	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -79,6 +81,10 @@ func (h *Handler) UnbanJailedIP(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.jail == nil {
 		jsonErr(w, http.StatusServiceUnavailable, "jail not initialized")
+		return
+	}
+	if net.ParseIP(strings.TrimSpace(req.IP)) == nil {
+		jsonErr(w, http.StatusBadRequest, "invalid IP address")
 		return
 	}
 	if err := h.jail.Unban(req.IP); err != nil {

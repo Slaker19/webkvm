@@ -122,7 +122,9 @@ func secureDownloadWithProgress(jobID, url, destPath string, timeout time.Durati
 	if err := safeDownloadURL(url); err != nil {
 		return 0, err
 	}
-	return downloadWithClient(newSafeDownloadClient(timeout), jobID, url, destPath, maxBytes)
+	client := newSafeDownloadClient(timeout)
+	defer client.CloseIdleConnections()
+	return downloadWithClient(client, jobID, url, destPath, maxBytes)
 }
 
 // newSafeDownloadClient builds the DNS-rebind-safe http.Client shared by

@@ -13,7 +13,7 @@
   import { cn } from '$lib/utils.js';
   import { toast } from '$lib/components/ui/toast';
   import { upsertTask, updateTask, finishTask } from '$lib/stores/tasks.svelte.js';
-  import { api } from '$lib/stores/auth.svelte.js';
+  import { api, auth } from '$lib/stores/auth.svelte.js';
   import { navigate } from '$lib/router.svelte.js';
   import { t } from '$lib/i18n.svelte.js';
   import { hasPurpose, isIncusPool, movablePools } from '$lib/purpose.js';
@@ -253,31 +253,32 @@
     </div>
 
     <div class="flex items-center gap-2">
-      <Input
-        type="file"
-        accept=".qcow2,.img,.raw,.qed,.vmdk,.ova,.vdi,.vhdx"
-        bind:files={uploadDiskFiles}
-        onchange={handleUploadDisk}
-        class="hidden"
-        id="disk-upload"
-      />
-      <label
-        for="disk-upload"
-        class={cn(buttonVariants({ size: 'sm' }), 'cursor-pointer shadow-sm')}
-      >
-        <Icon name="upload" size={13} class="mr-1" />
-        {uploadingDisk ? t('storage.uploadProgress') : t('storage.uploadDiskOva')}
-      </label>
+      {#if auth.canMutate()}
+        <Input
+          type="file"
+          accept=".qcow2,.img,.raw,.qed,.vmdk,.ova,.vdi,.vhdx"
+          bind:files={uploadDiskFiles}
+          onchange={handleUploadDisk}
+          class="hidden"
+          id="disk-upload"
+        />
+        <label
+          for="disk-upload"
+          class={cn(buttonVariants({ size: 'sm' }), 'cursor-pointer shadow-sm')}
+        >
+          <Icon name="upload" size={13} class="mr-1" />
+          {uploadingDisk ? t('storage.uploadProgress') : t('storage.uploadDiskOva')}
+        </label>
 
-      <Button
-        size="sm"
-        variant="outline"
-        class="!h-8 !text-xs"
-        onclick={() => (showCreateVol = true)}
-      >
-        <Icon name="plus" size={13} class="mr-1" />
-        {t('storage.createVolume')}
-      </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          class="!h-8 !text-xs"
+          onclick={() => (showCreateVol = true)}
+        >
+          <Icon name="plus" size={13} class="mr-1" />
+          {t('storage.createVolume')}
+        </Button>{/if}
     </div>
   </div>
 
@@ -328,10 +329,13 @@
               <span class="text-xs text-muted-foreground font-mono tnum"
                 >{bytesToStr(vol.capacity)}</span
               >
-              {#if vol.allocation != null}
+              {#if vol.allocated > 0}
                 <span class="text-xs text-muted-foreground font-mono tnum">
-                  ({t('storage.used', { size: bytesToStr(vol.allocation) })})
+                  {t('storage.used', { size: bytesToStr(vol.allocated) })}
                 </span>
+              {/if}
+              {#if !vol.in_use}
+                <span class="text-xs text-warning">{t('storage.volumeUnused')}</span>
               {/if}
               {#if vol.children.length > 0}
                 <span class="text-[10px] px-1.5 py-0.5 rounded bg-accent/15 text-accent font-mono">
@@ -341,19 +345,19 @@
             </div>
 
             <div class="flex items-center gap-1 shrink-0">
-              <button
-                onclick={() => {
-                  resizeVolName = vol.name;
-                  resizeVolSize = vol.capacity / (1024 * 1024 * 1024);
-                  resizeVolCurrent = vol.capacity / (1024 * 1024 * 1024);
-                  resizeVolPool = selectedDiskPool;
-                  showResizeVol = true;
-                }}
-                class="text-xs text-accent hover:text-accent-hover px-2.5 py-1 rounded hover:bg-muted"
-              >
-                {t('storage.resize')}
-              </button>
-              {#if canMoveTo('disk', selectedDiskPool)}
+              {#if auth.canMutate()}<button
+                  onclick={() => {
+                    resizeVolName = vol.name;
+                    resizeVolSize = vol.capacity / (1024 * 1024 * 1024);
+                    resizeVolCurrent = vol.capacity / (1024 * 1024 * 1024);
+                    resizeVolPool = selectedDiskPool;
+                    showResizeVol = true;
+                  }}
+                  class="text-xs text-accent hover:text-accent-hover px-2.5 py-1 rounded hover:bg-muted"
+                >
+                  {t('storage.resize')}
+                </button>{/if}
+              {#if auth.canMutate() && canMoveTo('disk', selectedDiskPool)}
                 <button
                   onclick={() => openMoveVolume(selectedDiskPool, vol.name)}
                   class="p-1.5 rounded-md text-muted-foreground hover:text-accent hover:bg-muted"
@@ -363,13 +367,13 @@
                   <Icon name="arrowRightLeft" size={15} />
                 </button>
               {/if}
-              <button
-                onclick={() => deleteVolume(selectedDiskPool, vol.name)}
-                class="p-1.5 rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/10"
-                aria-label={`${t('common.delete')} ${vol.name}`}
-              >
-                <Icon name="trash" size={15} />
-              </button>
+              {#if auth.isAdmin()}<button
+                  onclick={() => deleteVolume(selectedDiskPool, vol.name)}
+                  class="p-1.5 rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                  aria-label={`${t('common.delete')} ${vol.name}`}
+                >
+                  <Icon name="trash" size={15} />
+                </button>{/if}
             </div>
           </div>
 
@@ -387,8 +391,7 @@
                     >
                       {t('storage.internalSnapshot')}
                     </span>
-                    <span class="text-muted-foreground font-mono"
-                      >{bytesToStr(snap.allocation)}</span
+                    <span class="text-muted-foreground font-mono">{bytesToStr(snap.allocated)}</span
                     >
                   </div>
                   <button

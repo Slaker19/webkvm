@@ -1,4 +1,5 @@
 <script>
+  import { zimaOS } from '$lib/platform.js';
   import { SvelteMap } from 'svelte/reactivity';
   /**
    * Settings — the configuration UI.
@@ -61,7 +62,7 @@
       copiedAlertRules = true;
       setTimeout(() => (copiedAlertRules = false), 2000);
     } catch {
-      toast.error('Failed to copy alert rules');
+      toast.error(t('uiText.copyFailed'));
     }
   }
 
@@ -111,6 +112,8 @@
     const map = new SvelteMap();
     for (const f of schema.fields) {
       const section = f.section || 'general';
+      // ZimaOS has no host firewall page, so its options would do nothing.
+      if (zimaOS && section.toLowerCase() === 'firewall') continue;
       if (!map.has(section)) {
         order.push(section);
         map.set(section, []);
@@ -279,8 +282,8 @@
     { name: 'notifications', label: t('settings.notifications'), icon: 'bell' },
     { name: 'snippets', label: t('settings.snippets'), icon: 'code' },
     { name: 'jail', label: t('settings.securityJail'), icon: 'shield' },
-    { name: 'hardware', label: t('settings.hardwareVfio'), icon: 'cpu' },
-    { name: 'updates', label: t('settings.hostUpdates'), icon: 'download' },
+    ...(zimaOS ? [] : [{ name: 'hardware', label: t('settings.hardwareVfio'), icon: 'cpu' }]),
+    ...(zimaOS ? [] : [{ name: 'updates', label: t('settings.hostUpdates'), icon: 'download' }]),
   ]);
 
   const activeTabObj = $derived(tabs.find((tab) => tab.name === activeTab) || tabs[0]);
@@ -355,9 +358,9 @@
             {pendingRestart.map((k) => k.split('.').slice(-1)[0]).join(', ')}
           </p>
         </div>
-        <Button onclick={applyAndRestart} disabled={restarting}>
-          {restarting ? t('settings.restarting') : t('settings.applyRestart')}
-        </Button>
+        {#if !zimaOS}<Button onclick={applyAndRestart} disabled={restarting}>
+            {restarting ? t('settings.restarting') : t('settings.applyRestart')}
+          </Button>{/if}
       </div>
     {/if}
 

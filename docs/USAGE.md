@@ -115,6 +115,9 @@ does not touch instances already created from it.
   Auto-reconnects with backoff if the connection drops, and its own sidebar
   panel exposes image quality/compression sliders, a dot-cursor toggle, and
   power actions (reboot/shutdown/force off) without leaving the console.
+  If symbols such as `-`, `/` or `@` come out wrong, choose in **Account →
+  Appearance & Theme** the keyboard configured inside your VMs. The console settings
+  panel changes it for a single VM.
 - **Serial console**: embedded terminal (80×24), survives guest reboots.
 - **SPICE/RDP**: download `.vv` (SPICE) or `.rdp` files for external clients.
   The IP baked in comes from `PUBLIC_HOST` or the first non-loopback address.

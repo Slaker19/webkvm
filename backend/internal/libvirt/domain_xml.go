@@ -3,6 +3,7 @@ package libvirt
 import (
 	"encoding/xml"
 	"fmt"
+	"html"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -42,6 +43,26 @@ func bootDeviceAttr(order string) string {
 	default:
 		return "<boot dev='hd'/>"
 	}
+}
+
+// createBootXML returns the <boot> elements of a new domain. With install
+// media the CD follows the disk: a blank disk cannot boot, so the installer
+// starts, and once installed the VM boots the disk without ejecting the ISO.
+// An explicit CD-first order is only kept when the disk already has contents.
+func createBootXML(order string, installCD, blankDisk bool) string {
+	if installCD && (order == "" || order == "disk" || (order == "cdrom" && blankDisk)) {
+		return "<boot dev='hd'/><boot dev='cdrom'/>"
+	}
+	return bootDeviceAttr(order)
+}
+
+var bootDevRE = regexp.MustCompile(`<boot dev='[^']*'/>\s*`)
+
+// replaceBootXML leaves boot as the only <boot dev> of the domain. Domains
+// may list several devices, and libvirt rejects a repeated one.
+func replaceBootXML(xmlDesc, boot string) string {
+	xmlDesc = bootDevRE.ReplaceAllString(xmlDesc, "")
+	return strings.Replace(xmlDesc, "</os>", "  "+boot+"\n  </os>", 1)
 }
 
 // bootDeviceToAPI maps a libvirt <boot dev='…'/> value back to the API
@@ -311,6 +332,7 @@ func buildCPUXML(cpuMode, cpuModel string, sockets, cores, threads *int, flags [
 	if cpuMode == "" {
 		cpuMode = "host-passthrough"
 	}
+	cpuMode = libvirtCPUMode(cpuMode)
 	var topologyXML string
 	if sockets != nil && cores != nil && threads != nil && *sockets > 0 && *cores > 0 && *threads > 0 {
 		topologyXML = fmt.Sprintf("<topology sockets='%d' cores='%d' threads='%d'/>", *sockets, *cores, *threads)
@@ -451,7 +473,7 @@ func (c *Connector) interfaceXMLFor(net, model string, vlanTag *int) (string, er
 		if net == "" {
 			return "", errNoPhysicalBridge
 		}
-		return "", fmt.Errorf("network %q is not a host Linux bridge, libvirt network or physical interface", net)
+		return "", badInput("network %q is not a host Linux bridge, libvirt network or physical interface", net)
 	}
 	if net == "" {
 		net = mainBridge()
@@ -501,7 +523,7 @@ func detectOSIcon(name, xmlDesc string) string {
 }
 
 func detectOSType(name, xmlDesc string) string {
-	title := extractTagValue(xmlDesc, "title")
+	title := html.UnescapeString(extractTagValue(xmlDesc, "title"))
 	if title != "" {
 		re := regexp.MustCompile(`OSType=([^\s\]]+)`)
 		m := re.FindStringSubmatch(title)
@@ -513,7 +535,7 @@ func detectOSType(name, xmlDesc string) string {
 }
 
 func detectOSVersion(xmlDesc string) string {
-	title := extractTagValue(xmlDesc, "title")
+	title := html.UnescapeString(extractTagValue(xmlDesc, "title"))
 	if title != "" {
 		re := regexp.MustCompile(`OSVersion=([^\s\]]+)`)
 		m := re.FindStringSubmatch(title)

@@ -7,7 +7,7 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-//go:embed novnc.mjs spice.mjs xterm.mjs xterm.css xterm-addon-fit.mjs
+//go:embed keymap.mjs novnc.mjs spice.mjs xterm.mjs xterm.css xterm-addon-fit.mjs
 var staticFS embed.FS
 
 func staticRouter() http.Handler {
@@ -22,6 +22,18 @@ func staticRouter() http.Handler {
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 		w.Header().Set("Cache-Control", "public, max-age=31536000")
 		w.Write(data)
+	})
+
+	r.Get("/keymap.mjs", func(w http.ResponseWriter, r *http.Request) {
+		data, err := staticFS.ReadFile("keymap.mjs")
+		if err != nil {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+		// Ours, so it changes between versions with the same name.
+		w.Header().Set("Cache-Control", "no-cache")
+		_, _ = w.Write(data)
 	})
 
 	r.Get("/novnc.mjs", func(w http.ResponseWriter, r *http.Request) {

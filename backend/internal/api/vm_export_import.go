@@ -1,6 +1,7 @@
 package api
 
 import (
+	"archive/tar"
 	"bufio"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -464,6 +466,10 @@ func (h *Handler) importArchive(w http.ResponseWriter, r *http.Request, requireO
 			jsonErr(w, http.StatusConflict, message)
 			return
 		}
+		if errors.Is(err, compute.ErrInvalidInput) {
+			jsonErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -554,6 +560,22 @@ func (h *Handler) reserveImportedDiskQuota(owner, id, pool string, names []strin
 	return h.reserveDiskQuota(owner, delta)
 }
 
+// hasOVF reports whether the tar has the descriptor of an OVA.
+func hasOVF(f io.ReadSeeker) bool {
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return false
+	}
+	for tr := tar.NewReader(f); ; {
+		hdr, err := tr.Next()
+		if err != nil || hdr.Name == "domain.xml" {
+			return false
+		}
+		if strings.EqualFold(filepath.Ext(hdr.Name), ".ovf") {
+			return true
+		}
+	}
+}
+
 func (h *Handler) importLocalArchive(sourcePath, sourceFilename string, sourceSize int64, newName, pool string, requireOVA bool, opts compute.ImportOpts, netPlan vzdump.NetPlan) (uuid, resolvedName string, warnings []string, format string, err error) {
 	f, err := os.Open(sourcePath)
 	if err != nil {
@@ -567,7 +589,7 @@ func (h *Handler) importLocalArchive(sourcePath, sourceFilename string, sourceSi
 	isGzip := len(head) >= 2 && head[0] == 0x1f && head[1] == 0x8b
 	isZstd := len(head) >= 4 && head[0] == 0x28 && head[1] == 0xb5 && head[2] == 0x2f && head[3] == 0xfd
 
-	isOVA := requireOVA
+	isOVA := requireOVA || (!isGzip && !isZstd && hasOVF(f))
 	if isOVA {
 		format = ".ova"
 	} else {

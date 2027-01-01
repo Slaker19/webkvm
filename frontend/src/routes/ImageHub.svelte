@@ -1,4 +1,5 @@
 <script>
+  import { defaultNetwork } from '$lib/utils/networkLabel.js';
   import { onMount } from 'svelte';
   import { api, auth } from '$lib/stores/auth.svelte.js';
   import { toast } from '$lib/components/ui/toast';
@@ -107,7 +108,7 @@
       networks = (netRes || []).filter((n) => n.active !== false);
       pools = poolRes || [];
       if (networks.length > 0 && !launchNetwork) {
-        launchNetwork = networks[0].name;
+        launchNetwork = defaultNetwork(networks);
       }
       const names = isoPools.map((p) => p.name);
       if (!isoTargetPool || !names.includes(isoTargetPool)) {
@@ -630,9 +631,9 @@
                 </p>
               </div>
             </div>
-            <Button size="sm" variant="outline" onclick={openIncusVolume}>
-              {t('imagehub.incusVolumeChange')}
-            </Button>
+            {#if auth.isAdmin()}<Button size="sm" variant="outline" onclick={openIncusVolume}>
+                {t('imagehub.incusVolumeChange')}
+              </Button>{/if}
           </div>
         {/if}
 
@@ -684,13 +685,13 @@
                       class="px-2 py-0.5 rounded-full bg-success/15 text-success font-mono text-[10px] font-medium border border-success/30 shrink-0 flex items-center gap-1"
                     >
                       <Icon name="zap" size={10} />
-                      <span>Local</span>
+                      <span>{t('uiText.local')}</span>
                     </span>
                   {:else}
                     <span
                       class="px-2 py-0.5 rounded-full bg-muted text-muted-foreground font-mono text-[10px] font-bold shrink-0"
                     >
-                      Remoto
+                      {t('uiText.remote')}
                     </span>
                   {/if}
                 </div>
@@ -723,17 +724,16 @@
                       <Icon name="trash" size={13} />
                     </button>
                   {/if}
-                  <Button
-                    size="xs"
-                    variant="primary"
-                    onclick={() => openQuickLaunch(img, 'container')}
-                    class="ml-auto font-semibold flex items-center gap-1 shadow-sm"
-                  >
-                    <span>{t('imagehub.launchContainer')}</span>
-                    <Icon name="arrowRight" size={12} />
-                  </Button>
-                {:else}
-                  <Button
+                  {#if auth.canMutate()}<Button
+                      size="xs"
+                      variant="primary"
+                      onclick={() => openQuickLaunch(img, 'container')}
+                      class="ml-auto font-semibold flex items-center gap-1 shadow-sm"
+                    >
+                      <span>{t('imagehub.launchContainer')}</span>
+                      <Icon name="arrowRight" size={12} />
+                    </Button>{/if}
+                {:else if auth.canMutate()}<Button
                     size="xs"
                     variant="outline"
                     onclick={() => pullContainer(img.ref)}
@@ -747,8 +747,7 @@
                       <Icon name="download" size={12} />
                       <span>{t('imagehub.preloadLocalPool')}</span>
                     {/if}
-                  </Button>
-                {/if}
+                  </Button>{/if}
               </div>
             </div>
           {/each}
@@ -868,7 +867,7 @@
                   <span>{b.is_cached ? formatBytes(b.local_bytes) : formatBytes(b.size_bytes)}</span
                   >
                   <span>•</span>
-                  <span>Formato: {b.format || 'qcow2'}</span>
+                  <span>{t('uiText.format', { format: b.format || 'qcow2' })}</span>
                   {#if b.is_cached && b.pool}
                     <span>•</span>
                     <span class="truncate" title={b.local_path}>{b.pool}</span>
@@ -892,7 +891,7 @@
                   <!-- Only offered when the image sits in a real pool:
                        a legacy DataDir/base-images copy has no source
                        pool for the move endpoint to read from. -->
-                  {#if b.pool && moveBaseTargets.length > 0}
+                  {#if auth.canMutate() && b.pool && moveBaseTargets.length > 0}
                     <button
                       onclick={() => openMoveBase(b)}
                       class="p-1.5 rounded-lg text-muted-foreground hover:text-accent hover:bg-accent/10 transition-colors"
@@ -902,17 +901,16 @@
                       <Icon name="arrowRightLeft" size={13} />
                     </button>
                   {/if}
-                  <Button
-                    size="xs"
-                    variant="primary"
-                    onclick={() => openQuickLaunch(b, 'vm')}
-                    class="ml-auto font-semibold flex items-center gap-1 shadow-sm"
-                  >
-                    <span>{t('imagehub.createCowVM')}</span>
-                    <Icon name="arrowRight" size={12} />
-                  </Button>
-                {:else}
-                  <Button
+                  {#if auth.canMutate()}<Button
+                      size="xs"
+                      variant="primary"
+                      onclick={() => openQuickLaunch(b, 'vm')}
+                      class="ml-auto font-semibold flex items-center gap-1 shadow-sm"
+                    >
+                      <span>{t('imagehub.createCowVM')}</span>
+                      <Icon name="arrowRight" size={12} />
+                    </Button>{/if}
+                {:else if auth.canMutate()}<Button
                     size="xs"
                     variant="outline"
                     onclick={() => pullBaseCloud(b.id)}
@@ -926,8 +924,7 @@
                       <Icon name="download" size={12} />
                       <span>{t('imagehub.downloadToPool')}</span>
                     {/if}
-                  </Button>
-                {/if}
+                  </Button>{/if}
               </div>
             </div>
           {/each}
@@ -954,25 +951,25 @@
           </div>
 
           <div class="flex items-center gap-2">
-            <label class="cursor-pointer">
-              <input type="file" accept=".iso" onchange={handleIsoUpload} class="hidden" />
-              <span
-                class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-card border border-border hover:bg-muted text-xs font-semibold text-foreground shadow-sm transition"
-              >
-                <Icon name="upload" size={13} />
-                <span>{t('imagehub.uploadISOButton')}</span>
-              </span>
-            </label>
+            {#if auth.canMutate()}<label class="cursor-pointer">
+                <input type="file" accept=".iso" onchange={handleIsoUpload} class="hidden" />
+                <span
+                  class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-card border border-border hover:bg-muted text-xs font-semibold text-foreground shadow-sm transition"
+                >
+                  <Icon name="upload" size={13} />
+                  <span>{t('imagehub.uploadISOButton')}</span>
+                </span>
+              </label>
 
-            <Button
-              size="sm"
-              onclick={() => (showDownloadIsoModal = true)}
-              disabled={isoPools.length === 0}
-              class="font-semibold shadow-sm gap-1.5"
-            >
-              <Icon name="download" size={13} />
-              <span>{t('imagehub.downloadISOByURL')}</span>
-            </Button>
+              <Button
+                size="sm"
+                onclick={() => (showDownloadIsoModal = true)}
+                disabled={isoPools.length === 0}
+                class="font-semibold shadow-sm gap-1.5"
+              >
+                <Icon name="download" size={13} />
+                <span>{t('imagehub.downloadISOByURL')}</span>
+              </Button>{/if}
           </div>
         </div>
 
@@ -1049,15 +1046,15 @@
                       <Icon name="trash" size={13} />
                     </button>
                   {/if}
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    onclick={() => navigate('/vms/new', { query: { iso: iso.path } })}
-                    class="ml-auto font-semibold flex items-center gap-1"
-                  >
-                    <span>{t('imagehub.installInVM')}</span>
-                    <Icon name="arrowRight" size={12} />
-                  </Button>
+                  {#if auth.canMutate()}<Button
+                      size="xs"
+                      variant="outline"
+                      onclick={() => navigate('/vms/new', { query: { iso: iso.path } })}
+                      class="ml-auto font-semibold flex items-center gap-1"
+                    >
+                      <span>{t('imagehub.installInVM')}</span>
+                      <Icon name="arrowRight" size={12} />
+                    </Button>{/if}
                 </div>
               </div>
             {/each}

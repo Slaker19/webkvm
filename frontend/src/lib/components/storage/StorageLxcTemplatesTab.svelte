@@ -6,7 +6,7 @@
   import { formatBytes } from '$lib/utils/format.js';
   import { toast } from '$lib/components/ui/toast';
   import { trackImageJob } from '$lib/stores/imageJobs.svelte.js';
-  import { api } from '$lib/stores/auth.svelte.js';
+  import { api, auth } from '$lib/stores/auth.svelte.js';
   import { t } from '$lib/i18n.svelte.js';
 
   let { lxcImages = [], onRefresh = () => {}, askConfirm = () => {} } = $props();
@@ -188,7 +188,7 @@
           </div>
 
           <div class="pt-2.5 border-t border-border flex items-center justify-between gap-2">
-            {#if img.is_local}
+            {#if img.is_local && auth.isAdmin()}
               <Button
                 size="sm"
                 variant="outline"
@@ -198,7 +198,7 @@
                 <Icon name="trash" size={13} class="mr-1" />
                 {t('storage.deleteFromCache')}
               </Button>
-            {:else}
+            {:else if !img.is_local && auth.canMutate()}
               <Button
                 size="sm"
                 class="!h-7 !text-xs w-full bg-success hover:bg-success/85 text-success-foreground"

@@ -261,3 +261,27 @@ func TestEmbeddedDefaultsRefreshWithoutReplacingCustomScripts(t *testing.T) {
 		})
 	}
 }
+
+func TestPfSenseInstallerMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "catalog.json")
+	old := Appliance{ID: "pfsense-ce", Builtin: true, Name: "pfSense CE", Format: "raw", Compression: "gz", Description: "serial console"}
+	writeStoreFile(t, path, layoutVersion, []Appliance{old})
+	s := NewStore(path)
+	a, ok := s.Get(old.ID)
+	inst := Installers[old.ID]
+	if !ok || a.Format != "iso" || a.Compression != "none" || inst.URL == "" || a.URL != inst.URL || a.SizeBytes != 874672128 || !a.DHCPServer || a.Description == old.Description {
+		t.Fatal("stale pfSense installer")
+	}
+	if err := s.Update(a.ID, a); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range []string{inst.URL, inst.URL + ".other"} {
+		if ValidateSourceURL(u) == nil {
+			t.Fatal("mirror accepted as a general source")
+		}
+	}
+	a.Format = "raw"
+	if s.Update(a.ID, a) == nil {
+		t.Fatal("unverified disk accepted")
+	}
+}

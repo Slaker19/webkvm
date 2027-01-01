@@ -739,13 +739,17 @@ func (h *Handler) VMGuestFSFreezeStatus(w http.ResponseWriter, r *http.Request) 
 	}
 
 	status, err := h.compute.FSFreezeStatus(id)
+	if errors.Is(err, compute.ErrAgentUnreachable) {
+		jsonResp(w, http.StatusOK, map[string]any{"available": false, "status": "unknown"})
+		return
+	}
 	if err != nil {
 		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
-	jsonResp(w, http.StatusOK, map[string]string{
-		"status": status,
+	jsonResp(w, http.StatusOK, map[string]any{
+		"available": true, "status": status,
 	})
 }
 

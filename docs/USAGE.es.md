@@ -121,6 +121,9 @@ toca las instancias ya creadas a partir de ella.
   panel lateral expone controles de calidad y compresión de imagen, un
   conmutador de cursor de punto y acciones de encendido (reiniciar, apagar,
   forzar apagado) sin salir de la consola.
+  Si símbolos como `-`, `/` o `@` salen mal, elige en **Cuenta → Apariencia y Tema**
+  el teclado configurado dentro de tus VMs. El panel de ajustes de la consola lo
+  cambia para una sola VM.
 - **Consola serie**: terminal embebida (80×24) que sobrevive a los reinicios del
   invitado.
 - **SPICE/RDP**: descarga ficheros `.vv` (SPICE) o `.rdp` para clientes

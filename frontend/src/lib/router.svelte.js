@@ -49,7 +49,7 @@ const ROUTES = [
   { pattern: 'login', name: 'login' },
   { pattern: '', name: 'vms' },
   { pattern: 'vms', name: 'vms' },
-  { pattern: 'vms/new', name: 'vms-new' },
+  { pattern: 'vms/new', name: 'vms-new', roles: ['admin', 'operator'] },
   { pattern: 'vms/:id', name: 'vm-detail' },
   { pattern: 'apps', name: 'apps' },
   { pattern: 'images', name: 'images' },

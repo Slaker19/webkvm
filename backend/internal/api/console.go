@@ -433,6 +433,7 @@ canvas{display:block;margin:auto;max-width:100%%;max-height:100%%;object-fit:con
 #panel .pbody .irow .ilabel{color:#64748b}
 #panel .pbody .irow .ivalue{color:#94a3b8;font-family:monospace;font-size:11px}
 #panel .pbody .srow.vertical{flex-direction:column;align-items:stretch;gap:6px}
+#panel .pbody .kselect{width:100%%;padding:7px 8px;border-radius:8px;border:1px solid rgba(148,163,184,.25);background:#0f172a;color:#e2e8f0;font:12px system-ui,sans-serif}
 #panel .pbody .srange{-webkit-appearance:none;appearance:none;width:100%%;height:4px;border-radius:2px;background:rgba(148,163,184,.15);outline:none}
 #panel .pbody .srange::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:14px;height:14px;border-radius:50%%;background:var(--indigo-400);cursor:pointer;box-shadow:0 0 6px rgba(99,102,241,.4)}
 #panel .pbody .srange::-moz-range-thumb{width:14px;height:14px;border-radius:50%%;border:none;background:var(--indigo-400);cursor:pointer;box-shadow:0 0 6px rgba(99,102,241,.4)}
@@ -588,6 +589,7 @@ body.embedded #status{top:8px;right:8px;padding:3px 9px;font-size:10px}
 <div id="status"><span class="dot connecting"></span>Connecting</div>
 <script type="module">
 import RFB from '/static/novnc.mjs';
+import { applyConsoleKeyboard, CONSOLE_KEYBOARDS, setVmConsoleKeyboard, vmConsoleKeyboard } from '/static/keymap.mjs';
 import { SpiceMainConn, sendCtrlAltDel, sendSpiceKey, handle_keydown, handle_keyup, fit_spice_canvas, handle_resize } from '/static/spice.mjs';
 
 history.pushState(null, null, location.href);
@@ -607,7 +609,51 @@ if (isEmbedded) {
 }
 // Reuse the URL's encoded path segment for API requests.
 var vmAPIPath = '/api/vms/' + window.location.pathname.slice('/console/'.length);
-var url = wsProto + '//' + host + ':' + port + vmAPIPath + '/' + (consoleMode === 'spice' ? 'spice-ws' : 'vnc') + '?vt=' + encodeURIComponent(vt);
+var url = '';
+function useTicket(ticket) {
+    vt = ticket;
+    url = wsProto + '//' + host + ':' + port + vmAPIPath + '/' + (consoleMode === 'spice' ? 'spice-ws' : 'vnc') + '?vt=' + encodeURIComponent(vt);
+}
+useTicket(vt);
+
+/* The ticket of the address lasts an hour, and not a restart of the server: with
+   it alone a console left open could never connect again. A refused WebSocket
+   does not say why, so the session is asked for another one now and then. */
+function reconnect() {
+    if (!autoRetry) return;
+    if (reconnectAttempts %% 4 !== 1) { connect(); return; }
+    var csrf = /(?:^|; )webkvm_csrf=([^;]+)/.exec(document.cookie);
+    fetch(vmAPIPath + '/vnc-ticket', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: csrf ? { 'X-CSRF-Token': decodeURIComponent(csrf[1]) } : {}
+    }).then(function (r) {
+        return r.ok ? r.json() : {};
+    }).then(function (res) {
+        if (res.vnc_ticket) useTicket(res.vnc_ticket);
+    }).catch(function () {}).then(function () { if (autoRetry) connect(); });
+}
+
+/* Keyboard layout of the guest: the one chosen here for this VM, or the one in
+   the profile of the user. Empty sends the keys as they are. */
+var vmId = decodeURIComponent(window.location.pathname.slice('/console/'.length));
+var vmKeyboard = vmConsoleKeyboard(vmId);
+var userKeyboard = '';
+function applyKeyboard() {
+    var layout = vmKeyboard === null ? userKeyboard : vmKeyboard;
+    if (rfb) applyConsoleKeyboard(rfb, layout);
+    if (!localStorage.getItem('webkvm_vk_layout') && layout) {
+        currentVkLayout = layout === 'es' || layout === 'latam' ? 'es' : 'us';
+        if (vkLayoutLabel) vkLayoutLabel.textContent = currentVkLayout.toUpperCase();
+        renderVKeyboard();
+    }
+}
+fetch('/api/auth/me', { credentials: 'same-origin' }).then(function (r) {
+    return r.ok ? r.json() : {};
+}).then(function (me) {
+    userKeyboard = me.console_keyboard || '';
+    applyKeyboard();
+}).catch(function () {});
 
 var rfb = null, spiceConn = null, connected = false, activePanel = null;
 var reconnectAttempts = 0, everConnected = false, autoRetry = true;
@@ -1278,7 +1324,25 @@ document.getElementById('btnToggleSettings').onclick = function () {
       '<div class="srow"><div><div class="slabel">Dot cursor</div><div class="sdesc">Fallback cursor if the guest draws none</div></div><div class="stoggle" id="togDotCursor"><div class="knob"></div></div></div>' +
       '<div class="srow vertical"><div class="slabel">Image quality <span id="qualityVal">' + q + '</span>/9</div><input type="range" class="srange" id="rngQuality" min="0" max="9" step="1" value="' + q + '"></div>' +
       '<div class="srow vertical"><div class="slabel">Compression <span id="compressionVal">' + c + '</span>/9</div><input type="range" class="srange" id="rngCompression" min="0" max="9" step="1" value="' + c + '"></div>';
+    if (consoleMode !== 'spice') {
+        var nameOf = function (id) {
+            var k = CONSOLE_KEYBOARDS.find(function (x) { return x.id === id; });
+            return k ? k.name : 'As typed';
+        };
+        settingsHtml += '<div class="srow vertical"><div><label class="slabel" for="selKeyboard">Keyboard layout of this VM</label><div class="sdesc">The one configured in its system</div></div><select class="kselect" id="selKeyboard">' +
+            '<option value="profile">My profile (' + nameOf(userKeyboard) + ')</option><option value="">As typed (no translation)</option>' +
+            CONSOLE_KEYBOARDS.map(function (k) { return '<option value="' + k.id + '">' + k.name + '</option>'; }).join('') + '</select></div>';
+    }
     openPanel('settings', 'Settings', settingsHtml);
+    var sel = document.getElementById('selKeyboard');
+    if (sel) {
+        sel.value = vmKeyboard === null ? 'profile' : vmKeyboard;
+        sel.onchange = function () {
+            vmKeyboard = sel.value === 'profile' ? null : sel.value;
+            setVmConsoleKeyboard(vmId, vmKeyboard);
+            applyKeyboard();
+        };
+    }
     setupToggle('togScale', function (on) { if (rfb) rfb.scaleViewport = on; });
     setupToggle('togClip', function (on) { if (rfb) rfb.clipViewport = on; });
     setupToggle('togResize', function (on) { if (rfb) rfb.resizeSession = on; });
@@ -1366,7 +1430,7 @@ function connect() {
                         reconnectAttempts++;
                         var wait = isEmbedded ? 2500 : Math.min(2000 * Math.pow(2, reconnectAttempts - 1), 10000);
                         updateStatus('connecting', 'Reconnecting in ' + Math.round(wait / 1000) + 's');
-                        setTimeout(function () { if (autoRetry) connect(); }, wait);
+                        setTimeout(reconnect, wait);
                     }
                 },
                 onsuccess: function() {
@@ -1394,6 +1458,7 @@ function connect() {
     rfb = new RFB(document.getElementById('screen'), url, {
         wsProtocols: ['binary'], repeaterID: '', shared: true, credentials: { password: '' }
     });
+    applyKeyboard();
     rfb.addEventListener('connect', function () {
         connected = true;
         everConnected = true;
@@ -1417,7 +1482,7 @@ function connect() {
             if (!isEmbedded && !everConnected && reconnectAttempts >= 5) return;
             var wait = isEmbedded ? 2500 : Math.min(2000 * Math.pow(2, reconnectAttempts - 1), 10000);
             updateStatus('connecting', 'Reconnecting in ' + Math.round(wait / 1000) + 's');
-            setTimeout(function () { if (autoRetry) connect(); }, wait);
+            setTimeout(reconnect, wait);
         }
     });
     rfb.addEventListener('clipboard', function (e) { syncClipToHost(e.detail.text); });
@@ -1429,9 +1494,9 @@ function connect() {
 
 document.getElementById('btnReconnect').onclick = function () {
     this.style.display = 'none';
-    reconnectAttempts = 0;
+    reconnectAttempts = 1;
     autoRetry = true;
-    connect();
+    reconnect();
 };
 
 connect();
@@ -1597,7 +1662,11 @@ func (h *Handler) SetClipboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := target.backend.GuestSetClipboard(target.id, req.Text); err != nil {
-		jsonErr(w, http.StatusInternalServerError, err.Error())
+		if errors.Is(err, compute.ErrClipboardUnavailable) {
+			jsonErr(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeDeviceError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusOK)

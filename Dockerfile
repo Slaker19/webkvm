@@ -98,6 +98,7 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
 
 COPY --from=backend-builder /out/webkvm /usr/local/bin/webkvm
 COPY --from=backend-builder /out/webkvm-cli /usr/local/bin/webkvm-cli
+COPY --chmod=0755 scripts/webkvm-backup.sh /usr/local/bin/webkvm-backup.sh
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 # Optional Incus sysext and bootstrap for the ZimaOS "+ Incus" compose variant.
 # The sidecar runs /usr/share/webkvm-incus/incus-bootstrap.sh; embedding the

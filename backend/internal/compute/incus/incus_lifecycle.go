@@ -199,7 +199,9 @@ func mapStateConflict(err error) error {
 	switch {
 	case strings.Contains(low, "already running"):
 		return compute.ErrDomainAlreadyRunning
-	case strings.Contains(low, "already stopped"):
+	case strings.Contains(low, "already frozen"):
+		return compute.ErrDomainAlreadyPaused
+	case strings.Contains(low, "already stopped"), strings.Contains(low, "is not running"):
 		return compute.ErrDomainNotRunning
 	}
 	return err
@@ -225,11 +227,20 @@ func (b *IncusBackend) ForceOffDomain(id string) error {
 }
 
 func (b *IncusBackend) RebootDomain(id string) error {
-	return b.setState(id, "restart", 30, false)
+	return mapStateConflict(b.setState(id, "restart", 30, false))
 }
 
-func (b *IncusBackend) SuspendDomain(id string) error { return b.setState(id, "freeze", 30, false) }
-func (b *IncusBackend) ResumeDomain(id string) error  { return b.setState(id, "unfreeze", 30, false) }
+func (b *IncusBackend) SuspendDomain(id string) error {
+	return mapStateConflict(b.setState(id, "freeze", 30, false))
+}
+
+func (b *IncusBackend) ResumeDomain(id string) error {
+	err := mapStateConflict(b.setState(id, "unfreeze", 30, false))
+	if errors.Is(err, compute.ErrDomainAlreadyRunning) {
+		return compute.ErrDomainNotPaused
+	}
+	return err
+}
 
 func (b *IncusBackend) SetDomainAutostart(id string, enabled bool) error {
 	return b.setMetaConfig(id, func(cfg map[string]string) { cfg["boot.autostart"] = strconv.FormatBool(enabled) })
@@ -284,8 +295,10 @@ func (b *IncusBackend) CreateDomain(req models.CreateVMRequest) (models.VM, erro
 			return models.VM{}, err
 		}
 	}
+	noCloudInit := false
 	if needsCloudInit(req.CloudInit) && fingerprint == "" {
 		alias = cloudVariantAlias(server, alias)
+		noCloudInit = !strings.Contains(alias, "/cloud")
 	}
 	nic, err := b.incusNICForNetwork(req.Network, "eth0", req.VLANTag)
 	if err != nil {
@@ -416,6 +429,12 @@ func (b *IncusBackend) CreateDomain(req models.CreateVMRequest) (models.VM, erro
 		})
 		vm.CreateWarning = "Instance created, but its details could not be read"
 	}
+	if noCloudInit {
+		if vm.CreateWarning != "" {
+			vm.CreateWarning += ". "
+		}
+		vm.CreateWarning += "This image has no cloud-init: the user, password, SSH key and setup script were not applied"
+	}
 	return vm, nil
 }
 
@@ -442,10 +461,10 @@ func (b *IncusBackend) UpdateDomain(id string, req models.UpdateVMRequest) (mode
 	if req.Name != nil && *req.Name != id {
 		op, err := b.client.RenameInstance(id, api.InstancePost{Name: *req.Name})
 		if err != nil {
-			return models.VM{}, err
+			return models.VM{}, mapRequestErr(err)
 		}
 		if err := waitOperation(op); err != nil {
-			return models.VM{}, err
+			return models.VM{}, mapRequestErr(err)
 		}
 		id = *req.Name
 	}

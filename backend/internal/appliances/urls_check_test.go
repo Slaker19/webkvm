@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// Every builtin download URL must (a) pass the source whitelist and (b)
+// Every builtin download URL must (a) pass the catalog source checks and (b)
 // actually resolve on the network — a catalog entry that 404s ships a
 // broken deploy button.
 func TestBuiltinCatalogURLsValidateAndResolve(t *testing.T) {
@@ -15,7 +15,7 @@ func TestBuiltinCatalogURLsValidateAndResolve(t *testing.T) {
 		if a.URL == "" {
 			continue
 		}
-		if err := ValidateSourceURL(a.URL); err != nil {
+		if err := validateCatalogSource(a.ID, true, a); err != nil {
 			t.Errorf("%s: %v", a.ID, err)
 			continue
 		}

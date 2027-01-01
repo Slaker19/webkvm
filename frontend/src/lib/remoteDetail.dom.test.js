@@ -127,6 +127,10 @@ async function open(props) {
   app = mount(VmDetail, { target, props });
   await settle();
 }
+const guestTab = async () => {
+  [...target.querySelectorAll('[role=tab]')].find((b) => b.textContent.includes('Guest')).click();
+  await settle();
+};
 const tabLabels = () => [...target.querySelectorAll('[role=tab]')].map((b) => b.textContent.trim());
 
 beforeEach(() => {
@@ -197,7 +201,7 @@ describe('VmDetail for a VM on another node', () => {
       data: { hint: 'open_node_ui', ui_url: 'https://192.168.1.9:8080' },
     });
     await open({ vmId: 'v1', node: 'kvm-b', hv: 'kvm' });
-    await settle();
+    await guestTab();
     expect(target.textContent).not.toContain('virsh');
     const card = target.querySelector('#guest')?.closest('section,div') || target;
     expect(card.textContent).toContain('Not available from here');
@@ -209,7 +213,7 @@ describe('VmDetail for a VM on another node', () => {
     fx.vm = { ...fx.vm, node: '', node_id: '' };
     fx.guestError = Object.assign(new Error('raw'), { status: 502, code: 'node_timeout' });
     await open({ vmId: 'v1' });
-    await settle();
+    await guestTab();
     // The local page has other text containing "raw" (e.g. disk formats):
     // look only at the Guest card.
     const guest = target.querySelector('section#guest');
@@ -374,6 +378,9 @@ describe('VmDetail remote VM: class-L panels and requests', () => {
   it('a local VM still loads them', async () => {
     fx.vm = { ...fx.vm, node: '', node_id: '' };
     await open({ vmId: 'v1' });
+    // The agent is asked when its tab is opened.
+    expect(count('getGuestInfo')).toBe(0);
+    await guestTab();
     for (const name of ['getVMMetrics', 'getVMFirewall', 'getVMSchedule', 'getGuestInfo'])
       expect(count(name), name).toBe(1);
     expect(card('firewall').querySelector('[data-testid=remote-unsupported]')).toBeNull();

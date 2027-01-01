@@ -479,8 +479,8 @@
       <Card class="p-4 border border-border bg-card space-y-3">
         <Switch
           bind:checked={config.enabled}
-          label="Perimeter Defense (Jail Engine)"
-          description="Master switch for kernel-level brute force protection and IP isolation via nftables"
+          label={t('uiText.jailEngine')}
+          description={t('uiText.jailEngineDesc')}
         />
       </Card>
 
@@ -500,7 +500,6 @@
           <Switch
             bind:checked={config.webkvm_jail.enabled}
             label={t('securityJail.fieldEnabled')}
-            description="Protect WebKVM logins and API endpoints"
           />
 
           <div class="grid grid-cols-3 gap-2 pt-2">
@@ -541,11 +540,7 @@
           </div>
           <p class="text-xs text-muted-foreground">{t('securityJail.sshJailDesc')}</p>
 
-          <Switch
-            bind:checked={config.ssh_jail.enabled}
-            label={t('securityJail.fieldEnabled')}
-            description="Isolate SSH brute-force attackers at kernel level"
-          />
+          <Switch bind:checked={config.ssh_jail.enabled} label={t('securityJail.fieldEnabled')} />
 
           <div class="grid grid-cols-3 gap-2 pt-2">
             <div class="space-y-1">
@@ -615,8 +610,11 @@
                     {/if}
                   </div>
                   <div class="text-[11px] text-muted-foreground">
-                    {cj.description || 'Custom service'} &bull; {cj.max_attempts} attempts / {cj.window_sec}s
-                    &bull; Ban: {cj.ban_duration_sec}s
+                    {cj.description || t('uiText.customService')} &bull; {t('uiText.jailRule', {
+                      n: cj.max_attempts,
+                      window: cj.window_sec,
+                      ban: cj.ban_duration_sec,
+                    })}
                   </div>
                 </div>
 
@@ -675,7 +673,7 @@
             class="w-full h-9 rounded-md border border-border bg-background px-3 text-xs"
             bind:value={banForm.jail}
           >
-            <option value="manual">Manual</option>
+            <option value="manual">{t('uiText.manual')}</option>
             <option value="ssh">SSH</option>
             <option value="webkvm">WebKVM</option>
             {#each config.custom_jails || [] as cj (cj.id)}

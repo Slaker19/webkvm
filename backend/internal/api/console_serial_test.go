@@ -3,10 +3,10 @@ package api
 import (
 	"bytes"
 	"io"
-	"sync"
-	"sync/atomic"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 

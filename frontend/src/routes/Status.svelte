@@ -1,4 +1,5 @@
 <script>
+  import { zimaOS } from '$lib/platform.js';
   import { onMount, onDestroy } from 'svelte';
   import Alert from '$lib/components/Alert.svelte';
   import PageHeader from '$lib/components/PageHeader.svelte';
@@ -898,18 +899,18 @@
       <Card class="p-4">
         <h2 class="text-sm font-semibold mb-3">{t('common.actions')}</h2>
         <div class="space-y-1.5">
-          <button
-            onclick={() => (showRestartConfirm = true)}
-            class="w-full flex items-start gap-3 px-3 py-2.5 text-sm rounded-md border border-border bg-background hover:bg-muted hover:border-border-hover transition text-left"
-          >
-            <Icon name="restart" size={16} class="text-muted-foreground mt-0.5 shrink-0" />
-            <div class="min-w-0 flex-1">
-              <div class="font-medium">{t('status.restartService')}</div>
-              <div class="text-xs text-muted-foreground mt-0.5">
-                {t('status.restartServiceDesc')}
+          {#if !zimaOS}<button
+              onclick={() => (showRestartConfirm = true)}
+              class="w-full flex items-start gap-3 px-3 py-2.5 text-sm rounded-md border border-border bg-background hover:bg-muted hover:border-border-hover transition text-left"
+            >
+              <Icon name="restart" size={16} class="text-muted-foreground mt-0.5 shrink-0" />
+              <div class="min-w-0 flex-1">
+                <div class="font-medium">{t('status.restartService')}</div>
+                <div class="text-xs text-muted-foreground mt-0.5">
+                  {t('status.restartServiceDesc')}
+                </div>
               </div>
-            </div>
-          </button>
+            </button>{/if}
           {#if containerUpdate && updateAvailable}
             <div
               class="w-full flex items-start gap-3 px-3 py-2.5 text-sm rounded-md border border-border bg-muted/40"

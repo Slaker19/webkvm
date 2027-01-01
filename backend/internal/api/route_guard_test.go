@@ -193,6 +193,7 @@ var allowedUnguarded = map[string]string{
 	"Delete /api/push/subscribe":           "self-service Web Push subscription for the calling account",
 	"Post /api/push/test":                  "self-service Web Push test notification to the calling account",
 	"Put /api/users/me/password":           "self-service password change for the calling account",
+	"Put /api/users/me/preferences":        "self-service console keyboard for the calling account",
 }
 
 // TestMutatingRoutesAreGuarded is the regression guard for the class of

@@ -7,6 +7,7 @@
   import { onMount, onDestroy } from 'svelte';
   import { api } from '$lib/stores/auth.svelte.js';
   import { t } from '$lib/i18n.svelte.js';
+  import { applyConsoleKeyboard, vmConsoleKeyboard } from '$lib/utils/consoleKeymap.js';
   import { Button } from '$lib/components/ui/button';
 
   // onReticket: ask the parent for a FRESH ticket (tickets are single-use and
@@ -38,6 +39,7 @@
       rfb.scaleViewport = true;
       rfb.resizeSession = false;
       rfbOut = rfb;
+      setKeyboard(rfb);
       rfb.addEventListener('connect', () => (status = 'connected'));
       const self = rfb;
       rfb.addEventListener('disconnect', (e) => {
@@ -53,6 +55,19 @@
     } catch {
       status = 'failed';
     }
+  }
+
+  // The layout chosen for this VM, or the one in the profile of the user.
+  async function setKeyboard(target) {
+    let layout = vmConsoleKeyboard(vmId);
+    if (layout === null) {
+      try {
+        layout = (await api.me())?.console_keyboard;
+      } catch {
+        return; // the keys go as they are
+      }
+    }
+    if (!gone) applyConsoleKeyboard(target, layout);
   }
 
   onMount(connect);

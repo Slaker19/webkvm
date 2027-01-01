@@ -65,6 +65,7 @@ func cloneUser(u *models.User) *models.User {
 func syncView(u *models.User) models.User {
 	v := *cloneUser(u)
 	v.Avatar = ""
+	v.ConsoleKeyboard = ""
 	v.OIDCSubject = ""
 	v.LastLoginAt = ""
 	v.WebAuthnCredentials = nil
@@ -102,6 +103,7 @@ func validSyncUser(u *models.User) bool {
 func applyRemoteUser(dst *models.User, src models.User) {
 	webAuthn := dst.WebAuthnCredentials
 	avatar := dst.Avatar
+	keyboard := dst.ConsoleKeyboard
 	oidc := dst.OIDCSubject
 	lastLogin := dst.LastLoginAt
 	created := dst.CreatedAt
@@ -122,6 +124,7 @@ func applyRemoteUser(dst *models.User, src models.User) {
 		LastLoginAt:         lastLogin,
 		Permissions:         clonePermissions(src.Permissions),
 		Avatar:              avatar,
+		ConsoleKeyboard:     keyboard,
 		Quota:               cloneQuota(src.Quota),
 		AllowedPools:        append([]string(nil), src.AllowedPools...),
 		AllowedNetworks:     append([]string(nil), src.AllowedNetworks...),
@@ -179,6 +182,7 @@ func (s *Store) SyncRecords() []models.User {
 		cp.OIDCSubject = ""
 		cp.LastLoginAt = ""
 		cp.Avatar = ""
+		cp.ConsoleKeyboard = ""
 		cp.WebAuthnCredentials = nil
 		out = append(out, cp)
 	}

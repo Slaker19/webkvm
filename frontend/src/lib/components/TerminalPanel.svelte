@@ -1,5 +1,5 @@
 <script>
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount, onDestroy, untrack } from 'svelte';
   import { api } from '$lib/stores/auth.svelte.js';
   import {
     Maximize2,
@@ -47,7 +47,12 @@
     fullPage = false,
     node = '',
     hv = '',
+    running = true,
   } = $props();
+
+  // A shell has a window size and takes the one of the panel. A serial port has
+  // none: 80×24 is what a guest assumes.
+  const resizable = $derived(mode === 'host' || hv === 'incus');
 
   let container = $state(null);
   let status = $state('idle'); // idle | connecting | connected | closed | error
@@ -346,7 +351,7 @@
       smoothScrollDuration: 100,
       allowProposedApi: true,
       theme: activeTheme,
-      ...(mode === 'vm' ? { cols: VM_COLS, rows: VM_ROWS } : {}),
+      ...(!resizable ? { cols: VM_COLS, rows: VM_ROWS } : {}),
     });
 
     // 1. Unicode 11 addon for precise CJK, emoji, and modern TUI box-drawing
@@ -439,7 +444,7 @@
       }
     });
 
-    if (mode === 'vm') {
+    if (!resizable) {
       ro = new ResizeObserver(() => {
         if (!container || !term) return;
         try {
@@ -459,8 +464,7 @@
   }
 
   function fit(onDone) {
-    if (mode === 'vm') return;
-    if (!fitAddon || !container || !term) return;
+    if (!resizable || !fitAddon || !container || !term) return;
     const w = container.clientWidth;
     const h = container.clientHeight;
     if (w <= 0 || h <= 0) return;
@@ -475,7 +479,7 @@
   }
 
   function sendResize() {
-    if (mode === 'host' && ws && ws.readyState === WebSocket.OPEN && term) {
+    if (resizable && ws && ws.readyState === WebSocket.OPEN && term) {
       termCols = term.cols;
       termRows = term.rows;
       ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
@@ -518,6 +522,14 @@
     closeWs(ws);
     ws = null;
   }
+
+  // A session closed because the VM was off comes back when it starts.
+  let wasRunning = untrack(() => running);
+  $effect(() => {
+    if (running && !wasRunning && untrack(() => status === 'closed' || status === 'error'))
+      restartConsole();
+    wasRunning = running;
+  });
 
   $effect(() => {
     if (status === 'connected') sendResize();
@@ -570,6 +582,8 @@
       <span class="text-foreground font-semibold">
         {#if mode === 'host'}
           {t('terminal.hostTitle')}
+        {:else if resizable}
+          {t('terminal.terminalShellTab')}
         {:else}
           {t('terminal.serialTitle', { cols: VM_COLS, rows: VM_ROWS })}
         {/if}
@@ -577,7 +591,7 @@
       {#if status === 'connecting'}
         <Loader2 class="w-3.5 h-3.5 animate-spin text-primary" />
       {/if}
-      {#if mode === 'host' && status === 'connected'}
+      {#if resizable && status === 'connected'}
         <span class="hidden sm:inline text-[11px] text-muted-foreground/80 font-mono">
           [{termCols}×{termRows}]
         </span>
@@ -733,7 +747,6 @@
           type="button"
           onclick={() => sendKey('ESC')}
           class="px-2 py-0.5 rounded bg-background border border-border hover:bg-muted hover:border-foreground/30 text-foreground transition-colors font-semibold shadow-2xs"
-          title="Escape"
         >
           ESC
         </button>
@@ -741,7 +754,6 @@
           type="button"
           onclick={() => sendKey('TAB')}
           class="px-2 py-0.5 rounded bg-background border border-border hover:bg-muted hover:border-foreground/30 text-foreground transition-colors font-semibold shadow-2xs"
-          title="Tabulador"
         >
           TAB
         </button>

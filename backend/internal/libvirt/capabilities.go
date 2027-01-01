@@ -87,7 +87,17 @@ func validateCPUModel(model string) error {
 // validateCPUFlags rejects any `+flag`/`-flag` entry whose bare name is
 // not a CPUID feature QEMU recognizes (`qemu -cpu help`). An unprobeable
 // host (empty CPUFlags) allows everything through.
+//
+// The shape of the name is always checked: libvirt keeps any text as the
+// name of a feature and gives it back unescaped, so a quote in it would
+// become XML of its own the next time the VM is changed.
 func validateCPUFlags(flags []string) error {
+	for _, f := range flags {
+		name := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(f), "+"), "-")
+		if name != "" && !cpuFlagRE.MatchString(name) {
+			return badInput("invalid CPU flag %q", name)
+		}
+	}
 	c := hostcaps.Get()
 	if len(c.CPUFlags) == 0 {
 		return nil
@@ -127,6 +137,6 @@ func requireIn(kind, want string, supported []string) error {
 		shown = supported[:maxListed]
 		suffix = fmt.Sprintf(", … (%d more)", len(supported)-maxListed)
 	}
-	return fmt.Errorf("%s %q is not available on this host; supported: %s%s",
+	return badInput("%s %q is not available on this host; supported: %s%s",
 		kind, want, strings.Join(shown, ", "), suffix)
 }

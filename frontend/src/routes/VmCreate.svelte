@@ -71,6 +71,7 @@
   } from '$lib/utils/incusImages.js';
   import {
     networkLabel,
+    defaultNetwork,
     guestNetworks,
     networkLabelFor,
     preselectNetwork,
@@ -541,7 +542,7 @@
       ...extraNics,
       {
         _id: nextExtraNicId++,
-        network: vmNetworks[0]?.name || 'default',
+        network: defaultNetwork(vmNetworks, { allowIncus: isContainer }) || 'default',
         model: 'virtio',
         vlanTag: '',
       },
@@ -599,6 +600,9 @@
   let loadingVolumes = $state(false);
   let volumeRequest = 0;
 
+  // The names in use on this server; the server has the last word.
+  let takenNames = $state.raw(new Set());
+
   // Validation
   const nameError = $derived(
     !name.trim()
@@ -607,7 +611,9 @@
         ? t('vmCreate.nameTooLong')
         : !isValidVmName(name)
           ? t('vmCreate.nameInvalidChars')
-          : ''
+          : node === 'local' && takenNames.has(name)
+            ? t('vmCreate.nameTaken')
+            : ''
   );
   const vcpusError = $derived(vcpus < 1 || vcpus > 64 ? t('vmCreate.vcpusRange') : '');
   // One RAM rule with Edit and the backend (utils/ramValidation.js).
@@ -1023,6 +1029,9 @@
               : selectedAppliance?.name || '—'
             : summaryOs,
       },
+      ...(iso && !isContainer && !isCloudInit
+        ? [{ key: 'iso', label: 'ISO', value: isos.find((i) => i.path === iso)?.name || iso }]
+        : []),
       { key: 'vcpu', label: t('common.vcpu'), value: `${vcpus} vCPU` },
       {
         key: 'ram',
@@ -1368,7 +1377,7 @@
         pools.find((pool) => pool.name === 'webkvm-incus')?.name ||
         containerPools(pools)[0]?.name ||
         '';
-      network = networks[0]?.name || '';
+      network = defaultNetwork(networks, { allowIncus: true });
       profiles = incusProfiles.includes('default') ? ['default'] : incusProfiles.slice(0, 1);
     } catch (e) {
       if (requestID === targetInventoryRequest) {
@@ -1442,6 +1451,10 @@
       // sequence and leave the create form with no storage pool and no
       // network to choose from, and no message saying why — a dead-end
       // screen. allSettled keeps every panel independent.
+      api
+        .listVMs({ scope: 'local' })
+        .then((vms) => (takenNames = new Set(vms.map((vm) => vm.name))))
+        .catch(() => {});
       const [p, n, i, g, appRes, snRes, baseRes] = await Promise.allSettled([
         api.listPools(),
         api.listNetworks(),
@@ -2474,7 +2487,7 @@
                     type="number"
                     bind:value={ramMB}
                     min={allowLowRam ? LOW_RAM_FLOOR_MB : MIN_VM_RAM_MB}
-                    step="512"
+                    step="1"
                     class="w-24 tnum"
                     aria-label={t('vmDetail.ramLabel')}
                     onblur={() => (touched.ramMB = true)}
@@ -2520,7 +2533,7 @@
                     type="number"
                     min="0"
                     max={ramMB}
-                    step="256"
+                    step="1"
                     bind:value={minRamMB}
                     onblur={() => (touched.ramMB = true)}
                     class="w-28 tnum"

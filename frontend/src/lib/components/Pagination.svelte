@@ -1,4 +1,5 @@
 <script>
+  import { t } from '$lib/i18n.svelte.js';
   /**
    * Pagination — page selector for DataTable (or any list).
    *
@@ -14,13 +15,7 @@
   // onpagechange exists because callers were passing the prop names
   // `current` and `onchange` (which Svelte silently drops) and then
   // wondering why clicking Next never reloaded the data.
-  let {
-    total = 0,
-    pageSize = 10,
-    page = $bindable(0),
-    itemName = 'item',
-    onpagechange = null,
-  } = $props();
+  let { total = 0, pageSize = 10, page = $bindable(0), onpagechange = null } = $props();
 
   // Notify only on a real page change, never on the first render and
   // never while the clamp below is still correcting the index — a
@@ -52,8 +47,7 @@
 {#if total > 0}
   <div class="flex items-center justify-between mt-3 text-sm">
     <span class="text-muted-foreground tnum">
-      Showing {start}–{end} of {total}
-      {itemName}{total !== 1 ? 's' : ''}
+      {t('uiText.range', { start, end, total })}
     </span>
     <div class="flex items-center gap-1">
       <button
@@ -62,7 +56,7 @@
         onclick={() => go(page - 1)}
         class="px-2.5 py-1 text-sm rounded border border-border bg-card text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-40 disabled:cursor-not-allowed"
       >
-        Previous
+        {t('common.previous')}
       </button>
       <span class="px-3 text-muted-foreground tnum">
         {page + 1} / {totalPages}
@@ -73,7 +67,7 @@
         onclick={() => go(page + 1)}
         class="px-2.5 py-1 text-sm rounded border border-border bg-card text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-40 disabled:cursor-not-allowed"
       >
-        Next
+        {t('common.next')}
       </button>
     </div>
   </div>

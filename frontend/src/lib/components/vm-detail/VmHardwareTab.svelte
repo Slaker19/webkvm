@@ -2,6 +2,7 @@
   import { api, auth } from '$lib/stores/auth.svelte.js';
   import { capabilities, supports, unavailableReason } from '$lib/stores/capabilities.svelte.js';
   import { t } from '$lib/i18n.svelte.js';
+  import { getRoute, navigate } from '$lib/router.svelte.js';
   import { toast } from '$lib/components/ui/toast';
   import BlockCard from '$lib/components/BlockCard.svelte';
   import SettingRow from '$lib/components/SettingRow.svelte';
@@ -15,6 +16,7 @@
   import { Pencil } from '@lucide/svelte';
   import { nicModels } from '$lib/utils/nicModels.js';
   import { networkOptionLabel } from '$lib/utils/networkLabel.js';
+  import { formatRAM } from '$lib/utils/format.js';
   import {
     ramIssue,
     ramIssueText,
@@ -41,12 +43,15 @@
   let eVcpus = $state(2);
   let eRamMB = $state(2048);
   let eMinRamMB = $state(0);
+  // Without a floor of its own the server reports all the RAM as the floor; shown
+  // as one, it would not let the RAM go down.
+  const floorOf = (v) => (v?.min_ram_mb < v?.ram_mb ? v.min_ram_mb : 0);
   // Explicit advanced override for less than 512 MB (sent as allow_low_ram).
   let eAllowLowRam = $state(false);
   // Same RAM rule as the wizard and the backend. Only checked when RAM or
   // its floor changes: a VM that already has less can still be edited.
   const ramChanged = $derived(
-    eRamMB !== vm?.ram_mb || (!isContainerVm && eMinRamMB !== (vm?.min_ram_mb || 0))
+    (eRamMB || 0) !== (vm?.ram_mb || 0) || (!isContainerVm && eMinRamMB !== floorOf(vm))
   );
   const eRamIssue = $derived(
     hwEditing && ramChanged
@@ -156,9 +161,11 @@
   export function openEdit(tab = 'general') {
     editTab = tab;
     eName = vm.name || '';
-    eVcpus = vm.vcpus || 2;
-    eRamMB = vm.ram_mb || 2048;
-    eMinRamMB = vm.min_ram_mb || 0;
+    // A container without limits has none here either: a made-up figure would be
+    // saved as its limit with whatever else is changed.
+    eVcpus = vm.vcpus || (isContainerVm ? null : 2);
+    eRamMB = vm.ram_mb || (isContainerVm ? null : 2048);
+    eMinRamMB = floorOf(vm);
     eAllowLowRam = false;
     eIOThreads = vm.iothreads || 0;
     eCPUMode = vm.cpu_mode || 'host-passthrough';
@@ -216,14 +223,15 @@
     try {
       const data = {};
       if (eName !== vm.name) data.name = eName;
-      if (eVcpus !== vm.vcpus) data.vcpus = eVcpus;
-      if (eRamMB !== vm.ram_mb) {
-        data.ram_mb = eRamMB;
+      if ((eVcpus || 0) !== (vm.vcpus || 0)) data.vcpus = eVcpus || 0;
+      if ((eRamMB || 0) !== (vm.ram_mb || 0)) {
+        data.ram_mb = eRamMB || 0;
         if (eAllowLowRam && eRamMB < MIN_VM_RAM_MB) data.allow_low_ram = true;
       }
       if (eAutostart !== !!vm.autostart) data.autostart = eAutostart;
       if (!isContainerVm) {
-        if (eMinRamMB !== (vm.min_ram_mb || 0)) data.min_ram_mb = eMinRamMB;
+        // A change of the RAM alone takes the floor away.
+        if (eMinRamMB !== floorOf(vm) || (eMinRamMB && data.ram_mb)) data.min_ram_mb = eMinRamMB;
         if (eIOThreads !== (vm.iothreads || 0)) data.iothreads = eIOThreads;
 
         if (eCPUMode !== (vm.cpu_mode || 'host-passthrough')) data.cpu_mode = eCPUMode;
@@ -261,18 +269,23 @@
         if (JSON.stringify(eProfiles || []) !== curProfiles) data.profiles = eProfiles;
       }
 
-      await api.updateVM(vmId, data);
+      // The ID of a container is its name: renamed, it lives at another address.
+      const id = (await api.updateVM(vmId, data))?.id || vmId;
       if (!isContainerVm && vm.state === 'running' && data.vcpus !== undefined) {
         cpuSavedWhileRunning = true;
       }
 
       const oldGroups = Array.isArray(vm.groups) ? vm.groups : [];
       if (JSON.stringify([...oldGroups].sort()) !== JSON.stringify([...eSelectedGroups].sort())) {
-        await api.updateVMMeta(vmId, { groups: eSelectedGroups });
+        await api.updateVMMeta(id, { groups: eSelectedGroups });
       }
 
       hwEditing = false;
       toast.success(t('vmDetail.settingsUpdated'));
+      if (id !== vmId) {
+        navigate(`/vms/${encodeURIComponent(id)}`, { query: getRoute().query });
+        return;
+      }
       await load?.();
     } catch (e) {
       toast.error(e.message);
@@ -408,19 +421,19 @@
         CPU & RAM
       </button>
 
-      <button
-        type="button"
-        onclick={() => (editTab = 'display')}
-        class="flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 -mb-px transition cursor-pointer whitespace-nowrap {editTab ===
-        'display'
-          ? 'border-accent text-accent'
-          : 'border-transparent text-muted-foreground hover:text-foreground'}"
-      >
-        <Icon name="monitor" size={13} />
-        {t('vmCreate.graphicsAudio')}
-      </button>
-
       {#if !isContainerVm}
+        <button
+          type="button"
+          onclick={() => (editTab = 'display')}
+          class="flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 -mb-px transition cursor-pointer whitespace-nowrap {editTab ===
+          'display'
+            ? 'border-accent text-accent'
+            : 'border-transparent text-muted-foreground hover:text-foreground'}"
+        >
+          <Icon name="monitor" size={13} />
+          {t('vmCreate.graphicsAudio')}
+        </button>
+
         <button
           type="button"
           onclick={() => (editTab = 'boot')}
@@ -463,8 +476,19 @@
     <div class="space-y-4 divide-y divide-border/40">
       {#if editTab === 'general'}
         <div class="space-y-3 pt-1">
-          <SettingRow label={t('common.name')} helper={t('vmCreate.nameHelper')}>
-            <Input id="edit-name" bind:value={eName} type="text" class="max-w-xs font-medium" />
+          <SettingRow
+            label={t('common.name')}
+            helper={vm.state === 'shutoff'
+              ? t('vmCreate.nameHelper')
+              : t('vmDetail.renameNeedsShutoff')}
+          >
+            <Input
+              id="edit-name"
+              bind:value={eName}
+              type="text"
+              class="max-w-xs font-medium"
+              disabled={vm.state !== 'shutoff'}
+            />
           </SettingRow>
 
           <SettingRow
@@ -504,15 +528,17 @@
             <Switch bind:checked={eAutostart} ariaLabel={t('vmCreate.startAtBoot')} />
           </SettingRow>
 
-          <SettingRow label={t('vmDetail.networkLabel')} helper={t('vmCreate.networkHelper')}>
-            <select id="edit-net" bind:value={eNetwork} class="input max-w-xs">
-              {#each vmNetworks as net (net.name)}
-                <option value={net.name}>{networkOptionLabel(t, net)}</option>
-              {/each}
-            </select>
-          </SettingRow>
-
           {#if !isContainerVm}
+            <SettingRow label={t('vmDetail.networkLabel')} helper={t('vmCreate.networkHelper')}>
+              <select id="edit-net" bind:value={eNetwork} class="input max-w-xs">
+                {#if !vmNetworks.some((net) => net.name === eNetwork)}
+                  <option value={eNetwork}>{eNetwork}</option>
+                {/if}
+                {#each vmNetworks as net (net.name)}
+                  <option value={net.name}>{networkOptionLabel(t, net)}</option>
+                {/each}
+              </select>
+            </SettingRow>
             <SettingRow label={t('vmDetail.adapter')} helper={t('vmCreate.adapterHelper')}>
               <select id="edit-netmodel" bind:value={eNetworkModel} class="input max-w-xs">
                 {#each networkModels as m (m.value)}
@@ -536,6 +562,7 @@
                 min="1"
                 max="64"
                 bind:value={eVcpus}
+                placeholder={t('common.noLimit')}
                 class="tnum w-24 text-center font-medium"
                 aria-label={t('common.vcpu')}
               />
@@ -603,8 +630,9 @@
                   id="edit-ram"
                   type="number"
                   min={eAllowLowRam ? LOW_RAM_FLOOR_MB : MIN_VM_RAM_MB}
-                  step="256"
+                  step="1"
                   bind:value={eRamMB}
+                  placeholder={t('common.noLimit')}
                   class="tnum w-32 text-center font-medium"
                   aria-label={t('vmDetail.ramLabel')}
                 />
@@ -626,7 +654,7 @@
                   </button>
                 {/each}
               </div>
-              {#if eRamMB < MIN_VM_RAM_MB && ramChanged}
+              {#if eRamMB && eRamMB < MIN_VM_RAM_MB && ramChanged}
                 <label
                   class="flex items-start gap-2 text-xs text-muted-foreground cursor-pointer select-none max-w-xs"
                 >
@@ -660,7 +688,7 @@
                   type="number"
                   min="0"
                   max={eRamMB}
-                  step="256"
+                  step="1"
                   bind:value={eMinRamMB}
                   class="tnum w-32 text-center font-medium"
                   aria-label={t('vmDetail.minRamLabel')}
@@ -694,100 +722,87 @@
             </SettingRow>
           {/if}
         </div>
-      {:else if editTab === 'display'}
+      {:else if editTab === 'display' && !isContainerVm}
         <div class="space-y-3 pt-1">
-          {#if !isContainerVm}
-            <SettingRow
-              label={t('vmDetail.videoModelLabel')}
-              helper={t('vmCreate.videoModelHelper')}
-            >
-              <select id="edit-video" bind:value={eVideoModel} class="input max-w-xs">
-                <option value="virtio" disabled={!supports('video', 'virtio')}
-                  >{t('vmCreate.videoVirtio')}</option
-                >
-                <option value="qxl" disabled={!supports('video', 'qxl')}
-                  >{t('vmCreate.videoQxl')}{!supports('video', 'qxl')
-                    ? ' — ' + unavailableReason('video', 'qxl')
-                    : ''}</option
-                >
-                <option value="vga" disabled={!supports('video', 'vga')}
-                  >{t('vmCreate.videoVga')}</option
-                >
-                <option value="cirrus" disabled={!supports('video', 'cirrus')}
-                  >Cirrus (Legado / SO antiguos)</option
-                >
-                <option value="vmvga" disabled={!supports('video', 'vmvga')}>VMware SVGA II</option>
-                <option value="bochs" disabled={!supports('video', 'bochs')}>Bochs Display</option>
-                <option value="none">{t('vmCreate.serialOnly')}</option>
-              </select>
-            </SettingRow>
-
-            <SettingRow
-              label={t('vmDetail.accel3dLabel')}
-              helper={capabilities.supports3D
-                ? t('vmDetail.accel3dHelper')
-                : t('vmDetail.accel3dUnavailable')}
-            >
-              <div class="flex flex-col gap-1 items-end">
-                <Switch
-                  bind:checked={eAccel3D}
-                  disabled={!capabilities.supports3D || eVideoModel !== 'virtio'}
-                  ariaLabel={t('vmDetail.accel3dLabel')}
-                />
-                {#if capabilities.supports3D}
-                  <span class="text-[11px] text-muted-foreground font-mono">
-                    {capabilities.gpuRenderNodes[0]}
-                  </span>
-                {/if}
-              </div>
-            </SettingRow>
-
-            <SettingRow label={t('vmCreate.audioDevice')} helper={t('vmCreate.audioDeviceHelper')}>
-              <select bind:value={eAudioModel} class="input max-w-xs">
-                {#each audioModels as m (m.value)}
-                  <option value={m.value} disabled={!supports('sound', m.value)}>
-                    {m.label}{!supports('sound', m.value)
-                      ? ' — ' + unavailableReason('sound', m.value)
-                      : ''}
-                  </option>
-                {/each}
-              </select>
-            </SettingRow>
-
-            <SettingRow
-              label={t('vmCreate.graphicsServerLabel')}
-              helper={t(
-                spiceUnavailable ? 'vmCreate.spiceUnavailable' : 'vmCreate.graphicsServerHelper'
-              )}
-            >
-              <select
-                bind:value={eGraphicsType}
-                class="input max-w-xs"
-                aria-label={t('vmCreate.graphicsServerLabel')}
+          <SettingRow label={t('vmDetail.videoModelLabel')} helper={t('vmCreate.videoModelHelper')}>
+            <select id="edit-video" bind:value={eVideoModel} class="input max-w-xs">
+              <option value="virtio" disabled={!supports('video', 'virtio')}
+                >{t('vmCreate.videoVirtio')}</option
               >
-                <option value="both" disabled={spiceUnavailable}
-                  >{t('vmCreate.graphicsBoth')}</option
-                >
-                <option value="vnc">{t('vmCreate.graphicsVNC')}</option>
-                <option value="spice" disabled={spiceUnavailable}
-                  >{t('vmCreate.graphicsSPICE')}</option
-                >
-                <option value="none">{t('vmCreate.graphicsNone')}</option>
-              </select>
-            </SettingRow>
+              <option value="qxl" disabled={!supports('video', 'qxl')}
+                >{t('vmCreate.videoQxl')}{!supports('video', 'qxl')
+                  ? ' — ' + unavailableReason('video', 'qxl')
+                  : ''}</option
+              >
+              <option value="vga" disabled={!supports('video', 'vga')}
+                >{t('vmCreate.videoVga')}</option
+              >
+              <option value="cirrus" disabled={!supports('video', 'cirrus')}>Cirrus</option>
+              <option value="vmvga" disabled={!supports('video', 'vmvga')}>VMware SVGA II</option>
+              <option value="bochs" disabled={!supports('video', 'bochs')}>Bochs Display</option>
+              <option value="none">{t('vmCreate.serialOnly')}</option>
+            </select>
+          </SettingRow>
 
-            <SettingRow label={t('vmCreate.serialPort')} helper={t('vmCreate.serialPortHelper')}>
-              <Switch bind:checked={eSerialPort} ariaLabel={t('vmCreate.serialPort')} />
-            </SettingRow>
-
-            <SettingRow label={t('vmCreate.watchdog')} helper={t('vmCreate.watchdogHelper')}>
-              <Switch bind:checked={eWatchdog} ariaLabel={t('vmCreate.watchdog')} />
-            </SettingRow>
-          {:else}
-            <div class="p-4 rounded-lg bg-muted/20 text-center text-xs text-muted-foreground">
-              {t('vmDetail.containerConsoleDesc')}
+          <SettingRow
+            label={t('vmDetail.accel3dLabel')}
+            helper={capabilities.supports3D
+              ? t('vmDetail.accel3dHelper')
+              : t('vmDetail.accel3dUnavailable')}
+          >
+            <div class="flex flex-col gap-1 items-end">
+              <Switch
+                bind:checked={eAccel3D}
+                disabled={!capabilities.supports3D || eVideoModel !== 'virtio'}
+                ariaLabel={t('vmDetail.accel3dLabel')}
+              />
+              {#if capabilities.supports3D}
+                <span class="text-[11px] text-muted-foreground font-mono">
+                  {capabilities.gpuRenderNodes[0]}
+                </span>
+              {/if}
             </div>
-          {/if}
+          </SettingRow>
+
+          <SettingRow label={t('vmCreate.audioDevice')} helper={t('vmCreate.audioDeviceHelper')}>
+            <select bind:value={eAudioModel} class="input max-w-xs">
+              {#each audioModels as m (m.value)}
+                <option value={m.value} disabled={!supports('sound', m.value)}>
+                  {m.label}{!supports('sound', m.value)
+                    ? ' — ' + unavailableReason('sound', m.value)
+                    : ''}
+                </option>
+              {/each}
+            </select>
+          </SettingRow>
+
+          <SettingRow
+            label={t('vmCreate.graphicsServerLabel')}
+            helper={t(
+              spiceUnavailable ? 'vmCreate.spiceUnavailable' : 'vmCreate.graphicsServerHelper'
+            )}
+          >
+            <select
+              bind:value={eGraphicsType}
+              class="input max-w-xs"
+              aria-label={t('vmCreate.graphicsServerLabel')}
+            >
+              <option value="both" disabled={spiceUnavailable}>{t('vmCreate.graphicsBoth')}</option>
+              <option value="vnc">{t('vmCreate.graphicsVNC')}</option>
+              <option value="spice" disabled={spiceUnavailable}
+                >{t('vmCreate.graphicsSPICE')}</option
+              >
+              <option value="none">{t('vmCreate.graphicsNone')}</option>
+            </select>
+          </SettingRow>
+
+          <SettingRow label={t('vmCreate.serialPort')} helper={t('vmCreate.serialPortHelper')}>
+            <Switch bind:checked={eSerialPort} ariaLabel={t('vmCreate.serialPort')} />
+          </SettingRow>
+
+          <SettingRow label={t('vmCreate.watchdog')} helper={t('vmCreate.watchdogHelper')}>
+            <Switch bind:checked={eWatchdog} ariaLabel={t('vmCreate.watchdog')} />
+          </SettingRow>
         </div>
       {:else if editTab === 'boot' && !isContainerVm}
         <div class="space-y-3 pt-1">
@@ -907,7 +922,7 @@
             <Input
               id="edit-osver"
               bind:value={eOSVersion}
-              placeholder="ej. ubuntu24.04"
+              placeholder="ubuntu24.04"
               class="max-w-xs"
             />
           </SettingRow>
@@ -942,17 +957,19 @@
           {@render hwRow(
             'cpu',
             t('common.vcpu'),
-            `${vm.vcpus} vCPU`,
+            vm.vcpus ? `${vm.vcpus} vCPU` : t('common.noLimit'),
             'cpu',
-            `${vm.vcpus} cores`,
+            vm.vcpus ? `${vm.vcpus} cores` : '',
             true
           )}
           {@render hwRow(
             'activity',
             t('vmDetail.ramLabel'),
-            `${vm.ram_mb} MB${vm.ram_mb >= 1024 ? ` (${(vm.ram_mb / 1024).toFixed(1)} GB)` : ''}`,
+            vm.ram_mb
+              ? `${vm.ram_mb} MB${vm.ram_mb >= 1024 ? ` (${(vm.ram_mb / 1024).toFixed(1)} GB)` : ''}`
+              : t('common.noLimit'),
             'cpu',
-            vm.ram_mb >= 1024 ? `${(vm.ram_mb / 1024).toFixed(1)} GB` : `${vm.ram_mb} MB`,
+            vm.ram_mb ? formatRAM(vm.ram_mb) : '',
             true
           )}
           {#if !isContainerVm}

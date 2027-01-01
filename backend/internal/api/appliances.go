@@ -23,6 +23,7 @@ import (
 	"webkvm/internal/cloudinit"
 	"webkvm/internal/compute"
 	"webkvm/internal/config"
+	"webkvm/internal/helperscripts"
 	"webkvm/internal/imgsafe"
 	"webkvm/internal/models"
 	"webkvm/internal/netfile"
@@ -260,6 +261,7 @@ func (h *Handler) DeployAppliance(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var req struct {
+		Settings  map[string]string        `json:"settings,omitempty"` // values an imported installer requires
 		Name      string                   `json:"name"`
 		Type      string                   `json:"type"` // "container" (LXC helper app) or "vm" (KVM)
 		Node      string                   `json:"node,omitempty"`
@@ -297,6 +299,15 @@ func (h *Handler) DeployAppliance(w http.ResponseWriter, r *http.Request) {
 			"app deployments run through this WebKVM host; remote node placement is not supported")
 		return
 	}
+	if slug, ok := helperscripts.SlugFromApplianceID(id); ok {
+		script, err := helperscripts.ApplySettings(slug, app.ProvisionScript, req.Settings)
+		if err != nil {
+			jsonErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		app.ProvisionScript = script
+	}
+
 	if req.VCPUs > 0 {
 		app.VCPUs = req.VCPUs
 	}
@@ -381,10 +392,16 @@ func (h *Handler) DeployAppliance(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, http.StatusForbidden, "ISO installation requires an administrator")
 			return
 		}
-		if !app.Builtin || app.ID != "zimaos" || app.URL != appliances.ZimaURL || app.Compression != "none" || app.BaseImageID != "" || targetType != "vm" || app.DiskGB < 32 || app.RAMMB < 4096 || app.VCPUs < 2 {
-			jsonErr(w, http.StatusBadRequest, "ZimaOS requires its official ISO, a VM, 2 CPUs, 4096 MiB RAM and a 32 GiB disk")
+		inst, pinned := appliances.Installers[app.ID]
+		if !pinned || !app.Builtin || app.URL != inst.URL || app.Compression != "none" || app.BaseImageID != "" || targetType != "vm" {
+			jsonErr(w, http.StatusBadRequest, app.Name+" can only be installed as a VM from its pinned ISO")
 			return
 		}
+		if app.VCPUs < inst.MinVCPUs || app.RAMMB < inst.MinRAMMB || app.DiskGB < inst.MinDiskGB {
+			jsonErr(w, http.StatusBadRequest, fmt.Sprintf("%s requires at least %d CPUs, %d MiB RAM and a %d GiB disk", app.Name, max(inst.MinVCPUs, 1), max(inst.MinRAMMB, 512), inst.MinDiskGB))
+			return
+		}
+
 	}
 	poolName := h.deployPoolName(req.Pool, deployingContainer, role)
 
@@ -527,7 +544,7 @@ func (h *Handler) DeployAppliance(w http.ResponseWriter, r *http.Request) {
 			// already knows the real name and listening port, so the
 			// post-deploy access hint is built from that instead.
 			if app.IsHelperScript {
-				m = builtinAppMeta{App: app.Name, Path: helperAccessPath(app.Port, app.WebPath)}
+				m.App, m.Path = app.Name, helperAccessPath(app.Port, app.WebPath)
 			}
 			meta = &m
 			if strings.Contains(provisionScript, "{{WEBKVM_DB_PASS}}") {
@@ -905,9 +922,9 @@ func (h *Handler) deployApplianceJob(jobID string, app appliances.Appliance, vmN
 	// 1) Download with the DNS-rebind-safe transport.
 	var installISO string
 	if effective.Format == "iso" {
-		installISO, err = h.prepareZimaInstaller(jobID, stage, effective.DiskGB)
+		installISO, err = h.prepareInstaller(jobID, stage, app.ID, effective.DiskGB)
 		if err != nil {
-			updateJob(jobID, 0, "error", "prepare ZimaOS: "+err.Error())
+			updateJob(jobID, 0, "error", "prepare installer: "+err.Error())
 			return
 		}
 		effective.Format = "qcow2"
@@ -1071,12 +1088,20 @@ func (h *Handler) deployApplianceJob(jobID string, app appliances.Appliance, vmN
 		// other container-only knobs it is honoured here (nil = off,
 		// libvirt's default). The wizard's "Start at boot" switch.
 		Autostart: autostart,
+		Firmware:  app.Firmware,
+	}
+	switch { // These two need another cloud-init document.
+	case strings.HasPrefix(app.ID, "freebsd"):
+		req.OSType = "freebsd"
+	case app.ID == "flatcar":
+		req.OSType, req.OSVersion = "linux", "flatcar"
 	}
 	if installISO != "" {
 		req.ISO = installISO
 		req.Firmware = "uefi"
 		req.Chipset = "q35"
-		req.BootOrder = "cdrom"
+		// The CD follows the blank disk, so the ISO can stay attached.
+		req.BootOrder = "disk"
 	}
 	if cloudInit != nil && app.CloudInitSupported {
 		req.CloudInit = cloudInit
@@ -1223,11 +1248,29 @@ func bz2File(src, dst string) error {
 	return nil
 }
 
+// isQcow2File tells whether the contents are qcow2, whatever the name says.
+func isQcow2File(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	magic := make([]byte, 4)
+	_, err = io.ReadFull(f, magic)
+	return err == nil && string(magic) == "QFI\xfb"
+}
+
 // prepareCatalogDisk returns a standalone qcow2 in the caller's private
 // staging directory. Raw input must be wrapped before publication because
 // libvirt can detect a different format from the volume's contents.
 func prepareCatalogDisk(path, format string) (string, *imgsafe.Info, error) {
 	ctx := context.Background()
+	if format == "raw" && isQcow2File(path) {
+		// The vendor changed the format of a "latest" image. Wrapping it as raw
+		// would leave a disk inside a disk, which never boots. Inspect applies
+		// the same checks as to any other qcow2.
+		format = "qcow2"
+	}
 	switch format {
 	case "raw":
 		dst := path + ".qcow2"

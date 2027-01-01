@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -55,6 +56,8 @@ type Catalog struct {
 	// (withdrawn stubs), kept so the UI can be honest about the gap
 	// between "611 files upstream" and what is offered.
 	Skipped int `json:"skipped"`
+	// Parser is the parserVersion that produced Scripts.
+	Parser int `json:"parser,omitempty"`
 }
 
 // Store caches the catalog on disk so the UI does not hit GitHub on
@@ -100,10 +103,15 @@ func (s *Store) Get() *Catalog {
 	return s.cat
 }
 
-// Stale reports whether the cache is missing or older than MaxCacheAge.
+// parserVersion changes when Parse reads launchers differently, so that a
+// catalog cached by an older WebKVM is offered for refresh.
+const parserVersion = 2
+
+// Stale reports whether the cache is missing, older than MaxCacheAge or
+// written by a different parser.
 func (s *Store) Stale() bool {
 	c := s.Get()
-	return c == nil || len(c.Scripts) == 0 || time.Since(c.FetchedAt) > MaxCacheAge
+	return c == nil || len(c.Scripts) == 0 || c.Parser != parserVersion || time.Since(c.FetchedAt) > MaxCacheAge
 }
 
 func (s *Store) loadLocked() *Catalog {
@@ -160,7 +168,8 @@ func (s *Store) refreshFromArchive(ctx context.Context) (*Catalog, error) {
 	defer gz.Close()
 
 	tr := tar.NewReader(gz)
-	cat := &Catalog{FetchedAt: time.Now().UTC()}
+	installers := map[string]bool{}
+	cat := &Catalog{FetchedAt: time.Now().UTC(), Parser: parserVersion}
 
 	for {
 		hdr, err := tr.Next()
@@ -175,6 +184,10 @@ func (s *Store) refreshFromArchive(ctx context.Context) (*Catalog, error) {
 		}
 		base := filepath.Base(hdr.Name)
 		dir := filepath.Base(filepath.Dir(hdr.Name))
+		if slug, ok := strings.CutSuffix(base, "-install.sh"); ok && dir == "install" {
+			installers[slug] = true
+			continue
+		}
 		if dir != "ct" || !strings.HasSuffix(base, ".sh") {
 			continue
 		}
@@ -190,6 +203,16 @@ func (s *Store) refreshFromArchive(ctx context.Context) (*Catalog, error) {
 			cat.Skipped++
 		}
 	}
+
+	// Upstream keeps the launcher of apps it moved elsewhere, to update old
+	// containers. Without install/<slug>-install.sh a deploy can only fail.
+	cat.Scripts = slices.DeleteFunc(cat.Scripts, func(sc Script) bool {
+		if installers[sc.Slug] {
+			return false
+		}
+		cat.Skipped++
+		return true
+	})
 
 	if len(cat.Scripts) == 0 {
 		return nil, fmt.Errorf("no installable scripts parsed; keeping previous catalog")
@@ -256,7 +279,7 @@ func (s *Store) refreshFromIndex(ctx context.Context) (*Catalog, error) {
 
 	go func() { wg.Wait(); close(out) }()
 
-	cat := &Catalog{FetchedAt: time.Now().UTC()}
+	cat := &Catalog{FetchedAt: time.Now().UTC(), Parser: parserVersion}
 	for r := range out {
 		if r.ok {
 			cat.Scripts = append(cat.Scripts, r.script)

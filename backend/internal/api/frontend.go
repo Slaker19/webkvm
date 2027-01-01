@@ -1,8 +1,10 @@
 package api
 
 import (
+	"bytes"
 	"io/fs"
 	"net/http"
+	"os"
 	"strings"
 
 	"webkvm/internal/frontend"
@@ -26,7 +28,7 @@ func frontendHandler() http.Handler {
 	fileServer := http.FileServer(http.FS(distFS))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upath := strings.TrimPrefix(r.URL.Path, "/")
-		if upath == "" {
+		if upath == "" || upath == "index.html" {
 			serveIndex(distFS, w, r)
 			return
 		}
@@ -70,6 +72,9 @@ func serveIndex(distFS fs.FS, w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 	w.Header().Set("Pragma", "no-cache")
 	w.Header().Set("Expires", "0")
+	if os.Getenv("WEBKVM_ZIMAOS") == "1" {
+		data = bytes.Replace(data, []byte("<html "), []byte(`<html data-zimaos="1" `), 1)
+	}
 	_, _ = w.Write(data)
 }
 

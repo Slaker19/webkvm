@@ -659,6 +659,27 @@ func (s *Store) SetAvatar(username, avatar string) (*models.User, error) {
 	return &cp, nil
 }
 
+// SetConsoleKeyboard stores the keyboard layout of the user's consoles. Like the
+// avatar it stays in this node: an older node would drop it when synchronizing.
+func (s *Store) SetConsoleKeyboard(username, layout string) error {
+	if layout != "" && !slices.Contains(models.ConsoleKeyboards, layout) {
+		return fmt.Errorf("unknown keyboard layout %q", layout)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, ok := s.users[username]
+	if !ok {
+		return models.ErrUserNotFound
+	}
+	previous := u.ConsoleKeyboard
+	u.ConsoleKeyboard = layout
+	if err := s.save(); err != nil {
+		u.ConsoleKeyboard = previous
+		return err
+	}
+	return nil
+}
+
 // Delete prevents self-delete and removal of the last admin.
 func (s *Store) Delete(username, callerUsername string) error {
 	s.mu.Lock()

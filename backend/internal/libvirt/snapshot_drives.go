@@ -138,6 +138,11 @@ func (c *Connector) tryUnlayerDrives(dom *libvirt.Domain, snap *libvirt.DomainSn
 		}
 		defined.Free()
 	}
+	if strings.Contains(desc, "<revertDisks") {
+		// With snapshots above it, the layers are only there, and defining the
+		// snapshot again would lose them: see keepSnapshotImages.
+		return nil
+	}
 	flags := libvirt.DOMAIN_SNAPSHOT_CREATE_REDEFINE
 	if current, err := snap.IsCurrent(0); err == nil && current {
 		flags |= libvirt.DOMAIN_SNAPSHOT_CREATE_CURRENT

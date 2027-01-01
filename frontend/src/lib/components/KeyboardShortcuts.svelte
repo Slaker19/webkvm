@@ -1,6 +1,7 @@
 <script>
   import { navigate, getRoute } from '$lib/router.svelte.js';
   import { t } from '$lib/i18n.svelte.js';
+  import { isMac } from '$lib/utils/browser.js';
   import * as Dialog from '$lib/components/ui/dialog';
 
   let show = $state(false);
@@ -105,7 +106,7 @@
     {
       label: 'shortcuts.help',
       shortcuts: [
-        { keys: ['⌘', 'K'], desc: 'shortcuts.openPalette' },
+        { keys: [isMac ? '⌘' : 'Ctrl', 'K'], desc: 'shortcuts.openPalette' },
         { keys: ['?'], desc: 'shortcuts.cheatsheet' },
       ],
     },

@@ -76,6 +76,7 @@ func NewRouter(
 	r := chi.NewRouter()
 
 	r.Use(middleware.Recoverer)
+	r.Use(decodedPath)
 	// Mounted before everything else so that error responses produced by
 	// the middleware below (rate limit, auth, body limit) carry the
 	// headers too — a 401 page is still a page a browser renders.
@@ -320,6 +321,7 @@ func NewRouter(
 		// Self-service: any authenticated user can change their own
 		// password (and only their own — handler enforces username).
 		r.Put("/me/password", h.ChangeMyPassword)
+		r.Put("/me/preferences", h.UpdateMyPreferences)
 		// Self-service: a user may see their own quota consumption.
 		// Registered before the admin-only /{username}/usage above would
 		// match, since chi resolves the static "me" segment first.

@@ -58,7 +58,16 @@ func baseImage(os, version string) string {
 			version = "3.21"
 		}
 		return "images:alpine/" + version
-	case "archlinux", "gentoo":
+	case "gentoo":
+		return "images:gentoo/systemd"
+	case "kali":
+		return "images:kali"
+	case "centos":
+		if version == "" {
+			version = "10"
+		}
+		return "images:centos/" + strings.TrimSuffix(version, "-Stream") + "-Stream"
+	case "archlinux":
 		// Rolling releases: Incus publishes a single unversioned alias.
 		// Upstream declares a Proxmox template name here ("base",
 		// "current"), and appending it produced "images:archlinux/base",
@@ -79,7 +88,7 @@ func baseImage(os, version string) string {
 			return "images:devuan/excalibur"
 		}
 		return "images:devuan/daedalus"
-	case "almalinux", "rockylinux", "fedora", "centos", "opensuse", "openeuler":
+	case "almalinux", "rockylinux", "fedora", "opensuse", "openeuler", "oracle", "mint", "amazonlinux":
 		// Straight pass-through. Note this can still name a release the
 		// Incus image server does not publish (upstream targets Proxmox
 		// templates, and the two catalogs track releases at their own

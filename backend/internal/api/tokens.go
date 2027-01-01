@@ -64,13 +64,13 @@ func (h *Handler) CreateToken(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "name must be ≤ 64 chars")
 		return
 	}
+	if req.TTLHours < 0 || req.TTLHours > 8760 {
+		jsonErr(w, http.StatusBadRequest, "ttl_hours must be between 0 (30 days) and 8760 (1 year)")
+		return
+	}
 	ttl := time.Duration(req.TTLHours) * time.Hour
 	if ttl <= 0 {
 		ttl = 30 * 24 * time.Hour
-	}
-	if ttl > 365*24*time.Hour {
-		jsonErr(w, http.StatusBadRequest, "ttl_hours must be ≤ 8760 (1 year)")
-		return
 	}
 	username := r.Header.Get("X-User")
 	role := r.Header.Get("X-Role")

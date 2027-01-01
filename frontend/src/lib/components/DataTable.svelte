@@ -231,7 +231,7 @@
                 checked={selectedKeys.has(row[rowKey])}
                 onchange={(e) => toggleRow(row, e.currentTarget.checked)}
                 class="h-4 w-4 rounded border-border bg-background text-accent focus:ring-2 focus:ring-accent/40"
-                aria-label="Select {row[rowKey]}"
+                aria-label={t('haWorkloads.selectRow', { name: row[rowKey] })}
               />
             </div>
           {/if}

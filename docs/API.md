@@ -301,6 +301,7 @@ configuration backup.
 - `PUT`/`DELETE /api/users/{username}` — Update role, group, `allowed_pools` and quotas, or delete the account.
 - `POST /api/users/{username}/revoke-sessions` — Invalidate every active session for that user.
 - `GET /api/users/{username}/usage` and `GET /api/users/me/usage` — Current consumption against the quota (VM count, vCPU, RAM, disk).
+- `PUT /api/users/me/preferences` — Keyboard layout of your VMs for the noVNC consoles, `{"console_keyboard":"es"}`: `es`, `latam`, `us`, `gb`, `fr`, `de`, `it`, `pt`, `br`, or empty to send the keys as typed. `GET /api/auth/me` returns it.
 - `PUT /api/users/me/password` — Change your own password; enforces the password policy and clears the `must_change_password` flag.
 - `GET`/`POST`/`PUT`/`DELETE /api/groups[/{name}]` — Manage groups used for ACL scoping.
 - `GET`/`POST /api/tokens` — List or issue API tokens (`wvmb_…`, returned once, stored as a SHA-256 hash, 30-day default expiry). `scopes` limits the token to any of `read`, `metrics`, `power`, `vms`, `backup`; without it the token can do all its owner can. Anything outside its scopes answers `403 token_scope`.

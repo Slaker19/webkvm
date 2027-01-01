@@ -28,6 +28,10 @@ func (h *Handler) AttachSharedFolder(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "tag is required")
 		return
 	}
+	if req.HostPath == "" {
+		jsonErr(w, http.StatusBadRequest, "host_path is required")
+		return
+	}
 	if err := h.validateSharedFolderPath(req.HostPath); err != nil {
 		jsonErr(w, http.StatusForbidden, err.Error())
 		return

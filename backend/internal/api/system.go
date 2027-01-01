@@ -583,6 +583,9 @@ func (h *Handler) SystemBackup(w http.ResponseWriter, r *http.Request) {
 		// the last 1KB so the operator can see why without
 		// dumping the full command output.
 		errMsg := strings.TrimSpace(string(out))
+		if errMsg == "" {
+			errMsg = err.Error()
+		}
 		if len(errMsg) > 1024 {
 			errMsg = errMsg[len(errMsg)-1024:]
 		}

@@ -447,7 +447,7 @@ func (h *Handler) SetBootDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.compute.SetBootDevice(id, req.Device); err != nil {
-		jsonErr(w, http.StatusInternalServerError, err.Error())
+		writeDeviceError(w, err)
 		return
 	}
 	h.audit.Log(auditFor(r, "vm.boot_set", id, map[string]interface{}{"device": req.Device}))

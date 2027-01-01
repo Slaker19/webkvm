@@ -13,7 +13,28 @@
     bootDevice = $bindable('hd'),
     openEditTab,
     load,
+    // The last sample of the memory chart, which is newer than what vm has.
+    ramPct = null,
   } = $props();
+
+  const running = $derived(vm?.state === 'running');
+  const ramUsedMB = $derived(
+    !running
+      ? 0
+      : ramPct != null && vm.ram_mb
+        ? Math.round((vm.ram_mb * ramPct) / 100)
+        : vm.ram_used_mb || 0
+  );
+
+  // vm is only read again when its state changes; the clock goes on.
+  let uptime = $state(0);
+  $effect(() => {
+    const [since, sec] = [Date.now(), running ? vm?.uptime_sec || 0 : 0];
+    const tick = () => (uptime = sec && sec + Math.floor((Date.now() - since) / 1000));
+    tick();
+    const timer = setInterval(tick, 10_000);
+    return () => clearInterval(timer);
+  });
 
   function formatUptime(sec) {
     if (!sec || sec < 0) return '—';
@@ -73,7 +94,9 @@
     >
       <div class="min-w-0">
         <p class="text-xs font-medium text-muted-foreground">{t('common.vcpu')}</p>
-        <p class="text-2xl font-semibold tracking-tight tnum mt-1">{vm?.vcpus ?? 0}</p>
+        <p class="text-2xl font-semibold tracking-tight tnum mt-1">
+          {vm?.vcpus || t('common.noLimit')}
+        </p>
         {#if vm?.cpu_usage != null}
           <p class="text-xs text-accent font-medium mt-1 tnum">
             {t('vmDetail.usageValue', { value: vm.cpu_usage.toFixed(1) + '%' })}
@@ -92,10 +115,12 @@
     >
       <div class="min-w-0">
         <p class="text-xs font-medium text-muted-foreground">{t('vmDetail.ramLabel')}</p>
-        <p class="text-2xl font-semibold tracking-tight tnum mt-1">{vm?.ram_mb ?? 0}</p>
-        {#if vm?.ram_used_mb != null}
+        <p class="text-2xl font-semibold tracking-tight tnum mt-1">
+          {vm?.ram_mb || t('common.noLimit')}
+        </p>
+        {#if ramUsedMB}
           <p class="text-xs text-accent font-medium mt-1 tnum">
-            {t('vmDetail.usageValue', { value: vm.ram_used_mb + ' MB' })}
+            {t('vmDetail.usageValue', { value: ramUsedMB + ' MB' })}
           </p>
         {/if}
       </div>
@@ -112,7 +137,7 @@
       <div class="min-w-0">
         <p class="text-xs font-medium text-muted-foreground">{t('vmDetail.uptime')}</p>
         <p class="text-2xl font-semibold tracking-tight tnum mt-1">
-          {formatUptime(vm?.uptime_sec)}
+          {formatUptime(uptime)}
         </p>
       </div>
       <div

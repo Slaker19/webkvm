@@ -16,7 +16,7 @@
   import HelperScriptsPanel from '$lib/components/HelperScriptsPanel.svelte';
   import { t } from '$lib/i18n.svelte.js';
   import { navigate } from '$lib/router.svelte.js';
-  import { networkLabel, guestNetworks } from '$lib/utils/networkLabel.js';
+  import { guestNetworks, networkOptionLabel } from '$lib/utils/networkLabel.js';
   import { deployablePools } from '$lib/purpose.js';
   import { safeHref } from '$lib/utils/safeHref.js';
 
@@ -51,6 +51,11 @@
   // Deploy Modal State
   let deployModalApp = $state(null);
   let deployName = $state('');
+  // Values an imported installer requires, by variable name.
+  let deploySettings = $state({});
+  const missingSettings = $derived(
+    (deployModalApp?.settings || []).some((s) => !String(deploySettings[s.name] ?? '').trim())
+  );
   let deployNetwork = $state('');
   let deployType = $state('container'); // 'container' | 'vm'
   const networks = $derived(guestNetworks(allNetworks, deployType));
@@ -115,6 +120,24 @@
     { id: 'automation', labelKey: 'appstore.catAutomation', icon: 'zap' },
     { id: 'media', labelKey: 'appstore.catMedia', icon: 'play' },
   ];
+
+  const CATEGORY_LABELS = {
+    ...Object.fromEntries(CATEGORIES.slice(1).map((c) => [c.id, c.labelKey])),
+    app: 'appstore.catDevops',
+    home: 'appstore.catHome',
+    cloud: 'appstore.catCloud',
+    nas: 'appstore.catNas',
+    router: 'appstore.catRouter',
+  };
+  const categoryLabel = (id) => (CATEGORY_LABELS[id] ? t(CATEGORY_LABELS[id]) : id);
+
+  // The apps of the catalog that prefer a VM run on Docker, which a container
+  // only allows with nesting.
+  const needsNesting = $derived(
+    deployType === 'container' &&
+      deployModalApp?.default_type === 'vm' &&
+      deployModalApp.is_helper_script
+  );
 
   async function loadData() {
     loading = true;
@@ -243,6 +266,7 @@
 
   function openDeployModal(app) {
     deployModalApp = app;
+    deploySettings = Object.fromEntries((app.settings || []).map((s) => [s.name, s.default || '']));
     // The instance name must match ^[A-Za-z0-9_.-]{1,64}$ server-side.
     // Catalog ids are not held to that charset — an imported script's id
     // is "cs:<slug>" — so the suggestion is sanitised instead of handing
@@ -324,6 +348,7 @@
         ram_mb: Number(deployRamMB) || 2048,
         disk_gb: Number(deployDiskGB) || 10,
       };
+      if (deployModalApp.settings?.length) payload.settings = { ...deploySettings };
       // Credentials only when the appliance can consume them: the server
       // 400s cloud-init for entries without support, so sending the fields
       // would put a lie in the request record.
@@ -381,7 +406,7 @@
         id: realInstanceId,
         name: res?.name || deployName,
         type: deployType,
-        port: deployModalApp.port || 80,
+        port: deployModalApp.port || 0,
         web_path: deployModalApp.web_path || '/',
         app_info: res?.app_info || deployModalApp,
         user: deployUser,
@@ -389,9 +414,10 @@
         queued: !isContainer && !!deployJobId,
       };
       deploying = false;
+      if (res?.warning) toast.warning(res.warning);
       toast.success(
         isContainer
-          ? t('appstore.deployQueuedTitle', { name: deployModalApp.name })
+          ? t('appstore.deployStartedTitle', { name: deployName.trim() })
           : t('appstore.deployQueued', {
               name: deployModalApp.name,
               job: deployJobId || t('appstore.inProgress'),
@@ -650,7 +676,7 @@ EOF\n`;
       <div class="flex flex-wrap items-center gap-3 flex-1 min-w-0">
         {#if auth.isAdmin()}
           <div
-            class="inline-flex rounded-xl bg-muted/60 p-1 border border-border text-xs gap-1 shrink-0"
+            class="inline-flex max-w-full flex-wrap rounded-xl bg-muted/60 p-1 border border-border text-xs gap-1"
           >
             <button
               onclick={() => (sourceView = 'curated')}
@@ -797,7 +823,9 @@ EOF\n`;
       <!-- Cards Grid -->
       <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
         {#each filteredAppliances as app (app.id)}
-          {@const isLxc = app.default_type === 'container' || app.is_helper_script}
+          {@const isLxc = app.default_type
+            ? app.default_type === 'container'
+            : app.is_helper_script}
           <div
             class="group relative flex flex-col rounded-2xl border border-border/80 bg-card/90 hover:border-accent/45 hover:shadow-md hover:-translate-y-0.5 transition duration-200 overflow-hidden"
           >
@@ -847,7 +875,7 @@ EOF\n`;
                   {/if}
                 </div>
                 <div class="flex items-center gap-1.5 text-[11px] text-muted-foreground mt-1">
-                  <span class="capitalize truncate">{app.category}</span>
+                  <span class="truncate">{categoryLabel(app.category)}</span>
                   {#if app.port}
                     <span
                       class="px-1.5 py-0.5 rounded bg-accent/10 text-accent font-mono text-[10px] font-semibold tnum"
@@ -935,15 +963,15 @@ EOF\n`;
                 {/if}
               </div>
 
-              <Button
-                size="sm"
-                variant="outline"
-                onclick={() => openDeployModal(app)}
-                class="ml-auto h-7 px-3 text-xs font-semibold border-accent/35 bg-accent/10 text-accent hover:bg-accent hover:text-white transition-colors gap-1"
-              >
-                <span>{t('appstore.deployOneClick')}</span>
-                <Icon name="arrowRight" size={12} />
-              </Button>
+              {#if auth.canMutate()}<Button
+                  size="sm"
+                  variant="outline"
+                  onclick={() => openDeployModal(app)}
+                  class="ml-auto h-7 px-3 text-xs font-semibold border-accent/35 bg-accent/10 text-accent hover:bg-accent hover:text-white transition-colors gap-1"
+                >
+                  <span>{t('appstore.deployOneClick')}</span>
+                  <Icon name="arrowRight" size={12} />
+                </Button>{/if}
             </div>
           </div>
         {/each}
@@ -987,10 +1015,19 @@ EOF\n`;
           </div>
           <div>
             <h4 class="text-base font-bold text-foreground">
-              {t('appstore.deployQueuedTitle', { name: deploySuccess.name })}
+              {t(
+                deploySuccess.queued ? 'appstore.deployQueuedTitle' : 'appstore.deployStartedTitle',
+                {
+                  name: deploySuccess.name,
+                }
+              )}
             </h4>
             <p class="text-xs text-muted-foreground mt-1 max-w-sm">
-              {t('appstore.deployQueuedDescription')}
+              {t(
+                deploySuccess.queued
+                  ? 'appstore.deployQueuedDescription'
+                  : 'appstore.deployStartedDescription'
+              )}
             </p>
           </div>
 
@@ -1002,16 +1039,21 @@ EOF\n`;
               <span class="text-muted-foreground">{t('appstore.instanceLabel')}:</span>
               <span class="text-foreground font-bold">{deploySuccess.name}</span>
             </div>
-            <div class="flex items-center justify-between">
-              <span class="text-muted-foreground">{t('appstore.jobLabel')}:</span>
-              <span class="text-foreground font-bold">{deploySuccess.job_id || '—'}</span>
-            </div>
-            <div class="flex items-center justify-between gap-2 min-w-0">
-              <span class="text-muted-foreground shrink-0">{t('appstore.servicePortLabel')}:</span>
-              <span class="text-accent font-bold truncate"
-                >:{deploySuccess.port}{deploySuccess.web_path}</span
-              >
-            </div>
+            {#if deploySuccess.job_id}
+              <div class="flex items-center justify-between">
+                <span class="text-muted-foreground">{t('appstore.jobLabel')}:</span>
+                <span class="text-foreground font-bold">{deploySuccess.job_id || '—'}</span>
+              </div>
+            {/if}
+            {#if deploySuccess.port}
+              <div class="flex items-center justify-between gap-2 min-w-0">
+                <span class="text-muted-foreground shrink-0">{t('appstore.servicePortLabel')}:</span
+                >
+                <span class="text-accent font-bold truncate"
+                  >:{deploySuccess.port}{deploySuccess.web_path}</span
+                >
+              </div>
+            {/if}
             {#if deploySuccess.user}
               <div class="flex items-center justify-between gap-2 min-w-0">
                 <span class="text-muted-foreground shrink-0">{t('appstore.initialUser')}:</span>
@@ -1030,7 +1072,7 @@ EOF\n`;
             {#if !deploySuccess.queued && deploySuccess.id}
               <Button
                 variant="outline"
-                class="w-full font-semibold"
+                class="flex-1 font-semibold"
                 onclick={() => {
                   const targetId = deploySuccess.id;
                   closeDeployModal();
@@ -1043,7 +1085,7 @@ EOF\n`;
             {/if}
             <Button
               variant="primary"
-              class="w-full font-semibold"
+              class="flex-1 font-semibold"
               onclick={() => {
                 closeDeployModal();
                 navigate('/vms');
@@ -1077,9 +1119,11 @@ EOF\n`;
                   <div class="flex items-center gap-1.5 text-success font-semibold mb-0.5">
                     <Icon name="box" size={14} />
                     <span>Incus LXC</span>
-                    <span class="text-[10px] px-1 py-0.2 rounded bg-success/20"
-                      >{t('appstore.recommended')}</span
-                    >
+                    {#if deployModalApp.default_type !== 'vm'}
+                      <span class="text-[10px] px-1 py-0.2 rounded bg-success/20"
+                        >{t('appstore.recommended')}</span
+                      >
+                    {/if}
                   </div>
                   <span class="text-[11px] text-muted-foreground font-normal"
                     >{t('appstore.lxcBootHelper')}</span
@@ -1095,7 +1139,12 @@ EOF\n`;
                 >
                   <div class="flex items-center gap-1.5 text-accent font-semibold mb-0.5">
                     <Icon name="cpu" size={14} />
-                    <span>KVM Virtual Machine</span>
+                    <span>{t('uiText.kvm')}</span>
+                    {#if deployModalApp.default_type === 'vm'}
+                      <span class="text-[10px] px-1 py-0.2 rounded bg-accent/20"
+                        >{t('appstore.recommended')}</span
+                      >
+                    {/if}
                   </div>
                   <span class="text-[11px] text-muted-foreground font-normal"
                     >{t('appstore.kernelIsolation')}</span
@@ -1107,11 +1156,42 @@ EOF\n`;
                 class="flex items-center gap-1.5 text-accent font-semibold text-xs p-3 rounded-xl border border-accent bg-accent/10"
               >
                 <Icon name="cpu" size={14} />
-                <span>KVM Virtual Machine</span>
+                <span>{t('uiText.kvm')}</span>
               </div>
             {/if}
           </div>
 
+          {#each deployModalApp.settings || [] as setting (setting.name)}
+            <div>
+              <label for={setting.name} class="text-xs font-semibold block mb-1"
+                >{setting.label} *</label
+              >
+              <Input
+                id={setting.name}
+                type={setting.secret ? 'password' : 'text'}
+                autocomplete="off"
+                bind:value={deploySettings[setting.name]}
+                required
+              />
+            </div>
+          {/each}
+          {#if deployModalApp.wants_privileged && deployType === 'container' && !deployPrivileged}
+            <p class="text-xs text-warning">{t('appstore.wantsPrivileged')}</p>
+          {/if}
+          {#if needsNesting}
+            <label
+              class="flex items-start gap-2.5 cursor-pointer p-3 rounded-xl border border-warning/40 bg-warning/5"
+            >
+              <input type="checkbox" bind:checked={deployNesting} class="mt-0.5 accent-accent" />
+              <span class="min-w-0">
+                <span class="text-xs font-medium text-foreground">{t('appstore.nestingLabel')}</span
+                >
+                <span class="text-[11px] text-muted-foreground block"
+                  >{t('appstore.nestingNeeded')}</span
+                >
+              </span>
+            </label>
+          {/if}
           <!-- Name & Network -->
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
@@ -1142,12 +1222,16 @@ EOF\n`;
                   <option value="default">{t('appstore.defaultNetwork')}</option>
                 {:else}
                   {#each networks as n (n.name)}
-                    <option value={n.name}>{networkLabel(n)}</option>
+                    <option value={n.name}>{networkOptionLabel(t, n)}</option>
                   {/each}
                 {/if}
               </select>
             </div>
           </div>
+
+          {#if deployModalApp.dhcp_server}
+            <p class="text-xs text-warning">{t('appstore.dhcpServerWarning')}</p>
+          {/if}
 
           <!-- Storage pool. The list is already scoped to the target
                type and the caller's entitlements, so an empty list means
@@ -1257,7 +1341,7 @@ EOF\n`;
                       type="button"
                       onclick={() => (showDeployPassword = !showDeployPassword)}
                       class="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                      title={showDeployPassword ? 'Ocultar' : 'Mostrar'}
+                      title={showDeployPassword ? t('login.hidePassword') : t('login.showPassword')}
                     >
                       <Icon name={showDeployPassword ? 'eyeOff' : 'eye'} size={14} />
                     </button>
@@ -1299,7 +1383,7 @@ EOF\n`;
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label for="deploy-vcpus" class="text-xs text-muted-foreground block mb-1"
-                >vCPU Cores</label
+                >{t('uiText.vcpus')}</label
               >
               <Input
                 id="deploy-vcpus"
@@ -1318,7 +1402,7 @@ EOF\n`;
                 id="deploy-ram"
                 type="number"
                 min="256"
-                step="256"
+                step="1"
                 bind:value={deployRamMB}
                 class="w-full"
               />
@@ -1470,7 +1554,7 @@ EOF\n`;
             variant="primary"
             size="sm"
             onclick={executeDeploy}
-            disabled={deploying}
+            disabled={deploying || missingSettings}
             class="font-semibold"
           >
             {#if deploying}

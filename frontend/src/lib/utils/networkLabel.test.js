@@ -1,5 +1,13 @@
 import { describe, it, expect } from 'vitest';
-import { guestNetworks, networkLabel, networkLabelFor, preselectNetwork } from './networkLabel.js';
+import {
+  defaultNetwork,
+  freeSubnet,
+  guestNetworks,
+  networkKind,
+  networkLabel,
+  networkLabelFor,
+  preselectNetwork,
+} from './networkLabel.js';
 
 describe('networkLabel', () => {
   it('returns empty string for nil input', () => {
@@ -120,7 +128,7 @@ describe('preselectNetwork', () => {
   it('treats br-lan style names as real host bridges, not virtual ones', () => {
     const nets = [
       { name: 'virbr0', bridge: 'virbr0' },
-      { name: 'br-lan', bridge: 'br-lan', kind: 'isolated' },
+      { name: 'br-lan', bridge: 'br-lan', kind: 'isolated', slaves: ['eth0.10'] },
     ];
     expect(preselectNetwork(nets)).toBe('br-lan');
   });
@@ -186,19 +194,64 @@ it('offers only usable native networks and shared bridges per guest type', () =>
     { name: 'virbr2', type: 'bridge' },
     { name: 'down', active: false },
   ];
-  // Containers attach to the bridge backing a libvirt network, never to its
-  // libvirt network name; the mapped bridge dedupes against a bridge row.
+  // The server maps a libvirt network to its bridge for a container; a row for
+  // that same bridge is not offered twice.
   expect(guestNetworks(nets, 'container').map((n) => n.name)).toEqual([
     'qa-lan',
     'qa-inc',
-    'virbr2',
+    'qa-nat',
   ]);
-  expect(guestNetworks(nets, 'container')[2].name).toBe('virbr2');
-  expect(networkLabel(guestNetworks(nets, 'container')[2])).toBe('virbr2');
+  expect(networkLabel(guestNetworks(nets, 'container')[2])).toBe('qa-nat (virbr2)');
   expect(guestNetworks(nets, 'vm').map((n) => n.name)).toEqual([
     'qa-inc',
     'qa-nat',
     'eth0',
     'virbr2',
   ]);
+});
+
+describe('networks that are not the LAN whatever their name', () => {
+  // The first bridge of a real host, which had no address, DHCP or way out.
+  const l2 = { name: 'qa-ct', kind: 'isolated', bridge: 'qa-ct', backend: 'incus', type: 'bridge' };
+  const nat = { ...l2, name: 'qa-inc', bridge: 'qa-inc', kind: 'nat', dhcp: true };
+  const virbr0 = { name: 'default', kind: 'nat', bridge: 'virbr0', backend: 'libvirt', dhcp: true };
+  const macvlan = {
+    name: 'qa-lan',
+    kind: 'direct',
+    bridge: 'eth0',
+    backend: 'incus',
+    type: 'macvlan',
+  };
+  const lan = { name: 'br0', kind: 'direct', bridge: 'br0' };
+
+  it('are not preselected', () => {
+    // thunderboltbr0 comes with ZimaOS.
+    const thunderbolt = { name: 'thunderboltbr0', kind: 'isolated', bridge: 'thunderboltbr0' };
+    expect(preselectNetwork([thunderbolt, l2, virbr0])).toBe('');
+    expect(preselectNetwork([l2, virbr0, nat])).toBe('qa-inc');
+    expect(preselectNetwork([l2, nat, lan])).toBe('br0');
+  });
+  it('are chosen last where there must be a network', () => {
+    expect(defaultNetwork([l2, virbr0, lan])).toBe('br0');
+    expect(defaultNetwork([l2, virbr0])).toBe('default');
+    expect(defaultNetwork([l2, { ...virbr0, dhcp: false }])).toBe('default');
+    expect(defaultNetwork([l2])).toBe('qa-ct');
+    expect(defaultNetwork(null)).toBe('');
+  });
+  it('say what they give', () => {
+    expect(networkKind(l2)).toBe('isolated');
+    expect(networkKind(nat)).toBe('incus');
+    expect(networkKind(macvlan)).toBe('host');
+  });
+});
+
+describe('freeSubnet', () => {
+  const nat = (i) => `10.${20 + i}.0.0/24`;
+  it('skips the subnets of the listed networks', () => {
+    expect(freeSubnet([], nat)).toBe('10.20.0.0/24');
+    expect(freeSubnet([{ cidr: '10.20.0.1/24' }, { cidr: '10.21.0.128/25' }], nat)).toBe(
+      '10.22.0.0/24'
+    );
+    expect(freeSubnet([{ cidr: '10.20.0.0/14' }, { cidr: '' }, null], nat)).toBe('10.24.0.0/24');
+  });
 });

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -451,5 +452,38 @@ func TestValidateNetworkConfig(t *testing.T) {
 	invalidIface.Networks = []NetworkConfig{{Interface: "eth0;rm -rf /"}}
 	if err := invalidIface.Validate(); err == nil {
 		t.Error("expected error for invalid interface name, got nil")
+	}
+}
+
+func TestFreeBSDUserData(t *testing.T) {
+	doc := BuildUserData(Config{User: "ana", Password: "una-clave-larga", SSHKey: "ssh-ed25519 AAAA x", SudoNoPassword: true, FreeBSD: true})
+	var got struct {
+		Users []struct {
+			Name   string
+			Passwd string
+			Shell  string
+			Sudo   string
+			Keys   []string `yaml:"ssh_authorized_keys"`
+		}
+		Packages []string
+		Runcmd   []any
+	}
+	if err := yaml.Unmarshal([]byte(doc), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Users) != 1 || got.Users[0].Shell != "/bin/sh" || !strings.HasPrefix(got.Users[0].Passwd, "$6$") || len(got.Users[0].Keys) != 1 || got.Users[0].Sudo != "ALL=(ALL) NOPASSWD:ALL" {
+		t.Fatalf("user = %+v", got.Users)
+	}
+	if !slices.Contains(got.Packages, "sudo") || !slices.Contains(got.Packages, "qemu-guest-agent") {
+		t.Fatalf("packages = %v", got.Packages)
+	}
+	for _, c := range got.Runcmd {
+		if _, ok := c.(string); !ok {
+			t.Fatalf("nuageinit only runs strings, got %T", c)
+		}
+	}
+	root := BuildUserData(Config{Password: "una-clave-larga", FreeBSD: true})
+	if !strings.Contains(root, "chpasswd:") || strings.Contains(root, "users:\n  - name: root\n    passwd") {
+		t.Fatalf("root password must go through chpasswd:\n%s", root)
 	}
 }

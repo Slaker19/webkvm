@@ -1,4 +1,6 @@
 <script>
+  import { roleLabel } from '$lib/utils/permissions.js';
+  import { zimaOS } from '$lib/platform.js';
   import { getRoute, navigate } from '../router.svelte.js';
   import { auth, api } from '../stores/auth.svelte.js';
   import { APP_VERSION, SITE_NAME } from '../brand.js';
@@ -61,14 +63,14 @@
   onMount(() => {
     if (!fleetSnapshots.checked) checkFleetSnapshots(api.listAllSnapshots);
 
-    api
-      .listVMs()
-      .then((vms) => {
-        if (Array.isArray(vms)) {
-          runningCount = vms.filter((v) => v.state === 'running').length;
-        }
-      })
-      .catch(() => {});
+    const count = () =>
+      api
+        .listVMs()
+        .then((vms) => {
+          if (Array.isArray(vms)) runningCount = vms.filter((v) => v.state === 'running').length;
+        })
+        .catch(() => {});
+    count();
 
     api
       .hostMetrics()
@@ -82,16 +84,8 @@
       })
       .catch(() => {});
 
-    const offState = events.onVmState(() => {
-      api
-        .listVMs()
-        .then((vms) => {
-          if (Array.isArray(vms)) {
-            runningCount = vms.filter((v) => v.state === 'running').length;
-          }
-        })
-        .catch(() => {});
-    });
+    const offState = events.onVmState(count);
+    const offRemoved = events.onVmRemoved?.(count);
 
     const offHost = events.onHostMetrics((data) => {
       if (data && data.total_disk > 0) {
@@ -101,6 +95,7 @@
 
     return () => {
       offState?.();
+      offRemoved?.();
       offHost?.();
     };
   });
@@ -246,7 +241,11 @@
         label: t(g.labelKey),
         items: applySidebarOrder(
           g.items
-            .filter((it) => it.roles.includes(auth.role || ''))
+            .filter(
+              (it) =>
+                it.roles.includes(auth.role || '') &&
+                (!zimaOS || !['firewall', 'host-console'].includes(it.id))
+            )
             .filter((it) => it.id !== 'snapshots' || fleetSnapshots.hasAny)
             .map((it) => ({ ...it, label: t(it.labelKey) }))
         ),
@@ -273,7 +272,11 @@
         label: t(g.labelKey),
         items: applySidebarOrder(
           g.items
-            .filter((it) => it.roles.includes(auth.role || ''))
+            .filter(
+              (it) =>
+                it.roles.includes(auth.role || '') &&
+                (!zimaOS || !['firewall', 'host-console'].includes(it.id))
+            )
             .map((it) => ({ ...it, label: t(it.labelKey), group: t(g.labelKey) }))
         ),
       }))
@@ -335,6 +338,14 @@
     queueMicrotask(() => el?.focus?.());
   }
 
+  // On a short window the last entries are below the fold: keep the current one
+  // in sight.
+  let navEl = $state(null);
+  $effect(() => {
+    void route.name;
+    navEl?.querySelector('[aria-current="page"]')?.scrollIntoView?.({ block: 'nearest' });
+  });
+
   function isActive(id) {
     if (
       id === 'vms' &&
@@ -383,7 +394,7 @@
     </div>
   </div>
 
-  <nav class="flex-1 p-2 overflow-y-auto">
+  <nav bind:this={navEl} class="flex-1 p-2 overflow-y-auto">
     {#each visibleGroups as group, gi (group.labelKey)}
       {#if showLabels}
         <div
@@ -425,7 +436,7 @@
               {#if item.id === 'storage' && storageWarning}
                 <span
                   class="px-1.5 py-0.2 rounded-full text-[11px] font-mono font-bold bg-destructive/15 text-destructive border border-destructive/30 shrink-0"
-                  title="Storage high: {storageUsedPct}%"
+                  title={t('uiText.storageHigh', { pct: storageUsedPct })}
                 >
                   {storageUsedPct}%
                 </span>
@@ -475,7 +486,7 @@
       {#if showLabels}
         <div class="flex-1 text-left min-w-0">
           <div class="font-medium truncate">{auth.user || t('nav.account')}</div>
-          <div class="text-xs text-muted-foreground truncate">{auth.role || '—'}</div>
+          <div class="text-xs text-muted-foreground truncate">{roleLabel(auth.role)}</div>
         </div>
       {/if}
     </button>

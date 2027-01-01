@@ -21,13 +21,12 @@ func TestStat(t *testing.T) {
 }
 
 func TestAnswers(t *testing.T) {
-	before := stat
-	t.Cleanup(func() { stat = before })
+	t.Cleanup(func() { fakeServer(nil) })
 	for _, c := range []struct {
 		err  error
 		down bool
 	}{{nil, false}, {unix.ENOENT, false}, {unix.EACCES, false}, {unix.ENOTDIR, false}, {unix.EIO, true}, {unix.ESTALE, true}, {unix.EHOSTDOWN, true}, {unix.ENOTCONN, true}} {
-		stat = func(string) (Info, error) { return Info{}, c.err }
+		fakeServer(func(string) (Info, error) { return Info{}, c.err })
 		if err := Answers("/mnt/nas", time.Second); (err != nil) != c.down {
 			t.Errorf("%v: %v", c.err, err)
 		}
@@ -35,10 +34,9 @@ func TestAnswers(t *testing.T) {
 }
 
 func TestAnswersWithTheServerOff(t *testing.T) {
-	before := stat
-	t.Cleanup(func() { stat = before })
+	t.Cleanup(func() { fakeServer(nil) })
 	back := make(chan struct{})
-	stat = func(string) (Info, error) { <-back; return Info{}, nil }
+	fakeServer(func(string) (Info, error) { <-back; return Info{}, nil })
 	if err := Answers("/mnt/off/", 20*time.Millisecond); !errors.Is(err, ErrNoAnswer) {
 		t.Errorf("got %v", err)
 	}
@@ -50,13 +48,13 @@ func TestAnswersWithTheServerOff(t *testing.T) {
 	}
 
 	// A server that failed last time is not waited for so long again.
-	stat = func(string) (Info, error) { return Info{}, unix.EHOSTDOWN }
+	fakeServer(func(string) (Info, error) { return Info{}, unix.EHOSTDOWN })
 	if err := Answers("/mnt/off", time.Minute); !errors.Is(err, unix.EHOSTDOWN) {
 		t.Errorf("got %v", err)
 	}
 	hang := make(chan struct{})
 	t.Cleanup(func() { close(hang) })
-	stat = func(string) (Info, error) { <-hang; return Info{}, nil }
+	fakeServer(func(string) (Info, error) { <-hang; return Info{}, nil })
 	start := time.Now()
 	if err := Answers("/mnt/off", time.Minute); !errors.Is(err, ErrNoAnswer) || time.Since(start) > 10*time.Second {
 		t.Errorf("got %v after %s", err, time.Since(start))

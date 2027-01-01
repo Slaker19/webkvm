@@ -15,6 +15,7 @@
   import Icon from '$lib/components/Icon.svelte';
   import PveFolderBrowser from '$lib/components/PveFolderBrowser.svelte';
   import { formatBytes } from '$lib/utils/format.js';
+  import { defaultNetwork } from '$lib/utils/networkLabel.js';
   import PreflightChecks from './PreflightChecks.svelte';
   import ImportReport from './ImportReport.svelte';
 
@@ -187,7 +188,7 @@
     if (!destNetwork && networks.length > 0) {
       destNetwork = networks.some((n) => n.name === 'default')
         ? 'default'
-        : networks[0]?.name || '';
+        : defaultNetwork(networks);
     }
   });
 
@@ -293,7 +294,7 @@
     if (!destNetwork && networks.length > 0) {
       destNetwork = networks.some((n) => n.name === 'default')
         ? 'default'
-        : networks[0]?.name || '';
+        : defaultNetwork(networks);
     }
   }
 

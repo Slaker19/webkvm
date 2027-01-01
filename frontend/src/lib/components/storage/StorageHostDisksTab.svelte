@@ -1,4 +1,5 @@
 <script>
+  import { zimaOS } from '$lib/platform.js';
   import EmptyState from '$lib/components/EmptyState.svelte';
   import Spinner from '$lib/components/Spinner.svelte';
   import Icon from '$lib/components/Icon.svelte';
@@ -6,7 +7,7 @@
   import { toast } from '$lib/components/ui/toast';
   import { auth, api } from '$lib/stores/auth.svelte.js';
   import { upsertTask, finishTask } from '$lib/stores/tasks.svelte.js';
-  import { t, htmlVar } from '$lib/i18n.svelte.js';
+  import { t, tHtml, htmlVar } from '$lib/i18n.svelte.js';
   import CreateRaidDialog from './CreateRaidDialog.svelte';
   import InitDiskDialog from './InitDiskDialog.svelte';
 
@@ -175,7 +176,7 @@
     <div>
       <h3 class="text-sm font-bold text-foreground">{t('storage.hostDisksTitle')}</h3>
       <p class="text-xs text-muted-foreground">
-        {@html t('storage.hostDisksDesc', {
+        {@html tHtml('storage.hostDisksDesc', {
           code: htmlVar('<code class="text-foreground font-mono">/mnt/[nombre]</code>'),
         })}
       </p>
@@ -192,7 +193,7 @@
         <Icon name="refresh" size={13} class={hostDisksLoading ? 'animate-spin mr-1' : 'mr-1'} />
         {t('common.refresh')}
       </Button>
-      {#if auth.isAdmin()}
+      {#if !zimaOS && auth.isAdmin()}
         <Button
           variant="outline"
           size="sm"
@@ -274,7 +275,7 @@
                 >
               </div>
               <div class="flex items-center gap-1">
-                <span>Sync:</span>
+                <span>{t('uiText.sync')}:</span>
                 <span
                   class="font-mono font-medium {arr.sync_action === 'idle'
                     ? 'text-muted-foreground'
@@ -297,7 +298,7 @@
               </div>
             {/if}
 
-            {#if auth.isAdmin()}
+            {#if !zimaOS && auth.isAdmin()}
               <div
                 class="pt-2 border-t border-border/50 flex items-center justify-end gap-2 flex-wrap"
               >
@@ -434,7 +435,7 @@
                             : disk.smart.temperature_c >= 45
                               ? 'text-warning font-semibold'
                               : 'text-muted-foreground'}"
-                          title="Temperatura"
+                          title={t('storage.diskTemperature')}
                         >
                           {disk.smart.temperature_c}°C
                         </span>
@@ -442,9 +443,9 @@
                       {#if disk.smart.wear_percentage >= 0}
                         <span
                           class="text-[10px] font-mono text-muted-foreground"
-                          title="Desgaste acumulado SSD"
+                          title={t('storage.ssdWear')}
                         >
-                          {disk.smart.wear_percentage}% uso
+                          {t('storage.ssdWearPct', { pct: disk.smart.wear_percentage })}
                         </span>
                       {/if}
                     </div>
@@ -493,7 +494,7 @@
                           SMART
                         </Button>
                       {/if}
-                      {#if auth.isAdmin()}
+                      {#if !zimaOS && auth.isAdmin()}
                         <Button
                           size="xs"
                           variant="outline"
@@ -532,7 +533,7 @@
                           SMART
                         </Button>
                       {/if}
-                      {#if auth.isAdmin() && !disk.is_system && (disk.mountpoints?.length || disk.children?.some((c) => c.mountpoints?.length))}
+                      {#if !zimaOS && auth.isAdmin() && !disk.is_system && (disk.mountpoints?.length || disk.children?.some((c) => c.mountpoints?.length))}
                         <Button
                           size="xs"
                           variant="outline"

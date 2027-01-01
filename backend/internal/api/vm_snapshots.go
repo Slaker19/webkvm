@@ -253,7 +253,7 @@ func (h *Handler) RevertSnapshot(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if isDiskOnlySnapshotRevertErr(err) {
-			jsonErr(w, http.StatusConflict, "cannot revert a disk-only snapshot directly; only full (disk+memory) snapshots can be reverted")
+			jsonErr(w, http.StatusConflict, "this host's libvirt is too old to revert to a snapshot made while the VM was running; it needs libvirt 9.9 or later")
 			return
 		}
 		h.vmActionErr(w, err, nil)

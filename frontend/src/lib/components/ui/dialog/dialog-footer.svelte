@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '$lib/i18n.svelte.js';
   import { cn, type WithElementRef } from '$lib/utils.js';
   import type { HTMLAttributes } from 'svelte/elements';
   import { Dialog as DialogPrimitive } from 'bits-ui';
@@ -28,7 +29,7 @@
   {#if showCloseButton}
     <DialogPrimitive.Close>
       {#snippet child({ props })}
-        <Button variant="outline" {...props}>Close</Button>
+        <Button variant="outline" {...props}>{t('common.close')}</Button>
       {/snippet}
     </DialogPrimitive.Close>
   {/if}

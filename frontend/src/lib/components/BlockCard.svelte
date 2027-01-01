@@ -6,6 +6,7 @@
    * connections inside (VNC iframe, serial WebSocket) stay alive.
    */
   import { layout, toggleCollapsed } from '$lib/stores/vmLayout.svelte.js';
+  import { t } from '$lib/i18n.svelte.js';
   import { ChevronDown, ChevronRight } from '@lucide/svelte';
 
   let { bid, title, headerActions, children } = $props();
@@ -25,7 +26,8 @@
       <button
         type="button"
         class="p-1 rounded hover:bg-muted text-muted-foreground hover:text-foreground shrink-0"
-        title={collapsed ? 'Maximizar' : 'Minimizar'}
+        title={collapsed ? t('common.expand') : t('common.collapse')}
+        aria-expanded={!collapsed}
         onclick={() => toggleCollapsed(bid)}
       >
         {#if collapsed}<ChevronRight class="w-4 h-4" />{:else}<ChevronDown class="w-4 h-4" />{/if}

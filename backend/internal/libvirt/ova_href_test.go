@@ -34,11 +34,11 @@ func TestRewriteOVFDisks_RejectsBackingFile(t *testing.T) {
 
 // An OVF must not be able to reference a file that already sits in the pool
 // (another VM's disk) via a plain or foreign-namespace href.
-func TestOVFToLibvirtXML_RejectsForeignDiskHref(t *testing.T) {
+func TestOVFMachine_RejectsForeignDiskHref(t *testing.T) {
 	ovf := `<Envelope xmlns:ovf="http://schemas.dmtf.org/ovf/envelope/1"><References>
 <File ovf:id="f1" href="victim.qcow2"/></References>
 <VirtualSystem><Name>x</Name></VirtualSystem></Envelope>`
-	if _, err := ovfToLibvirtXML(ovf, "/pool", map[string]bool{"mine.qcow2": true}); err == nil {
+	if _, _, err := ovfMachine(ovf, map[string]bool{"mine.qcow2": true}); err == nil {
 		t.Fatal("foreign disk href accepted")
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"webkvm/internal/backupstore"
+	"webkvm/internal/libvirt"
 	"webkvm/internal/models"
 )
 
@@ -24,7 +25,7 @@ import (
 var (
 	// ErrDomainNotRunning is returned when an operation (e.g. serial
 	// console) requires the instance to be running.
-	ErrDomainNotRunning = errors.New("the VM must be running to use the console")
+	ErrDomainNotRunning = errors.New("the VM is not running")
 	// ErrIOMMUDisabled is returned when the host cannot use PCI passthrough.
 	ErrIOMMUDisabled = errors.New("PCI passthrough requires IOMMU to be enabled on the host")
 	// ErrNoSerialDevice is returned when the instance has no serial or
@@ -43,10 +44,14 @@ var (
 	ErrDomainAlreadyRunning = errors.New("the VM is already running")
 	// ErrDomainMustBeStoppedToRename is returned when a rename targets a
 	// VM that is still running (libvirt only renames inactive domains).
-	ErrDomainMustBeStoppedToRename = errors.New("the VM must be stopped to rename it")
+	ErrDomainMustBeStoppedToRename = errors.New("the instance must be stopped to rename it")
 	ErrSPICEUnavailable            = errors.New("SPICE is unavailable on the target host; choose VNC or no graphics")
 	// ErrExistingDiskInUse is returned when attaching a disk already used by another VM.
 	ErrExistingDiskInUse = errors.New("the selected disk is in use by another VM")
+	// ErrCDROMLocked is returned when the guest does not let go of the disc.
+	ErrCDROMLocked = libvirt.ErrCDROMLocked
+	// ErrCDROMNeedsShutdown is returned when removing a CD drive from a running VM.
+	ErrCDROMNeedsShutdown = errors.New("a CD drive cannot be removed while the VM is running: eject the ISO instead, or shut the VM down first")
 	// ErrDeviceStillAttached is returned when a live device detach was accepted
 	// by the hypervisor but the device remained in the running domain's live XML,
 	// leaving the persistent configuration unchanged.
@@ -112,7 +117,8 @@ var (
 	// ErrNotFound is returned when an instance does not exist on any
 	// backend. Handlers map it to a generic 404 instead of echoing the
 	// hypervisor's internal error (SEG-6).
-	ErrNotFound = errors.New("instance not found")
+	ErrNotFound      = errors.New("instance not found")
+	ErrImageNotFound = errors.New("image not found")
 
 	// ErrForbidden is returned when a request asks for something the caller's
 	// role does not allow (privileged containers, non-default profiles...).
@@ -161,9 +167,11 @@ var (
 	// already hosts the instance. Handlers map it to 400/409.
 	ErrSameMember = errors.New("the instance already runs on that cluster member")
 	// ErrInvalidInput is returned when caller-supplied parameters fail validation.
-	ErrInvalidInput = errors.New("invalid input")
+	ErrInvalidInput = libvirt.ErrInvalidInput
 	// ErrDeviceNotFound is returned when a requested device does not exist on the instance.
-	ErrDeviceNotFound = errors.New("device not found")
+	ErrDeviceNotFound = libvirt.ErrDeviceNotFound
+	// ErrConflict is returned when the change clashes with another device or instance.
+	ErrConflict = errors.New("conflict")
 	// ErrDeviceAlreadyExists is returned when attaching a named device whose name is already taken.
 	ErrDeviceAlreadyExists = errors.New("device already exists")
 )
@@ -351,6 +359,12 @@ type ConsoleStream interface {
 	Send(b []byte) (int, error)
 	Finish() error
 	Free()
+}
+
+// ConsoleResizer is the ConsoleStream of a shell with a window size. A serial
+// port has none.
+type ConsoleResizer interface {
+	Resize(cols, rows int) error
 }
 
 // Capabilities reports which features the active backend supports. A

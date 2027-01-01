@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -198,6 +199,9 @@ func (c *Combined) HasContainerBackend() bool { return c.secondary != nil }
 // an LXD image (or an explicit container type) — a container has no
 // owner to route by yet. Without a secondary it is a clean 501.
 func (c *Combined) CreateDomain(req models.CreateVMRequest) (models.VM, error) {
+	if c.secondary != nil && (req.Image != "" || req.Type == "container") {
+		req.Network = c.containerNetwork(req.Network)
+	}
 	if req.Image != "" || req.Type == "container" {
 		if c.secondary == nil {
 			return models.VM{}, ErrNotImplemented
@@ -209,6 +213,31 @@ func (c *Combined) CreateDomain(req models.CreateVMRequest) (models.VM, error) {
 		return vm, err
 	}
 	return c.Backend.CreateDomain(req)
+}
+
+// containerNetwork gives the bridge behind a libvirt network. Incus knows
+// nothing of the name libvirt has for it ("default"), only of its bridge
+// ("virbr0"), and the network list shows both kinds together. A network that
+// Incus has under the same name wins.
+func (c *Combined) containerNetwork(name string) string {
+	if name == "" {
+		return name
+	}
+	nets, err := c.Backend.ListNetworks()
+	if err != nil {
+		return name
+	}
+	i := slices.IndexFunc(nets, func(n models.Network) bool {
+		return n.Name == name && n.Backend == "libvirt" && n.Bridge != ""
+	})
+	if i < 0 || nets[i].Bridge == name {
+		return name
+	}
+	if own, err := c.secondary.ListNetworks(); err == nil &&
+		slices.ContainsFunc(own, func(n models.Network) bool { return n.Name == name }) {
+		return name
+	}
+	return nets[i].Bridge
 }
 
 func (c *Combined) DomainExists(name string) (bool, error) {
@@ -229,7 +258,11 @@ func (c *Combined) UpdateDomain(id string, req models.UpdateVMRequest) (models.V
 }
 func (c *Combined) DeleteDomain(id string) error { return c.route(id).DeleteDomain(id) }
 func (c *Combined) CloneDomain(id string, req models.CloneVMRequest) (models.VM, error) {
-	return c.route(id).CloneDomain(id, req)
+	b := c.route(id)
+	if c.secondary != nil && b == c.secondary {
+		req.Network = c.containerNetwork(req.Network)
+	}
+	return b.CloneDomain(id, req)
 }
 func (c *Combined) StartDomain(id string) error    { return c.route(id).StartDomain(id) }
 func (c *Combined) ShutdownDomain(id string) error { return c.route(id).ShutdownDomain(id) }
@@ -276,7 +309,11 @@ func (c *Combined) RunCloudInitReprovision(id string) error {
 	return c.route(id).RunCloudInitReprovision(id)
 }
 func (c *Combined) AttachNetworkIface(id string, req models.AttachNetRequest) error {
-	return c.route(id).AttachNetworkIface(id, req)
+	b := c.route(id)
+	if c.secondary != nil && b == c.secondary {
+		req.Network = c.containerNetwork(req.Network)
+	}
+	return b.AttachNetworkIface(id, req)
 }
 func (c *Combined) DetachNetworkIface(id, mac string) error {
 	return c.route(id).DetachNetworkIface(id, mac)
@@ -285,7 +322,12 @@ func (c *Combined) DetachNetworkIfaceConfigOnly(id, mac string) error {
 	return c.route(id).DetachNetworkIfaceConfigOnly(id, mac)
 }
 func (c *Combined) UpdateNetworkIface(id, oldMAC string, req models.UpdateNetIfaceRequest) error {
-	return c.route(id).UpdateNetworkIface(id, oldMAC, req)
+	b := c.route(id)
+	if c.secondary != nil && b == c.secondary && req.Network != nil {
+		name := c.containerNetwork(*req.Network)
+		req.Network = &name
+	}
+	return b.UpdateNetworkIface(id, oldMAC, req)
 }
 func (c *Combined) AttachUSBDevice(id, vendorID, productID string) error {
 	return c.route(id).AttachUSBDevice(id, vendorID, productID)
@@ -755,6 +797,7 @@ func (c *Combined) ImportDomain(tarPath, newName, poolName string, opts ImportOp
 		if !opts.Admin && !opts.GeneratedConfig {
 			return "", "", nil, fmt.Errorf("%w: importing a native container backup requires an administrator", ErrForbidden)
 		}
+		opts.Network = c.containerNetwork(opts.Network)
 		return c.secondary.ImportDomain(tarPath, newName, poolName, opts)
 	}
 	return c.Backend.ImportDomain(tarPath, newName, poolName, opts)

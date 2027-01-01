@@ -4,7 +4,7 @@
   import EmptyState from '$lib/components/EmptyState.svelte';
   import Icon from '$lib/components/Icon.svelte';
   import { Button } from '$lib/components/ui/button';
-  import { networkLabelFor } from '$lib/utils/networkLabel.js';
+  import { defaultNetwork, networkLabelFor } from '$lib/utils/networkLabel.js';
 
   let {
     vm = {},
@@ -26,7 +26,7 @@
       size="xs"
       variant="outline"
       onclick={() => {
-        aNetNetwork = vmNetworks[0]?.name || 'default';
+        aNetNetwork = defaultNetwork(vmNetworks, { allowIncus: isContainerVm }) || 'default';
         aNetModel = isContainerVm ? 'incus' : 'virtio';
         showAddNet = true;
       }}>+ {t('vmDetail.addInterface')}</Button
@@ -75,7 +75,7 @@
             {/if}
           </div>
           <div class="flex items-center gap-1.5 shrink-0">
-            {#if vm?.state === 'running'}
+            {#if !isContainerVm && vm?.state === 'running'}
               <button
                 onclick={() => toggleLinkState?.(iface)}
                 disabled={actionLoading === 'netlink'}

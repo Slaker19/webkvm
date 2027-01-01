@@ -200,6 +200,10 @@ func (h *Handler) CreatePool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	isContainerPool := req.Purpose == compute.PoolPurposeContainer || req.Purpose == "lxc" || strings.HasPrefix(req.Type, "incus-") || req.Type == "container"
+	if !isContainerPool && req.Type != "" && req.Type != "dir" && req.Type != "netfs" && req.Type != "iscsi" {
+		jsonErr(w, http.StatusBadRequest, "unsupported storage pool type")
+		return
+	}
 	// Fail closed: without the Incus secondary this used to create a
 	// libvirt dir pool labelled "container", which the wizard then offered
 	// as a real container pool (and the create fell through to KVM).
@@ -419,7 +423,7 @@ func (h *Handler) UpdatePool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		jsonErr(w, http.StatusInternalServerError, err.Error())
+		writeDeviceError(w, err)
 		return
 	}
 	details := map[string]any{"reauth": req.CifsNeedsReauth || req.ChapNeedsReauth}

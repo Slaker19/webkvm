@@ -1,4 +1,5 @@
 <script>
+  import { auth } from '$lib/stores/auth.svelte.js';
   import { t } from '$lib/i18n.svelte.js';
   import BlockCard from '$lib/components/BlockCard.svelte';
   import EmptyState from '$lib/components/EmptyState.svelte';
@@ -23,9 +24,11 @@
 </script>
 
 <BlockCard bid="disks" title={t('vmDetail.disks')}>
-  <div class="flex items-center justify-between mb-3">
-    <Button size="xs" variant="outline" onclick={onAddDisk}>+ {t('vmDetail.addDisk')}</Button>
-  </div>
+  {#if !isContainerVm || auth.isAdmin()}<div class="flex items-center justify-between mb-3">
+      <Button size="xs" variant="outline" onclick={onAddDisk}
+        >+ {isContainerVm ? t('vmDetail.mountDirectory') : t('vmDetail.addDisk')}</Button
+      >
+    </div>{/if}
   {#if !vm?.disks || vm.disks.length === 0}
     <EmptyState compact icon="hardDrive" title={t('vmDetail.noDisks')} />
   {:else}
@@ -82,7 +85,7 @@
                 >{t('vmDetail.resize')}</button
               >
             {/if}
-            {#if !isContainerVm}
+            {#if !isContainerVm && vm.state === 'shutoff' && disk.source}
               <button
                 onclick={() => onChangeBus?.(disk)}
                 class="text-xs text-accent hover:text-accent-hover px-2 py-1 rounded hover:bg-muted"

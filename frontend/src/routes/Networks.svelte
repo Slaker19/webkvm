@@ -1,9 +1,10 @@
 <script>
+  import { zimaOS } from '$lib/platform.js';
   import PageHeader from '$lib/components/PageHeader.svelte';
   import Alert from '$lib/components/Alert.svelte';
   import EmptyState from '$lib/components/EmptyState.svelte';
   import Spinner from '$lib/components/Spinner.svelte';
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { api, auth } from '$lib/stores/auth.svelte.js';
   import { upsertTask, finishTask } from '$lib/stores/tasks.svelte.js';
   import { toast, dismiss } from '$lib/components/ui/toast';
@@ -16,6 +17,7 @@
   import StatCard from '$lib/components/StatCard.svelte';
   import SearchInput from '$lib/components/SearchInput.svelte';
   import { t } from '../lib/i18n.svelte.js';
+  import { freeSubnet } from '$lib/utils/networkLabel.js';
 
   let networks = $state([]);
   let searchQuery = $state('');
@@ -118,10 +120,16 @@
       .catch(() => {}); // non-fatal: the create form just keeps its plain default
   });
 
+  // The proposed range follows the CIDR until the user writes another one.
+  let proposed = { start: '', end: '' };
   $effect(() => {
     if (preview && dhcp) {
-      if (!dhcpStart) dhcpStart = preview.dhcpStart;
-      if (!dhcpEnd) dhcpEnd = preview.dhcpEnd;
+      const { dhcpStart: start, dhcpEnd: end } = preview;
+      untrack(() => {
+        if (!dhcpStart || dhcpStart === proposed.start) dhcpStart = start;
+        if (!dhcpEnd || dhcpEnd === proposed.end) dhcpEnd = end;
+        proposed = { start, end };
+      });
     }
   });
 
@@ -239,11 +247,11 @@
       dhcp = false;
     } else if (mode === 'isolated') {
       kind = 'isolated';
-      if (!cidr) cidr = '192.168.100.0/24';
+      if (!cidr) cidr = freeSubnet(networks, (i) => `192.168.${100 + i}.0/24`);
       dhcp = true;
     } else if (mode === 'nat') {
       kind = 'nat';
-      if (!cidr) cidr = '10.20.0.0/24';
+      if (!cidr) cidr = freeSubnet(networks, (i) => `10.${20 + i}.0.0/24`);
       dhcp = true;
     } else if (mode === 'direct') {
       kind = 'direct';
@@ -257,7 +265,9 @@
   }
 
   function startEdit(net) {
+    proposed = { start: '', end: '' };
     editingNet = net.name;
+    backend = net.backend || 'linux';
     kind = net.kind || 'isolated';
     cidr = net.cidr || '';
     if (kind === 'direct') {
@@ -524,37 +534,42 @@
     if (!name || !name.trim()) {
       const msg = t('networks.nameRequired');
       error = msg;
-      toast.error(msg, { duration: 0 });
+      toast.error(msg);
       return;
     }
     if (kind === 'direct' && !directInterface) {
       const msg = t('networks.selectInterfaceError');
       error = msg;
-      toast.error(msg, { duration: 0 });
+      toast.error(msg);
       return;
     }
     if (mode === 'isolated' && (!cidr || !cidr.trim())) {
       const msg = t('networks.cidrPrefixError');
       error = msg;
-      toast.error(msg, { duration: 0 });
+      toast.error(msg);
+      return;
+    }
+    if (!/^[A-Za-z0-9_.-]{1,15}$/.test(name.trim())) {
+      error = t('networks.nameInvalid');
+      toast.error(error);
       return;
     }
     if (kind === 'nat' && (!cidr || !cidr.trim())) {
       const msg = t('networks.cidrPrefixError');
       error = msg;
-      toast.error(msg, { duration: 0 });
+      toast.error(msg);
       return;
     }
     if (kind !== 'direct' && cidr && cidr.trim() && !cidr.includes('/')) {
       const msg = t('networks.cidrPrefixError');
       error = msg;
-      toast.error(msg, { duration: 0 });
+      toast.error(msg);
       return;
     }
     if (kind === 'direct' && cidr && cidr.trim() && !cidr.includes('/')) {
       const msg = t('networks.cidrPrefixError');
       error = msg;
-      toast.error(msg, { duration: 0 });
+      toast.error(msg);
       return;
     }
     error = '';
@@ -586,8 +601,8 @@
         payload.dhcp_end = dhcpEnd || preview?.dhcpEnd || '';
         payload.reservations = cleanReservations();
       }
-      if (dnsList.length > 0) payload.dns = dnsList;
-      if (Number(mtu)) payload.mtu = Number(mtu);
+      if (backend !== 'incus' && dnsList.length > 0) payload.dns = dnsList;
+      if (backend !== 'incus' && Number(mtu)) payload.mtu = Number(mtu);
     } else {
       const dnsList = dnsText ? parseDNSList(dnsText) : [dns1.trim(), dns2.trim()].filter(Boolean);
       payload = {
@@ -604,9 +619,9 @@
         payload.dhcp_start = dhcpStart || preview?.dhcpStart || '';
         payload.dhcp_end = dhcpEnd || preview?.dhcpEnd || '';
       }
-      if (dnsList.length > 0) payload.dns = dnsList;
-      if (Number(mtu)) payload.mtu = Number(mtu);
-      if (payload.dhcp) payload.reservations = cleanReservations();
+      if (backend !== 'incus' && dnsList.length > 0) payload.dns = dnsList;
+      if (backend !== 'incus' && Number(mtu)) payload.mtu = Number(mtu);
+      if (backend !== 'incus' && payload.dhcp) payload.reservations = cleanReservations();
     }
     const taskId = 'net-create:' + name.trim();
     upsertTask({
@@ -631,7 +646,7 @@
       finishTask(taskId, 'error', e.message || t('networks.networkCreateError'), 30);
       console.error('[Networks] create failed', { payload, error: e });
       error = e.message;
-      toast.error(e.message, { duration: 0 });
+      toast.error(e.message);
     } finally {
       saving = false;
     }
@@ -641,30 +656,29 @@
     if (!editingNet) return;
     error = '';
     saving = true;
-    const dnsList = [dns1.trim(), dns2.trim()].filter(Boolean);
-    const payload = { dhcp, autostart, vlan_aware: vlanAware };
-    if (kind === 'direct') {
-      if (gateway !== undefined) payload.gateway = gateway.trim();
-      payload.dns = dnsList;
-    } else {
-      if (gateway !== undefined) payload.gateway = gateway.trim();
-      if (dhcp) {
-        payload.dhcp_start = dhcpStart || preview?.dhcpStart || '';
-        payload.dhcp_end = dhcpEnd || preview?.dhcpEnd || '';
-      }
-      payload.dns = dnsText ? parseDNSList(dnsText) : dnsList;
-      // Always send the (possibly empty) set so clearing reservations is
-      // possible; the backend replaces the whole list.
-      payload.reservations = dhcp ? cleanReservations() : [];
+    const payload = { dhcp };
+    if (kind !== 'direct' && dhcp) {
+      payload.dhcp_start = dhcpStart || preview?.dhcpStart || '';
+      payload.dhcp_end = dhcpEnd || preview?.dhcpEnd || '';
     }
-    payload.mtu = Number(mtu) || 0;
+    if (backend !== 'incus') {
+      payload.autostart = autostart;
+      payload.vlan_aware = vlanAware;
+      payload.mtu = Number(mtu) || 0;
+      if (gateway !== undefined) payload.gateway = gateway.trim();
+      payload.dns =
+        kind !== 'direct' && dnsText
+          ? parseDNSList(dnsText)
+          : [dns1.trim(), dns2.trim()].filter(Boolean);
+      if (kind !== 'direct') payload.reservations = dhcp ? cleanReservations() : [];
+    }
     try {
       await api.updateNetwork(editingNet, payload);
       resetForm();
       toast.success(t('networks.networkUpdated'));
       await load();
     } catch (e) {
-      toast.error(e.message, { duration: 0 });
+      toast.error(e.message);
     } finally {
       saving = false;
     }
@@ -808,7 +822,7 @@
               >{t('networks.backendLabel')}</label
             >
             <select id="net-backend" bind:value={backend} onchange={onBackendChange} class="input">
-              <option value="linux">{t('networks.backendLinux')}</option>
+              {#if !zimaOS}<option value="linux">{t('networks.backendLinux')}</option>{/if}
               <option value="libvirt">{t('networks.backendLibvirt')}</option>
               <option value="incus">{t('networks.backendIncus')}</option>
             </select>
@@ -826,11 +840,11 @@
               <option value="l2">{t('networks.modeL2')}</option>
               <option value="isolated">{t('networks.modeL3Isolated')}</option>
               <option value="nat">{t('networks.modeL3Nat')}</option>
-              <option value="direct"
-                >{backend === 'incus'
-                  ? t('networks.modeMacvlan')
-                  : t('networks.modeDirect')}</option
-              >
+              {#if !zimaOS || backend === 'incus'}<option value="direct"
+                  >{backend === 'incus'
+                    ? t('networks.modeMacvlan')
+                    : t('networks.modeDirect')}</option
+                >{/if}
             </select>
           </div>
         </div>
@@ -1023,7 +1037,7 @@
                     class="inline-flex items-center gap-1 px-2 py-0.5 rounded font-mono text-[11px] bg-accent/10 text-accent border border-accent/20"
                   >
                     <Icon name="link" size={11} />
-                    {directInterface} (primary)
+                    {directInterface} ({t('uiText.primary')})
                   </span>
                 {/if}
                 {#each curSlaves as sl (sl)}
@@ -1191,115 +1205,117 @@
               />
             </div>
           </div>
-          <div>
-            <label for="net-dns" class="block text-sm font-medium mb-1.5">
-              {t('networks.dnsForwarders')}
-              <span class="text-xs text-muted-foreground ml-1">{t('networks.dnsOptional')}</span>
-            </label>
-            <Input id="net-dns" bind:value={dnsText} placeholder="1.1.1.1, 8.8.8.8" />
-            <p class="text-xs text-muted-foreground mt-1">{t('networks.dnsHelp')}</p>
-          </div>
-
-          <div class="pt-2 border-t border-border">
-            <div class="flex items-start justify-between gap-3 mb-2">
-              <div>
-                <span class="text-sm font-medium">{t('networks.reservationsTitle')}</span>
-                <p class="text-xs text-muted-foreground">{t('networks.reservationsDesc')}</p>
-              </div>
-              <Button size="sm" variant="outline" type="button" onclick={addReservation}>
-                {t('networks.addReservation')}
-              </Button>
+          {#if backend !== 'incus'}<div>
+              <label for="net-dns" class="block text-sm font-medium mb-1.5">
+                {t('networks.dnsForwarders')}
+                <span class="text-xs text-muted-foreground ml-1">{t('networks.dnsOptional')}</span>
+              </label>
+              <Input id="net-dns" bind:value={dnsText} placeholder="1.1.1.1, 8.8.8.8" />
+              <p class="text-xs text-muted-foreground mt-1">{t('networks.dnsHelp')}</p>
             </div>
-            {#if reservations.length === 0}
-              <EmptyState compact icon="network" title={t('networks.noReservations')} />
-            {:else}
-              <div class="space-y-2">
-                {#each reservations as r, i (i)}
-                  <div class="grid grid-cols-1 sm:grid-cols-[1fr_1fr_1fr_auto] gap-2 items-end">
-                    <div>
-                      <label class="block text-[11px] text-muted-foreground mb-1" for="res-mac-{i}"
-                        >{t('networks.resMac')}</label
-                      >
-                      <Input
-                        id="res-mac-{i}"
-                        bind:value={r.mac}
-                        placeholder="52:54:00:aa:bb:cc"
-                        class="font-mono"
-                      />
-                    </div>
-                    <div>
-                      <label class="block text-[11px] text-muted-foreground mb-1" for="res-ip-{i}"
-                        >{t('networks.resIp')}</label
-                      >
-                      <Input
-                        id="res-ip-{i}"
-                        bind:value={r.ip}
-                        placeholder={preview?.dhcpStart || '192.168.100.50'}
-                        class="tnum"
-                      />
-                    </div>
-                    <div>
-                      <label class="block text-[11px] text-muted-foreground mb-1" for="res-name-{i}"
-                        >{t('networks.resName')}</label
-                      >
-                      <Input
-                        id="res-name-{i}"
-                        bind:value={r.name}
-                        placeholder={t('networks.resNameOptional')}
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      onclick={() => removeReservation(i)}
-                      class="text-muted-foreground hover:text-destructive transition-colors p-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 rounded"
-                      title={t('common.delete')}
-                      aria-label={t('common.delete')}
-                    >
-                      <Icon name="trash" size={14} />
-                    </button>
-                  </div>
-                {/each}
+
+            <div class="pt-2 border-t border-border">
+              <div class="flex items-start justify-between gap-3 mb-2">
+                <div>
+                  <span class="text-sm font-medium">{t('networks.reservationsTitle')}</span>
+                  <p class="text-xs text-muted-foreground">{t('networks.reservationsDesc')}</p>
+                </div>
+                <Button size="sm" variant="outline" type="button" onclick={addReservation}>
+                  {t('networks.addReservation')}
+                </Button>
               </div>
-            {/if}
-          </div>
+              {#if reservations.length === 0}
+                <EmptyState compact icon="network" title={t('networks.noReservations')} />
+              {:else}
+                <div class="space-y-2">
+                  {#each reservations as r, i (i)}
+                    <div class="grid grid-cols-1 sm:grid-cols-[1fr_1fr_1fr_auto] gap-2 items-end">
+                      <div>
+                        <label
+                          class="block text-[11px] text-muted-foreground mb-1"
+                          for="res-mac-{i}">{t('networks.resMac')}</label
+                        >
+                        <Input
+                          id="res-mac-{i}"
+                          bind:value={r.mac}
+                          placeholder="52:54:00:aa:bb:cc"
+                          class="font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label class="block text-[11px] text-muted-foreground mb-1" for="res-ip-{i}"
+                          >{t('networks.resIp')}</label
+                        >
+                        <Input
+                          id="res-ip-{i}"
+                          bind:value={r.ip}
+                          placeholder={preview?.dhcpStart || '192.168.100.50'}
+                          class="tnum"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          class="block text-[11px] text-muted-foreground mb-1"
+                          for="res-name-{i}">{t('networks.resName')}</label
+                        >
+                        <Input
+                          id="res-name-{i}"
+                          bind:value={r.name}
+                          placeholder={t('networks.resNameOptional')}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onclick={() => removeReservation(i)}
+                        class="text-muted-foreground hover:text-destructive transition-colors p-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 rounded"
+                        title={t('common.delete')}
+                        aria-label={t('common.delete')}
+                      >
+                        <Icon name="trash" size={14} />
+                      </button>
+                    </div>
+                  {/each}
+                </div>
+              {/if}
+            </div>{/if}
         {/if}
       {/if}
 
-      <div>
-        <label for="net-mtu" class="block text-sm font-medium mb-1.5">
-          {t('networks.mtu')}
-          <span class="text-xs text-muted-foreground ml-1">{t('networks.mtuOptional')}</span>
-        </label>
-        <Input
-          id="net-mtu"
-          type="number"
-          min="576"
-          max="9216"
-          bind:value={mtu}
-          placeholder="1500"
-          class="tnum"
-        />
-        <p class="text-xs text-muted-foreground mt-1">{t('networks.mtuHelp')}</p>
-      </div>
+      {#if backend !== 'incus'}<div>
+          <label for="net-mtu" class="block text-sm font-medium mb-1.5">
+            {t('networks.mtu')}
+            <span class="text-xs text-muted-foreground ml-1">{t('networks.mtuOptional')}</span>
+          </label>
+          <Input
+            id="net-mtu"
+            type="number"
+            min="576"
+            max="9216"
+            bind:value={mtu}
+            placeholder="1500"
+            class="tnum"
+          />
+          <p class="text-xs text-muted-foreground mt-1">{t('networks.mtuHelp')}</p>
+        </div>
 
-      <div class="flex items-center gap-2 pt-2 border-t border-border">
-        <input
-          id="net-autostart"
-          type="checkbox"
-          bind:checked={() => autostart && !takesHostAddress, (v) => (autostart = v)}
-          disabled={takesHostAddress}
-          aria-describedby={takesHostAddress ? 'net-autostart-help' : undefined}
-          class="w-4 h-4 rounded border-border bg-background text-accent focus:ring-accent"
-        />
-        <label for="net-autostart" class="text-sm select-none cursor-pointer"
-          >{t('networks.startOnBoot')}</label
-        >
-      </div>
-      {#if takesHostAddress}
-        <p id="net-autostart-help" class="text-xs text-muted-foreground -mt-2">
-          {t('apiErrors.networkNotAtBoot')}
-        </p>
-      {/if}
+        <div class="flex items-center gap-2 pt-2 border-t border-border">
+          <input
+            id="net-autostart"
+            type="checkbox"
+            bind:checked={() => autostart && !takesHostAddress, (v) => (autostart = v)}
+            disabled={takesHostAddress}
+            aria-describedby={takesHostAddress ? 'net-autostart-help' : undefined}
+            class="w-4 h-4 rounded border-border bg-background text-accent focus:ring-accent"
+          />
+          <label for="net-autostart" class="text-sm select-none cursor-pointer"
+            >{t('networks.startOnBoot')}</label
+          >
+        </div>
+        {#if takesHostAddress}
+          <p id="net-autostart-help" class="text-xs text-muted-foreground -mt-2">
+            {t('apiErrors.networkNotAtBoot')}
+          </p>
+        {/if}{/if}
 
       <div class="flex gap-2 pt-1">
         {#if editingNet}
@@ -1506,7 +1522,7 @@
           </div>
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          {#if auth.isAdmin()}
+          {#if !zimaOS && auth.isAdmin()}
             <Button
               size="xs"
               variant="outline"
@@ -1618,7 +1634,7 @@
             <div
               class="pt-2 border-t border-border/50 flex flex-wrap items-center gap-1.5 justify-between"
             >
-              {#if auth.isAdmin()}
+              {#if !zimaOS && auth.isAdmin()}
                 <div class="flex items-center gap-1">
                   <Button
                     size="xs"
@@ -1654,7 +1670,7 @@
                 </div>
               {/if}
 
-              {#if iface.type === 'bond' && auth.isAdmin()}
+              {#if iface.type === 'bond' && !zimaOS && auth.isAdmin()}
                 <div class="flex flex-wrap items-center gap-1.5 ml-auto">
                   {#if iface.master}
                     <span class="text-[11px] text-muted-foreground flex items-center gap-1">
@@ -1681,7 +1697,7 @@
                     <Icon name="check" size={12} class="text-success" />
                     {iface.master}
                   </span>
-                  {#if auth.isAdmin()}
+                  {#if !zimaOS && auth.isAdmin()}
                     <Button
                       size="xs"
                       variant="outline"
@@ -1694,7 +1710,7 @@
                     </Button>
                   {/if}
                 </div>
-              {:else if auth.isAdmin()}
+              {:else if !zimaOS && auth.isAdmin()}
                 <div class="flex flex-wrap items-center gap-1.5 ml-auto">
                   <Button
                     size="xs"
@@ -2175,37 +2191,38 @@
 {/snippet}
 
 {#snippet actionsCell(row)}
+  {@const hostManaged = zimaOS && row.backend !== 'libvirt' && row.backend !== 'incus'}
   <div class="flex items-center justify-end gap-1">
-    {#if row.active}
-      <button
-        onclick={() => toggleNet(row)}
-        disabled={toggling[row.name] || row.protected || row.external}
-        class="p-1.5 rounded-md text-warning hover:bg-warning/10 transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-        aria-label={`${t('networks.stop')} ${row.name}`}
-        title={t('networks.stop')}
-      >
-        {#if toggling[row.name]}
-          <Spinner size="xs" color="text-warning" />
-        {:else}
-          <Icon name="pause" size={16} />
-        {/if}
-      </button>
-    {:else}
-      <button
-        onclick={() => toggleNet(row)}
-        disabled={toggling[row.name] || row.external}
-        class="p-1.5 rounded-md text-success hover:bg-success/10 transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-        aria-label={`${t('networks.start')} ${row.name}`}
-        title={t('networks.start')}
-      >
-        {#if toggling[row.name]}
-          <Spinner size="xs" color="text-success" />
-        {:else}
-          <Icon name="play" size={16} />
-        {/if}
-      </button>
-    {/if}
-    {#if row.kind !== 'direct' && row.dhcp}
+    {#if auth.canMutate() && !hostManaged && row.backend !== 'incus'}{#if row.active}
+        <button
+          onclick={() => toggleNet(row)}
+          disabled={toggling[row.name] || row.protected || row.external}
+          class="p-1.5 rounded-md text-warning hover:bg-warning/10 transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+          aria-label={`${t('networks.stop')} ${row.name}`}
+          title={t('networks.stop')}
+        >
+          {#if toggling[row.name]}
+            <Spinner size="xs" color="text-warning" />
+          {:else}
+            <Icon name="pause" size={16} />
+          {/if}
+        </button>
+      {:else}
+        <button
+          onclick={() => toggleNet(row)}
+          disabled={toggling[row.name] || row.external}
+          class="p-1.5 rounded-md text-success hover:bg-success/10 transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+          aria-label={`${t('networks.start')} ${row.name}`}
+          title={t('networks.start')}
+        >
+          {#if toggling[row.name]}
+            <Spinner size="xs" color="text-success" />
+          {:else}
+            <Icon name="play" size={16} />
+          {/if}
+        </button>
+      {/if}
+    {/if}{#if row.kind !== 'direct' && row.dhcp}
       <button
         onclick={() => viewLeases(row)}
         class="p-1.5 rounded-md text-muted-foreground hover:text-accent hover:bg-muted transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
@@ -2215,37 +2232,37 @@
         <Icon name="users" size={16} />
       </button>
     {/if}
-    <button
-      onclick={() => startEdit(row)}
-      disabled={row.external ||
-        row.type === 'macvlan' ||
-        row.backend === 'libvirt' ||
-        !auth.isAdmin()}
-      class="p-1.5 rounded-md text-muted-foreground hover:text-accent hover:bg-muted transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-muted-foreground disabled:hover:bg-transparent"
-      aria-label={`${t('common.edit')} ${row.name}`}
-      title={!auth.isAdmin()
-        ? t('networks.networkAdminOnly')
-        : row.external
-          ? t('networks.externalTooltip')
-          : row.type === 'macvlan' || row.backend === 'libvirt'
-            ? t('networks.cannotChange')
-            : t('common.edit')}
-    >
-      <Icon name="pencil" size={16} />
-    </button>
-    <button
-      onclick={() => deleteNet(row.name)}
-      disabled={row.protected || !auth.isAdmin()}
-      class="p-1.5 rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-muted-foreground disabled:hover:bg-transparent"
-      aria-label={`${t('common.delete')} ${row.name}`}
-      title={!auth.isAdmin()
-        ? t('networks.networkAdminOnly')
-        : row.protected
-          ? t('networks.managedDeleteTooltip2', { name: row.name })
-          : t('common.delete')}
-    >
-      <Icon name="trash" size={16} />
-    </button>
+    {#if !hostManaged}<button
+        onclick={() => startEdit(row)}
+        disabled={row.external ||
+          row.type === 'macvlan' ||
+          row.backend === 'libvirt' ||
+          !auth.isAdmin()}
+        class="p-1.5 rounded-md text-muted-foreground hover:text-accent hover:bg-muted transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-muted-foreground disabled:hover:bg-transparent"
+        aria-label={`${t('common.edit')} ${row.name}`}
+        title={!auth.isAdmin()
+          ? t('networks.networkAdminOnly')
+          : row.external
+            ? t('networks.externalTooltip')
+            : row.type === 'macvlan' || row.backend === 'libvirt'
+              ? t('networks.cannotChange')
+              : t('common.edit')}
+      >
+        <Icon name="pencil" size={16} />
+      </button>
+      <button
+        onclick={() => deleteNet(row.name)}
+        disabled={row.protected || !auth.isAdmin()}
+        class="p-1.5 rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-muted-foreground disabled:hover:bg-transparent"
+        aria-label={`${t('common.delete')} ${row.name}`}
+        title={!auth.isAdmin()
+          ? t('networks.networkAdminOnly')
+          : row.protected
+            ? t('networks.managedDeleteTooltip2', { name: row.name })
+            : t('common.delete')}
+      >
+        <Icon name="trash" size={16} />
+      </button>{/if}
   </div>
 {/snippet}
 
@@ -2269,7 +2286,7 @@
 {/snippet}
 
 {#snippet leaseActionsCell(row)}
-  {#if viewingLeasesNetwork?.backend !== 'libvirt'}
+  {#if !zimaOS && viewingLeasesNetwork?.backend !== 'libvirt' && viewingLeasesNetwork?.backend !== 'incus'}
     <button
       onclick={() => releaseLease(row)}
       class="p-1.5 rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"

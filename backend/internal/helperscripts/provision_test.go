@@ -1,6 +1,7 @@
 package helperscripts
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -135,4 +136,32 @@ func firstLines(s string, n int) string {
 		parts = parts[:n]
 	}
 	return strings.Join(parts, "\n")
+}
+
+func TestApplySettings(t *testing.T) {
+	script := "#!/bin/bash\ntrue"
+	if got, err := ApplySettings("gitea", script, map[string]string{"PATH": "/tmp"}); err != nil || got != script {
+		t.Fatal(got, err)
+	}
+	if _, err := ApplySettings("tinyauth", script, nil); err == nil {
+		t.Error("a missing required value must be rejected before creating the container")
+	}
+	if _, err := ApplySettings("tinyauth", script, map[string]string{"var_tinyauth_app_url": "https://a\nid"}); err == nil {
+		t.Error("control characters must be rejected")
+	}
+	got, err := ApplySettings("tinyauth", script, map[string]string{"var_tinyauth_app_url": "https://a.example.org/'$(id)", "PATH": "/tmp"})
+	if want := "#!/bin/bash\nexport var_tinyauth_app_url='https://a.example.org/'\\''$(id)'\ntrue"; err != nil || got != want {
+		t.Errorf("got %q, want %q (%v)", got, want, err)
+	}
+	got, err = ApplySettings("apache-tomcat", script, nil)
+	if err != nil || !strings.Contains(got, "export var_apache_tomcat_version='11'\n") {
+		t.Errorf("defaults not applied: %q %v", got, err)
+	}
+	for slug, list := range requiredSettings {
+		for _, s := range list {
+			if !ValidSlug(slug) || !regexp.MustCompile(`^var_[a-z0-9_]+$`).MatchString(s.Name) || s.Label == "" {
+				t.Errorf("%s: bad setting %+v", slug, s)
+			}
+		}
+	}
 }

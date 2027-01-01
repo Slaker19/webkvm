@@ -1,4 +1,5 @@
 <script>
+  import { zimaOS } from '$lib/platform.js';
   import * as Dialog from '$lib/components/ui/dialog';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
@@ -52,6 +53,15 @@
   function joinPath(base, sub) {
     return sub ? base.replace(/\/+$/, '') + '/' + sub : base;
   }
+
+  // Without a path of its own, the name is also the name of a folder.
+  const badName = $derived(
+    !!poolName &&
+      poolPurpose !== 'container' &&
+      poolKind === 'dir' &&
+      poolLocation === 'system' &&
+      !/^[A-Za-z0-9._-]+$/.test(poolName.trim())
+  );
 
   async function createPool() {
     if (poolCreating) return;
@@ -148,7 +158,11 @@
           id="create-pool-name"
           bind:value={poolName}
           placeholder={t('storage.poolNamePlaceholder')}
+          aria-invalid={badName}
         />
+        {#if badName}
+          <p class="text-xs text-destructive mt-1">{t('storage.poolNameInvalid')}</p>
+        {/if}
       </div>
 
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -185,8 +199,8 @@
             class="input w-full !text-xs font-medium"
           >
             {#if poolPurpose === 'container'}
-              <option value="dir">dir (Directorio Local)</option>
-              <option value="zfs">zfs (ZFS Pool Incus)</option>
+              <option value="dir">{t('uiText.incusDir')}</option>
+              {#if !zimaOS}<option value="zfs">zfs (ZFS Pool Incus)</option>{/if}
               <option value="btrfs">btrfs (Btrfs Pool Incus)</option>
               <option value="lvm">lvm (LVM Pool Incus)</option>
             {:else}
@@ -439,6 +453,7 @@
       <Button
         disabled={poolCreating ||
           !poolName ||
+          badName ||
           (poolKind === 'iscsi' && (!poolSourceHost || !poolSourceDevice)) ||
           (poolKind === 'netfs' && (!poolSourceHost || !poolSourceDir)) ||
           (poolPurpose !== 'container' &&

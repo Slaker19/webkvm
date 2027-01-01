@@ -14,6 +14,7 @@
     snapshots = [],
     snapName = $bindable(''),
     snapDesc = $bindable(''),
+    allowMemory = true,
     snapMemory = $bindable(false),
     actionLoading = '',
     vmState = '',
@@ -30,6 +31,9 @@
     node = null,
     nodeName = '',
   } = $props();
+
+  // The rule of the API.
+  const nameOk = $derived(/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(snapName));
 
   function bytesToStr(b) {
     if (!b) return '0 B';
@@ -83,6 +87,7 @@
 </script>
 
 {#snippet snapshotNode(node, depth)}
+  {@const revertBlocked = vmState !== 'shutoff' && !node.has_memory}
   <div
     class="flex items-center justify-between py-1.5 border-b border-border last:border-0"
     style="padding-left: {depth * 20}px"
@@ -116,23 +121,25 @@
             <span class="text-muted-foreground/70">{t('vmDetail.atCreation')}</span>
           {/if}
         </p>
+        {#if revertBlocked}
+          <p class="text-xs text-muted-foreground">{t('vmDetail.revertNeedsShutoff')}</p>
+        {/if}
       </div>
     </div>
     <div class="flex gap-1 shrink-0">
-      {#if !node.current}
-        {@const revertBlocked = vmState !== 'shutoff' && !node.has_memory}
-        <button
-          onclick={() => revertSnapshot(node.id)}
-          disabled={revertBlocked}
-          class="inline-flex items-center gap-1 text-xs px-2 py-1 rounded-md border transition-colors {revertBlocked
-            ? 'text-muted-foreground/50 border-border/50 cursor-not-allowed'
-            : 'text-warning border-warning/30 hover:bg-warning/10 hover:border-warning/50'}"
-          title={revertBlocked ? t('vmDetail.revertNeedsShutoff') : t('vmDetail.revert')}
-        >
-          <Icon name="rotateCcw" size={12} />
-          {t('vmDetail.revert')}
-        </button>
-      {/if}
+      <!-- "Current" is the last one taken or returned to, not the state of the VM:
+           it is the one to go back to most of the time. -->
+      <button
+        onclick={() => revertSnapshot(node.id)}
+        disabled={revertBlocked}
+        class="inline-flex items-center gap-1 text-xs px-2 py-1 rounded-md border transition-colors {revertBlocked
+          ? 'text-muted-foreground/50 border-border/50 cursor-not-allowed'
+          : 'text-warning border-warning/30 hover:bg-warning/10 hover:border-warning/50'}"
+        title={revertBlocked ? t('vmDetail.revertNeedsShutoff') : t('vmDetail.revert')}
+      >
+        <Icon name="rotateCcw" size={12} />
+        {t('vmDetail.revert')}
+      </button>
       <button
         onclick={() => deleteSnapshot(node.id)}
         class="text-xs text-muted-foreground hover:text-destructive px-2 py-1 rounded hover:bg-destructive/10"
@@ -158,31 +165,31 @@
     />
     <Button
       onclick={createSnapshot}
-      disabled={!snapName || actionLoading === 'snapshot'}
-      aria-describedby={!snapName ? 'snapshot-name-hint' : undefined}
+      disabled={!nameOk || actionLoading === 'snapshot'}
+      aria-describedby={!nameOk ? 'snapshot-name-hint' : undefined}
     >
       {#if actionLoading === 'snapshot'}<Spinner size="xs" color="text-white" />{:else}{t(
           'vmDetail.createSnapshot'
         )}{/if}
     </Button>
   </div>
-  {#if !snapName}
+  {#if !nameOk}
     <p
       id="snapshot-name-hint"
       class="text-xs text-muted-foreground mb-2"
       data-testid="snapshot-name-hint"
     >
-      {t('vmDetail.snapshotNameRequired')}
+      {t(snapName ? 'vmDetail.snapshotNameInvalid' : 'vmDetail.snapshotNameRequired')}
     </p>
   {:else}
     <div class="mb-2"></div>
   {/if}
-  <label
-    class="flex items-center gap-2 text-sm text-muted-foreground mb-3 cursor-pointer select-none"
-  >
-    <input type="checkbox" bind:checked={snapMemory} class="w-4 h-4 rounded border-border" />
-    {t('vmDetail.snapshotWithMemory')}
-  </label>
+  {#if allowMemory}<label
+      class="flex items-center gap-2 text-sm text-muted-foreground mb-3 cursor-pointer select-none"
+    >
+      <input type="checkbox" bind:checked={snapMemory} class="w-4 h-4 rounded border-border" />
+      {t('vmDetail.snapshotWithMemory')}
+    </label>{/if}
   {#if snapshots.length === 0}
     <EmptyState compact icon="camera" title={t('vmDetail.noSnapshots')} />
   {:else}

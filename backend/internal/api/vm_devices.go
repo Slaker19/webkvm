@@ -390,16 +390,35 @@ func (h *Handler) ProbeDisk(w http.ResponseWriter, r *http.Request) {
 	jsonResp(w, http.StatusOK, res)
 }
 
+// writeDeviceError answers a failed change of a VM or one of its devices: what
+// the request got wrong is a 4xx, and only the rest a 500.
+func writeDeviceError(w http.ResponseWriter, err error) {
+	status := http.StatusInternalServerError
+	switch {
+	case errors.Is(err, compute.ErrNotImplemented):
+		status = http.StatusNotImplemented
+	case errors.Is(err, compute.ErrInvalidInput), errors.Is(err, compute.ErrNoPhysicalBridge):
+		status = http.StatusBadRequest
+	case isNotFoundError(err):
+		status = http.StatusNotFound
+	case errors.Is(err, compute.ErrConflict), errors.Is(err, compute.ErrDeviceAlreadyExists), errors.Is(err, compute.ErrDomainNotRunning):
+		status = http.StatusConflict
+	}
+	jsonErr(w, status, err.Error())
+}
+
 func writeDetachError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, compute.ErrNotImplemented):
 		jsonErr(w, http.StatusNotImplemented, err.Error())
 	case isNotFoundError(err):
 		jsonErr(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, compute.ErrCDROMNeedsShutdown):
+		jsonErrCode(w, http.StatusConflict, "cdrom_needs_shutdown", err.Error())
 	case errors.Is(err, compute.ErrDeviceStillAttached):
 		jsonErrCode(w, http.StatusConflict, "device_still_attached", err.Error())
 	default:
-		jsonErr(w, http.StatusInternalServerError, err.Error())
+		writeDeviceError(w, err)
 	}
 }
 
@@ -498,7 +517,11 @@ func (h *Handler) UpdateDisk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.compute.UpdateDiskSource(id, dev, source, sharedMedia); err != nil {
-		jsonErr(w, http.StatusInternalServerError, err.Error())
+		if errors.Is(err, compute.ErrCDROMLocked) {
+			jsonErrCode(w, http.StatusConflict, "cdrom_locked", err.Error())
+			return
+		}
+		writeDeviceError(w, err)
 		return
 	}
 	jsonResp(w, http.StatusOK, map[string]string{"status": "updated"})
@@ -551,6 +574,19 @@ func (h *Handler) ChangeDiskBus(w http.ResponseWriter, r *http.Request) {
 	}
 	if !validDiskBuses[req.Bus] {
 		jsonErr(w, http.StatusBadRequest, "bus must be one of: virtio, sata, scsi, ide")
+		return
+	}
+	vm, err := h.compute.GetDomain(id)
+	if err != nil {
+		jsonErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if vm.Hypervisor == "incus" {
+		jsonErr(w, http.StatusBadRequest, "disk buses are not applicable to Incus")
+		return
+	}
+	if vm.State != models.VMStateShutoff {
+		jsonErr(w, http.StatusConflict, "shut down the VM before changing a disk bus")
 		return
 	}
 	if err := h.compute.ChangeDiskBus(id, dev, req.Bus); err != nil {
@@ -722,7 +758,7 @@ func (h *Handler) CreateNetIface(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := h.compute.AttachNetworkIface(id, req); err != nil {
-		jsonErr(w, http.StatusInternalServerError, err.Error())
+		writeDeviceError(w, err)
 		return
 	}
 	h.audit.Log(auditFor(r, "vm.net_attach", id, map[string]interface{}{"network": req.Network}))
@@ -802,19 +838,13 @@ func (h *Handler) CreateProxyDevice(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// The daemon creates the socket on the host, as root and in any folder.
+	if _, role, _ := audit.FromRequest(r); role != models.RoleAdmin && strings.HasPrefix(req.Listen, "unix:") {
+		jsonErr(w, http.StatusForbidden, "a unix socket on the host requires an administrator")
+		return
+	}
 	if err := h.compute.AttachProxyDevice(id, req); err != nil {
-		switch {
-		case errors.Is(err, compute.ErrNotImplemented):
-			jsonErr(w, http.StatusNotImplemented, err.Error())
-		case errors.Is(err, compute.ErrInvalidInput):
-			jsonErr(w, http.StatusBadRequest, err.Error())
-		case isNotFoundError(err):
-			jsonErr(w, http.StatusNotFound, err.Error())
-		case errors.Is(err, compute.ErrDeviceAlreadyExists):
-			jsonErr(w, http.StatusConflict, err.Error())
-		default:
-			jsonErr(w, http.StatusInternalServerError, err.Error())
-		}
+		writeDeviceError(w, err)
 		return
 	}
 	h.audit.Log(auditFor(r, "vm.proxy_attach", id, map[string]interface{}{

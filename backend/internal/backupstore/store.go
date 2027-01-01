@@ -1671,6 +1671,25 @@ func (s *Store) ForgetVM(id string) error {
 	return s.saveTargets()
 }
 
+// RenameVM keeps the targets that name an instance on it when its ID, which
+// for a container is its name, changes.
+func (s *Store) RenameVM(oldID, newID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := false
+	for _, t := range s.targets {
+		if i := slices.Index(t.VMIDs, oldID); i >= 0 {
+			t.VMIDs = slices.Clone(t.VMIDs)
+			t.VMIDs[i] = newID
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return s.saveTargets()
+}
+
 // DeleteBackupFile removes a single archive from the target's path.
 // The filename is matched against a strict pattern (webkvm-<host>-
 // <UTC timestamp>.tar.gz) to prevent path traversal — without this

@@ -8,6 +8,48 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Sin publicar]
 
+## [0.1.27] — 2026-12-31
+
+Correcciones encontradas usando WebKVM en un laboratorio ZimaOS como lo haría un usuario normal: todas las páginas, todas las apps incluidas y los roles de administrador, operador y observador.
+
+### Corregido
+
+- El RPM recomienda `bridge-utils`, `btrfs-progs` y `f2fs-tools` para que DNF pueda instalar WebKVM en Rocky Linux 9 sin repositorios adicionales. Para formatear discos en Btrfs o F2FS sigue haciendo falta la herramienta correspondiente.
+- pfSense CE 2.7.2 se instala desde una ISO archivada en el espejo de Naho. WebKVM comprueba su SHA-256 y la monta como CD junto a un disco vacío. Usa la consola gráfica y una LAN aislada.
+- **Buscador (Ctrl+K)**: pulsar Intro tras escribir el nombre de una máquina en marcha la apagaba, porque «Detener» salía primero. Ahora sale primero la máquina, y detenerla o arrancarla informa del resultado. Además, esas acciones iban al nodo equivocado con los contenedores Incus.
+- **Contenedores en redes de libvirt**: crear o editar un contenedor con una red como `default` fallaba. La API lo conecta ahora al puente de esa red.
+- **Copias de máquinas KVM encendidas en ZimaOS**: fallaban con `Failed to connect socket … libvirt-sock`. El servidor pasa ahora su URI de libvirt a `virsh`.
+- **Redes**: ya no se puede borrar una red que usan instancias (`409`, con sus nombres), ni crear una red NAT o aislada con la subred de otra interfaz (`409 network_subnet_in_use`). El formulario propone una subred libre y un rango DHCP acorde.
+- **Pestañas abiertas tras actualizar**: las páginas dejaban de cargar hasta refrescar el navegador a mano. El panel se recarga solo cuando el servidor tiene una versión nueva.
+- **Importar y exportar OVA**, reescrito. Un OVA dañado devuelve `400` en vez de dejar una máquina a medias.
+- **Renombrar una instancia** conserva sus programaciones, alertas, destinos de copia y métricas. Renombrar una encendida devuelve `409`.
+- **Consolas**: noVNC y la consola serie se reconectan tras un reinicio sin perder teclas, y la terminal de los contenedores sigue el tamaño de la ventana.
+- **Editar el hardware**: todos los valores se comprueban antes de renombrar o redefinir nada, y los errores devuelven `4xx`. Cambiar entre q35 e i440fx quita la disposición PCI anterior.
+- **Unidades de CD**: expulsar un disco que usa el invitado lo explica (`409 cdrom_locked`), y quitar la unidad de una máquina encendida pide apagarla antes.
+- Con libvirt 9.9 o posterior se puede restaurar una instantánea de disco tomada con la máquina encendida. Apaga la máquina antes de restaurar. Al alternar entre instantáneas se conserva la cadena de discos.
+- **Instantáneas, verificación de copias y restauraciones**: los contenedores tienen su pestaña de instantáneas, la verificación ya no se queda «en curso» si el reloj del navegador difiere, y sus resultados están traducidos.
+- **Ficheros con espacios o paréntesis** (`Win (1).iso`): funcionan en todas las rutas.
+- **Interfaz**: los mensajes ya no muestran `&quot;`, la IP aparece sola tras arrancar, las credenciales de las apps incluyen un enlace que funciona, vuelve a verse el último botón del diálogo de despliegue, la tienda cabe en el móvil y una máquina borrada muestra una explicación y cómo volver.
+- **Métricas**: muestran la memoria que usa de verdad el invitado, y el tiempo activo es correcto tras un reinicio.
+
+### Añadido
+
+- **Idioma del teclado en noVNC**, por usuario en Cuenta y, si una máquina es distinta, en su propia consola. Sin elegirlo no se convierte nada. SPICE no se convierte.
+- **Perfil ZimaOS**: con `WEBKVM_ZIMAOS=1` la interfaz oculta lo que ZimaOS no permite (firewall del host, terminal del host, ZFS, discos físicos, VFIO y actualizaciones del host). No es un control de acceso: la API no cambia.
+- **Más sistemas en la tienda**: OpenMediaVault, TrueNAS, VyOS y ZimaOS se instalan desde su ISO verificada en un disco vacío; FreeBSD y Flatcar reciben su propia configuración de primer arranque.
+- **Apps de la comunidad que piden datos**: muestran esos campos antes de desplegar, y el catálogo elige un solo sistema cuando el lanzador ofrece Alpine y Debian.
+
+### Cambiado
+
+- **Observadores y operadores** solo ven las acciones que permite su rol. Antes la interfaz las ofrecía y el servidor respondía `403`.
+- Las apps con Docker piden el anidamiento de forma explícita al desplegarse en un contenedor, y reciben al menos 1 GB de RAM y 10 GB de disco en una máquina virtual.
+- Unos 60 textos que estaban fijos en inglés o en español ya se traducen (inglés, español y catalán).
+
+### Seguridad
+
+- `raw_idmap` y los proxies que escuchan en `unix:` son solo para administradores, porque dan acceso al host.
+- Se validan los nombres de las características de CPU: un texto libre ya no puede acabar como XML de libvirt.
+
 ## [0.1.26] — 2026-12-31
 
 - **Corregido el despliegue de apps comunitarias (helper scripts, barrido real de 55 apps)**: upstream movió su biblioteca de helpers de `ProxmoxVE/misc/tools.func` (ahora 404) a `core/lib/tools.func`, y el shim de WebKVM seguía descargando la URL antigua, por lo que todas las apps de la tienda basadas en helper scripts fallaban al descargar. El shim carga ahora la biblioteca actual y exporta `LOCAL_IP` tras esperar la red (177 instaladores construyen URLs y `server_name` con él; sin él 2FAuth escribía `APP_URL=http://` y fallaba). Desplegando 55 apps se encontraron y corrigieron más fallos del shim: esperar IP con `ip`/ruta en vez de `hostname -I` (BusyBox en Alpine no tiene `-I`, rompía todos los helpers Alpine); preaceptar instaladores de terceros con `var_external_installer=yes` de upstream (Pi-hole salía con «No terminal to confirm»); fijar User-Agent vía `.curlrc` en `CURL_HOME` para que forjas como Codeberg dejen de responder 403 (Forgejo); instalar `bzip2`/`unzip` como prerrequisitos (TeamSpeak `tar -xf .tar.bz2`); proporcionar `/etc/timezone` y `validate_tz`/`set_timezone` para scripts como NPMplus; y esperar a `cgroups` de OpenRC antes de arrancar Docker en Alpine. Verificado en vivo en ZimaOS: 50/55 con provision `ok` (2FAuth HTTP 200, Actual Budget HTTPS 200, Forgejo 200, Pi-hole, TeamSpeak, NPMplus con Docker sano, tres helpers Alpine, base Ubuntu, stacks PHP/Node/Python/Go/MariaDB/PostgreSQL/Redis y más); las otras 4 solo superaron el timeout de prueba durante compilaciones/descargas (Vaultwarden Rust, Gatus Go, n8n npm, archivo Kiwix) y Tinyauth exige una URL de app que ningún instalador puede adivinar.

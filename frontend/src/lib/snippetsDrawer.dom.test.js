@@ -15,6 +15,7 @@ vi.mock('$lib/stores/auth.svelte.js', () => ({
     ]),
     previewCloudInit: vi.fn().mockResolvedValue({ user_data: '#cloud-config' }),
   },
+  auth: { canMutate: () => true },
 }));
 
 let app;

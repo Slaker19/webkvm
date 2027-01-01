@@ -440,6 +440,23 @@ func (e *AlertEngine) SetRules(vmID string, rules []AlertRule) error {
 	return e.saveLocked()
 }
 
+// RenameVM gives the rules of an instance to its new name.
+func (e *AlertEngine) RenameVM(oldID, newID string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	changed := false
+	for i := range e.rules {
+		if e.rules[i].VMID == oldID {
+			e.rules[i].VMID = newID
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return e.saveLocked()
+}
+
 // pruneStatesLocked drops state-machine entries whose rule is no longer
 // present (or disabled). Caller holds e.mu.
 func (e *AlertEngine) pruneStatesLocked() {

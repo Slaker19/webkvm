@@ -179,7 +179,7 @@ func TestRevertSnapshotErrors(t *testing.T) {
 	testRevertSnapshotError(t, compute.ErrSnapshotAccessPolicy, http.StatusConflict, compute.ErrSnapshotAccessPolicy.Error())
 	testRevertSnapshotError(t, errors.New("lookup snapshot: virError(Code=72, Domain=10, Message='Domain snapshot not found: no domain snapshot with matching name 'x'')"), http.StatusNotFound, "snapshot not found")
 	testRevertSnapshotError(t, errors.New("refusing snapshot reversion: a disk-only snapshot requires the VM to be shut off"), http.StatusConflict, "shut it off first")
-	testRevertSnapshotError(t, errors.New("Invalid target domain state 'disk-snapshot'. Refusing snapshot reversion"), http.StatusConflict, "only full (disk+memory) snapshots can be reverted")
+	testRevertSnapshotError(t, errors.New("Invalid target domain state 'disk-snapshot'. Refusing snapshot reversion"), http.StatusConflict, "needs libvirt 9.9 or later")
 }
 
 func testRevertSnapshotError(t *testing.T, err error, code int, wantSubstr string) {

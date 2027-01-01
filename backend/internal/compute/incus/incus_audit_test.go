@@ -13,6 +13,8 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/lxc/incus/v7/shared/api"
+
+	"webkvm/internal/models"
 )
 
 func lifecycleEvent(t *testing.T, at time.Time, action, source string, details map[string]any, requestor *api.EventLifecycleRequestor) api.Event {
@@ -147,5 +149,30 @@ func TestInstanceAuditReconnectsAndReadsDeleteTypeFromInventory(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("audit listener did not stop on cancellation")
+	}
+}
+
+func TestInstanceStateReportsEveryChange(t *testing.T) {
+	var got, audited []string
+	b := newIncusBackend(nil, "",
+		WithInstanceAudit(func(e InstanceAuditEvent) { audited = append(audited, e.Action) }),
+		WithInstanceState(func(name string, state models.VMState) { got = append(got, name+"="+string(state)) }))
+	// The changes that WebKVM makes count too: the audit leaves them out.
+	b.trackInstanceMutation("ct", api.EventLifecycleInstanceDeleted)(true)
+	for _, e := range []struct{ action, source string }{
+		{api.EventLifecycleInstanceStarted, "/1.0/instances/ct"},
+		{api.EventLifecycleInstanceExec, "/1.0/instances/ct"},
+		{api.EventLifecycleInstanceStopped, "/1.0/instances/ct?project=tools"},
+		{api.EventLifecycleInstancePaused, "/1.0/instances/ct"},
+		{api.EventLifecycleInstanceShutdown, "/1.0/instances/ct"},
+		{api.EventLifecycleInstanceDeleted, "/1.0/instances/ct"},
+	} {
+		b.instanceAudit.handle(lifecycleEvent(t, time.Now(), e.action, e.source, nil, nil), map[instanceKey]string{})
+	}
+	if want := []string{"ct=running", "ct=paused", "ct=shutoff", "ct="}; !reflect.DeepEqual(got, want) {
+		t.Errorf("states = %v, want %v", got, want)
+	}
+	if len(audited) != 0 {
+		t.Errorf("audited: %v", audited)
 	}
 }

@@ -81,7 +81,7 @@
         { action: 'send_key_macro', macro },
         window.location.origin
       );
-      toast.info(`Sent ${macro.toUpperCase()}`);
+      toast.info(t('uiText.keysSent', { keys: macro.toUpperCase() }));
     } catch {
       /* ignore postMessage errors */
     }
@@ -204,7 +204,7 @@
           variant="outline"
           size="sm"
           onclick={() => sendMacro('cad')}
-          title="Send Ctrl+Alt+Del"
+          title={t('vmDetail.sendCadTitle')}
           class="h-7 px-2 text-xs"
         >
           <Icon name="keyboard" size={13} class="mr-1" />
@@ -214,7 +214,7 @@
           variant="outline"
           size="sm"
           onclick={() => sendMacro('taskmgr')}
-          title="Send Task Manager (Ctrl+Shift+Esc)"
+          title={t('vmDetail.sendTaskManagerTitle')}
           class="h-7 px-2 text-xs hidden sm:inline-flex"
         >
           <Icon name="activity" size={13} class="mr-1" />

@@ -45,6 +45,13 @@ type Appliance struct {
 	// seed provisioning (most cloud images do).
 	CloudInitSupported bool   `json:"cloud_init_supported"`
 	Notes              string `json:"notes,omitempty"`
+	// Firmware is what the VM boots with: "uefi", "seabios" or empty for
+	// the hypervisor default (UEFI). Set by the binary, not editable.
+	Firmware string `json:"firmware,omitempty"`
+	// DHCPServer marks a router image that answers DHCP on its first
+	// network card from the first boot. On a shared network it hands wrong
+	// addresses to the other machines. Set by the binary, not editable.
+	DHCPServer bool `json:"dhcp_server,omitempty"`
 	// Builtin marks an entry that shipped with the binary. Admins may
 	// still edit or delete it, but the UI asks for a stricter double
 	// confirmation. Not editable.
@@ -230,6 +237,8 @@ func (s *Store) load() error {
 					a.CloudInitSupported = d.CloudInitSupported
 					a.Format = d.Format
 					a.Category = d.Category
+					a.Firmware = d.Firmware
+					a.DHCPServer = d.DHCPServer
 					a.URL = d.URL
 					a.BaseImageID = d.BaseImageID
 					a.Compression = d.Compression
@@ -238,6 +247,9 @@ func (s *Store) load() error {
 					a.RAMMB = d.RAMMB
 					a.DiskGB = d.DiskGB
 					a.Notes = d.Notes
+					if a.ID == "pfsense-ce" {
+						a.Description = d.Description
+					}
 					break
 				}
 			}
@@ -249,6 +261,8 @@ func (s *Store) load() error {
 					a.CloudInitSupported = d.CloudInitSupported
 					a.Format = d.Format
 					a.Category = d.Category
+					a.Firmware = d.Firmware
+					a.DHCPServer = d.DHCPServer
 					break
 				}
 			}
@@ -406,11 +420,6 @@ func (s *Store) Create(a Appliance) error {
 // Update replaces an existing appliance (only the editable fields). The
 // provision script is preserved from the existing entry.
 func (s *Store) Update(id string, a Appliance) error {
-	if a.URL != "" {
-		if err := ValidateSourceURL(a.URL); err != nil {
-			return err
-		}
-	}
 	if err := ValidateLinkURL(a.DocumentationURL); err != nil {
 		return fmt.Errorf("documentation_url: %w", err)
 	}
@@ -420,10 +429,18 @@ func (s *Store) Update(id string, a Appliance) error {
 		s.mu.Unlock()
 		return fmt.Errorf("appliance %q not found", id)
 	}
+	if a.URL != "" {
+		if err := validateCatalogSource(id, existing.Builtin, a); err != nil {
+			s.mu.Unlock()
+			return err
+		}
+	}
 	// Preserve fields that are not editable via the API.
 	a.ID = id
 	a.Builtin = existing.Builtin
 	a.ProvisionScript = existing.ProvisionScript
+	a.Firmware = existing.Firmware
+	a.DHCPServer = existing.DHCPServer
 	a.Customized = true // admin owns this entry now; migrations must not touch it
 	s.items[id] = a
 	err := s.save()

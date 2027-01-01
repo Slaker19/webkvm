@@ -27,6 +27,17 @@
   const variantClass = $derived(
     variant === 'pill' ? 'border border-border rounded-lg p-0.5 bg-card' : 'border-b border-border'
   );
+  // Bring the active tab into view when the strip is wider than the page.
+  let strip = $state(null);
+  $effect(() => {
+    const tab = strip?.querySelector(`[id="${idPrefix}-${active}"]`);
+    if (!tab) return;
+    const s = strip.getBoundingClientRect();
+    const r = tab.getBoundingClientRect();
+    if (r.right > s.right) strip.scrollLeft += r.right - s.right;
+    else if (r.left < s.left) strip.scrollLeft -= s.left - r.left;
+  });
+
   const hasActive = $derived(tabs.some((t) => t.id === active));
 
   // Keyboard navigation per the ARIA tabs pattern: ArrowLeft/Right move
@@ -61,6 +72,7 @@
 </script>
 
 <div
+  bind:this={strip}
   role="tablist"
   class={cn('flex items-center gap-0.5 overflow-x-auto', variantClass, className)}
 >

@@ -1,69 +1,36 @@
-import { describe, expect, it } from 'vitest';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
 
-// This suite documents the escaping contract that {@html} depends on.
-// It exists because two call sites wrapped USER-SUPPLIED values in
-// htmlVar() — the wrapper that deliberately disables escaping — and the
-// result was stored XSS in the operator's own session:
-//
-//   DeleteVmDialog:  <strong>${vmName}</strong>
-//   Storage:         <code ...>/mnt/${poolName}</code>
-//
-// A VM or pool named `<img src=x onerror=alert(1)>` ran arbitrary
-// JavaScript as soon as an admin opened the delete dialog or the pool
-// hint. Both now pass a plain string, which t() escapes.
+vi.stubGlobal('$state', (v) => v);
+const { htmlVar, t, tHtml } = await import('../i18n.svelte.js');
 
-/** Mirror of the interpolation in src/lib/i18n.svelte.js. */
-function escapeHtml(s) {
-  return s
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-function interpolate(template, vars) {
-  let out = template;
-  for (const [k, v] of Object.entries(vars)) {
-    out = out.replace(new RegExp(`\\{${k}\\}`, 'g'), escapeHtml(String(v)));
-  }
-  return out;
-}
-
+// Two call sites once passed a VM or pool name to {@html} unescaped, so a VM
+// named `<img src=x onerror=alert(1)>` ran script in the session of the admin.
 const XSS = '<img src=x onerror=alert(1)>';
 
-describe('html interpolation escaping', () => {
-  it('escapes a plain interpolated value', () => {
-    // The surrounding <strong> is the developer's literal markup and
-    // stays intact; only the VALUE is escaped. That is the whole point
-    // of the split: literals render, data never can.
-    const out = interpolate('<strong>{name}</strong>', { name: XSS });
-    expect(out).toBe('<strong>&lt;img src=x onerror=alert(1)&gt;</strong>');
-    expect(out).not.toContain('<img');
+describe('interpolated values', () => {
+  it('are plain text in t()', () => {
+    const name = `Tom & "Jerry's" <b> $& $1`;
+    expect(t('storage.deleteIsoTitle', { name })).toContain(name);
   });
 
-  it('does not let a value inject its own markup', () => {
-    const out = interpolate('<strong>{name}</strong>', {
-      name: '</strong><script>alert(1)</script><strong>',
-    });
-    expect(out).not.toContain('<script>');
-    expect(out).not.toContain('</strong><script');
+  it('are escaped in tHtml(), unless the code wrote them', () => {
+    expect(tHtml('storage.hostDisksDesc', { code: XSS })).not.toContain('<img');
+    expect(tHtml('storage.hostDisksDesc', { code: '" onclick="x' })).not.toContain('"');
+    expect(tHtml('storage.hostDisksDesc', { code: '&lt;' })).toContain('&amp;lt;');
+    expect(tHtml('storage.hostDisksDesc', { code: htmlVar('<code>x</code>') })).toContain(
+      '<code>x</code>'
+    );
   });
 
-  it('escapes attribute-breaking characters', () => {
-    const out = interpolate('<code title="{name}">x</code>', { name: '" onmouseover="alert(1)' });
-    expect(out).not.toContain('" onmouseover="');
-  });
-
-  it('leaves a normal VM name readable', () => {
-    // The fix must not mangle the everyday case — a VM called
-    // "prod-web-01" still has to render as itself.
-    const out = interpolate('<strong>{name}</strong>', { name: 'prod-web-01' });
-    expect(out).toBe('<strong>prod-web-01</strong>');
-  });
-
-  it('escapes an ampersand so entities cannot be forged', () => {
-    const out = interpolate('{name}', { name: '&lt;img&gt;' });
-    expect(out).toBe('&amp;lt;img&amp;gt;');
+  it('reach {@html} only through tHtml(), and htmlVar() has only literals', () => {
+    const files = readdirSync('src', { recursive: true }).filter((f) => f.endsWith('.svelte'));
+    for (const f of files) {
+      const s = readFileSync(join('src', f), 'utf8').replace(/<!--[\s\S]*?-->|^\s*\/\/.*$/gm, '');
+      for (const [use] of s.matchAll(/\{@html\s+\S{0,6}/g))
+        expect(use, f).toMatch(/^\{@html tHtml\(/);
+      for (const [, arg] of s.matchAll(/htmlVar\(\s*(\S)/g)) expect(arg, f).toBe("'");
+    }
   });
 });

@@ -1,5 +1,5 @@
 <script>
-  import { onMount } from 'svelte';
+  import { untrack } from 'svelte';
   import { api } from '$lib/stores/auth.svelte.js';
   import { t } from '$lib/i18n.svelte.js';
   import { toast } from '$lib/components/ui/toast';
@@ -17,7 +17,7 @@
   // node: registry entry of the VM's node (remote VMs), for the 501 notice.
   // infoUnsupported: known up front that /guest-info answers 501 for this VM
   // (remote node, class L): show the notice and never ask (8.29 #2).
-  let { vmId, vm = null, node = null, infoUnsupported = false } = $props();
+  let { vmId, vm = null, node = null, infoUnsupported = false, active = true } = $props();
 
   let guestInfo = $state(null);
   // The guest-agent calls run local processes: a remote node answers 501.
@@ -115,8 +115,10 @@
     }
   }
 
-  onMount(() => {
-    loadGuestInfo();
+  // The agent takes a while after a boot: a "no answer" is asked again every time
+  // the tab is opened.
+  $effect(() => {
+    if (active && untrack(() => !guestInfo?.available && !guestLoading)) loadGuestInfo();
   });
 </script>
 
@@ -186,7 +188,9 @@
       <p class="text-sm text-muted-foreground mb-1">
         {guestInfo?.error === 'the VM is not running'
           ? t('vmDetail.guestVmNotRunning')
-          : guestInfo?.error || t('vmDetail.guestUnavailable')}
+          : !guestInfo?.error || guestInfo.error.startsWith('guest agent unreachable')
+            ? t('vmDetail.guestUnavailable')
+            : guestInfo.error}
       </p>
       <p class="text-xs text-muted-foreground">{t('vmDetail.guestInstallHint')}</p>
       <p class="mt-2 text-xs text-muted-foreground">{t('vmDetail.guestAgentInstall')}</p>
@@ -409,7 +413,7 @@
                 {guestExecResult.exit_code}
               </span>
               {#if !guestExecResult.exited}
-                <span class="text-[10px] text-amber-400 font-semibold">(Timeout)</span>
+                <span class="text-[10px] text-amber-400 font-semibold">{t('uiText.timedOut')}</span>
               {/if}
             </div>
             <Button
@@ -431,7 +435,7 @@
               class="text-destructive whitespace-pre-wrap overflow-x-auto max-h-40 leading-relaxed">{guestExecResult.stderr}</pre>
           {/if}
           {#if !guestExecResult.stdout && !guestExecResult.stderr}
-            <p class="text-muted-foreground italic text-[11px]">(No output returned)</p>
+            <p class="text-muted-foreground italic text-[11px]">{t('uiText.noOutput')}</p>
           {/if}
         </div>
       {/if}

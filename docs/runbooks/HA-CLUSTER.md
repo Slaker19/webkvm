@@ -1327,6 +1327,12 @@ No HA code paths changed in this release (`git diff v0.1.24..HEAD -- backend/int
 
 No HA code paths changed in this release (`git diff v0.1.25..HEAD -- backend/internal/ha` is empty). The v0.1.24 cut above still applies. This release covers the jail ban-release fix, the Docker/App Store update path and service-status fallbacks, host capability probing through the explicitly configured libvirt URI, the embedded ZimaOS Incus bootstrap with Status reporting, the ZimaOS documentation reorganization, faster test-only bcrypt cost and the i18n checker's computed-prefix detection.
 
+### 10.22 v0.1.27 scope (2026-12-31)
+
+The HA code is unchanged from v0.1.26. On 2027-01-01 we tested the packaged `ocf:webkvm:webkvm` agent on two disposable Debian 12 VMs with Corosync quorum and Pacemaker. Putting the active node in standby moved the service to its peer. We repeated the move in reverse. After each move, HTTPS `/api/health` returned 200 on the active node and the other service was inactive. When we stopped the active service directly, the 10-second monitor detected the failure and Pacemaker restarted it. The endpoint returned 200 again.
+
+Each VM used its own data directory. Fencing was disabled only in this isolated lab. This test did not cover state continuity, a VIP, node loss, fencing, replicated storage or guest failover. The earlier v0.1.24 evidence still applies to those scenarios.
+
 ## 11. Troubleshooting
 
 | Symptom | Cause | Fix |

@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"html"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -174,19 +175,36 @@ func (c *Connector) CreateDomain(req models.CreateVMRequest) (models.VM, error) 
 	}
 	targetDev, isoTarget, virtioISOTarget := diskTargets(diskBus)
 
+	if err := validateTuning(req.VCPUs, deref(req.CPUUnits), req.IOThreads); err != nil {
+		return models.VM{}, err
+	}
+	if err := validateCPUMode(req.CPUMode); err != nil {
+		return models.VM{}, err
+	}
+	if err := checkCPUModelName(req.CPUModel); err != nil {
+		return models.VM{}, err
+	}
+	if err := validateGraphicsType(req.GraphicsType); err != nil {
+		return models.VM{}, err
+	}
+	if req.Chipset != "" {
+		if err := validateChipset(req.Chipset); err != nil {
+			return models.VM{}, err
+		}
+	}
 	cpuMode := req.CPUMode
 	if cpuMode == "" {
 		cpuMode = "host-passthrough"
 	}
 	if req.CPUSockets != nil || req.CPUCores != nil || req.CPUThreads != nil {
 		if req.CPUSockets == nil || req.CPUCores == nil || req.CPUThreads == nil {
-			return models.VM{}, fmt.Errorf("cpu_sockets, cpu_cores and cpu_threads must all be set together")
+			return models.VM{}, badInput("cpu_sockets, cpu_cores and cpu_threads must all be set together")
 		}
 		if *req.CPUSockets <= 0 || *req.CPUCores <= 0 || *req.CPUThreads <= 0 {
-			return models.VM{}, fmt.Errorf("cpu_sockets, cpu_cores and cpu_threads must be positive")
+			return models.VM{}, badInput("cpu_sockets, cpu_cores and cpu_threads must be positive")
 		}
 		if (*req.CPUSockets)*(*req.CPUCores)*(*req.CPUThreads) != req.VCPUs {
-			return models.VM{}, fmt.Errorf("cpu_sockets * cpu_cores * cpu_threads (%d) must equal vcpus (%d)", (*req.CPUSockets)*(*req.CPUCores)*(*req.CPUThreads), req.VCPUs)
+			return models.VM{}, badInput("cpu_sockets * cpu_cores * cpu_threads (%d) must equal vcpus (%d)", (*req.CPUSockets)*(*req.CPUCores)*(*req.CPUThreads), req.VCPUs)
 		}
 	}
 
@@ -239,7 +257,7 @@ func (c *Connector) CreateDomain(req models.CreateVMRequest) (models.VM, error) 
 	// selection still lands on the host's main bridge.
 	netKind := c.resolveNetworkKind(req.Network)
 	if req.Network != "" && netKind == "" {
-		return models.VM{}, fmt.Errorf("network %q is not a host Linux bridge, libvirt network or physical interface", req.Network)
+		return models.VM{}, badInput("network %q is not a host Linux bridge, libvirt network or physical interface", req.Network)
 	}
 	if req.Network == "" && netKind == "" {
 		return models.VM{}, errNoPhysicalBridge
@@ -334,7 +352,8 @@ func (c *Connector) CreateDomain(req models.CreateVMRequest) (models.VM, error) 
 	var featuresXML string
 	var devicesExtra string
 
-	boot := bootDeviceAttr(req.BootOrder)
+	installCD := req.ISO != "" && !strings.EqualFold(filepath.Ext(req.ISO), ".img")
+	boot := createBootXML(req.BootOrder, installCD, !usingExistingDisk && !usingBaseImage && req.DiskGB > 0)
 
 	osXML, featuresXML = buildOSFeaturesXML(req.Name, firmware, chipset, machine, boot, secureBoot, req.KVMHidden != nil && *req.KVMHidden)
 
@@ -573,6 +592,9 @@ func (c *Connector) CreateDomain(req models.CreateVMRequest) (models.VM, error) 
 }
 
 func (c *Connector) UpdateDomain(id string, req models.UpdateVMRequest) (models.VM, error) {
+	if err := validateUpdate(req); err != nil {
+		return models.VM{}, err
+	}
 	dom, err := c.lookupDomain(id)
 	if err != nil {
 		return models.VM{}, err
@@ -810,7 +832,7 @@ func (c *Connector) UpdateDomain(id string, req models.UpdateVMRequest) (models.
 		default:
 			return models.VM{}, fmt.Errorf("boot_order must be one of: disk, cdrom, network")
 		}
-		xmlDesc = regexp.MustCompile(`<boot dev='[^']*'/>`).ReplaceAllString(xmlDesc, bootDeviceAttr(*req.BootOrder))
+		xmlDesc = replaceBootXML(xmlDesc, bootDeviceAttr(*req.BootOrder))
 	}
 	if req.Network != nil {
 		if loc := ifaceBlockRE.FindStringIndex(xmlDesc); loc != nil {
@@ -832,11 +854,7 @@ func (c *Connector) UpdateDomain(id string, req models.UpdateVMRequest) (models.
 		xmlDesc = regexp.MustCompile(`<name>[^<]+</name>`).ReplaceAllString(xmlDesc, "<name>"+xmlEscape(*req.Name)+"</name>")
 	}
 	if req.Chipset != nil {
-		machine := *req.Chipset
-		if machine == "i440fx" {
-			machine = "pc"
-		}
-		xmlDesc = regexp.MustCompile(`machine='[^']+'`).ReplaceAllString(xmlDesc, "machine='"+xmlEscape(machine)+"'")
+		xmlDesc = setChipset(xmlDesc, *req.Chipset)
 	}
 	uefi, secure := hasUEFI(xmlDesc), hasSecureBoot(xmlDesc)
 	wantUEFI, wantSecure := uefi, secure
@@ -904,17 +922,14 @@ func (c *Connector) UpdateDomain(id string, req models.UpdateVMRequest) (models.
 	}
 	if req.AudioModel != nil {
 		if *req.AudioModel == "" || *req.AudioModel == "none" {
-			xmlDesc = regexp.MustCompile(`<sound\b[^>]*/>\s*`).ReplaceAllString(xmlDesc, "")
+			xmlDesc = soundRE.ReplaceAllString(xmlDesc, "")
 		} else {
 			if err := validateAudioModel(*req.AudioModel); err != nil {
 				return models.VM{}, err
 			}
 			soundXML := fmt.Sprintf("<sound model='%s'/>", xmlEscape(*req.AudioModel))
-			if strings.Contains(xmlDesc, "<sound") {
-				xmlDesc = regexp.MustCompile(`<sound\b[^>]*/>`).ReplaceAllString(xmlDesc, soundXML)
-			} else {
-				xmlDesc = strings.Replace(xmlDesc, "</devices>", "    "+soundXML+"\n  </devices>", 1)
-			}
+			xmlDesc = soundRE.ReplaceAllString(xmlDesc, "")
+			xmlDesc = strings.Replace(xmlDesc, "</devices>", "    "+soundXML+"\n  </devices>", 1)
 		}
 	}
 	if req.SerialPort != nil {
@@ -974,7 +989,7 @@ func (c *Connector) UpdateDomain(id string, req models.UpdateVMRequest) (models.
 		}
 	}
 	if req.OSType != nil || req.OSVersion != nil {
-		title := extractTagValue(xmlDesc, "title")
+		title := html.UnescapeString(extractTagValue(xmlDesc, "title"))
 		if req.OSType != nil {
 			title = updateOSTag(title, "OSType", *req.OSType)
 		}
@@ -1065,9 +1080,15 @@ func (c *Connector) domainToVM(dom *libvirt.Domain) (models.VM, error) {
 
 	vmState := stateToVMState(state)
 
-	var uptime int64
+	var uptime, ramUsed int64
 	if state == libvirt.DOMAIN_RUNNING {
 		uptime = c.uptimeSec(name)
+		// info.Memory is what the VM was given, which is always all of it.
+		if v, ok := c.ramUsed.Load(uuidStr); ok {
+			ramUsed = v.(int64)
+		}
+	} else {
+		c.ramUsed.Delete(uuidStr)
 	}
 
 	machine := attrValue(xmlDesc, "machine")
@@ -1176,6 +1197,10 @@ func (c *Connector) domainToVM(dom *libvirt.Domain) (models.VM, error) {
 		graphicsType = "vnc"
 	}
 
+	if cpuMode == "maximum" {
+		cpuMode = "max"
+	}
+
 	vm := models.VM{
 		ID:              uuidStr,
 		Name:            name,
@@ -1188,7 +1213,7 @@ func (c *Connector) domainToVM(dom *libvirt.Domain) (models.VM, error) {
 		IOThreads:       iothreads,
 		UptimeSec:       uptime,
 		CPUUsage:        calculateCPUUsage(dom, info),
-		RAMUsedMB:       int64(info.Memory) / 1024,
+		RAMUsedMB:       ramUsed,
 		OSIcon:          detectOSIcon(name, xmlDesc),
 		OSType:          detectOSType(name, xmlDesc),
 		OSVersion:       detectOSVersion(xmlDesc),

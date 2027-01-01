@@ -99,7 +99,6 @@ depends:
   - swtpm-tools
   - dnsmasq
   - dnsmasq-utils
-  - bridge-utils
   - virt-install
   - nftables
   - iptables-nft
@@ -110,14 +109,16 @@ depends:
   - parted
   - e2fsprogs
   - xfsprogs
-  - btrfs-progs
-  - f2fs-tools
   - smartmontools
 suggests:
   # Reading single files out of a VM backup.
   - guestfs-tools
 
 recommends:
+  # Rocky 9 lacks these in its standard repositories. Match standalone DNF.
+  - bridge-utils
+  - btrfs-progs
+  - f2fs-tools
   - incus
   - mdadm
   # 3D acceleration (egl-headless/virgl): QEMU dlopen()s libEGL at start.

@@ -61,7 +61,7 @@ func validPCIAddress(addr string) bool {
 // pciAddressRE — see validPCIAddress.
 func parsePCIAddressHex(addr string) (domain, bus, slot, function string, err error) {
 	if !validPCIAddress(addr) {
-		return "", "", "", "", fmt.Errorf("invalid PCI address %q", addr)
+		return "", "", "", "", badInput("invalid PCI address %q", addr)
 	}
 	parts := strings.SplitN(addr, ":", 3)
 	slotFn := strings.SplitN(parts[2], ".", 2)
@@ -333,7 +333,7 @@ func (c *Connector) attachPCIDevice(id string, addresses []string, info models.P
 	// here come straight from the request body.
 	for _, addr := range addresses {
 		if !validPCIAddress(addr) {
-			return fmt.Errorf("invalid PCI address %q", addr)
+			return badInput("invalid PCI address %q", addr)
 		}
 	}
 	restrictions := pciHostRestrictions()
@@ -386,7 +386,7 @@ func (c *Connector) DetachPCIDevice(id, address string) error {
 // BindPCIDeviceVFIO binds a PCI device to the vfio-pci driver for VM passthrough.
 func (c *Connector) BindPCIDeviceVFIO(addr string) error {
 	if !validPCIAddress(addr) {
-		return fmt.Errorf("invalid PCI address %q", addr)
+		return badInput("invalid PCI address %q", addr)
 	}
 	if pciBootVGA(addr) {
 		return fmt.Errorf("refusing to bind %s to VFIO: it is the host's own boot/console GPU", addr)
@@ -477,7 +477,7 @@ func (c *Connector) BindPCIDeviceVFIO(addr string) error {
 // and triggers kernel reprobe so the default host driver can claim it.
 func (c *Connector) UnbindPCIDeviceVFIO(addr string) error {
 	if !validPCIAddress(addr) {
-		return fmt.Errorf("invalid PCI address %q", addr)
+		return badInput("invalid PCI address %q", addr)
 	}
 	inUse := c.pciAddressesInUse()
 	if inUse[addr] {

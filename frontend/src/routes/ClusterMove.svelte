@@ -874,7 +874,9 @@
                   <div class="font-medium text-foreground">{vm.alias || vm.name}</div>
                   <div class="text-[11px] text-muted-foreground">
                     {vm.hypervisor === 'incus' ? (vm.type === 'vm' ? 'Incus VM' : 'LXC') : 'KVM'}
-                    · {vm.state}
+                    · {['running', 'shutoff', 'paused'].includes(vm.state)
+                      ? t('common.' + vm.state)
+                      : vm.state}
                     {#if vm.ip}· {vm.ip}{/if}
                   </div>
                   {#if managed}

@@ -91,3 +91,12 @@ func ValidateLinkURL(u string) error {
 	}
 	return nil
 }
+
+// The archive is not a trusted disk host. Only the built-in ISO path
+// verifies the pinned size and digest before attaching the media.
+func validateCatalogSource(id string, builtin bool, a Appliance) error {
+	if builtin && id == "pfsense-ce" && a.Format == "iso" && a.URL == pfSenseURL && a.Compression == "none" && a.BaseImageID == "" {
+		return nil
+	}
+	return ValidateSourceURL(a.URL)
+}

@@ -21,7 +21,7 @@ import (
 // ErrDomainNotRunning is returned when an operation (e.g. serial console)
 // requires a running domain but the target is shut off. Handlers map it
 // to HTTP 409 with a friendly message instead of a raw virError.
-var ErrDomainNotRunning = errors.New("the VM must be running to use the console")
+var ErrDomainNotRunning = errors.New("the VM is not running")
 
 // ErrNoSerialDevice is returned when the domain has no serial or console
 // device at all. Unlike a console that is merely busy or still booting,
@@ -42,6 +42,7 @@ type Connector struct {
 	rootNames   sync.Map // path -> rootName, see domain_xml.go
 	forcedOff   sync.Map // uuid -> time.Time of the last ForceOffDomain
 	starts      sync.Map // uuid -> *atomic.Int32, see startsOf
+	ramUsed     sync.Map // uuid -> int64, MB in the last sample of MetricsCollector
 
 	// What pool_down.go keeps.
 	askPools safego.Group[[]poolRef]

@@ -78,8 +78,8 @@
           >
             <option value="cpu">CPU</option>
             <option value="ram">RAM</option>
-            <option value="disk_r">Disk R</option>
-            <option value="disk_w">Disk W</option>
+            <option value="disk_r">{t('uiText.diskRead')}</option>
+            <option value="disk_w">{t('uiText.diskWrite')}</option>
             <option value="net_rx">Net RX</option>
             <option value="net_tx">Net TX</option>
           </select>

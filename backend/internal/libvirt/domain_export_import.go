@@ -606,7 +606,7 @@ func (c *Connector) ImportDomain(tarPath, newName, poolName string, opts ImportO
 		}
 	}
 	if len(xmlBytes) == 0 {
-		return "", "", nil, fmt.Errorf("archive missing domain.xml")
+		return "", "", nil, badInput("this file is not a copy of a VM: it has no domain.xml")
 	}
 	opts.report(5, "restore_copying", nil)
 
@@ -963,7 +963,9 @@ func rewriteImportNetwork(xmlStr, network string, bridge bool) string {
 		srcTag = "<source bridge='" + xmlEscape(network) + "'/>"
 	}
 	typeRe := regexp.MustCompile(`(\btype=['"])[^'"]*(['"])`)
-	srcRe := regexp.MustCompile(`<source\s+(?:network|bridge)=['"][^'"]*['"]\s*/>`)
+	// A macvtap NIC uses dev and mode instead of network or bridge.
+	// Replace the entire source, including mode and any old port ID.
+	srcRe := regexp.MustCompile(`<source\b[^>]*\s(?:network|bridge|dev)\s*=\s*['"][^'"]*['"][^>]*/>`)
 	ifaceRe := regexp.MustCompile(`(?s)<interface\b[^>]*>.*?</interface>`)
 	return ifaceRe.ReplaceAllStringFunc(xmlStr, func(block string) string {
 		openEnd := strings.Index(block, ">")
@@ -976,7 +978,7 @@ func rewriteImportNetwork(xmlStr, network string, bridge bool) string {
 		} else {
 			open += " type='" + netType + "'"
 		}
-		return open + srcRe.ReplaceAllString(block[openEnd:], srcTag)
+		return open + srcRe.ReplaceAllLiteralString(block[openEnd:], srcTag)
 	})
 }
 

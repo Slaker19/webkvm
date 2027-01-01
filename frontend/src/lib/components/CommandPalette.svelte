@@ -1,5 +1,6 @@
 <script>
-  import { onMount, onDestroy } from 'svelte';
+  import { zimaOS } from '$lib/platform.js';
+  import { onMount, onDestroy, tick } from 'svelte';
   import { navigate } from '$lib/router.svelte.js';
   import { api, auth } from '$lib/stores/auth.svelte.js';
   import { t } from '../i18n.svelte.js';
@@ -7,6 +8,9 @@
   import { toggleTaskDrawer } from '../stores/tasks.svelte.js';
   import { setTheme, setAccent, THEMES, ACCENTS } from '../stores/theme.svelte.js';
   import Icon from './Icon.svelte';
+  import { shortcut } from '$lib/utils/browser.js';
+  import { vmHv, vmQuery } from '$lib/utils/remoteRoutes.js';
+  import { toast } from '$lib/components/ui/toast';
 
   let open = $state(false);
   let query = $state('');
@@ -15,6 +19,7 @@
   let networks = $state([]);
   let selectedIndex = $state(0);
   let inputEl = $state(null);
+  let listEl = $state(null);
   let focusTimer = null;
   // Monotonic token identifying the newest preload burst (see $effect).
   let loadSeq = 0;
@@ -202,6 +207,7 @@
 
     const navFiltered = navigationCommands.filter(
       (c) =>
+        (!zimaOS || c.id !== 'nav-firewall') &&
         (!c.roles || c.roles.includes(auth.role || '')) &&
         (!q || c.label().toLowerCase().includes(q) || c.keywords.includes(q))
     );
@@ -233,7 +239,8 @@
             ? `${t('common.running')} · ${v.ip}${v.groups?.length ? ` · ${v.groups.join(', ')}` : ''}`
             : `${t(`common.${v.state}`)}${v.groups?.length ? ` · ${v.groups.join(', ')}` : ''}`,
         path: `/vms/${v.id}`,
-        icon: v.type === 'incus' ? 'box' : 'computer',
+        query: vmQuery(v),
+        icon: v.hypervisor === 'incus' ? 'box' : 'computer',
         keywords: `vm container ${v.type} ${v.state} ${(v.groups || []).join(' ')}`,
       }));
 
@@ -247,7 +254,7 @@
               id: `action-stop-${v.id}`,
               category: 'actions',
               label: () => `${t('common.stop')}: ${v.name}`,
-              action: () => api.shutdownVM(v.id, v.node).catch(() => {}),
+              action: () => power(v, 'shutdown'),
               icon: 'stop',
               keywords: `stop shutdown ${v.name}`,
             });
@@ -256,7 +263,7 @@
               id: `action-start-${v.id}`,
               category: 'actions',
               label: () => `${t('common.start')}: ${v.name}`,
-              action: () => api.startVM(v.id, v.node).catch(() => {}),
+              action: () => power(v, 'start'),
               icon: 'play',
               keywords: `start boot ${v.name}`,
             });
@@ -291,10 +298,17 @@
         keywords: `network bridge ${n.name} ${n.bridge || ''}`,
       }));
 
+    // Enter runs the first entry, so it must be the harmless one: a search for
+    // an instance opens it. Stopping or starting it takes a deliberate choice.
+    const named = (list) => list.filter((c) => c.label().toLowerCase().includes(q));
+    const vmNamed = q ? named(vmFiltered) : [];
+    const pagesNamed = q ? navFiltered.filter((c) => c.label().toLowerCase().startsWith(q)) : [];
     return [
+      ...pagesNamed,
+      ...vmNamed,
       ...vmQuickActions,
-      ...navFiltered,
-      ...vmFiltered,
+      ...navFiltered.filter((c) => !pagesNamed.includes(c)),
+      ...vmFiltered.filter((c) => !vmNamed.includes(c)),
       ...poolFiltered,
       ...netFiltered,
       ...actionFiltered,
@@ -302,12 +316,28 @@
     ];
   });
 
+  async function power(v, action) {
+    const name = v.alias || v.name;
+    try {
+      if (action === 'start') {
+        await api.startVM(v.id, v.node, vmHv(v));
+        toast.success(t('vms.startedName', { name }));
+      } else {
+        const res = await api.shutdownVM(v.id, v.node, vmHv(v));
+        if (res?.confirmed === false) toast.warning(t('vms.shutdownNotConfirmed', { name }));
+        else toast.success(t('vms.shutdownSent', { name }));
+      }
+    } catch (e) {
+      toast.error(e.message);
+    }
+  }
+
   function runCommand(cmd) {
     commandRan = true;
     if (cmd.action) {
       cmd.action();
     } else if (cmd.path) {
-      navigate(cmd.path);
+      navigate(cmd.path, cmd.query ? { query: cmd.query } : undefined);
     }
     open = false;
   }
@@ -396,6 +426,10 @@
       const cmd = filteredCommands[selectedIndex];
       if (cmd) runCommand(cmd);
     }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      const i = selectedIndex;
+      tick().then(() => listEl?.children[i]?.scrollIntoView?.({ block: 'nearest' }));
+    }
   }
 
   function handleOpenPalette() {
@@ -459,7 +493,7 @@
       </div>
 
       <!-- Command List with Categorized Badges -->
-      <div class="max-h-96 overflow-y-auto p-1.5 divide-y divide-border/20">
+      <div bind:this={listEl} class="max-h-96 overflow-y-auto p-1.5 divide-y divide-border/20">
         {#each filteredCommands as cmd, i (cmd.id)}
           <button
             type="button"
@@ -487,7 +521,7 @@
                       ? 'bg-accent-foreground/20 text-accent-foreground'
                       : 'bg-muted text-muted-foreground'} shrink-0"
                   >
-                    {cmd.category}
+                    {t(`commandPalette.cat_${cmd.category}`)}
                   </span>
                 {/if}
               </div>
@@ -529,7 +563,7 @@
         </div>
         <div>
           <span
-            ><kbd class="px-1 py-0.2 bg-muted rounded border border-border">⌘J</kbd>
+            ><kbd class="px-1 py-0.2 bg-muted rounded border border-border">{shortcut('J')}</kbd>
             {t('taskDrawer.shortcut')}</span
           >
         </div>

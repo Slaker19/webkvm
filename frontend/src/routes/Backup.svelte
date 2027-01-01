@@ -1,4 +1,5 @@
 <script>
+  import { zimaOS } from '$lib/platform.js';
   import { backupFailure, importWarning } from '$lib/apiErrors.js';
   import { SvelteMap } from 'svelte/reactivity';
   /**
@@ -53,6 +54,13 @@
     }
     return [...latest.values()];
   });
+  const OUTCOMES = {
+    passed: 'backup.outcomePassed',
+    partial: 'backup.outcomePartial',
+    failed: 'backup.outcomeFailed',
+    unsupported: 'backup.outcomeUnsupported',
+  };
+  const outcomeLabel = (outcome) => (OUTCOMES[outcome] ? t(OUTCOMES[outcome]) : outcome);
   let verifyError = $state('');
   let verifyLoading = $state(true);
   let jobs = $state([]);
@@ -351,7 +359,9 @@
   // global TaskCenter poller keeps the task list in sync while the user
   // is away from the Backup page; Backup's own poller only makes sense
   // while it is mounted.
+  let destroyed = false;
   onDestroy(() => {
+    destroyed = true;
     forceStopJobsPoller();
   });
 
@@ -860,35 +870,36 @@
     }
   }
 
-  // pollVerifyOutcome polls listBackupsOnTarget until the file carries
-  // a fresh last_verified (success) or a last_verify_error (failure).
-  async function pollVerifyOutcome(targetId, filename, startedAt, onDone) {
-    const deadline = startedAt + 90000; // 90s safety cap for multi-GB archives
-    for (;;) {
+  async function verifiedEntry(targetId, filename) {
+    const r = await api.listBackupsOnTarget(targetId);
+    const files = [...(r.backups || []), ...(r.config ? [r.config] : [])];
+    return files.find((f) => f.filename === filename);
+  }
+
+  // The verification is over when the recorded date changes. Comparing it with
+  // the clock of the browser hangs as soon as that one runs ahead.
+  async function pollVerifyOutcome(targetId, filename, before, onDone) {
+    const deadline = Date.now() + 90000; // safety cap for multi-GB archives
+    while (!destroyed) {
       if (Date.now() > deadline) {
         onDone({ timeout: true });
         return;
       }
       try {
-        const r = await api.listBackupsOnTarget(targetId);
-        const list = r.backups || [];
-        const found = filename.includes('config/')
-          ? r.config && r.config.filename === filename
-            ? r.config
-            : null
-          : list.find((f) => f.filename === filename) || null;
-        if (found) {
-          const at = found.last_verified ? new Date(found.last_verified).getTime() : 0;
-          if (found.last_verify_error) {
-            onDone({ error: found.last_verify_error, entry: found });
-            return;
-          }
-          if (at && at >= startedAt) {
-            onDone({ entry: found });
-            return;
-          }
+        const found = await verifiedEntry(targetId, filename);
+        if (found && found.last_verified !== before) {
+          onDone(
+            found.last_verify_error
+              ? { error: found.last_verify_error, entry: found }
+              : { entry: found }
+          );
+          return;
         }
-      } catch {
+      } catch (err) {
+        if (err?.status === 404) {
+          onDone({ error: err.message });
+          return;
+        }
         // transient network hiccup; keep polling until the deadline
       }
       await new Promise((res) => setTimeout(res, 1200));
@@ -899,9 +910,10 @@
     const key = `${targetId}/${filename}`;
     if (verifying[key]) return;
     verifying = { ...verifying, [key]: true };
-    const startedAt = Date.now();
+    let before;
     let busy = true;
     try {
+      before = (await verifiedEntry(targetId, filename))?.last_verified;
       await api.verifyBackup(targetId, filename); // 202 — fires the async job
     } catch (err) {
       busy = false;
@@ -911,7 +923,7 @@
       verifying = { ...verifying, [key]: false };
       return;
     }
-    await pollVerifyOutcome(targetId, filename, startedAt, (res) => {
+    await pollVerifyOutcome(targetId, filename, before, (res) => {
       verifying = { ...verifying, [key]: false };
       if (res.timeout) {
         toast.error(t('backup.verifyTimeout'));
@@ -1087,15 +1099,16 @@
     const filename = 'config/webkvm-config-latest.tar.zst';
     if (configVerifying[target.id]) return;
     configVerifying = { ...configVerifying, [target.id]: true };
-    const startedAt = Date.now();
+    let before;
     try {
+      before = (await verifiedEntry(target.id, filename))?.last_verified;
       await api.verifyBackup(target.id, filename); // 202 — fires the async job
     } catch (err) {
       configVerifying = { ...configVerifying, [target.id]: false };
       toast.error(err.message);
       return;
     }
-    await pollVerifyOutcome(target.id, filename, startedAt, (res) => {
+    await pollVerifyOutcome(target.id, filename, before, (res) => {
       configVerifying = { ...configVerifying, [target.id]: false };
       if (res.timeout) {
         toast.error(t('backup.verifyTimeout'));
@@ -1228,7 +1241,10 @@
   // Backup whose files are being browsed: { target, filename }.
   let browsing = $state(null);
   // A PBS row is a whole run; elsewhere the row must be an instance archive.
-  const canBrowse = (target, filename) => target.type === 'pbs' || !!vmNameOf(filename);
+  const canBrowse = (target, filename) =>
+    zimaOS
+      ? vms.some((v) => v.type === 'container' && v.id === vmNameOf(filename))
+      : target.type === 'pbs' || !!vmNameOf(filename);
   const vmLabel = (id) => vms.find((v) => v.id === id)?.name || id;
 
   function openRestoreDialog(target, filename) {
@@ -1450,7 +1466,7 @@
             showAddSchedule = true;
           }}>{t('backup.addSchedule')}</Button
         >
-      {:else if activeTab === 'system'}
+      {:else if activeTab === 'system' && (!zimaOS || systemBackupsList.mounted)}
         <Button
           onclick={() => (showSystemBackupConfirm = true)}
           disabled={!systemBackupsList.mounted}
@@ -1512,7 +1528,7 @@
             <span class="font-medium"
               >{vms.find((vm) => vm.id === result.vm)?.name || result.vm}</span
             >
-            · {result.outcome}
+            · {outcomeLabel(result.outcome)}
             {#if result.outcome === 'partial'}<span>({t('backup.verifyPartial')})</span>{/if}
             · {fmtDate(result.ended_at || result.started_at)} · {(
               (result.duration_ms || 0) / 1000
@@ -2224,14 +2240,14 @@
             <Icon name="refresh" size={14} class="mr-1.5" />
             {systemBackupsLoading ? t('common.loading') : t('status.refresh')}
           </Button>
-          <Button
-            size="sm"
-            onclick={() => (showSystemBackupConfirm = true)}
-            disabled={!systemBackupsList.mounted}
-          >
-            <Icon name="archive" size={14} class="mr-1.5" />
-            {t('backup.panelBackupAction')}
-          </Button>
+          {#if !zimaOS || systemBackupsList.mounted}<Button
+              size="sm"
+              onclick={() => (showSystemBackupConfirm = true)}
+              disabled={!systemBackupsList.mounted}
+            >
+              <Icon name="archive" size={14} class="mr-1.5" />
+              {t('backup.panelBackupAction')}
+            </Button>{/if}
         </div>
       </div>
 
@@ -2278,7 +2294,7 @@
   <div class="space-y-3">
     <div>
       <label class="text-sm font-medium block mb-1" for="add-tgt-name">{t('backup.name')}</label>
-      <Input id="add-tgt-name" bind:value={newTargetName} placeholder="e.g. nightly-nfs" />
+      <Input id="add-tgt-name" bind:value={newTargetName} placeholder="copias-nas" />
     </div>
     <div>
       <label class="text-sm font-medium block mb-1" for="add-tgt-type">{t('backup.type')}</label>
@@ -2757,7 +2773,11 @@
               />
               <span class="flex-1 min-w-0">
                 <span class="text-sm font-medium block leading-tight">{vm.name}</span>
-                <span class="text-xs text-muted-foreground block">{vm.state}</span>
+                <span class="text-xs text-muted-foreground block"
+                  >{['running', 'shutoff', 'paused'].includes(vm.state)
+                    ? t('common.' + vm.state)
+                    : vm.state}</span
+                >
               </span>
             </label>
           {:else}
@@ -3123,7 +3143,7 @@
               id="restore-ram"
               type="number"
               min="512"
-              step="512"
+              step="1"
               bind:value={restoreForm.ramMB}
               placeholder={t('backup.keepOriginal')}
               disabled={restoreLoading}

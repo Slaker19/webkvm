@@ -34,6 +34,20 @@ import (
 // the single libvirt console slot.
 var serialSessions sync.Map
 
+// windowSize reads the message a terminal sends when its size changes.
+func windowSize(msg []byte) (cols, rows int, ok bool) {
+	var m struct {
+		Type string `json:"type"`
+		Cols int    `json:"cols"`
+		Rows int    `json:"rows"`
+	}
+	if len(msg) == 0 || msg[0] != '{' || json.Unmarshal(msg, &m) != nil {
+		return 0, 0, false
+	}
+	ok = m.Type == "resize" && m.Cols > 0 && m.Cols <= 1000 && m.Rows > 0 && m.Rows <= 1000
+	return m.Cols, m.Rows, ok
+}
+
 // SerialProxy upgrades the HTTP connection to a WebSocket and pipes
 // it to the VM's serial console via virDomainOpenConsole.
 func (h *Handler) SerialProxy(w http.ResponseWriter, r *http.Request) {
@@ -93,6 +107,12 @@ func (h *Handler) SerialProxy(w http.ResponseWriter, r *http.Request) {
 	// producing concurrent-read errors and eating input after guest reboots.
 	var curMu sync.Mutex
 	var cur compute.ConsoleStream
+	var cols, rows int // last window size, for a stream still to open
+	resize := func(s compute.ConsoleStream) {
+		if rs, ok := s.(compute.ConsoleResizer); ok && cols > 0 {
+			_ = rs.Resize(cols, rows)
+		}
+	}
 	clientGone := make(chan error, 1)
 	go func() {
 		defer safego.Recover("serial_ws_to_stream")
@@ -107,6 +127,11 @@ func (h *Handler) SerialProxy(w http.ResponseWriter, r *http.Request) {
 			}
 			curMu.Lock()
 			s := cur
+			if c, r, ok := windowSize(msg); ok {
+				cols, rows = c, r
+				resize(s)
+				s = nil
+			}
 			curMu.Unlock()
 			if s != nil {
 				_, _ = s.Send(msg)
@@ -131,6 +156,7 @@ func (h *Handler) SerialProxy(w http.ResponseWriter, r *http.Request) {
 		recvDone := make(chan struct{})
 		curMu.Lock()
 		cur = s
+		resize(s)
 		curMu.Unlock()
 		defer func() {
 			curMu.Lock()
@@ -272,6 +298,11 @@ func (h *Handler) SerialProxy(w http.ResponseWriter, r *http.Request) {
 					[]byte("\r\n[console unavailable: the VM is powered off]\r\n"))
 				return
 			}
+			// Route the keyboard to the new stream before announcing it: keys
+			// typed right after the banner were dropped otherwise.
+			curMu.Lock()
+			cur = stream
+			curMu.Unlock()
 			appendBoot := []byte("\r\n\x1b[90m[session resumed after VM reboot]\x1b[0m\r\n")
 			_ = writeWS(websocket.TextMessage, appendBoot)
 			slog.Info("serial_reacquired_after_reboot", "vm_id", id, "attempt", attempt)
@@ -471,20 +502,10 @@ func (h *Handler) HostTerminal(w http.ResponseWriter, r *http.Request) {
 			}
 			lastActivity.Store(time.Now().Unix())
 
-			// Check for resize messages: {"cols":N,"rows":N} or {"type":"resize","cols":N,"rows":N}
-			if len(msg) > 0 && msg[0] == '{' {
-				var resize struct {
-					Type string `json:"type"`
-					Cols int    `json:"cols"`
-					Rows int    `json:"rows"`
-				}
-				if err := json.Unmarshal(msg, &resize); err == nil && resize.Cols > 0 && resize.Rows > 0 {
-					_ = pty.Setsize(ptmx, &pty.Winsize{
-						Rows: uint16(resize.Rows),
-						Cols: uint16(resize.Cols),
-					})
-					continue
-				}
+			// Check for resize messages: {"type":"resize","cols":N,"rows":N}
+			if cols, rows, ok := windowSize(msg); ok {
+				_ = pty.Setsize(ptmx, &pty.Winsize{Rows: uint16(rows), Cols: uint16(cols)})
+				continue
 			}
 
 			if _, err := ptmx.Write(msg); err != nil {

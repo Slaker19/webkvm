@@ -53,7 +53,7 @@ import (
 
 // Set by -ldflags at build time. Defaults are used for `go run`.
 var (
-	Version   = "0.1.26"
+	Version   = "0.1.27"
 	BuildTime = "unknown"
 	Commit    = ""
 )
@@ -156,6 +156,11 @@ func main() {
 		os.Exit(1)
 	}
 	hostcaps.SetURI(cfg.LibvirtURI)
+	// The virsh commands (live copies, checkpoints, guest agent) read this one. In
+	// a container the default socket may not exist.
+	if os.Getenv("LIBVIRT_DEFAULT_URI") == "" && cfg.LibvirtURI != "" {
+		_ = os.Setenv("LIBVIRT_DEFAULT_URI", cfg.LibvirtURI)
+	}
 	if cfg.DisableAppArmor && libvirt.AppArmorActive() {
 		logger.Warn("apparmor_disabled_for_webkvm_domains",
 			"reason", "libvirt marks external snapshot backing files read-only under AppArmor",
@@ -922,6 +927,12 @@ func main() {
 				Action: "incus.external." + event.Action, Resource: event.Name,
 				Detail: map[string]any{"project": event.Project, "type": event.Type, "source": "external"},
 			})
+		}), incus.WithInstanceState(func(name string, state models.VMState) {
+			event := events.Event{Type: "vm.state", VmID: name, Name: name, State: string(state), Timestamp: time.Now().Unix()}
+			if state == "" {
+				event.Type = "vm.removed"
+			}
+			hub.Broadcast(event)
 		})); lerr != nil {
 			logger.Warn("incus_disabled", "err", lerr, "socket", incusSocket)
 		} else {

@@ -226,7 +226,7 @@ func (b *IncusBackend) bridgeForNetwork(name string) (string, error) {
 	// libvirt/Incus NAT bridges. The empty path above still requires a
 	// physical bridge, so NAT is never selected silently.
 	if !isLinuxBridge(name) {
-		return "", fmt.Errorf("network %q is not a Linux bridge on this host", name)
+		return "", fmt.Errorf("%w: network %q is not a Linux bridge on this host", compute.ErrInvalidInput, name)
 	}
 	return name, nil
 }
@@ -846,6 +846,29 @@ func mapLXErr(err error) error {
 	}
 	if isNotFound(err) {
 		return err
+	}
+	return err
+}
+
+// mapRequestErr names the errors of Incus that the request causes, so they are
+// not answered as a failure of the server.
+func mapRequestErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	low := strings.ToLower(err.Error())
+	if strings.Contains(low, "renaming of running instance") {
+		return compute.ErrDomainMustBeStoppedToRename
+	}
+	for sentinel, texts := range map[error][]string{
+		compute.ErrInvalidInput: {"profile not found", "invalid instance name", "invalid devices"},
+		compute.ErrConflict:     {"already in use", "conflict between", "is already defined on another nic"},
+	} {
+		for _, text := range texts {
+			if strings.Contains(low, text) {
+				return fmt.Errorf("%w: %s", sentinel, err.Error())
+			}
+		}
 	}
 	return err
 }

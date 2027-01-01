@@ -55,6 +55,9 @@ type Script struct {
 	WebPath string `json:"web_path,omitempty"`
 	// Unprivileged mirrors var_unprivileged (1 = unprivileged).
 	Unprivileged bool `json:"unprivileged,omitempty"`
+	// Privileged marks launchers that ask for a privileged container. It is
+	// only shown: WebKVM never grants it without the operator choosing it.
+	Privileged bool `json:"privileged,omitempty"`
 	// NeedsGPU marks apps requesting hardware acceleration, which needs
 	// a device passthrough WebKVM cannot infer on its own.
 	NeedsGPU bool `json:"needs_gpu,omitempty"`
@@ -87,6 +90,38 @@ var (
 	reRetired = regexp.MustCompile(`no longer available|has been deprecated|is deprecated`)
 )
 
+// reOSBranch matches the block where a launcher declares one set of
+// defaults for Alpine and another for Debian.
+var reOSBranch = regexp.MustCompile(`(?ms)^if \[\[ "?\$\{var_os:-\}"? == "alpine" \]\]; then\n(.*?)^else\n(.*?)^fi$`)
+
+// prefersAlpine lists apps deployed on Alpine when the launcher offers it.
+// Vaultwarden's Debian path compiles it from source and upstream asks for
+// 6 GB of RAM for that; with 2 GB rustc is killed. Alpine ships a package.
+var prefersAlpine = map[string]bool{"vaultwarden": true}
+
+// noWebUI lists apps whose launcher prints a URL that nothing serves after an
+// unattended install: Blocky and Valkey have no web page, and the RustDesk
+// and WireGuard dashboards are optional extras the installer skips.
+var noWebUI = map[string]bool{"blocky": true, "valkey": true, "rustdeskserver": true, "wireguard": true}
+
+// selectOSBranch keeps the defaults of a single distro, so the resources
+// always belong to the image that will be created. Debian is what upstream
+// itself uses when nobody answers the OS menu.
+func selectOSBranch(slug, content string) string {
+	m := reOSBranch.FindStringSubmatchIndex(content)
+	if m == nil {
+		return content
+	}
+	os, branch := "debian", content[m[4]:m[5]]
+	if prefersAlpine[slug] {
+		os, branch = "alpine", content[m[2]:m[3]]
+	}
+	if !strings.Contains(branch, "var_version=") {
+		return content
+	}
+	return content[:m[0]] + "var_os=\"" + os + "\"\n" + branch + content[m[1]:]
+}
+
 // Parse extracts metadata from a ct/<slug>.sh launcher.
 //
 // ok is false when the script is not an installable application:
@@ -98,6 +133,7 @@ func Parse(slug, content string) (Script, bool) {
 		return Script{}, false
 	}
 
+	content = selectOSBranch(slug, content)
 	s := Script{Slug: slug}
 	if m := reApp.FindStringSubmatch(content); len(m) > 1 {
 		s.Name = strings.TrimSpace(m[1])
@@ -118,10 +154,8 @@ func Parse(slug, content string) (Script, bool) {
 		if value == "" {
 			continue
 		}
-		// Only the first declaration counts. A handful of launchers
-		// re-declare sizes inside an if/else picking Alpine vs Debian;
-		// taking the first keeps the value paired with the OS default
-		// rather than silently mixing the two branches.
+		// Only the first declaration counts. selectOSBranch has already
+		// reduced an Alpine/Debian if/else to the branch in use.
 		switch name {
 		case "cpu":
 			if s.VCPUs == 0 {
@@ -153,23 +187,20 @@ func Parse(slug, content string) (Script, bool) {
 			}
 		case "unprivileged":
 			s.Unprivileged = value == "1"
+			s.Privileged = value == "0"
 		case "gpu":
 			s.NeedsGPU = value == "yes"
 		}
 	}
 
-	// A launcher that picks its OS from an interactive menu declares the
-	// per-branch versions inside the if/else that follows. With no
-	// literal var_os there is no way to tell which branch is the default,
-	// and the first match is simply whichever came first in the file
-	// (typically Alpine). Pairing that version with an unknown OS would
-	// show "3.24" next to a Debian container, so both are dropped and the
-	// importer falls back to its own default base image.
+	// Without a literal var_os (an OS menu in a shape selectOSBranch does not
+	// know) the version may belong to another distro. Drop it, and the
+	// importer uses its own default base image.
 	if s.OS == "" {
 		s.Version = ""
 	}
 
-	if m := reAccess.FindStringSubmatch(content); len(m) > 0 {
+	if m := reAccess.FindStringSubmatch(content); len(m) > 0 && !noWebUI[slug] {
 		s.Port = atoiSafe(m[1])
 		// "http://${IP}" with no colon means the plain HTTP port. Leaving
 		// it at zero would render as "no web UI" for apps that do have

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
-	"strings"
 	"time"
 
 	"libvirt.org/go/libvirt"
@@ -231,13 +230,7 @@ func (c *Connector) SetBootDevice(id string, device string) error {
 	}
 
 	newBoot := fmt.Sprintf("<boot dev='%s'/>", xmlEscape(libvirtDev))
-	re := regexp.MustCompile(`<boot dev='[^']*'/>`)
-	if re.MatchString(xmlDesc) {
-		xmlDesc = re.ReplaceAllString(xmlDesc, newBoot)
-	} else {
-		// Add boot tag before </os>
-		xmlDesc = strings.Replace(xmlDesc, "</os>", fmt.Sprintf("%s\n  </os>", newBoot), 1)
-	}
+	xmlDesc = replaceBootXML(xmlDesc, newBoot)
 
 	nd, err := c.defineDomain(xmlDesc, TrustedDomain)
 	if err == nil {

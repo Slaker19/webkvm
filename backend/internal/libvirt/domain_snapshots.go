@@ -672,12 +672,26 @@ func (c *Connector) RevertSnapshot(domainID, snapID string) error {
 			return err
 		}
 	}
+	if diskSnapshotState.MatchString(desc) {
+		stopped, err := asStoppedSnapshot(dom, snap, libvirt.DOMAIN_SNAPSHOT_DELETE_METADATA_ONLY)
+		if err != nil {
+			return err
+		}
+		if stopped != nil {
+			defer stopped.Free()
+			snap = stopped
+		}
+	}
+	done, err := c.keepSnapshotImages(dom)
+	if err != nil {
+		return err
+	}
 	err = snap.RevertToSnapshot(0)
 	if revertNameTaken(err) {
 		time.Sleep(1100 * time.Millisecond)
 		err = snap.RevertToSnapshot(0)
 	}
-	if err != nil {
+	if err = errors.Join(err, done(err == nil)); err != nil {
 		return busyError(err)
 	}
 	c.unlayerDrives(dom, snap)

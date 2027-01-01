@@ -316,7 +316,7 @@ func (c *Connector) DetachDisk(id, target string) error {
 	if err != nil {
 		return err
 	}
-	return detachDomainDevice(dom, diskXML, flags, func(x string) bool { return diskTargetPresent(x, target) })
+	return detachDiskErr(detachDomainDevice(dom, diskXML, flags, func(x string) bool { return diskTargetPresent(x, target) }), diskXML)
 }
 
 // DetachDiskConfigOnly removes a disk solely from the domain's persistent
@@ -346,7 +346,7 @@ func findDiskBlockByTarget(xmlDesc, target string) (string, error) {
 
 	loc := targetRe.FindStringIndex(xmlDesc)
 	if loc == nil {
-		return "", fmt.Errorf("disk with target '%s' not found", target)
+		return "", noDevice("disk with target '%s' not found", target)
 	}
 
 	allStarts := diskStartRe.FindAllStringIndex(xmlDesc[:loc[0]], -1)
@@ -369,6 +369,22 @@ func findDiskBlockByTarget(xmlDesc, target string) (string, error) {
 type deviceDetacher interface {
 	DetachDeviceFlags(xml string, flags libvirt.DomainDeviceModifyFlags) error
 	GetXMLDesc(flags libvirt.DomainXMLFlags) (string, error)
+}
+
+// ErrCDROMNeedsShutdown is returned when a CD drive that cannot be unplugged
+// live (SATA or IDE) is removed from a running VM. Its media can be ejected.
+var ErrCDROMNeedsShutdown = errors.New("a CD drive cannot be removed while the VM is running")
+
+// ErrCDROMLocked is returned when the guest does not let go of the disc.
+var ErrCDROMLocked = errors.New("the guest is using the disc: unmount it inside the guest, or shut the VM down first")
+
+// detachDiskErr turns libvirt's refusal to unplug a CD drive into a typed error.
+func detachDiskErr(err error, diskXML string) error {
+	var lerr libvirt.Error
+	if errors.As(err, &lerr) && lerr.Code == libvirt.ERR_OPERATION_UNSUPPORTED && strings.Contains(diskXML, "device='cdrom'") {
+		return ErrCDROMNeedsShutdown
+	}
+	return err
 }
 
 // ErrDeviceStillAttached is returned when libvirt accepts a live device detach
@@ -455,7 +471,7 @@ func (c *Connector) ChangeDiskBus(id, target, newBus string) error {
 	targetRe := regexp.MustCompile(`<target\b[^>]*dev='` + regexp.QuoteMeta(target) + `'[^>]*/>`)
 	loc := targetRe.FindStringIndex(xmlDesc)
 	if loc == nil {
-		return fmt.Errorf("disk with target '%s' not found", target)
+		return noDevice("disk with target '%s' not found", target)
 	}
 	allStarts := diskStartRe.FindAllStringIndex(xmlDesc[:loc[0]], -1)
 	if len(allStarts) == 0 {
@@ -575,7 +591,16 @@ func (c *Connector) UpdateDiskSource(id, target, source string, mediaOnly bool) 
 		}
 	}
 
-	return dom.UpdateDeviceFlags(diskXMLWithSource(diskXML, source), flags)
+	return changeMediaErr(dom.UpdateDeviceFlags(diskXMLWithSource(diskXML, source), flags))
+}
+
+// changeMediaErr says when the guest holds the disc: libvirt waits for the
+// tray, which a system with the disc mounted keeps locked.
+func changeMediaErr(err error) error {
+	if err != nil && strings.Contains(err.Error(), "to open tray") {
+		return ErrCDROMLocked
+	}
+	return err
 }
 
 // The images that libvirt recorded under the old one go away: it finds those of
@@ -622,7 +647,7 @@ var ifaceBlockRE = regexp.MustCompile(`<interface\b[^>]*>[\s\S]*?</interface>`)
 func (c *Connector) rewriteInterfaceSource(iface, network string) (string, error) {
 	kind := c.resolveNetworkKind(network)
 	if kind == "" {
-		return "", fmt.Errorf("network %q is not a host Linux bridge, libvirt network or physical interface", network)
+		return "", badInput("network %q is not a host Linux bridge, libvirt network or physical interface", network)
 	}
 	if kind == "bridge" {
 		if err := c.vlanWorks(network, nil); err != nil {
@@ -673,10 +698,10 @@ func (c *Connector) AttachNetworkIface(id string, req models.AttachNetRequest) e
 		model = "virtio"
 	}
 	if req.Network == "" {
-		return fmt.Errorf("network is required")
+		return badInput("network is required")
 	}
 	if c.resolveNetworkKind(req.Network) == "" {
-		return fmt.Errorf("network %q is not a host Linux bridge, libvirt network or physical interface", req.Network)
+		return badInput("network %q is not a host Linux bridge, libvirt network or physical interface", req.Network)
 	}
 	if c.resolveNetworkKind(req.Network) == "bridge" {
 		if err := c.vlanWorks(req.Network, req.VLANTag); err != nil {
@@ -751,7 +776,7 @@ func (c *Connector) DetachNetworkIface(id, mac string) error {
 		}
 	}
 	if ifaceXML == "" {
-		return fmt.Errorf("network interface with mac '%s' not found", mac)
+		return noDevice("network interface with mac '%s' not found", mac)
 	}
 
 	return detachDomainDevice(dom, ifaceXML, flags, func(x string) bool { return findInterfaceBlockByMAC(x, mac) != "" })
@@ -773,7 +798,7 @@ func (c *Connector) DetachNetworkIfaceConfigOnly(id, mac string) error {
 	}
 	ifaceXML := findInterfaceBlockByMAC(inactiveXML, mac)
 	if ifaceXML == "" {
-		return fmt.Errorf("network interface with mac '%s' not found", mac)
+		return noDevice("network interface with mac '%s' not found", mac)
 	}
 	return detachDomainDevice(dom, ifaceXML, libvirt.DOMAIN_DEVICE_MODIFY_CONFIG, nil)
 }
@@ -809,7 +834,7 @@ func (c *Connector) UpdateNetworkIface(id, oldMAC string, req models.UpdateNetIf
 	}
 	ifaceXML := findInterfaceBlockByMAC(xmlDesc, oldMAC)
 	if ifaceXML == "" {
-		return fmt.Errorf("network interface with mac '%s' not found", oldMAC)
+		return noDevice("network interface with mac '%s' not found", oldMAC)
 	}
 
 	updated := ifaceXML

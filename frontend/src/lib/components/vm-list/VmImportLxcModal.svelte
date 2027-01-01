@@ -5,6 +5,7 @@
   import Spinner from '$lib/components/Spinner.svelte';
   import ProgressBar from '$lib/components/ProgressBar.svelte';
   import { t } from '$lib/i18n.svelte.js';
+  import { defaultNetwork } from '$lib/utils/networkLabel.js';
   import { onOpen } from '$lib/utils/onOpen.svelte.js';
 
   let {
@@ -40,7 +41,7 @@
   $effect(() => {
     if (!pools.some((p) => p.name === pool)) pool = pools[0]?.name || '';
     if (networks.length && network !== '' && !networks.some((n) => n.name === network))
-      network = networks[0].name;
+      network = defaultNetwork(networks, { allowIncus: true });
   });
 
   function handleSubmit() {

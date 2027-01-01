@@ -48,11 +48,18 @@ export function preselectNetwork(nets, { allowIncus = false } = {}) {
   const isVirt = (v) => virt.test(v || '') || /^br-[0-9a-f]{12}$/.test(v || '');
   const named = nets.filter((n) => n && typeof n.name === 'string');
   const physical = (n) =>
-    !isVirt(n.name) && !isVirt(n.bridge || '') && n.type !== 'direct' && n.type !== 'macvlan';
+    !isVirt(n.name) &&
+    !isVirt(n.bridge || '') &&
+    n.type !== 'direct' &&
+    n.type !== 'macvlan' &&
+    // Nothing beyond this host, whatever its name. With an interface in it (a
+    // VLAN, a tunnel) "isolated" is only what the server could not tell.
+    (n.kind !== 'isolated' || n.slaves?.length > 0);
   const notExternal = (n) => !n.external;
   const hit =
     named.find((n) => (n.name === 'vmbr0' || n.bridge === 'vmbr0') && physical(n)) ||
     named.find((n) => (n.name === 'br0' || n.bridge === 'br0') && physical(n)) ||
+    named.find((n) => n.bridge && physical(n) && n.kind === 'direct') ||
     named.find((n) => n.bridge && physical(n) && notExternal(n)) ||
     named.find((n) => n.bridge && physical(n)) ||
     named.find((n) => n.forward === 'bridge' && physical(n)) ||
@@ -60,6 +67,20 @@ export function preselectNetwork(nets, { allowIncus = false } = {}) {
       ? named.find((n) => /^incusbr/.test(n.name) || /^incusbr/.test(n.bridge || ''))
       : undefined);
   return hit ? hit.name : '';
+}
+
+/**
+ * The network to start with where one is always chosen: the LAN, else one that
+ * gives an address, and an isolated one only when there is nothing else.
+ */
+export function defaultNetwork(nets, options) {
+  const named = Array.isArray(nets) ? nets.filter((n) => typeof n?.name === 'string') : [];
+  return (
+    preselectNetwork(named, options) ||
+    (named.find((n) => n.dhcp) || named.find((n) => networkKind(n) !== 'isolated') || named[0])
+      ?.name ||
+    ''
+  );
 }
 
 // Virtual bridges that never put a VM on the LAN by themselves.
@@ -76,6 +97,8 @@ const INCUS_BRIDGE_RE = /^(incusbr|lxdbr)/;
  * name.
  */
 export function networkKind(net) {
+  if (net?.kind === 'isolated') return 'isolated';
+  if (net?.type === 'macvlan') return 'host';
   const name = String(net?.bridge || net?.name || '');
   if (
     net?.backend === 'incus' ||
@@ -113,8 +136,8 @@ export function networkOptionLabel(t, net) {
   return t(`vmCreate.${key}`, { name: networkLabel(net) });
 }
 
-// A libvirt network name is not an Incus NIC parent. Its Linux bridge
-// is listed separately and can be shared by both backends.
+// The server turns a libvirt network into its bridge for a container, so the
+// name stays: it is also the one the permissions of the user are written with.
 export function guestNetworks(networks, type) {
   const out = [];
   const seen = new Set();
@@ -122,16 +145,11 @@ export function guestNetworks(networks, type) {
     if (!n || n.active === false || typeof n.name !== 'string') continue;
     if (type === 'container') {
       if (n.type === 'direct') continue; // physical NIC, not an L2 bridge
-      let opt = n;
-      if (n.backend === 'libvirt') {
-        // Incus NICs attach to a Linux bridge parent, not a libvirt network
-        // name. Offer the bridge, labelled with the libvirt network.
-        if (!n.bridge) continue;
-        opt = { ...n, name: n.bridge };
-      }
-      if (seen.has(opt.name)) continue;
-      seen.add(opt.name);
-      out.push(opt);
+      if (n.backend === 'libvirt' && !n.bridge) continue;
+      const key = n.backend === 'libvirt' ? n.bridge : n.name;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(n);
     } else {
       if (n.type === 'macvlan') continue; // Incus macvlan network, not a bridge
       if (seen.has(n.name)) continue;
@@ -140,4 +158,22 @@ export function guestNetworks(networks, type) {
     }
   }
   return out;
+}
+
+/**
+ * freeSubnet: the first a.b.0.0/24 or a.b.c.0/24 (`next` counts up the free
+ * part) that no listed network has, so the form does not propose a used one.
+ */
+export function freeSubnet(networks, next) {
+  const used = (Array.isArray(networks) ? networks : [])
+    .map((n) => /^(\d+)\.(\d+)\.(\d+)\.\d+\/(\d+)$/.exec(n?.cidr || ''))
+    .filter(Boolean)
+    .map((m) => ({ ip: (+m[1] << 16) | (+m[2] << 8) | +m[3], bits: Math.min(+m[4], 24) }));
+  for (let i = 0; i < 100; i++) {
+    const cidr = next(i);
+    const [a, b, c] = cidr.split('.').map(Number);
+    const ip = (a << 16) | (b << 8) | c;
+    if (!used.some((u) => ip >> (24 - u.bits) === u.ip >> (24 - u.bits))) return cidr;
+  }
+  return next(0);
 }

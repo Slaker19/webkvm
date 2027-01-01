@@ -14,6 +14,8 @@ import (
 	"github.com/gorilla/websocket"
 	incusclient "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
+
+	"webkvm/internal/models"
 )
 
 const ownEventGrace = 5 * time.Second
@@ -31,6 +33,24 @@ func WithInstanceAudit(sink func(InstanceAuditEvent)) IncusBackendOption {
 	}
 }
 
+// WithInstanceState reports every state change of an instance, also the ones
+// from inside it or from another client. An empty state means that it is gone.
+// It needs WithInstanceAudit, whose connection it shares.
+func WithInstanceState(state func(name string, state models.VMState)) IncusBackendOption {
+	return func(b *IncusBackend) { b.instanceAudit.state = state }
+}
+
+// instanceStates are the lifecycle events that change the state.
+var instanceStates = map[string]models.VMState{
+	api.EventLifecycleInstanceStarted:   models.VMStateRunning,
+	api.EventLifecycleInstanceRestarted: models.VMStateRunning,
+	api.EventLifecycleInstanceResumed:   models.VMStateRunning,
+	api.EventLifecycleInstanceStopped:   models.VMStateShutoff,
+	api.EventLifecycleInstanceShutdown:  models.VMStateShutoff,
+	api.EventLifecycleInstancePaused:    models.VMStatePaused,
+	api.EventLifecycleInstanceDeleted:   "",
+}
+
 type instanceKey struct{ project, name string }
 
 type mutationKey struct {
@@ -44,9 +64,10 @@ type ownMutation struct {
 }
 
 type instanceAudit struct {
-	sink func(InstanceAuditEvent)
-	mu   sync.Mutex
-	own  map[mutationKey][]*ownMutation
+	sink  func(InstanceAuditEvent)
+	state func(name string, state models.VMState)
+	mu    sync.Mutex
+	own   map[mutationKey][]*ownMutation
 }
 
 // trackInstanceMutation returns a function to call when the request finishes.
@@ -130,9 +151,9 @@ func (b *IncusBackend) updateInstance(id string, put api.InstancePut, etag strin
 	op, err := b.client.UpdateInstance(id, put, etag)
 	defer finish(err == nil)
 	if err != nil {
-		return err
+		return mapRequestErr(err)
 	}
-	return wait(op)
+	return mapRequestErr(wait(op))
 }
 
 // RunInstanceAudit watches the local Incus socket until ctx is cancelled.
@@ -233,10 +254,13 @@ func (a *instanceAudit) handle(event api.Event, types map[instanceKey]string) {
 	if json.Unmarshal(event.Metadata, &lifecycle) != nil {
 		return
 	}
+	state, stateChanged := instanceStates[lifecycle.Action]
 	switch lifecycle.Action {
 	case api.EventLifecycleInstanceCreated, api.EventLifecycleInstanceUpdated, api.EventLifecycleInstanceDeleted, api.EventLifecycleInstanceRenamed:
 	default:
-		return
+		if !stateChanged {
+			return
+		}
 	}
 	source, err := url.Parse(lifecycle.Source)
 	if err != nil {
@@ -260,6 +284,12 @@ func (a *instanceAudit) handle(event api.Event, types map[instanceKey]string) {
 		project = source.Query().Get("project")
 	}
 	key := instanceKey{auditProject(project), lifecycle.Name}
+	if stateChanged && a.state != nil && key.project == api.ProjectDefaultName {
+		a.state(key.name, state)
+	}
+	if stateChanged && lifecycle.Action != api.EventLifecycleInstanceDeleted {
+		return
+	}
 	reportedType, _ := lifecycle.Context["type"].(string)
 	kind := auditInstanceType(reportedType)
 	if kind == "" {

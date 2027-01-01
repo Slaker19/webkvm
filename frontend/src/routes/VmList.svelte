@@ -45,7 +45,7 @@
     isContainer,
     provisionChip,
   } from '$lib/utils/computeType.js';
-  import { networkLabel } from '$lib/utils/networkLabel.js';
+  import { defaultNetwork, guestNetworks, networkLabel } from '$lib/utils/networkLabel.js';
   import { vmIps } from '$lib/utils/vmIps.js';
   import {
     vmOrder,
@@ -87,7 +87,7 @@
   import Chart from '$lib/components/Chart.svelte';
   import StatCard from '$lib/components/StatCard.svelte';
   import { importWarning } from '$lib/apiErrors.js';
-  import { formatRate } from '$lib/utils/format.js';
+  import { formatRate, formatResources } from '$lib/utils/format.js';
   import { CATEGORICAL_COLORS } from '$lib/utils/chartColors.js';
   import {
     Plus,
@@ -359,7 +359,8 @@
   // V13-DATA-02: per-appliance eligible-pool selection + the loaded list.
   let appPools = $state({}); // applianceId -> pool name
   let deployPools = $state([]);
-  let netOptions = $state([]); // [{name, type}]
+  let netOptions = $state([]);
+  const appNetOptions = (app) => guestNetworks(netOptions, app?.default_type || 'container');
   let showDeployConfirm = $state(false);
   let deployApp = $state(null); // appliance elegido para instalar
   // Guards the deploy submit against double-clicks.
@@ -725,9 +726,16 @@ apt-get update -y
           vms = vms.map((v) =>
             v.id === e.vm_id ? { ...v, state: e.state, name: e.name || v.name } : v
           );
-          if (e.state === 'running') loadSparklines();
+          if (e.state === 'running') {
+            loadSparklines();
+            waitForIp(e.vm_id);
+          }
         }
       }
+    });
+    const offRemoved = events.onVmRemoved?.((e) => {
+      if (listFlight) loadVMs({ silent: true });
+      vms = vms.filter((v) => v.id !== e.vm_id);
     });
     // Subscribe to metrics for live sparkline updates.
     const offMetrics = events.onVmMetrics((e) => {
@@ -735,6 +743,7 @@ apt-get update -y
     });
     return () => {
       off();
+      offRemoved?.();
       offMetrics();
     };
   });
@@ -746,8 +755,23 @@ apt-get update -y
   // must drop its result: writing state and then reading a $derived of a
   // destroyed component is what Svelte reports as `derived_inert`.
   let destroyed = false;
+  // The guest gets its address some seconds after it starts, and no event says so.
+  const ipTimers = {};
+  function waitForIp(id, delays = [4000, 6000, 10000, 20000, 40000]) {
+    clearTimeout(ipTimers[id]);
+    delete ipTimers[id];
+    if (!delays.length) return;
+    ipTimers[id] = setTimeout(() => {
+      delete ipTimers[id];
+      const vm = vms.find((v) => v.id === id);
+      if (vm?.state !== 'running' || vmIps(vm).length) return;
+      loadVMs({ silent: true });
+      waitForIp(id, delays.slice(1));
+    }, delays[0]);
+  }
   onDestroy(() => {
     destroyed = true;
+    for (const timer of Object.values(ipTimers)) clearTimeout(timer);
     stopAppPoller();
   });
 
@@ -1142,18 +1166,12 @@ apt-get update -y
     }
     const namesLabel = namesToAdd.map((n) => `"${n}"`).join(', ');
     if (ok) toast.success(t('vms.assignedCount', { ok, names: namesLabel }));
-    if (fail) toast.error(`${fail} failed`);
+    if (fail) toast.error(t('uiText.assignFailed', { n: fail }));
     showAssignGroup = false;
     assignGroupNames = new SvelteSet();
     selectedKeys = new SvelteSet();
     selectMode = false;
     await loadVMs();
-  }
-
-  function formatRAM(mb) {
-    if (!mb) return '—';
-    if (mb >= 1024) return `${(mb / 1024).toFixed(1)} GB`;
-    return `${mb} MB`;
   }
 
   function vmDiskGB(vm) {
@@ -1188,7 +1206,7 @@ apt-get update -y
       // (templates.go) — the dialog simply never sent it, so every
       // instantiation silently landed on the default pool.
       instPoolOptions = pools;
-      instNetOptions = (nets.networks || nets || []).map((n) => ({
+      instNetOptions = guestNetworks(nets.networks || nets || [], 'vm').map((n) => ({
         name: n.name,
         type: n.mode || n.type || '',
         bridge: n.bridge || '',
@@ -1276,17 +1294,19 @@ apt-get update -y
       // Redes disponibles para el selector de despliegue.
       try {
         const nets = await api.listNetworks();
-        netOptions = (nets.networks || nets || []).map((n) => ({
-          name: n.name,
-          type: n.mode || n.type || '',
-          bridge: n.bridge || '',
-        }));
+        netOptions = nets.networks || nets || [];
         const def = {};
-        for (const app of appliances) def[app.id] = appNets[app.id] || 'default';
+        for (const app of appliances) {
+          const usable = appNetOptions(app);
+          const wanted = appNets[app.id] || 'default';
+          def[app.id] = usable.some((n) => n.name === wanted)
+            ? wanted
+            : usable[0]?.name || 'default';
+        }
         appNets = def;
       } catch (e) {
         netOptions = [];
-        toast.warning('Could not load network list: ' + (e.message || 'unknown error'));
+        toast.warning(t('uiText.networksFailed', { error: e.message }));
       }
     } catch (e) {
       toast.error(e.message);
@@ -1425,10 +1445,10 @@ apt-get update -y
       }
       if (appEditorMode === 'create') {
         await api.createAppliance(payload);
-        toast.success('Appliance added');
+        toast.success(t('uiText.appAdded'));
       } else {
         await api.updateAppliance(appEditId, payload);
-        toast.success('Appliance updated');
+        toast.success(t('uiText.appUpdated'));
       }
       showAppEditor = false;
       await loadAppliances();
@@ -1466,7 +1486,7 @@ apt-get update -y
     appDeleteError = '';
     try {
       await api.deleteAppliance(appDeleteTarget.id);
-      toast.success('Appliance deleted');
+      toast.success(t('uiText.appDeleted'));
       showAppDelete = false;
       appDeleteTarget = null;
       await loadAppliances();
@@ -1803,7 +1823,7 @@ apt-get update -y
       if (networks.some((n) => n.name === 'default')) {
         importLxcNetwork = 'default';
       } else if (networks.length > 0) {
-        importLxcNetwork = networks[0].name;
+        importLxcNetwork = defaultNetwork(networks, { allowIncus: true });
       }
     } catch (e) {
       importErrorLxc = t('vms.couldNotLoadPools', { error: e.message });
@@ -2434,26 +2454,29 @@ apt-get update -y
     <div class="flex items-center justify-center py-24"><Spinner size="lg" /></div>
   {:else if vms.length === 0}
     <Card class="p-0">
-      <EmptyState icon="server" title={t('vms.emptyDesc')}>
+      <EmptyState
+        icon="server"
+        title={auth.canMutate() ? t('vms.emptyDesc') : t('uiText.emptyViewer')}
+      >
         {#snippet action()}
           <div class="flex items-center justify-center gap-2 flex-wrap">
-            <Button onclick={() => navigate('/vms/new')}>
-              <Plus class="w-3.5 h-3.5 mr-1.5" />
-              {t('vms.create')}
-            </Button>
-            <Button variant="outline" onclick={openAppliances}>
-              <Download class="w-3.5 h-3.5 mr-1.5" />
-              {t('vms.communityApps')}
-            </Button>
-            <Button variant="outline" onclick={openImport}>
-              <FileUp class="w-3.5 h-3.5 mr-1.5" />
-              {t('vms.importVm')}
-            </Button>
-            <Button variant="outline" onclick={openImportLxc}>
-              <Container class="w-3.5 h-3.5 mr-1.5" />
-              {t('vms.importLxc')}
-            </Button>
-            {#if auth.isAdmin()}
+            {#if auth.canMutate()}<Button onclick={() => navigate('/vms/new')}>
+                <Plus class="w-3.5 h-3.5 mr-1.5" />
+                {t('vms.create')}
+              </Button>
+              <Button variant="outline" onclick={openAppliances}>
+                <Download class="w-3.5 h-3.5 mr-1.5" />
+                {t('vms.communityApps')}
+              </Button>
+              <Button variant="outline" onclick={openImport}>
+                <FileUp class="w-3.5 h-3.5 mr-1.5" />
+                {t('vms.importVm')}
+              </Button>
+              <Button variant="outline" onclick={openImportLxc}>
+                <Container class="w-3.5 h-3.5 mr-1.5" />
+                {t('vms.importLxc')}
+              </Button>
+            {/if}{#if auth.isAdmin()}
               <Button variant="outline" onclick={() => navigate('/migration')}>
                 <Server class="w-3.5 h-3.5 mr-1.5" />
                 {t('vms.migrateFromProxmox')}
@@ -2680,7 +2703,7 @@ apt-get update -y
                     {/if}
                   </td>
                   <td class="px-3 py-2.5 whitespace-nowrap text-muted-foreground text-[11px] tnum">
-                    {vm.vcpus} vCPU · {formatRAM(vm.ram_mb)}
+                    {formatResources(t, vm)}
                   </td>
                   <td class="px-3 py-2.5 whitespace-nowrap">
                     {#if vm.state === 'running'}
@@ -2815,7 +2838,9 @@ apt-get update -y
                               onclick={() => quickAction(vm, 'serial')}
                             >
                               <Icon name="terminal" size={14} />
-                              {isContainer(vm) ? 'Terminal Web (xterm)' : 'Serial Console'}
+                              {isContainer(vm)
+                                ? t('uiText.webTerminal')
+                                : t('vmDetail.serialConsole')}
                             </button>
                             <button
                               type="button"
@@ -2998,7 +3023,7 @@ apt-get update -y
                   : 'right-2'} inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[11px] uppercase tracking-wider font-medium {computeTypeBadgeClass(
                   vm.type
                 )}"
-                title={isContainer(vm) ? 'Incus container' : 'KVM virtual machine'}
+                title={isContainer(vm) ? t('uiText.lxc') : t('uiText.kvm')}
               >
                 {#if isContainer(vm)}
                   <Container class="w-3 h-3" />
@@ -3176,7 +3201,7 @@ apt-get update -y
                           onclick={() => quickAction(vm, 'serial')}
                         >
                           <Icon name="terminal" size={14} />
-                          {isContainer(vm) ? 'Terminal Web (xterm)' : 'Serial Console'}
+                          {isContainer(vm) ? t('uiText.webTerminal') : t('vmDetail.serialConsole')}
                         </button>
                         <button
                           type="button"
@@ -3258,7 +3283,7 @@ apt-get update -y
                 class="flex items-center justify-between gap-2 text-xs text-muted-foreground tnum"
               >
                 <span class="flex flex-wrap items-center gap-1.5 min-w-0">
-                  <span class="whitespace-nowrap">{vm.vcpus} vCPU · {formatRAM(vm.ram_mb)}</span>
+                  <span class="whitespace-nowrap">{formatResources(t, vm)}</span>
                   {#if vmDiskGB(vm)}
                     <span class="inline-flex items-center gap-1 shrink-0">
                       <HardDrive class="w-3 h-3" />
@@ -3441,9 +3466,16 @@ apt-get update -y
   bind:open={confirmBulkOpen}
   title={confirmBulkAction === 'delete'
     ? t('vms.bulkDeleteTitle')
-    : t('vms.bulkConfirmTitle', { n: selectedKeys.size, action: confirmBulkAction || '' })}
+    : confirmBulkAction
+      ? t(`vms.bulkConfirm.${confirmBulkAction}`, { n: selectedKeys.size })
+      : ''}
   description={confirmBulkAction === 'delete'
-    ? t('vms.bulkDeleteDesc')
+    ? t('vms.bulkDeleteDesc', {
+        names: vms
+          .filter((v) => selectedKeys.has(v.id))
+          .map((v) => v.alias || v.name)
+          .join(', '),
+      })
     : {
         start: t('vms.bulkStartDesc'),
         shutdown: t('vms.bulkShutdownDesc'),
@@ -3544,7 +3576,7 @@ apt-get update -y
       <div class="mb-3 flex justify-end">
         <Button size="sm" variant="outline" onclick={openAppCreate}>
           <Plus class="w-3.5 h-3.5 mr-1.5" />
-          Add appliance
+          {t('uiText.addApp')}
         </Button>
       </div>
     {/if}
@@ -3681,8 +3713,7 @@ apt-get update -y
                             {t('vmCreate.cloudInitSudoNoPassword')}
                           </label>
                           <p class="text-[10px] text-muted-foreground mt-1">
-                            Used to log in on the serial console. QEMU guest agent is installed
-                            automatically for password resets from WebKVM.
+                            {t('uiText.ciHint')}
                           </p>
                         {/if}
                       </div>
@@ -3698,10 +3729,10 @@ apt-get update -y
                             bind:value={appNets[app.id]}
                             class="input w-36"
                           >
-                            {#if !netOptions.some((n) => n.name === 'default')}
+                            {#if appNetOptions(app).length === 0}
                               <option value="default">default</option>
                             {/if}
-                            {#each netOptions as n (n.name)}
+                            {#each appNetOptions(app) as n (n.name)}
                               <option value={n.name}>{netDisplay(n)}</option>
                             {/each}
                           </select>
@@ -3823,11 +3854,11 @@ apt-get update -y
             >{t('appstore.applianceCategory')}</label
           >
           <select id="app-cat" bind:value={appForm.category} class="input w-full">
-            <option value="cloud">Cloud OS</option>
-            <option value="nas">Network storage</option>
-            <option value="router">Router / firewall</option>
-            <option value="home">Home automation</option>
-            <option value="app">Application</option>
+            <option value="cloud">{t('uiText.catCloud')}</option>
+            <option value="nas">{t('uiText.catNas')}</option>
+            <option value="router">{t('uiText.catRouter')}</option>
+            <option value="home">{t('uiText.catHome')}</option>
+            <option value="app">{t('uiText.catApp')}</option>
           </select>
         </div>
       </div>
@@ -3972,15 +4003,15 @@ ${t('vms.installCommandsPlaceholder')}`}
     <div class="space-y-3">
       {#if appDeleteTarget?.builtin}
         <p class="text-sm text-destructive">
-          This is a built-in appliance. Deleting it is permanent. Confirm twice to proceed.
+          {t('uiText.deleteBuiltin')}
         </p>
       {:else}
         <p class="text-sm text-muted-foreground">
-          Deleting this appliance is permanent. Confirm twice to proceed.
+          {t('uiText.deleteForGood')}
         </p>
       {/if}
       <p class="text-xs text-muted-foreground">
-        Step {appDeleteStep} of 2 — click Delete, then type the appliance name and confirm again.
+        {t('uiText.deleteStep', { step: appDeleteStep })}
       </p>
       <Input bind:value={appDeleteText} placeholder={appDeleteTarget?.name} class="w-full" />
       {#if appDeleteError}
@@ -3989,14 +4020,14 @@ ${t('vms.installCommandsPlaceholder')}`}
     </div>
     <Dialog.Footer class="gap-2">
       <Button variant="outline" onclick={() => (showAppDelete = false)} disabled={appDeleting}>
-        Cancel
+        {t('common.cancel')}
       </Button>
       <Button
         variant="destructive"
         onclick={confirmDeleteApp}
         disabled={appDeleting || appDeleteText.trim() !== appDeleteTarget?.name}
       >
-        {#if appDeleting}<Spinner size="sm" color="text-white" />{:else}Delete{/if}
+        {#if appDeleting}<Spinner size="sm" color="text-white" />{:else}{t('common.delete')}{/if}
       </Button>
     </Dialog.Footer>
   </Dialog.Content>
@@ -4018,10 +4049,10 @@ ${t('vms.installCommandsPlaceholder')}`}
         <div class="space-y-1.5">
           <Label for="deploy-net">{t('vmDetail.networkLabel')}</Label>
           <select id="deploy-net" bind:value={appNets[deployApp.id]} class="input w-full">
-            {#if !netOptions.some((n) => n.name === 'default')}
+            {#if appNetOptions(deployApp).length === 0}
               <option value="default">default</option>
             {/if}
-            {#each netOptions as n (n.name)}
+            {#each appNetOptions(deployApp) as n (n.name)}
               <option value={n.name}>{netDisplay(n)}</option>
             {/each}
           </select>
@@ -4050,7 +4081,7 @@ ${t('vms.installCommandsPlaceholder')}`}
               <span class="font-mono">{appCIUsers[deployApp.id] || '—'}</span>
             </div>
             <div class="flex justify-between gap-2">
-              <span class="text-muted-foreground">Password</span>
+              <span class="text-muted-foreground">{t('common.password')}</span>
               <span class="font-mono">{appCIPasswords[deployApp.id] ? '••••••' : '—'}</span>
             </div>
           </div>

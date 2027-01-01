@@ -23,5 +23,9 @@ func (c *Connector) uptimeSec(name string) int64 {
 	if err != nil {
 		return 0
 	}
-	return max(0, int64(time.Since(st.ModTime()).Seconds()))
+	up := time.Since(st.ModTime())
+	if up < 0 {
+		return 0
+	}
+	return max(1, int64(up.Seconds())) // 0 means unknown
 }

@@ -581,12 +581,14 @@ func (h *Handler) buildCloudInitSeed(vmID string, req *models.CloudInitRequest, 
 	}
 	cfg := cloudinit.FromRequest(&resolved)
 	nets := cfg.Networks
+	vm, err := h.compute.GetDomain(vmID)
+	if err != nil {
+		return "", err
+	}
+	cfg.FreeBSD = vm.OSType == "freebsd"
+	cfg.Flatcar = vm.OSVersion == "flatcar"
 	var macs []string
 	if len(nets) > 0 {
-		vm, err := h.compute.GetDomain(vmID)
-		if err != nil {
-			return "", err
-		}
 		for _, n := range vm.Networks {
 			macs = append(macs, n.MAC)
 		}

@@ -120,6 +120,10 @@ func (h *Handler) ProbePVE(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "invalid body: "+err.Error())
 		return
 	}
+	if strings.TrimSpace(req.Host) == "" || req.Password == "" {
+		jsonErr(w, http.StatusBadRequest, "host and password are required")
+		return
+	}
 	fp, version, err := pve.Probe(r.Context(), req.Host, req.SSHPort, req.Password)
 	if err != nil {
 		jsonErr(w, http.StatusBadGateway, err.Error())

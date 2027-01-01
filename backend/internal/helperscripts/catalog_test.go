@@ -66,6 +66,10 @@ func TestRefresh_FromArchive(t *testing.T) {
 		"Incus-main/ct/jellyfin.sh": jellyfinLauncher,
 		"Incus-main/ct/adguard.sh":  adguardLauncher,
 		"Incus-main/README.md":      "ignore this",
+		// A launcher whose installer upstream removed must not be offered.
+		"Incus-main/ct/dockge.sh":                jellyfinLauncher,
+		"Incus-main/install/jellyfin-install.sh": "#!/usr/bin/env bash",
+		"Incus-main/install/adguard-install.sh":  "#!/usr/bin/env bash",
 	}
 	for name, content := range files {
 		_ = tw.WriteHeader(&tar.Header{
@@ -168,6 +172,11 @@ func TestStaleAndFind(t *testing.T) {
 	if s.Stale() {
 		t.Error("a freshly refreshed catalog must not be stale")
 	}
+	s.cat.Parser = parserVersion - 1
+	if !s.Stale() {
+		t.Error("a catalog written by an older parser must be stale")
+	}
+	s.cat.Parser = parserVersion
 
 	if _, ok := s.Find("jellyfin"); !ok {
 		t.Error("Find did not return a script that was just imported")

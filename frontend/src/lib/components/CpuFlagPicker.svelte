@@ -165,7 +165,7 @@
     <!-- Curated common flags -->
     <div class="space-y-1.5">
       <p class="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">
-        Instrucciones comunes
+        {t('uiText.commonFlags')}
       </p>
       <div class="flex flex-wrap gap-1.5">
         {#each common as flag (flag.value)}

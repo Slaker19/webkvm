@@ -183,24 +183,32 @@ func (h *Handler) saveVerifyRecord(rec verifyRecord) error {
 // ensureVerifyNetwork creates the isolated network used by verifications.
 func (h *Handler) ensureVerifyNetwork(ctx context.Context) error {
 	nets, err := h.compute.ListNetworks()
-	if err == nil {
-		for _, n := range nets {
-			if n.Name == verifyNetworkName {
-				if n.Kind != "isolated" || n.DHCP || n.Forward != "" {
-					return fmt.Errorf("verification network is not isolated")
-				}
-				return nil
-			}
+	if err != nil {
+		return fmt.Errorf("inspect the verification network: %w", err)
+	}
+	zima := os.Getenv("WEBKVM_ZIMAOS") == "1"
+	for _, n := range nets {
+		if n.Name != verifyNetworkName {
+			continue
 		}
+		// Forward is also used as a legacy alias for Kind.
+		if n.Kind != "isolated" || n.DHCP || (n.Forward != "" && n.Forward != "isolated") || n.External || len(n.Slaves) > 0 {
+			return fmt.Errorf("verification network is not isolated")
+		}
+		if zima && (n.Backend != "libvirt" || !n.Active || n.CIDR != "") {
+			return fmt.Errorf("verification requires an active isolated libvirt L2 network")
+		}
+		return nil
 	}
 	noDHCP := false
-	_, err = h.compute.CreateNetwork(models.CreateNetworkRequest{
-		Name: verifyNetworkName,
-		Kind: "isolated",
-		CIDR: verifyNetworkCIDR,
-		DHCP: &noDHCP,
-	})
-	if err != nil && !strings.Contains(strings.ToLower(err.Error()), "exist") {
+	req := models.CreateNetworkRequest{Name: verifyNetworkName, Kind: "isolated", CIDR: verifyNetworkCIDR, DHCP: &noDHCP}
+	if zima {
+		// The WebKVM container has no NET_ADMIN. Let libvirt own an
+		// addressless switch, without forwarding, DHCP or a host gateway.
+		req.Backend = "libvirt"
+		req.CIDR = ""
+	}
+	if _, err = h.compute.CreateNetwork(req); err != nil {
 		return fmt.Errorf("create the isolated verification network: %w", err)
 	}
 	return nil

@@ -54,16 +54,31 @@ func TestCopyFileKeepsHoles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	srcData, err := os.ReadFile(src)
+	// Compare every byte without holding two 512 MiB images in memory
+	// alongside the race detector's shadow memory.
+	source, err := os.Open(src)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dstData, err := os.ReadFile(dst)
+	defer source.Close()
+	copyImage, err := os.Open(dst)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(srcData, dstData) {
-		t.Fatal("the copy does not match the source byte for byte")
+	defer copyImage.Close()
+	const chunk = 256 << 10
+	want, got := make([]byte, chunk), make([]byte, chunk)
+	for offset := 0; offset < size; offset += chunk {
+		n := min(chunk, size-offset)
+		if _, err := source.ReadAt(want[:n], int64(offset)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := copyImage.ReadAt(got[:n], int64(offset)); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(want[:n], got[:n]) {
+			t.Fatalf("copy differs from source in block at offset %d", offset)
+		}
 	}
 
 	fi, err := os.Stat(dst)

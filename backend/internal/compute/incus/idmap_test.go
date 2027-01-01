@@ -80,6 +80,8 @@ func TestIncusBackendAttachDisk_ShiftValidation(t *testing.T) {
 		req  models.AttachDiskRequest
 	}{
 		{
+			name: "blank disk without source", id: "ct1", req: models.AttachDiskRequest{Pool: "webkvm-disks", SizeGB: 1},
+		}, {
 			name: "shift with pool",
 			id:   "ct1",
 			req:  models.AttachDiskRequest{Pool: "default", Source: "vol1", Shift: true},
@@ -258,3 +260,11 @@ func TestIncusBackendUpdateDomain_RawIDMapAndPrivilegedRules(t *testing.T) {
 // Keep unused os/filepath check clean in case tests expand.
 var _ = os.DevNull
 var _ = filepath.Join
+
+func TestContainerCableToggleRejectedBeforeDaemonCall(t *testing.T) {
+	state := "down"
+	err := (&IncusBackend{}).UpdateNetworkIface("ct1", "eth0", models.UpdateNetIfaceRequest{LinkState: &state})
+	if !errors.Is(err, compute.ErrInvalidInput) {
+		t.Fatal(err)
+	}
+}

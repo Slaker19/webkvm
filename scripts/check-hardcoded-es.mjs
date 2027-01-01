@@ -166,8 +166,10 @@ function walk(dir, out = []) {
   return out;
 }
 
+// consoleKeymap.js holds key tables and language names, which are not translated.
+const SKIP = [path.join('lib', 'i18n.svelte.js'), path.join('lib', 'utils', 'consoleKeymap.js')];
 const files = walk(src).filter(
-  (f) => !f.endsWith(path.join('lib', 'i18n.svelte.js')) && !/\.(dom\.)?test\.js$/.test(f)
+  (f) => !SKIP.some((s) => f.endsWith(s)) && !/\.(dom\.)?test\.js$/.test(f)
 );
 
 let count = 0;

@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount, unmount, flushSync } from 'svelte';
 
+vi.mock('$lib/platform.js', () => ({ zimaOS: true }));
+
 const fx = vi.hoisted(() => ({
   vm: null,
   calls: [],
@@ -56,7 +58,14 @@ vi.mock('$lib/stores/auth.svelte.js', () => {
       },
       getBootDevice: () => Promise.resolve({ boot_device: 'hd' }),
       getVMMeta: () => Promise.resolve({}),
-      getVMFirewall: () => Promise.reject(new Error('x')),
+      getVMFirewall: () => {
+        fx.calls.push(['firewall']);
+        return Promise.reject(new Error('x'));
+      },
+      createDisk: (id, payload) => {
+        fx.calls.push(['createDisk', id, payload]);
+        return Promise.resolve({});
+      },
       getVMSchedule: () => Promise.reject(new Error('x')),
       me: () => Promise.resolve({ allowed_networks: [] }),
       getSPICEUrl: () => '/api/vms/v1/spice?node=kvm-b&hv=kvm',
@@ -138,10 +147,56 @@ afterEach(async () => {
 });
 
 describe('VmDetail for an Incus container on another cluster member', () => {
+  it('mounts a pool directory without KVM options and skips host firewall requests', async () => {
+    fx.vm.networks = [{ mac: '52:54:00:00:00:01', network: 'lan', link_state: 'up' }];
+    await open({ vmId: 'n8n' });
+    expect(fx.calls).not.toContainEqual(['firewall']);
+    expect(target.textContent).not.toContain('Disconnect cable');
+    const buttons = () => [...document.querySelectorAll('button')];
+    buttons()
+      .find((b) => b.textContent.includes('Mount directory'))
+      .click();
+    await settle();
+    expect(document.querySelector('#adisk-type')).toBeNull();
+    for (const [id, value] of [
+      ['mount-source', '/pool/data'],
+      ['mount-path', '/mnt/data'],
+    ]) {
+      const input = document.getElementById(id);
+      input.value = value;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    flushSync();
+    buttons()
+      .find((b) => b.closest('[role="dialog"]') && b.textContent.trim() === 'Add')
+      .click();
+    await settle();
+    expect(fx.calls).toContainEqual([
+      'createDisk',
+      'n8n',
+      { device: 'disk', source: '/pool/data', path: '/mnt/data', shift: true },
+    ]);
+  });
   it('lists snapshots with node + hv=incus', async () => {
     await open({ vmId: 'n8n', node: 'node-a', hv: 'incus' });
     expect(fx.calls).toContainEqual(['getVM', 'n8n', 'node-a', 'incus']);
     expect(fx.calls).toContainEqual(['listSnapshots', 'n8n', 'node-a', 'incus']);
+  });
+
+  it('has a snapshots tab and no guest agent tab', async () => {
+    await open({ vmId: 'n8n', node: 'node-a', hv: 'incus' });
+    const tabs = [...target.querySelectorAll('[role=tab]')].map((b) => b.textContent.trim());
+    expect(tabs).toContain('Snapshots');
+    expect(tabs).not.toContain('Guest / OS');
+    expect(target.querySelector('#guest')).toBeNull();
+    expect(target.textContent).not.toContain('Include RAM');
+    // The button in the side panel opens the form on its first tab.
+    [...target.querySelectorAll('button')]
+      .filter((b) => b.textContent.trim() === 'Edit Settings')
+      .at(-1)
+      .click();
+    await settle();
+    expect(target.querySelector('#edit-name')).not.toBeNull();
   });
 
   it('uses container wording for delete and autostart', async () => {

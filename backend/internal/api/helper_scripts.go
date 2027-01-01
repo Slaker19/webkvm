@@ -98,6 +98,8 @@ type scriptWithDeployID struct {
 	// upstream layout in a second place, free to drift when upstream
 	// moves a directory.
 	InstallURL string `json:"install_url"`
+	// Settings are the values the deploy dialog has to ask for.
+	Settings []helperscripts.Setting `json:"settings,omitempty"`
 }
 
 func withDeployIDs(scripts []helperscripts.Script) []scriptWithDeployID {
@@ -107,6 +109,7 @@ func withDeployIDs(scripts []helperscripts.Script) []scriptWithDeployID {
 			Script:     s,
 			DeployID:   helperscripts.ApplianceID(s.Slug),
 			InstallURL: helperscripts.InstallURL(s.Slug),
+			Settings:   helperscripts.Settings(s.Slug),
 		})
 	}
 	return out

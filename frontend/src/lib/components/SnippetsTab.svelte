@@ -1,6 +1,6 @@
 <script>
   import { onDestroy, onMount } from 'svelte';
-  import { api } from '$lib/stores/auth.svelte.js';
+  import { api, auth } from '$lib/stores/auth.svelte.js';
   import { toast } from '$lib/components/ui/toast';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
@@ -209,7 +209,7 @@ write_files:
 
   function copyContent(text) {
     navigator.clipboard.writeText(text);
-    toast.success('Copiado al portapapeles');
+    toast.success(t('common.copied'));
   }
 </script>
 
@@ -236,16 +236,20 @@ write_files:
         />
         <input
           type="text"
-          placeholder="Buscar snippet..."
+          placeholder={t('uiText.searchSnippet')}
           bind:value={searchQuery}
           class="w-full pl-8 pr-3 py-1.5 rounded-xl bg-background border border-border text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-accent/40"
         />
       </div>
 
-      <Button onclick={openCreate} size="sm" class="gap-1.5 font-semibold shadow-sm">
-        <Icon name="plus" size={14} />
-        <span>{t('snippets.newSnippet')}</span>
-      </Button>
+      {#if auth.canMutate()}<Button
+          onclick={openCreate}
+          size="sm"
+          class="gap-1.5 font-semibold shadow-sm"
+        >
+          <Icon name="plus" size={14} />
+          <span>{t('snippets.newSnippet')}</span>
+        </Button>{/if}
     </div>
   </div>
 
@@ -263,7 +267,9 @@ write_files:
         description={t('snippets.noMatchesDesc')}
       >
         {#snippet action()}
-          <Button size="sm" onclick={openCreate}>{t('snippets.createFirst')}</Button>
+          {#if auth.canMutate()}<Button size="sm" onclick={openCreate}
+              >{t('snippets.createFirst')}</Button
+            >{/if}
         {/snippet}
       </EmptyState>
     </div>
@@ -311,7 +317,7 @@ write_files:
                 >
                   <Icon name={sn.is_preset ? 'eye' : 'pencil'} size={13} />
                 </button>
-                {#if !sn.is_preset}
+                {#if !sn.is_preset && auth.canMutate()}
                   <button
                     onclick={() => deleteSnippet(sn.id)}
                     class="p-1 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
@@ -378,21 +384,21 @@ write_files:
 
         <div class="flex items-center gap-2">
           {#if !editingSnippet?.is_preset}
-            <Button
-              size="sm"
-              variant="primary"
-              onclick={saveSnippet}
-              disabled={saving}
-              class="font-semibold shadow-sm"
-            >
-              {#if saving}
-                <Spinner size="sm" class="mr-1" />
-                <span>{t('common.saving')}</span>
-              {:else}
-                <Icon name="save" size={14} class="mr-1" />
-                <span>{t('snippets.saveSnippet')}</span>
-              {/if}
-            </Button>
+            {#if auth.canMutate()}<Button
+                size="sm"
+                variant="primary"
+                onclick={saveSnippet}
+                disabled={saving}
+                class="font-semibold shadow-sm"
+              >
+                {#if saving}
+                  <Spinner size="sm" class="mr-1" />
+                  <span>{t('common.saving')}</span>
+                {:else}
+                  <Icon name="save" size={14} class="mr-1" />
+                  <span>{t('snippets.saveSnippet')}</span>
+                {/if}
+              </Button>{/if}
           {/if}
           <button
             type="button"

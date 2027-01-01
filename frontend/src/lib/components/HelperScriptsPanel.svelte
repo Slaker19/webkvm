@@ -1,4 +1,5 @@
 <script>
+  import { zimaOS } from '$lib/platform.js';
   /**
    * Browser for the community-scripts catalog (widely known as the
    * "Proxmox VE Helper-Scripts").
@@ -133,6 +134,9 @@
       vcpus: script.vcpus,
       ram_mb: script.ram_mb,
       disk_gb: script.disk_gb,
+      needs_gpu: script.needs_gpu,
+      wants_privileged: script.privileged,
+      settings: script.settings || [],
       default_type: 'container',
       is_helper_script: true,
     });
@@ -361,37 +365,43 @@
             class="mt-auto pt-3 border-t border-border/50 flex flex-wrap items-center justify-between gap-2"
           >
             <div class="flex items-center gap-1.5">
-              <Button
-                size="sm"
-                variant="primary"
-                onclick={() => launchInHostTerminal(s.slug, s.name)}
-                class="h-8 shadow-xs text-xs font-semibold"
-                title={t('helperScripts.openHostTerminal')}
-              >
-                <Icon name="terminal" size={13} />
-                <span class="ml-1.5">Terminal Host (TUI)</span>
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                onclick={() => {
-                  copyState.copy(terminalCommand(s.slug));
-                  toast.success(t('common.copied'));
-                }}
-                class="h-8 px-2"
-                title={t('helperScripts.copyInteractiveCommand')}
-              >
-                <Icon name="copy" size={13} />
-              </Button>
-              {#if onDeploy}
+              {#if !zimaOS}<Button
+                  size="sm"
+                  variant="primary"
+                  onclick={() => launchInHostTerminal(s.slug, s.name)}
+                  class="h-8 shadow-xs text-xs font-semibold"
+                  title={t('helperScripts.openHostTerminal')}
+                >
+                  <Icon name="terminal" size={13} />
+                  <span class="ml-1.5">Terminal Host (TUI)</span>
+                </Button>
                 <Button
-                  variant="ghost"
+                  variant="outline"
+                  size="sm"
+                  onclick={() => {
+                    copyState.copy(terminalCommand(s.slug));
+                    toast.success(t('common.copied'));
+                  }}
+                  class="h-8 px-2"
+                  title={t('helperScripts.copyInteractiveCommand')}
+                >
+                  <Icon name="copy" size={13} />
+                </Button>{/if}
+              {#if onDeploy}
+                <!-- ZimaOS has no host terminal, so this is the only way to
+                     install and it says so instead of being a bare icon. -->
+                <Button
+                  variant={zimaOS ? 'default' : 'ghost'}
                   size="sm"
                   onclick={() => confirmDeploy(s)}
-                  class="h-8 px-2 text-muted-foreground hover:text-foreground"
+                  class="h-8 px-2 text-xs {zimaOS
+                    ? 'font-semibold'
+                    : 'text-muted-foreground hover:text-foreground'}"
                   title={t('helperScripts.backgroundDeployTitle')}
+                  aria-label={`${t('vms.installAppliance')}: ${s.name}`}
                 >
                   <Icon name="play" size={13} />
+                  {#if zimaOS}<span class="ml-1.5">{t('vms.installAppliance')}</span>{/if}
                 </Button>
               {/if}
               <Button
@@ -423,7 +433,7 @@
 </div>
 
 <Dialog.Root open={!!pendingDeploy} onOpenChange={(v) => !v && (pendingDeploy = null)}>
-  <Dialog.Content class="max-w-lg">
+  <Dialog.Content class="sm:max-w-xl">
     <Dialog.Header>
       <Dialog.Title>{t('helperScripts.confirmTitle')}</Dialog.Title>
       <Dialog.Description>
@@ -468,17 +478,19 @@
 </Dialog.Root>
 
 <Dialog.Root open={!!detail} onOpenChange={(v) => !v && (detail = null)}>
-  <Dialog.Content class="max-w-3xl">
-    <Dialog.Header>
-      <Dialog.Title>{detail?.name || ''}</Dialog.Title>
+  <Dialog.Content
+    class="flex h-[88dvh] max-h-[60rem] flex-col gap-3 sm:max-w-[min(72rem,94vw)] sm:p-6"
+  >
+    <Dialog.Header class="pr-8">
+      <Dialog.Title class="text-lg">{detail?.name || ''}</Dialog.Title>
       <Dialog.Description>{t('helperScripts.inspectDesc')}</Dialog.Description>
     </Dialog.Header>
 
     {#if detailLoading}
       <div class="flex justify-center py-8"><Spinner /></div>
     {:else if detail}
-      <div class="space-y-3 text-sm">
-        <div class="flex flex-wrap gap-3 text-xs">
+      <div class="flex min-h-0 flex-1 flex-col gap-3 text-sm">
+        <div class="flex flex-wrap gap-x-4 gap-y-1 text-sm">
           {#if detail.install_url}
             <a
               href={safeHref(detail.install_url)}
@@ -509,7 +521,7 @@
             {t('helperScripts.interactiveCommandLabel')}
           </span>
           <code
-            class="text-xs font-mono text-accent block select-all break-all bg-background/80 p-2 rounded border border-border"
+            class="text-sm font-mono text-foreground block select-all [overflow-wrap:anywhere] bg-background/80 p-2 rounded border border-border"
           >
             curl -fsSL {detail.launcher_url ||
               `https://raw.githubusercontent.com/community-scripts/Incus/main/ct/${detail.slug}.sh`} |
@@ -518,7 +530,7 @@
         </div>
 
         <pre
-          class="max-h-[40vh] overflow-auto rounded-lg bg-muted/60 p-3 text-xs leading-relaxed"><code
+          class="min-h-40 flex-1 overflow-auto rounded-lg border border-border bg-background p-3 font-mono text-sm leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] sm:p-4"><code
             >{detail.provision || ''}</code
           ></pre>
       </div>

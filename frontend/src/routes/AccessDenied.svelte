@@ -1,4 +1,5 @@
 <script>
+  import { roleLabel } from '$lib/utils/permissions.js';
   import { navigate } from '../lib/router.svelte.js';
   import { auth } from '../lib/stores/auth.svelte.js';
   import { t } from '../lib/i18n.svelte.js';
@@ -10,7 +11,9 @@
   <EmptyState
     icon="empty"
     title={t('common.accessDenied')}
-    description={t('common.accessDeniedDesc', { role: auth.role || t('common.unknown') })}
+    description={t('common.accessDeniedDesc', {
+      role: auth.role ? roleLabel(auth.role) : t('common.unknown'),
+    })}
   >
     {#snippet action()}
       <Button onclick={() => navigate('/vms')}>{t('common.backToVms')}</Button>

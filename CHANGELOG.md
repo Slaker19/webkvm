@@ -8,6 +8,48 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 ## [Unreleased]
 
+## [0.1.27] — 2026-12-31
+
+Fixes found by using WebKVM on a ZimaOS lab the way an ordinary user would: every page, every bundled app, and the admin, operator and viewer roles.
+
+### Fixed
+
+- The RPM now recommends `bridge-utils`, `btrfs-progs` and `f2fs-tools` so DNF can install WebKVM on Rocky Linux 9 without extra repositories. Formatting Btrfs or F2FS disks still requires the corresponding tools.
+- pfSense CE 2.7.2 now installs from an archived ISO on the Naho mirror. WebKVM checks its SHA-256 and attaches it as a CD alongside a blank disk. Use the graphical console and an isolated LAN.
+- **Command palette (Ctrl+K)**: pressing Enter after typing the name of a running machine shut it down, because "Stop" came first. The machine itself now comes first, and stopping or starting it reports the result. Those actions were also sent to the wrong node for Incus containers.
+- **Containers on libvirt networks**: creating or editing a container with a network such as `default` failed. The API now attaches it to the bridge of that network.
+- **Backups of running KVM machines on ZimaOS**: they failed with `Failed to connect socket … libvirt-sock`. The server now passes its libvirt URI to `virsh`.
+- **Networks**: a network that still has instances can no longer be deleted (`409`, with their names), and a NAT or isolated network cannot reuse the subnet of another interface (`409 network_subnet_in_use`). The form proposes a free subnet and a matching DHCP range.
+- **Open tabs after an update**: pages stopped loading until the browser was refreshed by hand. The panel now reloads itself when the server has a new build.
+- **OVA import and export** rewritten. A damaged OVA returns `400` instead of leaving a half-created machine.
+- **Renaming an instance** keeps its schedules, alerts, backup targets and metrics. Renaming a running one returns `409`.
+- **Consoles**: noVNC and serial reconnect after a restart without losing keys, and the container shell follows the window size.
+- **Editing hardware**: every value is checked before anything is renamed or redefined, and mistakes return `4xx`. Switching between q35 and i440fx removes the old PCI layout.
+- **CD drives**: ejecting a disc the guest is using explains it (`409 cdrom_locked`), and removing the drive of a running machine asks for a shutdown first.
+- On libvirt 9.9 or later, you can restore a disk-only snapshot taken while the VM was running. Shut down the VM before restoring. Switching between snapshots preserves the disk chain.
+- **Snapshots, backup verification and restores**: containers have their own Snapshots tab, a verification no longer stays "in progress" when the browser clock differs, and its results are translated.
+- **Files with spaces or parentheses** (`Win (1).iso`) work in every route.
+- **Interface**: messages no longer show `&quot;`, the IP appears by itself after a start, app credentials include a working link, the last button of the deploy dialog is visible again, the app store fits on a phone, and a deleted machine shows an explanation with a way back.
+- **Metrics** show the memory the guest really uses, and uptime is correct after a restart.
+
+### Added
+
+- **Keyboard language for noVNC**, set per user in Account and, if one differs, per machine in its console. Without a choice nothing is converted. SPICE is not converted.
+- **ZimaOS profile**: with `WEBKVM_ZIMAOS=1` the interface hides what ZimaOS does not allow (host firewall, host terminal, ZFS, physical disks, VFIO and host updates). It is not an access control: the API is unchanged.
+- **More systems in the store**: OpenMediaVault, TrueNAS, VyOS and ZimaOS install from their verified ISO on an empty disk; FreeBSD and Flatcar receive their own first-boot configuration.
+- **Community apps that ask for data** show those fields before deploying, and the catalog picks one operating system when a launcher offers Alpine and Debian.
+
+### Changed
+
+- **Viewers and operators** only see the actions their role allows. Before, the interface offered them and the server answered `403`.
+- Apps that run Docker ask for nesting explicitly when deployed in a container, and get at least 1 GB of RAM and 10 GB of disk in a virtual machine.
+- About 60 texts that were fixed in English or Spanish are now translated (English, Spanish, Catalan).
+
+### Security
+
+- `raw_idmap` and proxy devices that listen on `unix:` are limited to administrators, because they give access to the host.
+- The names of CPU features are validated, so free text can no longer end up as libvirt XML.
+
 ## [0.1.26] — 2026-12-31
 
 - **Community helper-script deployments fixed (55-app live sweep)**: upstream moved its shared helper library from `ProxmoxVE/misc/tools.func` (now 404) to `core/lib/tools.func`, and WebKVM's shim still fetched the old URL, so every App Store helper app stopped at download. The shim now loads the current library and exports `LOCAL_IP` after waiting for the network (177 installers build URLs and server names from it; without it 2FAuth wrote `APP_URL=http://` and failed). Further failures found while deploying 55 helper apps were also fixed in the shim: wait for an address with `ip`/route instead of `hostname -I` (BusyBox on Alpine has no `-I`, which broke every Alpine helper); pre-accept third-party installers with upstream's `var_external_installer=yes` (Pi-hole exited "No terminal to confirm"); set a `CURL_HOME` `.curlrc` User-Agent so forges such as Codeberg stop answering 403 (Forgejo); install `bzip2`/`unzip` prerequisites (TeamSpeak `tar -xf .tar.bz2`); provide `/etc/timezone` and `validate_tz`/`set_timezone` helpers for scripts like NPMplus; and wait for OpenRC `cgroups` before Docker starts on Alpine. Verified live on ZimaOS: 50/55 provisioned `ok` (2FAuth HTTP 200, Actual Budget HTTPS 200, Forgejo 200, Pi-hole, TeamSpeak, NPMplus Docker healthy, three Alpine helpers, Ubuntu base, PHP/Node/Python/Go/MariaDB/PostgreSQL/Redis stacks, and more); the other 4 only exceeded the test timeout during source builds/downloads (Vaultwarden Rust, Gatus Go, n8n npm, Kiwix archive) and Tinyauth requires an app URL variable no installer can guess.

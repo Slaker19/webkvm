@@ -42,6 +42,13 @@ export function formatRAM(mb) {
   return `${mb} MB`;
 }
 
+/** CPU and memory of a VM; a container can have no limit for either. */
+export function formatResources(t, vm) {
+  if (!vm.vcpus && !vm.ram_mb) return t('common.noLimits');
+  const cpu = vm.vcpus ? `${vm.vcpus} vCPU` : t('common.noCpuLimit');
+  return `${cpu} · ${vm.ram_mb ? formatRAM(vm.ram_mb) : t('common.noRamLimit')}`;
+}
+
 /** Formats remaining seconds as ETA string, e.g. "45s", "2m 10s", "1h 15m". */
 export function formatETA(sec) {
   if (sec == null || isNaN(sec) || sec <= 0) return '';

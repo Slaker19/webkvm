@@ -380,6 +380,51 @@ func (s *TimeSeriesStore) Delete(vmID string) error {
 	return firstErr
 }
 
+// DeleteWorkload removes the samples of an instance of one backend.
+func (s *TimeSeriesStore) DeleteWorkload(hypervisor, id string) error {
+	return s.Delete(hypervisor + "-" + id)
+}
+
+// RenameWorkload gives the samples of an instance to its new name.
+func (s *TimeSeriesStore) RenameWorkload(hypervisor, oldID, newID string) error {
+	return s.rename(hypervisor+"-"+oldID, hypervisor+"-"+newID)
+}
+
+func (s *TimeSeriesStore) rename(oldID, newID string) error {
+	from, err := metricsFileName(oldID)
+	if err != nil {
+		return err
+	}
+	to, err := metricsFileName(newID)
+	if err != nil {
+		return err
+	}
+	s.flushMu.Lock()
+	defer s.flushMu.Unlock()
+	for _, sub := range []string{"history", "rollup"} {
+		err := os.Rename(filepath.Join(s.dir, sub, from), filepath.Join(s.dir, sub, to))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, m := range []map[string]map[int64]*bucket{s.minutes, s.hours} {
+		if v, ok := m[oldID]; ok {
+			m[newID] = v
+			delete(m, oldID)
+		}
+	}
+	for _, m := range []map[string]int64{s.lastFlushedMin, s.lastFlushedHour} {
+		if v, ok := m[oldID]; ok {
+			m[newID] = v
+			delete(m, oldID)
+		}
+	}
+	s.deletedAt[oldID] = time.Now()
+	return nil
+}
+
 func encodeBucket(key int64, b *bucket) string {
 	data, _ := json.Marshal(bucketLine{T: key, bucket: *b})
 	return string(data)

@@ -241,7 +241,7 @@
               >
               <select id="raid-fs" bind:value={createRaidFs} class="input w-full text-xs font-mono">
                 <option value="ext4">{t('storage.fsExt4Desc')}</option>
-                <option value="xfs">xfs (Alto rendimiento)</option>
+                <option value="xfs">{t('uiText.xfs')}</option>
                 <option value="btrfs">{t('storage.fsBtrfsDesc')}</option>
               </select>
             </div>

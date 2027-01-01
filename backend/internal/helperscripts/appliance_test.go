@@ -85,8 +85,13 @@ func TestBaseImage(t *testing.T) {
 		// Upstream declares a Proxmox template name ("base", "current")
 		// which, appended, yields an alias that does not exist and fails
 		// the deploy at create time.
-		{"archlinux", "base"}: "images:archlinux",
-		{"gentoo", "current"}: "images:gentoo",
+		{"archlinux", "base"}:   "images:archlinux",
+		{"gentoo", "current"}:   "images:gentoo/systemd",
+		{"kali", "current"}:     "images:kali",
+		{"centos", "10"}:        "images:centos/10-Stream",
+		{"oracle", "9"}:         "images:oracle/9",
+		{"mint", "zena"}:        "images:mint/zena",
+		{"amazonlinux", "2023"}: "images:amazonlinux/2023",
 		// Devuan is only aliased by codename, never by release number.
 		{"devuan", "5.0"}: "images:devuan/daedalus",
 		{"devuan", "4.0"}: "images:devuan/chimaera",

@@ -5,7 +5,7 @@
   import Icon from '$lib/components/Icon.svelte';
   import { formatBytes } from '$lib/utils/format.js';
   import { toast } from '$lib/components/ui/toast';
-  import { api } from '$lib/stores/auth.svelte.js';
+  import { api, auth } from '$lib/stores/auth.svelte.js';
   import { t } from '$lib/i18n.svelte.js';
   import { isIncusPool } from '$lib/purpose.js';
 
@@ -187,14 +187,14 @@
               {t('storage.poolLabelShort')}
               <strong class="text-foreground">{vol.pool || selectedLxcPool}</strong>
             </span>
-            <button
-              onclick={() => deleteVolume(vol.pool || selectedLxcPool, vol.name)}
-              class="p-1 rounded text-muted-foreground hover:text-destructive hover:bg-destructive/10"
-              aria-label={t('storage.deleteVolumeAria')}
-              title={t('storage.deleteVolumeAria')}
-            >
-              <Icon name="trash" size={14} />
-            </button>
+            {#if auth.isAdmin()}<button
+                onclick={() => deleteVolume(vol.pool || selectedLxcPool, vol.name)}
+                class="p-1 rounded text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                aria-label={t('storage.deleteVolumeAria')}
+                title={t('storage.deleteVolumeAria')}
+              >
+                <Icon name="trash" size={14} />
+              </button>{/if}
           </div>
         </div>
       {/each}

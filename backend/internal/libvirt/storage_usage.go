@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"libvirt.org/go/libvirt"
@@ -216,6 +217,13 @@ func (c *Connector) RemoveUnusedSeedISO(path string) (bool, error) {
 	}
 	if err := os.Remove(path); err != nil {
 		return false, err
+	}
+	// Reverts to snapshots put layers over it, of no use without it.
+	layers, _ := filepath.Glob(strings.TrimSuffix(path, filepath.Ext(path)) + ".[0-9]*")
+	for _, layer := range layers {
+		if revertLayerRe.MatchString(layer) && !sources.paths[sources.pathKey(layer)] {
+			_ = os.Remove(layer)
+		}
 	}
 	return true, nil
 }

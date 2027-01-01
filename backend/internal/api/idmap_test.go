@@ -52,6 +52,7 @@ func (b *idmapFakeBackend) UpdateDomain(id string, req models.UpdateVMRequest) (
 	}
 	return vm, nil
 }
+func (b *idmapFakeBackend) GetVMMeta(string) (models.VMMeta, error) { return models.VMMeta{}, nil }
 func (b *idmapFakeBackend) UpdateVMMeta(id string, upd models.VMMetaUpdate) (models.VMMeta, error) {
 	return models.VMMeta{}, nil
 }
@@ -141,7 +142,7 @@ func TestIDMapAPI_CreateAndUpdateContainer(t *testing.T) {
 
 	patchBad, _ := json.Marshal(map[string]any{"raw_idmap": "uid 200-100 100-200"})
 	rec = httptest.NewRecorder()
-	r.ServeHTTP(rec, reqWithRole(http.MethodPatch, "/api/vms/ct1", patchBad, models.RoleOperator))
+	r.ServeHTTP(rec, reqWithRole(http.MethodPatch, "/api/vms/ct1", patchBad, models.RoleAdmin))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("PATCH bad raw.idmap = %d %s, want 400", rec.Code, rec.Body.String())
 	}
@@ -150,7 +151,7 @@ func TestIDMapAPI_CreateAndUpdateContainer(t *testing.T) {
 	be.updateErr = compute.ErrInvalidInput
 	patchGood, _ := json.Marshal(map[string]any{"raw_idmap": "both 1000 1000"})
 	rec = httptest.NewRecorder()
-	r.ServeHTTP(rec, reqWithRole(http.MethodPatch, "/api/vms/ct1", patchGood, models.RoleOperator))
+	r.ServeHTTP(rec, reqWithRole(http.MethodPatch, "/api/vms/ct1", patchGood, models.RoleAdmin))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("PATCH ErrInvalidInput = %d %s, want 400", rec.Code, rec.Body.String())
 	}

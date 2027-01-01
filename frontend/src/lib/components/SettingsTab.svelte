@@ -152,7 +152,7 @@
             id={f.key}
             type="text"
             value={stringValue(f)}
-            placeholder="e.g. 5m, 1h30m"
+            placeholder="5m, 1h30m"
             oninput={(e) => handleChange(f, e.currentTarget.value)}
             class="font-mono"
           />
@@ -161,7 +161,7 @@
             id={f.key}
             type="text"
             value={stringValue(f)}
-            placeholder="comma-separated"
+            placeholder={t('uiText.listPlaceholder')}
             oninput={(e) => handleChange(f, e.currentTarget.value)}
           />
         {:else}

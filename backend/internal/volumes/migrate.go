@@ -39,8 +39,11 @@ func (s *Store) Migrate(known map[string]Owner, poolVols map[string][]models.Sto
 			return report, errors.New("invalid pool")
 		}
 		for _, vol := range vols {
+			// Incus lists the snapshots of an instance as "name/snapshot".
+			// They are not volumes to own, and one of them must not stop
+			// the rest from getting their owner.
 			if !valid(vol.Name) {
-				return report, errors.New("invalid volume name")
+				continue
 			}
 			key := pool + "/" + vol.Name
 			inventory[key] = vol

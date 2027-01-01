@@ -41,6 +41,12 @@ func (h *Handler) SetVolumeOwner(w http.ResponseWriter, r *http.Request) {
 	}
 	o, ok := h.volumeOwners.Get(pool, name)
 	if !ok {
+		if h.compute != nil {
+			if _, err := h.compute.GetStorageVolume(pool, name); err != nil && isNotFoundError(err) {
+				http.Error(w, "volume not found", http.StatusNotFound)
+				return
+			}
+		}
 		o.CreatedAt = time.Now().UTC()
 	}
 	o.Owner = req.Owner

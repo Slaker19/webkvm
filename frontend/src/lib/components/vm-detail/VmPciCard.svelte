@@ -1,4 +1,5 @@
 <script>
+  import { zimaOS } from '$lib/platform.js';
   import { onMount } from 'svelte';
   import { api, auth } from '$lib/stores/auth.svelte.js';
   import { t } from '$lib/i18n.svelte.js';
@@ -8,7 +9,7 @@
   import PciPreflightPanel from '$lib/components/PciPreflightPanel.svelte';
   import PciGroupCard from '$lib/components/PciGroupCard.svelte';
 
-  let { vm = {}, vmId = '', _isContainerVm = false, load } = $props();
+  let { vm = {}, vmId = '', load } = $props();
 
   let hostPCIGroups = $state([]);
   let hostPCIError = $state('');
@@ -147,7 +148,7 @@
         </div>
         {#if hostPCIError}
           <p class="text-sm text-destructive">{hostPCIError}</p>
-        {:else if hostPCIGroups.length === 0}
+        {:else if hostPCIGroups.length === 0 || hostPCIPreflight?.iommu_enabled === false}
           <EmptyState compact icon="circuitBoard" title={t('vmDetail.pciNoneFound')} />
         {:else}
           <p class="mb-2 text-xs text-muted-foreground">{t('vmDetail.pciGroupWarning')}</p>
@@ -158,7 +159,7 @@
                 vmState={vm?.state}
                 loading={actionLoading === 'pci'}
                 onattach={attachPCIGroup}
-                onunbind={unbindPCIDevice}
+                onunbind={zimaOS ? null : unbindPCIDevice}
               />
             {/each}
           </div>

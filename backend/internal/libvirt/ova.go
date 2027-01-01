@@ -8,7 +8,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"html"
 	"io"
 	"log/slog"
 	"os"
@@ -19,6 +21,7 @@ import (
 	"time"
 
 	"webkvm/internal/imgsafe"
+	"webkvm/internal/models"
 	"webkvm/internal/netfile"
 	"webkvm/internal/sysutil"
 
@@ -107,9 +110,13 @@ func (c *Connector) ExportDomainOVA(ctx context.Context, id string, opts OVAOpti
 	}
 
 	disks := c.parseDisksFiltered(xmlDesc, true)
-	memKB, _ := strconv.ParseInt(extractField(xmlDesc, "<memory>"), 10, 64)
+	memKB, _ := strconv.ParseInt(extractField(xmlDesc, "<memory"), 10, 64)
 	vcpus := countVCPUs(xmlDesc)
-	guestOS := detectGuestOS(xmlDesc)
+	name, err := dom.GetName()
+	if err != nil {
+		return err
+	}
+	guestOS := detectOSType(name, xmlDesc)
 
 	// OVA is a plain tar archive (per the DMTF OVF/OVA spec).
 	// zstd/gzip are NOT standard for OVA: VMware/VirtualBox/Proxmox
@@ -119,8 +126,6 @@ func (c *Connector) ExportDomainOVA(ctx context.Context, id string, opts OVAOpti
 	// wrapper adds negligible size.
 	tw := tar.NewWriter(w)
 
-	// Build the OVF before any disk entry so we can include each disk's
-	// final size in the descriptor.
 	var entries []diskEntry
 	for _, d := range disks {
 		if d.Source == "" {
@@ -148,68 +153,51 @@ func (c *Connector) ExportDomainOVA(ctx context.Context, id string, opts OVAOpti
 		})
 	}
 
-	// Phase 1: estimate each disk's compressed size. We use the
-	// current qcow2 allocation as the upper bound for the libvirt
-	// target (since re-packing with -c usually shrinks it) and the
-	// qcow2 virtual size for the vmware target (VMDK streamOptimized
-	// is roughly that size, sometimes larger; we use the upper
-	// bound and patch the OVF after the conversion is done).
-	// We also record the virtual size once here (the OVF
-	// <Disk ovf:capacity> needs it and qcow2VirtualSize is a fork
-	// into qemu-img, so we don't want to call it twice).
+	// Phase 1: convert every disk, to know the sizes that the descriptor
+	// needs: the one of the file, and the one the guest sees.
+	converted := make([]string, len(entries))
 	for i := range entries {
-		fi, err := os.Stat(entries[i].srcPath)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		e := &entries[i]
+		path, cleanup, err := convertToTempFile(ctx, e.srcPath, opts.Target)
+		if err != nil {
+			return fmt.Errorf("convert disk %s: %w", e.base, err)
+		}
+		defer cleanup()
+		fi, err := os.Stat(path)
 		if err != nil {
 			return err
 		}
-		vs, _ := qcow2VirtualSize(entries[i].srcPath)
-		if vs == 0 {
-			vs = fi.Size() // fallback for non-qcow2 sources
-		}
-		entries[i].virtualSize = vs
-		switch opts.Target {
-		case OVATargetLibvirt:
-			entries[i].size = fi.Size()
-		default:
-			entries[i].size = vs
-			if entries[i].size == 0 {
-				entries[i].size = fi.Size()
-			}
+		converted[i], e.size = path, fi.Size()
+		if e.virtualSize, _ = qcow2VirtualSize(e.srcPath); e.virtualSize == 0 {
+			e.virtualSize = e.size
 		}
 	}
 
-	// Phase 2: convert + write each disk, capturing the real
-	// resulting size. The OVF is written LAST so we can fill in
-	// the actual ovf:size from the real conversion. (We can't
-	// write the OVF first because we don't know the exact disk
-	// sizes until qemu-img is done.)
+	// Phase 2: the descriptor. The standard wants it before anything else,
+	// and VirtualBox and VMware reject the archive otherwise.
+	ovfPath := "domain.ovf"
+	ovfBytes := []byte(buildOVF(name, entries, memKB, vcpus, guestOS, string(opts.Target), firmwareIsUEFI(xmlDesc)))
+	// VBoxManage rejects manifests that don't list every tar entry
+	// (including domain.ovf) with a parse error.
+	ovfSum := sha256Hex(ovfBytes)
+	if err := writeTarEntry(tw, ovfPath, ovfBytes, 0644); err != nil {
+		return err
+	}
+
+	// Phase 3: the disks.
 	sums := map[string]string{}
-	realSizes := make([]int64, len(entries))
 	for i, e := range entries {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		n, sha, err := streamDiskToTar(ctx, tw, e.srcPath, e.arcPath, 0, opts.Target)
+		_, sha, err := streamFileToTar(tw, converted[i], e.arcPath, e.size)
 		if err != nil {
 			return fmt.Errorf("write disk %s: %w", e.base, err)
 		}
 		sums[e.arcPath] = sha
-		realSizes[i] = n
-	}
-	for i := range entries {
-		entries[i].size = realSizes[i]
-	}
-
-	// Phase 3: OVF descriptor (written last, with the real sizes).
-	ovf := buildOVF(id, entries, memKB, vcpus, guestOS, string(opts.Target))
-	ovfPath := "domain.ovf"
-	// Hash the OVF while it's still in memory so the manifest can
-	// include it. VBoxManage rejects manifests that don't list every
-	// tar entry (including domain.ovf) with a parse error.
-	ovfBytes := []byte(ovf)
-	ovfSum := sha256Hex(ovfBytes)
-	if err := writeTarEntry(tw, ovfPath, ovfBytes, 0644); err != nil {
-		return err
 	}
 
 	// Phase 4: manifest with SHA256 of the OVF and every disk. The
@@ -326,26 +314,6 @@ func (c *Connector) EstimateExportSize(ctx context.Context, id string, compress 
 	return total, nil
 }
 
-// streamDiskToTar runs the appropriate qemu-img conversion (if any)
-// and pipes the resulting bytes into a single tar entry. The function
-// returns the actual byte count written to the tar plus the SHA256
-// checksum of those bytes (for the manifest).
-//
-// qemu-img convert doesn't reliably support `-` (stdout) as the
-// output destination for some conversions (notably with -c and with
-// the vmdk streamOptimized subformat), so this implementation runs
-// qemu-img into a temporary file in the same pool directory and
-// then copies that file into the tar. The temp file is always
-// removed (even on error) so no leftover data accumulates on disk.
-func streamDiskToTar(ctx context.Context, tw *tar.Writer, srcPath, arcName string, declaredSize int64, target OVATarget) (int64, string, error) {
-	tmpPath, cleanup, err := convertToTempFile(ctx, srcPath, target)
-	if err != nil {
-		return 0, "", err
-	}
-	defer cleanup()
-	return streamFileToTar(tw, tmpPath, arcName, declaredSize)
-}
-
 // convertToTempFile runs qemu-img on srcPath and returns the path of
 // a temporary file containing the result. The caller MUST call the
 // returned cleanup function to remove the file.
@@ -418,12 +386,6 @@ func streamFileToTar(tw *tar.Writer, srcPath, arcName string, declaredSize int64
 	if err != nil {
 		return n, "", err
 	}
-	// Pad to a 512-byte boundary so the tar entry is well-formed.
-	if pad := n % 512; pad != 0 {
-		if _, err := tw.Write(make([]byte, 512-pad)); err != nil {
-			return n, "", err
-		}
-	}
 	return n, hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
@@ -431,7 +393,7 @@ func streamFileToTar(tw *tar.Writer, srcPath, arcName string, declaredSize int64
 // We don't try to expose every QEMU feature through OVF — the goal is
 // to produce a descriptor that VirtualBox / VMware / Proxmox will
 // accept, not to round-trip every QEMU option.
-func buildOVF(name string, entries []diskEntry, memKB, vcpus int64, guestOS, targetStr string) string {
+func buildOVF(name string, entries []diskEntry, memKB, vcpus int64, guestOS, targetStr string, uefi bool) string {
 	// 1 MiB = 1048576 bytes; OVF memory unit.
 	memMB := memKB / 1024
 	if memMB == 0 {
@@ -535,8 +497,15 @@ func buildOVF(name string, entries []diskEntry, memKB, vcpus int64, guestOS, tar
 `, i, i+1, hostRes, 100+i)
 	}
 
+	// OVF says nothing about the firmware; this is how VMware does it. Without
+	// it, a disk made for UEFI does not boot after the import.
+	if uefi {
+		hw.WriteString(`      <vmw:Config ovf:required="false" vmw:key="firmware" vmw:value="efi"/>
+`)
+	}
+
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
-<Envelope xmlns="%s" xmlns:ovf="%s" xmlns:rasd="%s" xmlns:vssd="%s" xmlns:xsi="%s">
+<Envelope xmlns="%s" xmlns:ovf="%s" xmlns:rasd="%s" xmlns:vssd="%s" xmlns:xsi="%s" xmlns:vmw="http://www.vmware.com/schema/ovf">
   <References>
 %s  </References>
   <DiskSection>
@@ -611,28 +580,10 @@ func ovfOSType(guestOS, target string) string {
 	}
 }
 
-// detectGuestOS does a best-effort lookup of the guest OS string from
-// the libvirt XML <os> block and any <description> metadata.
-func detectGuestOS(xmlDesc string) string {
-	// Look for <os><type>...</type></os> first
-	if t := extractField(xmlDesc, "<type arch="); t != "" {
-		if strings.Contains(strings.ToLower(t), "win") {
-			return "windows"
-		}
-		if strings.Contains(strings.ToLower(t), "linux") {
-			return "linux"
-		}
-	}
-	if t := extractField(xmlDesc, "<type>"); t != "" {
-		tt := strings.ToLower(t)
-		if strings.Contains(tt, "win") {
-			return "windows"
-		}
-		if strings.Contains(tt, "linux") {
-			return "linux"
-		}
-	}
-	return "linux"
+// firmwareIsUEFI reports whether the domain boots with UEFI.
+func firmwareIsUEFI(xmlDesc string) bool {
+	osBlock := extractField(xmlDesc, "<os")
+	return strings.Contains(osBlock, "pflash") || regexp.MustCompile(`<os[^>]*\bfirmware=['"]efi['"]`).MatchString(xmlDesc)
 }
 
 func countVCPUs(xmlDesc string) int64 {
@@ -697,15 +648,10 @@ func extractField(xml, openTag string) string {
 	return strings.TrimSpace(xml[open : open+close])
 }
 
-// ImportOVA restores a VM from a .ova archive produced by
-// ExportDomainOVA. The OVF descriptor is parsed to discover disk
-// filenames; each disk is then extracted from the .ova tar and
-// converted to qcow2 in the destination pool (VMDK streamOptimized
-// is converted via qemu-img convert; qcow2 inside the OVA is moved
-// as-is if it's already qcow2). Path references in the OVF are
-// rewritten to point at the new disk locations before the domain is
-// defined.
-func (c *Connector) ImportOVA(ovaPath, newName, poolName string, onArtifacts func(string, []string, func() error)) (string, string, error) {
+// ImportOVA makes a VM from a .ova archive: of ExportDomainOVA, or of another
+// product. Each disk is converted to qcow2 in the destination pool, and the VM is
+// created like any other on this server, with what the descriptor says of it.
+func (c *Connector) ImportOVA(ovaPath, newName, poolName string, opts ImportOpts) (_, _ string, retErr error) {
 	if err := c.ensureConnected(); err != nil {
 		return "", "", err
 	}
@@ -733,7 +679,7 @@ func (c *Connector) ImportOVA(ovaPath, newName, poolName string, onArtifacts fun
 			break
 		}
 		if err != nil {
-			return "", "", err
+			return "", "", badInput("the file is damaged, cut short or not an OVA: %v", err)
 		}
 		if hdr.FileInfo().IsDir() {
 			continue
@@ -750,7 +696,7 @@ func (c *Connector) ImportOVA(ovaPath, newName, poolName string, onArtifacts fun
 	}
 
 	if len(ovfData) == 0 {
-		return "", "", fmt.Errorf("OVA missing domain.ovf")
+		return "", "", badInput("the file has no .ovf descriptor: it is not an OVA")
 	}
 
 	// Re-open the tar (the previous one has been consumed) and stream
@@ -811,11 +757,11 @@ func (c *Connector) ImportOVA(ovaPath, newName, poolName string, onArtifacts fun
 	effectiveName := newName
 	if effectiveName == "" {
 		if m := regexp.MustCompile(`<Name>([^<]*)</Name>`).FindStringSubmatch(ovfStr); len(m) > 1 {
-			effectiveName = m[1]
+			effectiveName = vmNameFrom(html.UnescapeString(m[1]))
 		}
 	}
-	if effectiveName == "" {
-		return "", "", fmt.Errorf("OVA missing domain name")
+	if !nameRE.MatchString(effectiveName) {
+		return "", "", badInput("the OVA has no usable name: choose one")
 	}
 	resolvedName, err := c.resolveUniqueDomainName(effectiveName)
 	if err != nil {
@@ -830,6 +776,13 @@ func (c *Connector) ImportOVA(ovaPath, newName, poolName string, onArtifacts fun
 	// name), with a counter suffix on collision — see
 	// vmDiskPath for the full policy.
 	var artifacts importedFiles
+	defer func() {
+		if retErr != nil {
+			if err := artifacts.cleanup(); err != nil {
+				slog.Warn("ova_import_cleanup", "err", err)
+			}
+		}
+	}()
 	ovfStr, convertedDisks, err := rewriteOVFDisks(ovfStr, diskFiles, poolPath, resolvedName, artifacts.record)
 	if err != nil {
 		return "", "", err
@@ -855,35 +808,40 @@ func (c *Connector) ImportOVA(ovaPath, newName, poolName string, onArtifacts fun
 			"pool", poolName, "err", err.Error())
 	}
 
-	// The OVF is a VirtualBox/VMware-style descriptor, not a libvirt
-	// XML. For libvirt import, we need to convert the OVF into a
-	// libvirt domain XML. For now, a minimal path: if the OVF has a
-	// <Name> tag, we use it to define a domain from a generated
-	// libvirt XML. Full OVF->libvirt translation is left for a future
-	// pass — for this round-trip to work between OVA exports, we use
-	// the qcow2 disk path as the basis for a generated domain.
-	xmlStr, err := ovfToLibvirtXML(ovfStr, poolPath, convertedDisks)
+	req, disks, err := ovfMachine(ovfStr, convertedDisks)
 	if err != nil {
 		return "", "", err
 	}
+	req.StoragePool, req.ExistingDiskPool, req.ExistingDiskName = poolName, poolName, disks[0]
+	req.Network, req.Autostart = opts.Network, opts.Autostart
+	if req.Network == "" && c.resolveNetworkKind("") == "" && c.resolveNetworkKind("default") != "" {
+		req.Network = "default" // no bridge on the LAN
+	}
+	if opts.VCPUs > 0 {
+		req.VCPUs = opts.VCPUs
+	}
+	if opts.RAMMB > 0 {
+		req.RAMMB = int64(opts.RAMMB)
+	}
+	vm, err := c.CreateDomain(req)
+	if err != nil {
+		return "", "", err
+	}
+	for _, disk := range disks[1:] {
+		err := c.AttachDisk(vm.ID, models.AttachDiskRequest{Device: "disk", Bus: req.DiskBus, Source: filepath.Join(poolPath, disk), Force: true})
+		if err != nil {
+			err = fmt.Errorf("attach disk %s: %w", disk, err)
+			return "", "", errors.Join(err, c.DeleteDomain(vm.ID))
+		}
+	}
+	artifacts.report(c, poolName, opts.OnArtifacts)
+	return vm.ID, resolvedName, nil
+}
 
-	allowed := map[string]bool{}
-	for base := range convertedDisks {
-		allowed[filepath.Join(poolPath, base)] = true
-	}
-	// The XML is derived from an untrusted OVF: validate it like any import.
-	c.freeNVRAM(resolvedName)
-	dom, err := c.defineDomain(xmlStr, DomainPolicy{AllowedDiskFiles: allowed})
-	if err != nil {
-		return "", "", fmt.Errorf("define domain: %w", err)
-	}
-	defer dom.Free()
-	uuid, err := dom.GetUUIDString()
-	if err != nil {
-		return "", "", err
-	}
-	artifacts.report(c, poolName, onArtifacts)
-	return uuid, resolvedName, nil
+// vmNameFrom makes a valid VM name of the free text of a descriptor.
+func vmNameFrom(s string) string {
+	s = strings.Trim(regexp.MustCompile(`[^A-Za-z0-9._-]+`).ReplaceAllString(s, "-"), "._-")
+	return strings.TrimRight(s[:min(len(s), 60)], "._-")
 }
 
 // openOVAStream opens ovaPath, auto-detects whether it's compressed
@@ -1029,116 +987,106 @@ func ovfHrefLooksLikeDisk(href string) bool {
 	return strings.HasPrefix(href, "disks/") || ext == ".qcow2" || ext == ".vmdk" || ext == ".img" || ext == ".raw"
 }
 
-// ovfToLibvirtXML translates the OVF (VirtualBox/VMware-style
-// descriptor) into a minimal libvirt domain XML. The translation is
-// intentionally conservative: only the fields we know how to
-// populate are filled in. Anything else (custom networks, hostdev,
-// etc.) is dropped, since the OVF doesn't carry that information
-// anyway. The goal is a working round-trip, not full fidelity.
+// ovfMachine reads from the descriptor the VM to create, and its disks. What it
+// does not say (the firmware, in most products) gets a value that boots anywhere.
 //
 // allowedDisks is the set of disk base names written by the current import
 // (see rewriteOVFDisks); any other disk-looking href is rejected.
-func ovfToLibvirtXML(ovf, poolPath string, allowedDisks map[string]bool) (string, error) {
-	// Parse the OVF with a tolerant struct.
+func ovfMachine(ovf string, allowedDisks map[string]bool) (models.CreateVMRequest, []string, error) {
 	var doc struct {
 		VirtualSystem struct {
 			Name            string `xml:"Name"`
 			OperatingSystem struct {
+				Type        string `xml:"osType,attr"`
 				Description string `xml:"Description"`
 			} `xml:"OperatingSystemSection"`
 			VirtualHardware struct {
-				System struct {
-					ElementName string `xml:"ElementName"`
-				} `xml:"System"`
-				Items []struct {
+				System string `xml:"System"`
+				Items  []struct {
 					ResourceType    int    `xml:"ResourceType"`
-					ElementName     string `xml:"ElementName"`
+					AllocationUnits string `xml:"AllocationUnits"`
 					VirtualQuantity int64  `xml:"VirtualQuantity"`
-					HostResource    string `xml:"HostResource"`
 				} `xml:"Item"`
+				Config []struct {
+					Key   string `xml:"key,attr"`
+					Value string `xml:"value,attr"`
+				} `xml:"Config"`
 			} `xml:"VirtualHardwareSection"`
+			// Only VirtualBox writes this one.
+			VBoxFirmware struct {
+				Type string `xml:"type,attr"`
+			} `xml:"Machine>Hardware>Firmware"`
 		} `xml:"VirtualSystem"`
 		References struct {
 			Files []struct {
-				ID   string `xml:"id,attr"`
 				Href string `xml:"href,attr"`
 			} `xml:"File"`
 		} `xml:"References"`
 	}
+	req := models.CreateVMRequest{VCPUs: 1, RAMMB: 1024, Firmware: "seabios", OSType: "linux"}
 	if err := xmlDecode([]byte(ovf), &doc); err != nil {
-		return "", fmt.Errorf("parse OVF: %w", err)
+		return req, nil, badInput("the .ovf descriptor cannot be read: %v", err)
 	}
-	if doc.VirtualSystem.Name == "" {
-		return "", fmt.Errorf("OVF missing VirtualSystem/Name")
+	vs := &doc.VirtualSystem
+	if req.Name = vs.Name; req.Name == "" {
+		return req, nil, badInput("the .ovf descriptor has no VirtualSystem/Name")
 	}
-
-	vcpus := int64(1)
-	memMB := int64(512)
-	for _, it := range doc.VirtualSystem.VirtualHardware.Items {
-		switch it.ResourceType {
-		case 3: // CPU
-			if it.VirtualQuantity > 0 {
-				vcpus = it.VirtualQuantity
-			}
-		case 4: // Memory
-			if it.VirtualQuantity > 0 {
-				memMB = it.VirtualQuantity
-			}
+	hw := &vs.VirtualHardware
+	for _, it := range hw.Items {
+		switch {
+		case it.VirtualQuantity <= 0:
+		case it.ResourceType == 3:
+			req.VCPUs = int(it.VirtualQuantity)
+		case it.ResourceType == 4:
+			req.RAMMB = ovfMegabytes(it.VirtualQuantity, it.AllocationUnits)
 		}
 	}
+	if strings.EqualFold(vs.VBoxFirmware.Type, "EFI") {
+		req.Firmware = "uefi"
+	}
+	for _, c := range hw.Config {
+		if c.Key == "firmware" && strings.EqualFold(c.Value, "efi") {
+			req.Firmware = "uefi"
+		}
+	}
+	if strings.Contains(strings.ToLower(vs.OperatingSystem.Type+" "+vs.OperatingSystem.Description), "win") {
+		req.OSType = "windows"
+	}
+	// A guest of another product may lack the virtio drivers.
+	if !strings.HasPrefix(strings.TrimSpace(hw.System), "WebKVM") {
+		req.DiskBus, req.NetworkModel, req.VideoModel = "sata", "e1000e", "vga"
+	}
 
-	// Build disk sections. We pick up the disk files we just wrote
-	// to the pool (the .qcow2 files).
-	var disks strings.Builder
-	diskIndex := 0
+	var disks []string
 	for _, f := range doc.References.Files {
 		if !ovfHrefLooksLikeDisk(f.Href) {
 			continue
 		}
 		base := filepath.Base(f.Href)
 		if !allowedDisks[base] {
-			return "", fmt.Errorf("OVF references disk %q that was not extracted from this archive", base)
+			return req, nil, badInput("the .ovf descriptor names the disk %q, which is not in the file", base)
 		}
-		diskPath := filepath.Join(poolPath, base)
-		targetDev := fmt.Sprintf("vd%c", 'a'+diskIndex)
-		if diskIndex >= 26 {
-			targetDev = fmt.Sprintf("vd%d", diskIndex)
-		}
-		fmt.Fprintf(&disks, `    <disk type='file' device='disk'>
-      <driver name='qemu' type='qcow2'/>
-      <source file='%s'/>
-      <target dev='%s' bus='virtio'/>
-    </disk>
-`, xmlEscape(diskPath), targetDev)
-		diskIndex++
+		disks = append(disks, base)
 	}
-	if disks.Len() == 0 {
-		return "", fmt.Errorf("OVF has no disk references")
+	if len(disks) == 0 {
+		return req, nil, badInput("the .ovf descriptor has no disks")
 	}
+	return req, disks, nil
+}
 
-	// Build a minimal libvirt domain XML.
-	memKiB := memMB * 1024
-	return fmt.Sprintf(`<domain type='kvm'>
-  <name>%s</name>
-  <memory unit='KiB'>%d</memory>
-  <vcpu>%d</vcpu>
-  <os>
-    <type arch='x86_64'>hvm</type>
-    <boot dev='hd'/>
-  </os>
-  <features>
-    <acpi/>
-    <apic/>
-  </features>
-  <devices>
-%s    <interface type='network'>
-      <source network='default'/>
-      <model type='virtio'/>
-    </interface>
-    <graphics type='vnc' listen='127.0.0.1'/>
-  </devices>
-</domain>
-`, xmlEscape(doc.VirtualSystem.Name), memKiB, vcpus, disks.String()), nil
+// ovfMegabytes reads an amount of memory. Its unit is megabytes unless it says
+// otherwise, in the notation of the standard or by its name.
+func ovfMegabytes(n int64, unit string) int64 {
+	unit = strings.ToLower(strings.ReplaceAll(unit, " ", ""))
+	switch {
+	case strings.Contains(unit, "2^30"), strings.HasPrefix(unit, "giga"), unit == "gb":
+		return n << 10
+	case strings.Contains(unit, "2^10"), strings.HasPrefix(unit, "kilo"), unit == "kb":
+		return n >> 10
+	case unit == "byte", unit == "bytes":
+		return n >> 20
+	}
+	return n
 }
 
 // xmlDecode is encoding/xml.Unmarshal; aliased here so callers in

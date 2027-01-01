@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"webkvm/internal/audit"
@@ -58,6 +59,43 @@ func validateNetworkCIDR(cidr string) error {
 		return fmt.Errorf("invalid CIDR %q", cidr)
 	}
 	return nil
+}
+
+// hostAddresses is replaced in tests.
+var hostAddresses = net.InterfaceAddrs
+
+// subnetInUse says who already has addresses of cidr on this host: another
+// running network, or a card of the host.
+func subnetInUse(cidr string, nets []models.Network) (string, bool) {
+	_, want, err := net.ParseCIDR(cidr)
+	if err != nil {
+		return "", false
+	}
+	overlaps := func(other *net.IPNet) bool {
+		return want.Contains(other.IP) || other.Contains(want.IP)
+	}
+	for _, n := range nets {
+		if !n.Active {
+			continue
+		}
+		if _, used, err := net.ParseCIDR(n.CIDR); err == nil && overlaps(used) {
+			return n.Name, true
+		}
+	}
+	addrs, err := hostAddresses()
+	if err != nil {
+		return "", false
+	}
+	for _, a := range addrs {
+		used, ok := a.(*net.IPNet)
+		if !ok || used.IP.IsLoopback() || used.IP.IsLinkLocalUnicast() {
+			continue
+		}
+		if overlaps(&net.IPNet{IP: used.IP.Mask(used.Mask), Mask: used.Mask}) {
+			return used.String(), true
+		}
+	}
+	return "", false
 }
 
 func (h *Handler) ListNetworks(w http.ResponseWriter, r *http.Request) {
@@ -128,6 +166,16 @@ func (h *Handler) CreateNetwork(w http.ResponseWriter, r *http.Request) {
 	if req.VLanAware == nil && h.settings != nil {
 		def := h.settings.GetBool("network.vlan_aware_default")
 		req.VLanAware = &def
+	}
+	// A direct network takes over the address of a card on purpose.
+	if req.CIDR != "" && req.Kind != "direct" {
+		if nets, lerr := h.compute.ListNetworks(); lerr == nil {
+			if by, used := subnetInUse(req.CIDR, nets); used {
+				jsonErrCode(w, http.StatusConflict, "network_subnet_in_use",
+					fmt.Sprintf("%s overlaps with %s, which this host already uses", req.CIDR, by))
+				return
+			}
+		}
 	}
 	net, err := h.compute.CreateNetwork(req)
 	if err != nil {
@@ -201,6 +249,35 @@ func (h *Handler) UpdateNetwork(w http.ResponseWriter, r *http.Request) {
 	jsonResp(w, http.StatusOK, net)
 }
 
+// networkUsers lists the instances with a card on the network, running or not:
+// without it the running ones lose their link and the others do not start.
+func (h *Handler) networkUsers(id string) ([]string, error) {
+	nets, err := h.compute.ListNetworks()
+	if err != nil {
+		return nil, err
+	}
+	names := []string{id}
+	for _, n := range nets {
+		// A container is joined to a libvirt network by its bridge.
+		if n.Name == id && n.Backend == "libvirt" && n.Bridge != "" {
+			names = append(names, n.Bridge)
+		}
+	}
+	vms, err := h.compute.ListDomains()
+	if err != nil {
+		return nil, err
+	}
+	var users []string
+	for _, vm := range vms {
+		if slices.ContainsFunc(vm.Networks, func(i models.NetIface) bool {
+			return slices.Contains(names, i.Network) || slices.Contains(names, i.Source)
+		}) {
+			users = append(users, vm.Name)
+		}
+	}
+	return users, nil
+}
+
 func (h *Handler) DeleteNetwork(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	// Refuse early (before the libvirt round-trip) so the response
@@ -214,6 +291,13 @@ func (h *Handler) DeleteNetwork(w http.ResponseWriter, r *http.Request) {
 	}
 	if compute.IsManagedNetwork(id) {
 		jsonErr(w, http.StatusForbidden, fmt.Sprintf("network %q holds the address of this host, so it cannot be deleted from here: the host would be left without network", id))
+		return
+	}
+	if users, err := h.networkUsers(id); err != nil {
+		jsonErr(w, http.StatusInternalServerError, err.Error())
+		return
+	} else if len(users) > 0 {
+		jsonErr(w, http.StatusConflict, fmt.Sprintf("network %q is in use by %s; move them to another network first", id, strings.Join(users, ", ")))
 		return
 	}
 	if err := h.compute.DeleteNetwork(id); err != nil {
@@ -347,6 +431,11 @@ func (h *Handler) ReleaseNetworkLease(w http.ResponseWriter, r *http.Request) {
 	mac, err := url.PathUnescape(chi.URLParam(r, "mac"))
 	if err != nil {
 		jsonErr(w, http.StatusBadRequest, "invalid mac parameter")
+		return
+	}
+	mac, err = normalizeMAC(mac)
+	if err != nil {
+		jsonErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	ip := r.URL.Query().Get("ip")

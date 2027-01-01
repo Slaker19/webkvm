@@ -480,6 +480,10 @@ export const api = {
       body: JSON.stringify({ old_password, new_password }),
     }),
 
+  // Preferences of the signed-in user, such as { console_keyboard: 'es' }.
+  updateMyPreferences: (prefs) =>
+    request('/users/me/preferences', { method: 'PUT', body: JSON.stringify(prefs) }),
+
   // --- VMs ---
   // opts.scope === 'local': this server's instances only, without waiting
   // for the remote nodes (the list renders them first, 8.30).

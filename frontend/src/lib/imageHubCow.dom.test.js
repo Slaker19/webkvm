@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 
 const fx = vi.hoisted(() => ({
+  role: 'admin',
   navigate: vi.fn(),
 }));
 
@@ -28,7 +29,13 @@ vi.mock('$lib/stores/auth.svelte.js', () => {
         return target[prop] || (() => Promise.resolve([]));
       },
     }),
-    auth: { role: 'admin', isAdmin: () => true },
+    auth: {
+      get role() {
+        return fx.role;
+      },
+      isAdmin: () => fx.role === 'admin',
+      canMutate: () => fx.role !== 'viewer',
+    },
   };
 });
 
@@ -58,6 +65,21 @@ describe('Image Hub cached base image launch', () => {
   afterEach(async () => {
     if (app) await unmount(app);
     target?.remove();
+  });
+
+  // A viewer was offered every launch button and only got a 403 from it.
+  it('does not offer a viewer what only an operator may do', async () => {
+    fx.role = 'viewer';
+    await unmount(app);
+    app = mount(ImageHub, { target });
+    await settle();
+    [...target.querySelectorAll('button')]
+      .find((b) => b.textContent.includes('Base Cloud Disks'))
+      .click();
+    await settle();
+    fx.role = 'admin';
+    expect(target.textContent).toContain('Ubuntu');
+    expect(target.textContent).not.toContain('Create VM (CoW)');
   });
 
   it('passes the chosen base image, name, and network to VM creation', async () => {

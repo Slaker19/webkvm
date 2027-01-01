@@ -74,6 +74,9 @@ type vmMetricsState struct {
 	lastNetTxBytes  int64
 	lastCPUAbs      uint64 // nanoseconds of CPU consumed
 	lastSampleTime  time.Time
+	// See guestMemory.
+	memUpdated           uint64
+	memChanged, memAsked time.Time
 	// lastIOSampleTime is the disk/net equivalent of lastSampleTime and
 	// must stay separate from it. The CPU block updates lastSampleTime
 	// to `now` before the I/O block runs, so the I/O rates used to be
@@ -348,12 +351,12 @@ func (m *MetricsCollector) collectOne(dom *libvirt.Domain, uuid string, st *vmMe
 	// to read RSS (resident set size) which the KVM hypervisor tracks
 	// directly without needing the QEMU guest agent.
 	//
-	// If the guest agent IS available, prefer (balloon - available)
-	// which is the most accurate measure of guest memory pressure.
+	// The balloon driver of the guest tells how much it could still use, which
+	// is better: RSS also counts what the guest used once and freed.
 	if info, err := dom.GetInfo(); err == nil && info.Memory > 0 {
 		var pct float64
-		if stats, mErr := dom.MemoryStats(8, 0); mErr == nil {
-			var total, rss, unused, available uint64
+		if stats, mErr := dom.MemoryStats(uint32(libvirt.DOMAIN_MEMORY_STAT_NR), 0); mErr == nil {
+			var total, rss, unused, usable, updated uint64
 			for _, s := range stats {
 				switch libvirt.DomainMemoryStatTags(s.Tag) {
 				case libvirt.DOMAIN_MEMORY_STAT_ACTUAL_BALLOON:
@@ -362,11 +365,23 @@ func (m *MetricsCollector) collectOne(dom *libvirt.Domain, uuid string, st *vmMe
 					rss = s.Val
 				case libvirt.DOMAIN_MEMORY_STAT_UNUSED:
 					unused = s.Val
-				case libvirt.DOMAIN_MEMORY_STAT_AVAILABLE:
-					available = s.Val
+				case libvirt.DOMAIN_MEMORY_STAT_USABLE:
+					usable = s.Val
+				case libvirt.DOMAIN_MEMORY_STAT_LAST_UPDATE:
+					updated = s.Val
 				}
 			}
-			pct = memoryUsedPct(total, available, unused, rss)
+			if ask, stale := st.guestMemory(updated, now); stale {
+				usable, unused = 0, 0
+				if ask {
+					// QEMU only asks the guest if it is told how often.
+					_ = dom.SetMemoryStatsPeriod(memoryStatsPeriod, libvirt.DOMAIN_MEM_LIVE)
+				}
+			}
+			pct = memoryUsedPct(total, usable, unused, rss)
+		}
+		if pct > 0 {
+			m.lv.ramUsed.Store(uuid, int64(float64(info.Memory)*min(pct, 100)/100)/1024)
 		}
 		// Last-resort fallback: configured-vs-allocated ratio.
 		if pct == 0 && info.MaxMem > 0 {
@@ -458,31 +473,57 @@ func extractIfaceMACs(xml string) []string {
 	return out
 }
 
+const (
+	memoryStatsPeriod = 10 // seconds
+	memoryStatsStale  = 3 * memoryStatsPeriod * time.Second
+)
+
+// guestMemory reports whether the figures of the guest are old, and if so
+// whether to ask for them: not at every sample, as it can have no balloon
+// driver. updated is when QEMU got them. They are good once it is seen to
+// change: a VM that nobody asks keeps for ever those of its boot.
+func (s *vmMetricsState) guestMemory(updated uint64, now time.Time) (ask, stale bool) {
+	if updated != s.memUpdated {
+		if s.memUpdated != 0 {
+			s.memChanged = now
+		}
+		s.memUpdated = updated
+	}
+	stale = now.Sub(s.memChanged) > memoryStatsStale
+	if stale && now.Sub(s.memAsked) >= time.Minute {
+		s.memAsked, ask = now, true
+	}
+	return ask, stale
+}
+
 // memoryUsedPct turns libvirt's memory stats into a 0-100 percentage.
 //
 // Extracted as a pure function because the arithmetic here had a bug that
 // no amount of staring at the call site would surface: the previous code
-// did `used := total - available` on two uint64 values and then checked
-// `if used < 0`, which a uint64 can never be. When available exceeded
+// did `used := total - usable` on two uint64 values and then checked
+// `if used < 0`, which a uint64 can never be. When usable exceeded
 // total the subtraction wrapped to ~1.8e19 instead of going negative, the
 // dead guard never fired, the (total - unused) fallback never ran, and the
 // clamp turned the overflow into a permanent 100%.
 //
-// available > total is a normal transient, not corruption: ACTUAL_BALLOON
-// is the memory currently granted to the balloon, while the guest agent
-// reports AVAILABLE including reclaimable cache, so a deflating balloon
-// leaves the two figures inconsistent for several seconds.
+// usable > total is a normal transient, not corruption: ACTUAL_BALLOON is the
+// memory currently granted to the balloon, while the guest reports USABLE
+// including reclaimable cache, so a deflating balloon leaves the two figures
+// inconsistent for several seconds.
+//
+// USABLE is what `free` calls "available". libvirt's AVAILABLE is another thing,
+// all the memory the guest sees: with it every VM seemed to use some 6%.
 //
 // Returns 0 when no stat is usable, so the caller can apply its own
 // last-resort fallback rather than publish a made-up number.
-func memoryUsedPct(total, available, unused, rss uint64) float64 {
+func memoryUsedPct(total, usable, unused, rss uint64) float64 {
 	if total == 0 {
 		return 0
 	}
 	// Compared before subtracting: with unsigned values the comparison is
-	// the guard. Order matches the original intent — available first
-	// (most accurate, excludes reclaimable cache), then unused.
-	for _, free := range []uint64{available, unused} {
+	// the guard. Order matches the original intent — usable first
+	// (most accurate, counts reclaimable cache as free), then unused.
+	for _, free := range []uint64{usable, unused} {
 		if free > 0 && free <= total {
 			return float64(total-free) / float64(total) * 100
 		}

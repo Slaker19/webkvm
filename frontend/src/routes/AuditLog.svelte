@@ -1,4 +1,5 @@
 <script>
+  import { roleLabel } from '$lib/utils/permissions.js';
   import { SvelteURLSearchParams } from 'svelte/reactivity';
   import { onMount } from 'svelte';
   import { api } from '$lib/stores/auth.svelte.js';
@@ -436,7 +437,7 @@
                       >
                       {#if e.role}
                         <span class="text-[10px] text-muted-foreground block uppercase font-mono"
-                          >{e.role}</span
+                          >{roleLabel(e.role)}</span
                         >
                       {/if}
                     </div>

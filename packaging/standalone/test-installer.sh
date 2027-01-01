@@ -441,7 +441,7 @@ grep -F 'swtpm swtpm-tools' "${INSTALL}" >/dev/null
 # Storage > Host Disks format/mount (host_disks.go) shells out to sgdisk
 # (gdisk/gptfdisk), parted/partprobe (parted) and one mkfs.* per entry in
 # the curated filesystem catalog (e2fsprogs/xfsprogs/btrfs-progs/
-# f2fs-tools) — must exist in every distro's RUNTIME_PACKAGES, plus the
+# f2fs-tools) — check the installer (including optional tools), the
 # nfpm/PKGBUILD manifests and the Docker image (a passed-through disk is
 # formatted from inside the container, not the host).
 for pkg in parted e2fsprogs xfsprogs btrfs-progs f2fs-tools; do
@@ -450,6 +450,18 @@ for pkg in parted e2fsprogs xfsprogs btrfs-progs f2fs-tools; do
   grep -F "$pkg" "${ROOT}/packaging/nfpm.rpm.yaml" >/dev/null
   grep -F "$pkg" "${ROOT}/packaging/arch/PKGBUILD" >/dev/null
   grep -F "$pkg" "${ROOT}/Dockerfile" >/dev/null
+done
+# Rocky 9 has none of these in BaseOS or AppStream. Keep them weak
+# dependencies so DNF still installs them where available.
+for pkg in bridge-utils btrfs-progs f2fs-tools; do
+  awk -v pkg="$pkg" '
+    /^[^ ]/ { section = $1 }
+    $1 == "-" && $2 == pkg {
+      if (section == "depends:") exit 1
+      if (section == "recommends:") found = 1
+    }
+    END { if (!found) exit 1 }
+  ' "${ROOT}/packaging/nfpm.rpm.yaml"
 done
 # sgdisk's package is named differently per distro (gdisk on apt/dnf,
 # gptfdisk on Arch) — checked separately instead of in the loop above.

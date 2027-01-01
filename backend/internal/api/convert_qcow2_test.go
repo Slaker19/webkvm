@@ -80,6 +80,16 @@ func TestPrepareCatalogDisk(t *testing.T) {
 			t.Fatalf("conversion collision: path = %q, err = %v", got, err)
 		}
 	})
+	t.Run("qcow2 declared as raw is not wrapped twice", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "image.unpacked")
+		if out, err := exec.Command("qemu-img", "create", "-f", "qcow2", path, "8M").CombinedOutput(); err != nil {
+			t.Fatalf("create fixture: %v (%s)", err, out)
+		}
+		got, info, err := prepareCatalogDisk(path, "raw")
+		if err != nil || got != path || info.VirtualSize != 8<<20 {
+			t.Fatalf("prepareCatalogDisk = %q, %+v, %v", got, info, err)
+		}
+	})
 	t.Run("qcow2 magic alone is insufficient", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "image.download")
 		if err := os.WriteFile(path, []byte("QFI\xfb"), 0o600); err != nil {

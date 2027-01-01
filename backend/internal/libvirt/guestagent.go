@@ -4,11 +4,17 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
 	"time"
 )
+
+// ErrClipboardUnavailable is returned when no guest tool took the text.
+var ErrClipboardUnavailable = errors.New("the clipboard of the guest cannot be set: it needs qemu-guest-agent and a graphical session")
+
+var ErrAgentUnreachable = errors.New("guest agent unreachable")
 
 type guestExecPayload struct {
 	Execute   string             `json:"execute"`
@@ -73,7 +79,7 @@ func (c *Connector) GuestSetClipboard(id, text string) error {
 	if err := c.setClipboardWindows(id, text); err == nil {
 		return nil
 	}
-	return fmt.Errorf("clipboard not supported on this guest OS")
+	return ErrClipboardUnavailable
 }
 
 func (c *Connector) setClipboardLinux(id, text string) error {
@@ -440,7 +446,7 @@ func (c *Connector) agentQueryWithArgs(id, command string, args any, out any) er
 	}
 	stdout, err := c.runVirshCmd("qemu-agent-command", id, "--cmd", string(cmdBytes))
 	if err != nil {
-		return fmt.Errorf("guest agent unreachable (is qemu-guest-agent running?): %w", err)
+		return fmt.Errorf("%w (is qemu-guest-agent running?): %w", ErrAgentUnreachable, err)
 	}
 	var resp struct {
 		Return json.RawMessage `json:"return"`

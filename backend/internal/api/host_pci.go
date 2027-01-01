@@ -53,7 +53,7 @@ func (h *Handler) AttachPCIDevice(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, http.StatusConflict, err.Error())
 			return
 		}
-		jsonErr(w, http.StatusInternalServerError, err.Error())
+		writeDeviceError(w, err)
 		return
 	}
 	h.audit.Log(auditFor(r, "vm.pci_attach", id, map[string]interface{}{"addresses": req.Addresses}))
@@ -72,11 +72,7 @@ func (h *Handler) DetachPCIDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.compute.DetachPCIDevice(id, address); err != nil {
-		if isNotFoundError(err) {
-			jsonErr(w, http.StatusNotFound, err.Error())
-			return
-		}
-		jsonErr(w, http.StatusInternalServerError, err.Error())
+		writeDeviceError(w, err)
 		return
 	}
 	h.audit.Log(auditFor(r, "vm.pci_detach", id, map[string]interface{}{"address": address}))

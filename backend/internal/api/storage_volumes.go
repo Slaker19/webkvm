@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -163,13 +164,19 @@ func (h *Handler) ProbeStorageDisk(w http.ResponseWriter, r *http.Request) {
 	jsonResp(w, http.StatusOK, res)
 }
 
+var volumeNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
+
 func (h *Handler) CreateVolume(w http.ResponseWriter, r *http.Request) {
 	var req models.CreateVolumeRequest
 	if err := decodeBody(r, &req); err != nil {
 		jsonErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if req.Name == "" || req.Capacity <= 0 {
+	if !volumeNamePattern.MatchString(req.Name) {
+		jsonErr(w, http.StatusBadRequest, "invalid volume name")
+		return
+	}
+	if req.Capacity <= 0 {
 		jsonErr(w, http.StatusBadRequest, "name and capacity are required")
 		return
 	}

@@ -20,7 +20,7 @@ func TestBuiltInProvisionChecks(t *testing.T) {
 			continue
 		}
 		if a.ID == "n8n" {
-			if !strings.Contains(script, "http://127.0.0.1:5678/healthz") || !strings.Contains(script, "seq 1 100") {
+			if !strings.Contains(script, "http://127.0.0.1:5678/healthz") || !strings.Contains(script, "seq 1 200") {
 				t.Error("n8n needs a bounded health loop that also retries HTTP 404 during migrations")
 			}
 			continue
@@ -30,7 +30,7 @@ func TestBuiltInProvisionChecks(t *testing.T) {
 			scheme = "https"
 		}
 		url := fmt.Sprintf("%s://127.0.0.1:%d%s", scheme, a.Port, a.WebPath)
-		if !strings.HasPrefix(a.WebPath, "/") || !strings.Contains(script, url) || !strings.Contains(script, "--retry-max-time 120") {
+		if !strings.HasPrefix(a.WebPath, "/") || !strings.Contains(script, url) || !strings.Contains(script, "--retry-max-time 600") {
 			t.Errorf("%s missing bounded local check for %s", a.ID, url)
 		}
 	}
@@ -139,5 +139,42 @@ func TestN8NDataDirectory(t *testing.T) {
 	}
 	if !strings.Contains(script, "image: ghcr.io/n8n-io/n8n:2.50.6") {
 		t.Fatal("n8n must use its pinned official GHCR image")
+	}
+}
+
+// Ubuntu, Docker and one image do not fit in the 4 to 8 GB that these apps
+// need by themselves: Uptime Kuma ran out of space while pulling at 6 GB.
+// With 512 MB of RAM WireGuard Easy never finished: the guest kept evicting
+// and re-reading its own code, 800 GB of disk reads in a quarter of an hour.
+func TestDockerAppsHaveRoomInAVM(t *testing.T) {
+	for _, app := range Defaults {
+		if strings.Contains(provisionScripts[app.ID], "docker-ce-cli") && (app.DiskGB < 10 || app.RAMMB < 1024) {
+			t.Errorf("%s: %d GB disk and %d MB RAM are too small for a VM with Docker", app.ID, app.DiskGB, app.RAMMB)
+		}
+	}
+}
+
+// The nano image of OPNsense only boots with BIOS, and router images hand
+// out addresses on their own. Both must survive an admin edit.
+func TestRouterImagesKeepFirmwareAndDHCPFlag(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "appliances.json")
+	s := NewStore(path)
+	a, _ := s.Get("opnsense")
+	if a.Firmware != "seabios" || !a.DHCPServer {
+		t.Fatalf("opnsense firmware=%q dhcp=%v", a.Firmware, a.DHCPServer)
+	}
+	a.Firmware, a.DHCPServer, a.RAMMB = "", false, 2048
+	if err := s.Update("opnsense", a); err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range []*Store{s, NewStore(path)} {
+		if a, _ = st.Get("opnsense"); a.Firmware != "seabios" || !a.DHCPServer || a.RAMMB != 2048 {
+			t.Fatalf("after edit: firmware=%q dhcp=%v ram=%d", a.Firmware, a.DHCPServer, a.RAMMB)
+		}
+	}
+	for _, id := range []string{"openwrt-25.12", "pfsense-ce"} {
+		if a, _ := s.Get(id); !a.DHCPServer {
+			t.Errorf("%s must be marked as DHCP server", id)
+		}
 	}
 }

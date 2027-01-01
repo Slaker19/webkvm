@@ -36,6 +36,8 @@ const API_ERROR_KEYS = {
   network_not_at_boot: 'apiErrors.networkNotAtBoot',
   network_of_host: 'apiErrors.networkOfHost',
   network_of_omv: 'apiErrors.networkOfOmv',
+  network_subnet_in_use: 'apiErrors.networkSubnetInUse',
+  cdrom_locked: 'apiErrors.cdromLocked',
   no_network: 'apiErrors.noNetwork',
   firmware_running: 'vmDetail.firmwareLocked',
   secure_boot_needs_uefi: 'apiErrors.secureBootNeedsUefi',

@@ -1,4 +1,5 @@
 <script>
+  import { zimaOS } from '$lib/platform.js';
   import { onMount } from 'svelte';
   import { fly } from 'svelte/transition';
   import { auth } from './lib/stores/auth.svelte.js';
@@ -7,6 +8,7 @@
   import { refreshBranding } from './lib/stores/branding.svelte.js';
   import { motionDuration } from './lib/utils/motion.js';
   import { t } from './lib/i18n.svelte.js';
+  import { serverHasNewBuild } from './lib/utils/staleBuild.js';
   import Login from './routes/Login.svelte';
   import Layout from './lib/components/Layout.svelte';
   import NotFound from './routes/NotFound.svelte';
@@ -49,7 +51,7 @@
     nodes: () => import('./routes/Nodes.svelte'),
     snapshots: () => import('./routes/Snapshots.svelte'),
     backup: () => import('./routes/Backup.svelte'),
-    firewall: () => import('./routes/Firewall.svelte'),
+    ...(!zimaOS && { firewall: () => import('./routes/Firewall.svelte') }),
     audit: () => import('./routes/AuditLog.svelte'),
     status: () => import('./routes/Status.svelte'),
     // NOTE: 'host-console' is deliberately absent — it's rendered
@@ -66,6 +68,16 @@
   // just stayed null forever with no way to recover short of a hard
   // reload.
   let loadError = $state(null);
+
+  // After an update the files of the old build are gone: load the panel again
+  // on the page the user asked for instead of offering a retry that can't work.
+  async function onLoadFailed(err) {
+    if (await serverHasNewBuild()) {
+      location.reload();
+      return;
+    }
+    loadError = err;
+  }
 
   // RBAC: if the matched route declares a `roles` list and the
   // current role isn't in it, render AccessDenied.
@@ -99,7 +111,7 @@
         if (!cancelled) PageComponent = m.default;
       })
       .catch((err) => {
-        if (!cancelled) loadError = err;
+        if (!cancelled) onLoadFailed(err);
       });
     return () => {
       cancelled = true;
@@ -113,7 +125,7 @@
     loadError = null;
     loader()
       .then((m) => (PageComponent = m.default))
-      .catch((err) => (loadError = err));
+      .catch(onLoadFailed);
   }
 
   // The Host Console is kept MOUNTED (just visually hidden) once the
@@ -131,7 +143,7 @@
 
   $effect(() => {
     if (HostConsoleComponent) return; // already resolved — keep it mounted
-    if (route.name !== 'host-console') return;
+    if (zimaOS || route.name !== 'host-console') return;
     if (!auth.isLoggedIn || auth.role !== 'admin') return;
     let cancelled = false;
     import('./routes/HostConsole.svelte')
@@ -139,7 +151,7 @@
         if (!cancelled) HostConsoleComponent = m.default;
       })
       .catch((err) => {
-        if (!cancelled) loadError = err;
+        if (!cancelled) onLoadFailed(err);
       });
     return () => {
       cancelled = true;
@@ -203,11 +215,11 @@
       <div class={route.name === 'host-console' ? 'block h-full' : 'hidden'}>
         <HostConsoleComponent />
       </div>
-    {:else if route.name === 'host-console' && auth.isLoggedIn && auth.role === 'admin'}
+    {:else if !zimaOS && route.name === 'host-console' && auth.isLoggedIn && auth.role === 'admin'}
       <div class="flex items-center justify-center py-24"><Spinner size="lg" /></div>
     {/if}
 
-    {#if route.name !== 'host-console'}
+    {#if zimaOS || route.name !== 'host-console'}
       {#key route.name + (route.params.id || '')}
         <!-- 200ms matches --motion-slow (app.css): a full route swap is the
              largest-surface transition in the app. -->

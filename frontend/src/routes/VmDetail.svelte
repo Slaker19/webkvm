@@ -1,4 +1,6 @@
 <script>
+  import { zimaOS } from '$lib/platform.js';
+  import EmptyState from '$lib/components/EmptyState.svelte';
   import Alert from '$lib/components/Alert.svelte';
   import Spinner from '$lib/components/Spinner.svelte';
   import VmDetailSkeleton from '$lib/components/VmDetailSkeleton.svelte';
@@ -14,12 +16,12 @@
   import { fade } from 'svelte/transition';
   import { api, auth } from '$lib/stores/auth.svelte.js';
   import { capabilities, loadCapabilities, supports } from '$lib/stores/capabilities.svelte.js';
-  import { t, getLocale } from '../lib/i18n.svelte.js';
+  import { t, tHtml, getLocale } from '../lib/i18n.svelte.js';
   import { nicModels } from '../lib/utils/nicModels.js';
   import { expiryState } from '../lib/utils/expiry.js';
   import { vmDiskPools, containerPools, deployablePools, movablePools } from '$lib/purpose.js';
   import { isContainer } from '$lib/utils/computeType.js';
-  import { networkOptionLabel } from '$lib/utils/networkLabel.js';
+  import { guestNetworks, networkOptionLabel } from '$lib/utils/networkLabel.js';
   import { vmIps } from '$lib/utils/vmIps.js';
   import { motionDuration } from '$lib/utils/motion.js';
   import { events } from '$lib/stores/events.svelte.js';
@@ -178,6 +180,9 @@
   let snapName = $state('');
   let snapDesc = $state('');
   let snapMemory = $state(false);
+  const allowMemorySnapshot = $derived(
+    !isContainerVm && vm?.state === 'running' && vm?.firmware !== 'uefi'
+  );
 
   // Metrics (Phase 21): in-memory time series per metric, updated via
   // SSE and on mount via a single REST fetch.
@@ -198,6 +203,8 @@
 
   // Add Disk state
   let showAddDisk = $state(false);
+  let mountSource = $state('');
+  let mountPath = $state('');
   let aDiskDevice = $state('disk');
   let aDiskBus = $state('virtio');
   let aDiskSize = $state(10);
@@ -345,11 +352,12 @@
   // VmCreate.svelte's myAllowedNetworks/vmNetworks exactly.
   let myAllowedNetworks = $state(null);
   const vmNetworks = $derived.by(() => {
-    if (auth.role === 'admin') return networks;
+    const usable = guestNetworks(networks, isContainerVm ? 'container' : 'vm');
+    if (auth.role === 'admin') return usable;
     if (myAllowedNetworks && myAllowedNetworks.length) {
-      return networks.filter((n) => myAllowedNetworks.includes(n.name));
+      return usable.filter((n) => myAllowedNetworks.includes(n.name));
     }
-    return networks;
+    return usable;
   });
 
   // Which of the 4 tabs is showing. 'overview' bundles the spec/metrics/
@@ -370,10 +378,10 @@
       { id: 'net', label: t('vmDetail.networkInterfaces') },
       // Guest-agent telemetry is a KVM-only concept: containers have
       // no qemu-guest-agent and the host sees their state directly.
-      { id: 'guest', label: t('vmDetail.guestTab') },
+      !isContainerVm ? { id: 'guest', label: t('vmDetail.guestTab') } : null,
       { id: 'history', label: t('vmDetail.history') },
       { id: 'alerts', label: t('vmDetail.alerts') },
-      !isContainerVm ? { id: 'snaps', label: t('vmDetail.snapshots') } : null,
+      { id: 'snaps', label: t('vmDetail.snapshots') },
     ].filter(Boolean)
   );
 
@@ -473,8 +481,10 @@
         vm = { ...vm, state: e.state, name: e.name || vm.name };
         // Light refetch to update uptime/ip
         load(true, true);
+        if (e.state === 'running') waitForIp();
       }
     });
+    waitForIp();
     let unsubscribed = false;
     unsubscribeEvents = () => {
       if (unsubscribed) return;
@@ -496,6 +506,16 @@
     }, ms);
     timers.push(id);
     return id;
+  }
+
+  // The guest gets its address some seconds after it starts, and no event says so.
+  function waitForIp(delays = [4000, 6000, 10000, 20000, 40000]) {
+    if (!delays.length) return;
+    later(() => {
+      if (vm && (vm.state !== 'running' || vmIps(vm).length)) return;
+      load(true, true);
+      waitForIp(delays.slice(1));
+    }, delays[0]);
   }
 
   function clearAllTimers() {
@@ -583,7 +603,9 @@
   }
 
   async function loadSnapshot({ silent, snapshotOnly }) {
-    if (!silent) loading = true;
+    // Only the first time: taking the page down after every action lost the form
+    // being filled in and the open terminal.
+    if (!silent && !vm) loading = true;
     error = '';
     const autostartBeforeLoad = vm?.autostart;
     try {
@@ -614,7 +636,7 @@
       if (snapshotOnly) return;
       loadRemoteContext();
       // Class-L reads of a remote VM are skipped (they answer 501).
-      if (!remoteLoadUnsupported(vmData, 'firewall')) {
+      if (!zimaOS && !remoteLoadUnsupported(vmData, 'firewall')) {
         api
           .getVMFirewall(vmId)
           .then((fw) => {
@@ -758,7 +780,7 @@
       );
       eNotesOriginal = eNotes;
       vm = { ...vm, alias: eAlias, groups };
-      toast.success('Identity updated');
+      toast.success(t('uiText.identitySaved'));
       // Close on success — leaving the dialog open with no visible
       // change (besides a toast easy to miss) read as "the button
       // doesn't do anything" even though the save worked. On error,
@@ -1006,7 +1028,19 @@
     }
   }
 
-  async function resetPassword() {
+  // It replaces the password of the guest at once, so it asks first.
+  function resetPassword() {
+    askConfirm({
+      title: t('vmDetail.resetPassword'),
+      description: t('vmDetail.resetPasswordConfirm', { name: vm.alias || vm.name }),
+      confirmLabel: t('vmDetail.resetPassword'),
+      variant: 'destructive',
+      onConfirm: doResetPassword,
+    });
+  }
+
+  async function doResetPassword() {
+    confirmState.open = false;
     actionLoading = 'resetPassword';
     try {
       const result = await api.resetVMPassword(vm.id);
@@ -1257,7 +1291,7 @@
     try {
       const res = await api.createSnapshot(
         vmId,
-        { name: snapName, description: snapDesc, memory: snapMemory },
+        { name: snapName, description: snapDesc, memory: allowMemorySnapshot && snapMemory },
         vmNode,
         vmHvSel
       );
@@ -1278,7 +1312,8 @@
   }
 
   async function revertSnapshot(sid) {
-    if (!requireShutoff(t('vmDetail.requireShutoffRevertingSnapshot'))) return;
+    const withMemory = snapshots.find((s) => s.id === sid)?.has_memory;
+    if (!withMemory && !requireShutoff(t('vmDetail.requireShutoffRevertingSnapshot'))) return;
     askConfirm({
       title: t('vmDetail.revertSnapshotTitle'),
       description: t('vmDetail.revertSnapshotDesc'),
@@ -1377,51 +1412,56 @@
   async function addDisk() {
     actionLoading = 'adddisk';
     try {
-      const data = {
-        device: aDiskDevice === 'existing' || aDiskDevice === 'zvol' ? 'disk' : aDiskDevice,
-        bus: aDiskBus,
-      };
-      if (aDiskDevice === 'cdrom') {
-        data.source = aDiskISO;
-      } else if (aDiskDevice === 'zvol') {
-        const zvolName = aDiskZVol?.trim();
-        if (!zvolName) {
-          toast.error(t('vmDetail.zvolSelectPlaceholder'));
-          actionLoading = '';
-          return;
-        }
-        data.zvol = zvolName;
-        data.format = 'raw';
-        if (aDiskProbe?.has_data && !aDiskForce) {
-          toast.warning(t('vmDetail.diskHasDataWarning'));
-          aDiskProbing = false;
-          actionLoading = '';
-          return;
-        }
-        data.force = aDiskForce;
-      } else if (aDiskDevice === 'existing') {
-        const vol = aDiskVolumes.find((v) => v.path === aDiskExistingVol);
-        data.source = aDiskExistingVol;
-        data.format = vol?.format || 'qcow2';
-        // If the disk holds data and the operator has not confirmed,
-        // surface the same guard the backend enforces instead of a raw
-        // 409 round-trip.
-        if (aDiskProbe?.has_data && !aDiskForce) {
-          toast.warning(t('vmDetail.diskHasDataWarning'));
-          aDiskProbing = false;
-          actionLoading = '';
-          return;
-        }
-        data.force = aDiskForce;
+      let data;
+      if (isContainerVm) {
+        data = { device: 'disk', source: mountSource.trim(), path: mountPath.trim(), shift: true };
       } else {
-        data.format = aDiskFormat;
-        data.size_gb = Number(aDiskSize) || 20;
-        data.pool = aDiskPool;
-      }
-      if (aDiskDevice !== 'cdrom') {
-        if (aDiskWWN.trim()) data.wwn = aDiskWWN.trim();
-        if (aDiskSerial.trim()) data.serial = aDiskSerial.trim();
-        if (aDiskAlias.trim()) data.alias = aDiskAlias.trim();
+        data = {
+          device: aDiskDevice === 'existing' || aDiskDevice === 'zvol' ? 'disk' : aDiskDevice,
+          bus: aDiskBus,
+        };
+        if (aDiskDevice === 'cdrom') {
+          data.source = aDiskISO;
+        } else if (aDiskDevice === 'zvol') {
+          const zvolName = aDiskZVol?.trim();
+          if (!zvolName) {
+            toast.error(t('vmDetail.zvolSelectPlaceholder'));
+            actionLoading = '';
+            return;
+          }
+          data.zvol = zvolName;
+          data.format = 'raw';
+          if (aDiskProbe?.has_data && !aDiskForce) {
+            toast.warning(t('vmDetail.diskHasDataWarning'));
+            aDiskProbing = false;
+            actionLoading = '';
+            return;
+          }
+          data.force = aDiskForce;
+        } else if (aDiskDevice === 'existing') {
+          const vol = aDiskVolumes.find((v) => v.path === aDiskExistingVol);
+          data.source = aDiskExistingVol;
+          data.format = vol?.format || 'qcow2';
+          // If the disk holds data and the operator has not confirmed,
+          // surface the same guard the backend enforces instead of a raw
+          // 409 round-trip.
+          if (aDiskProbe?.has_data && !aDiskForce) {
+            toast.warning(t('vmDetail.diskHasDataWarning'));
+            aDiskProbing = false;
+            actionLoading = '';
+            return;
+          }
+          data.force = aDiskForce;
+        } else {
+          data.format = aDiskFormat;
+          data.size_gb = Number(aDiskSize) || 20;
+          data.pool = aDiskPool;
+        }
+        if (aDiskDevice !== 'cdrom') {
+          if (aDiskWWN.trim()) data.wwn = aDiskWWN.trim();
+          if (aDiskSerial.trim()) data.serial = aDiskSerial.trim();
+          if (aDiskAlias.trim()) data.alias = aDiskAlias.trim();
+        }
       }
       await api.createDisk(vmId, data);
       showAddDisk = false;
@@ -1490,7 +1530,10 @@
   function requireShutoff(action) {
     if (!vm) return false;
     if (vm.state !== 'shutoff') {
-      const msg = t('vmDetail.requireShutoffMsg', { action, state: vm.state });
+      const msg = t('vmDetail.requireShutoffMsg', {
+        action,
+        state: vm.state === 'paused' ? t('common.paused') : t('common.running'),
+      });
       blockedNotice = msg;
       showBlocked = true;
       toast.warning(msg, { duration: 5000 });
@@ -1529,6 +1572,7 @@
   }
 
   function detachErrorMessage(e) {
+    if (e?.code === 'cdrom_needs_shutdown') return t('vmDetail.cdromNeedsShutdown');
     return e?.code === 'device_still_attached' ? t('vmDetail.deviceStillAttached') : e.message;
   }
 
@@ -1798,7 +1842,7 @@
       <button
         onclick={onBack}
         class="p-1.5 rounded-md hover:bg-muted text-muted-foreground hover:text-foreground transition-colors shrink-0"
-        aria-label="Back"
+        aria-label={t('common.back')}
       >
         <svg
           class="w-4 h-4"
@@ -1925,7 +1969,15 @@
     {/if}
   </div>
 
-  {#if error && !error.toLowerCase().includes('forbidden')}
+  {#if !vm && loadError?.status === 404}
+    <EmptyState icon="computer" title={t('uiText.vmGone')} description={t('uiText.vmGoneDesc')}>
+      {#snippet action()}
+        <Button variant="outline" onclick={() => navigate('/vms')}>
+          {t('uiText.backToVms')}
+        </Button>
+      {/snippet}
+    </EmptyState>
+  {:else if error && !error.toLowerCase().includes('forbidden')}
     <Alert variant="error">
       {error}
       {#if !vm && needsClusterAccess(loadError?.code)}
@@ -1981,6 +2033,7 @@
             {vmId}
             {isContainerVm}
             bind:bootDevice
+            ramPct={ramPoints.at(-1)?.v ?? null}
             openEditTab={(tab) => {
               activeSection = 'hardware';
               hardwareTabRef?.openEditTab(tab);
@@ -1999,14 +2052,14 @@
             {netRxPoints}
             {netTxPoints}
           />
-          <VmFirewallTab
-            {vmId}
-            bind:fwRules
-            bind:fwForwards
-            unsupported={fwUnsupported}
-            node={registryNode}
-            nodeName={vm?.node}
-          />
+          {#if !zimaOS}<VmFirewallTab
+              {vmId}
+              bind:fwRules
+              bind:fwForwards
+              unsupported={fwUnsupported}
+              node={registryNode}
+              nodeName={vm?.node}
+            />{/if}
           <VmScheduleTab
             {vmId}
             unsupported={schedUnsupported}
@@ -2053,7 +2106,13 @@
               title={isContainerVm ? 'Terminal Shell (xterm)' : t('vmDetail.serialConsoleTitle')}
             >
               {#if serialWanted}
-                <TerminalPanel mode="vm" {vmId} node={remoteVm ? vmNode : ''} hv={vmHvSel} />
+                <TerminalPanel
+                  mode="vm"
+                  {vmId}
+                  running={vm?.state === 'running'}
+                  node={remoteVm ? vmNode : ''}
+                  hv={vmHvSel}
+                />
               {:else}
                 <p class="text-sm text-muted-foreground" data-testid="serial-vm-off">
                   {t('vmDetail.serialStartHint')}
@@ -2106,7 +2165,9 @@
             {removeDisk}
             onAddDisk={() => {
               aDiskDevice = 'disk';
-              aDiskBus = isContainerVm ? 'incus' : 'virtio';
+              mountSource = '';
+              mountPath = '';
+              aDiskBus = 'virtio';
               aDiskSize = 10;
               aDiskPool =
                 vmDiskPools(pools)[0]?.name || (isContainerVm ? 'default' : 'webkvm-disks');
@@ -2159,22 +2220,25 @@
           />
           {#if auth.isAdmin() && !remoteVm}
             <VmUsbCard {vm} {vmId} {load} />
-            <VmPciCard {vm} {vmId} {isContainerVm} {load} />
+            {#if !isContainerVm}<VmPciCard {vm} {vmId} {load} />{/if}
           {/if}
         </div>
-        <div
-          id="tab-panel-guest"
-          role="tabpanel"
-          aria-labelledby="tab-guest"
-          class={activeSection === 'guest' ? '' : 'hidden'}
-        >
-          <VmGuestTab
-            {vmId}
-            {vm}
-            node={registryNode}
-            infoUnsupported={remoteLoadUnsupported(vm, 'guest-info')}
-          />
-        </div>
+        {#if !isContainerVm}
+          <div
+            id="tab-panel-guest"
+            role="tabpanel"
+            aria-labelledby="tab-guest"
+            class={activeSection === 'guest' ? '' : 'hidden'}
+          >
+            <VmGuestTab
+              active={activeSection === 'guest'}
+              {vmId}
+              {vm}
+              node={registryNode}
+              infoUnsupported={remoteLoadUnsupported(vm, 'guest-info')}
+            />
+          </div>
+        {/if}
         <div
           id="tab-panel-snaps"
           role="tabpanel"
@@ -2182,6 +2246,7 @@
           class={activeSection === 'snaps' ? '' : 'hidden'}
         >
           <VmSnapshotsTab
+            allowMemory={allowMemorySnapshot}
             {vmId}
             {snapshots}
             vmState={vm?.state || ''}
@@ -2479,7 +2544,7 @@
                       {t('vmDetail.moveStorage')}
                     </Button>
                   {/if}
-                  <Button variant="outline" onclick={openEdit} class="w-full">
+                  <Button variant="outline" onclick={() => openEdit()} class="w-full">
                     <Pencil class="w-4 h-4 mr-1.5" />
                     {t('vmDetail.editSettings')}
                   </Button>
@@ -2558,7 +2623,7 @@
   title={t('vmDetail.passwordResetTitle')}
 />
 
-<CredentialsModal bind:open={showAppCreds} info={appCreds} />
+<CredentialsModal bind:open={showAppCreds} info={appCreds} ip={vmIps(vm)[0]} />
 
 <!-- Reset password error: guest agent not available or reset failed -->
 <Dialog.Root bind:open={showResetError}>
@@ -2654,242 +2719,257 @@
   <Dialog.Content class="sm:max-w-md">
     <Dialog.Header>
       <Dialog.Title
-        >{aDiskDevice === 'cdrom'
-          ? t('vmDetail.attachIso')
-          : aDiskDevice === 'existing'
-            ? t('vmDetail.attachExistingDisk')
-            : aDiskDevice === 'zvol'
-              ? t('vmDetail.attachZVol')
-              : t('vmDetail.addDisk')}</Dialog.Title
+        >{isContainerVm
+          ? t('vmDetail.mountDirectory')
+          : aDiskDevice === 'cdrom'
+            ? t('vmDetail.attachIso')
+            : aDiskDevice === 'existing'
+              ? t('vmDetail.attachExistingDisk')
+              : aDiskDevice === 'zvol'
+                ? t('vmDetail.attachZVol')
+                : t('vmDetail.addDisk')}</Dialog.Title
       >
     </Dialog.Header>
     <div class="space-y-3">
-      <div>
-        <label for="adisk-type" class="block text-sm font-medium mb-1.5">{t('common.type')}</label>
-        <select
-          id="adisk-type"
-          bind:value={aDiskDevice}
-          onchange={() => {
-            aDiskBus = aDiskDevice === 'cdrom' ? 'scsi' : 'virtio';
-            if (aDiskDevice === 'existing') loadDiskVolumesForPool();
-            if (aDiskDevice === 'zvol') loadHostZVols();
-          }}
-          class="input"
+      {#if isContainerVm}
+        <label class="block text-sm font-medium" for="mount-source"
+          >{t('vmDetail.sharedFolderHostPath')}</label
         >
-          <option value="disk">{t('vmDetail.diskType')}</option>
-          <option value="existing">{t('vmDetail.existingDisk')}</option>
-          {#if auth.isAdmin() && !isContainerVm}
-            <option value="zvol">{t('vmDetail.zvolType')}</option>
-          {/if}
-          <option value="cdrom">{t('vmDetail.cdromIso')}</option>
-        </select>
-      </div>
-      <div>
-        <label for="adisk-bus" class="block text-sm font-medium mb-1.5"
-          >{t('vmDetail.busLabel')}</label
+        <Input id="mount-source" bind:value={mountSource} placeholder="/pool/data" />
+        <label class="block text-sm font-medium" for="mount-path"
+          >{t('vmDetail.containerPath')}</label
         >
-        <select id="adisk-bus" bind:value={aDiskBus} class="input">
-          {#if aDiskDevice === 'cdrom'}
-            <option value="scsi">{t('vmDetail.scsiRecommended')}</option>
-            <option value="sata">SATA</option>
-          {:else}
-            <option value="virtio">{t('vmDetail.virtioRecommended')}</option>
-            <option value="sata">SATA</option>
-            <option value="scsi">SCSI</option>
-            <!-- IDE has no controller at all on Q35 (every VM here
-                 unless created with the legacy i440fx chipset) —
-                 offering it there just guarantees a failed attach. -->
-            {#if vm?.chipset === 'i440fx'}
-              <option value="ide">IDE</option>
-            {/if}
-          {/if}
-        </select>
-      </div>
-      {#if aDiskDevice === 'disk' || aDiskDevice === 'existing'}
-        <div>
-          <label for="adisk-pool" class="block text-sm font-medium mb-1.5"
-            >{t('vmDetail.storagePool')}</label
+        <Input id="mount-path" bind:value={mountPath} placeholder="/mnt/data" />
+        <p class="text-xs text-muted-foreground">{t('vmDetail.mountDirectoryHelp')}</p>
+      {:else}<div>
+          <label for="adisk-type" class="block text-sm font-medium mb-1.5">{t('common.type')}</label
           >
           <select
-            id="adisk-pool"
-            bind:value={aDiskPool}
+            id="adisk-type"
+            bind:value={aDiskDevice}
             onchange={() => {
+              aDiskBus = aDiskDevice === 'cdrom' ? 'scsi' : 'virtio';
               if (aDiskDevice === 'existing') loadDiskVolumesForPool();
+              if (aDiskDevice === 'zvol') loadHostZVols();
             }}
             class="input"
           >
-            {#each vmDiskPools(pools) as p (p.name)}<option value={p.name}>{p.name}</option>{/each}
+            <option value="disk">{t('vmDetail.diskType')}</option>
+            <option value="existing">{t('vmDetail.existingDisk')}</option>
+            {#if !zimaOS && auth.isAdmin() && !isContainerVm}
+              <option value="zvol">{t('vmDetail.zvolType')}</option>
+            {/if}
+            <option value="cdrom">{t('vmDetail.cdromIso')}</option>
           </select>
         </div>
-      {/if}
-      {#if aDiskDevice === 'disk'}
         <div>
-          <label for="adisk-size" class="block text-sm font-medium mb-1.5"
-            >{t('vmDetail.sizeGb')}</label
+          <label for="adisk-bus" class="block text-sm font-medium mb-1.5"
+            >{t('vmDetail.busLabel')}</label
           >
-          <Input id="adisk-size" type="number" min="1" bind:value={aDiskSize} class="tnum" />
-        </div>
-        <div>
-          <label for="adisk-fmt" class="block text-sm font-medium mb-1.5"
-            >{t('vmDetail.format')}</label
-          >
-          <select id="adisk-fmt" bind:value={aDiskFormat} class="input">
-            <option value="qcow2">qcow2</option>
-            <option value="raw">raw</option>
+          <select id="adisk-bus" bind:value={aDiskBus} class="input">
+            {#if aDiskDevice === 'cdrom'}
+              <option value="scsi">{t('vmDetail.scsiRecommended')}</option>
+              <option value="sata">SATA</option>
+            {:else}
+              <option value="virtio">{t('vmDetail.virtioRecommended')}</option>
+              <option value="sata">SATA</option>
+              <option value="scsi">SCSI</option>
+              <!-- IDE has no controller at all on Q35 (every VM here
+                 unless created with the legacy i440fx chipset) —
+                 offering it there just guarantees a failed attach. -->
+              {#if vm?.chipset === 'i440fx'}
+                <option value="ide">IDE</option>
+              {/if}
+            {/if}
           </select>
         </div>
-      {:else if aDiskDevice === 'existing'}
-        <div>
-          <label for="adisk-existing" class="block text-sm font-medium mb-1.5"
-            >{t('vmDetail.existingDisk')}</label
-          >
-          <select
-            id="adisk-existing"
-            bind:value={aDiskExistingVol}
-            onchange={probeExistingDisk}
-            class="input"
-          >
-            <option value="">{t('vmDetail.empty')}</option>
-            {#each aDiskVolumes.filter((v) => !v.is_snapshot) as v (v.id || v.name)}
-              <option value={v.path}>{v.name} ({bytesToStr(v.capacity)})</option>
-            {/each}
-          </select>
-        </div>
-        {#if aDiskProbing}
-          <p class="text-xs text-muted-foreground">{t('vmDetail.diskProbing')}</p>
-        {:else if aDiskProbe?.has_data}
-          <div class="rounded-lg border border-warning/40 bg-warning/5 p-2.5 space-y-2">
-            <p class="text-[11px] text-warning flex items-start gap-1.5">
-              <Icon name="alertTriangle" size={12} class="mt-0.5 shrink-0" />
-              <span>{t('vmDetail.diskHasDataDetail', { format: aDiskProbe.format })}</span>
-            </p>
-            <label class="flex items-center gap-2 text-xs cursor-pointer">
-              <Checkbox bind:checked={aDiskForce} />
-              <span>{t('vmDetail.diskForceAttach')}</span>
-            </label>
-          </div>
-        {/if}
-      {:else if aDiskDevice === 'zvol'}
-        <div>
-          <label for="adisk-zvol" class="block text-sm font-medium mb-1.5"
-            >{t('vmDetail.zvolLabel')}</label
-          >
-          {#if aDiskZVolCustom}
-            <div class="space-y-2">
-              <Input
-                id="adisk-zvol-input"
-                type="text"
-                placeholder={t('vmDetail.zvolPlaceholder')}
-                bind:value={aDiskZVol}
-                onblur={probeZVolDisk}
-              />
-              <button
-                type="button"
-                class="text-xs text-accent hover:underline"
-                onclick={() => {
-                  aDiskZVolCustom = false;
-                  aDiskZVol = '';
-                  aDiskProbe = null;
-                }}
-              >
-                ← {t('vmDetail.zvolSelectPlaceholder')}
-              </button>
-            </div>
-          {:else}
+        {#if aDiskDevice === 'disk' || aDiskDevice === 'existing'}
+          <div>
+            <label for="adisk-pool" class="block text-sm font-medium mb-1.5"
+              >{t('vmDetail.storagePool')}</label
+            >
             <select
-              id="adisk-zvol"
-              bind:value={aDiskZVol}
-              disabled={aDiskZVolsLoading}
-              onchange={(e) => {
-                if (e.target.value === '__custom__') {
-                  aDiskZVolCustom = true;
-                  aDiskZVol = '';
-                  aDiskProbe = null;
-                } else {
-                  probeZVolDisk();
-                }
+              id="adisk-pool"
+              bind:value={aDiskPool}
+              onchange={() => {
+                if (aDiskDevice === 'existing') loadDiskVolumesForPool();
               }}
               class="input"
             >
-              <option value="">{t('vmDetail.zvolSelectPlaceholder')}</option>
-              {#each aDiskZVols as z (z.name)}
-                <option value={z.name} disabled={!!z.used_by && z.used_by.vm_id !== vmId}>
-                  {z.name} ({bytesToStr(z.volsize)})
-                  {#if z.used_by}
-                    - {t('vmDetail.zvolInUseWarning', {
-                      vm: z.used_by.vm_name,
-                      target: z.used_by.target,
-                    })}
-                  {/if}
-                </option>
-              {/each}
-              <option value="__custom__">+ {t('vmDetail.zvolCustomOption')}</option>
+              {#each vmDiskPools(pools) as p (p.name)}<option value={p.name}>{p.name}</option
+                >{/each}
             </select>
-          {/if}
-          <p class="text-[11px] text-muted-foreground mt-1">{t('vmDetail.zvolHint')}</p>
-        </div>
-        {#if aDiskProbing}
-          <p class="text-xs text-muted-foreground">{t('vmDetail.diskProbing')}</p>
-        {:else if aDiskProbe?.has_data}
-          <div class="rounded-lg border border-warning/40 bg-warning/5 p-2.5 space-y-2">
-            <p class="text-[11px] text-warning flex items-start gap-1.5">
-              <Icon name="alertTriangle" size={12} class="mt-0.5 shrink-0" />
-              <span>{t('vmDetail.diskHasDataDetail', { format: aDiskProbe.format })}</span>
-            </p>
-            <label class="flex items-center gap-2 text-xs cursor-pointer">
-              <Checkbox bind:checked={aDiskForce} />
-              <span>{t('vmDetail.diskForceAttach')}</span>
-            </label>
           </div>
         {/if}
-      {:else}
-        <div>
-          <label for="adisk-iso" class="block text-sm font-medium mb-1.5">{t('vmDetail.iso')}</label
-          >
-          <select id="adisk-iso" bind:value={aDiskISO} class="input">
-            <option value="">{t('vmDetail.empty')}</option>
-            {#each isos as iso (iso.path || iso.name)}<option value={iso.path}>{iso.name}</option
-              >{/each}
-          </select>
-        </div>
-      {/if}
-      {#if aDiskDevice === 'disk' || aDiskDevice === 'existing' || aDiskDevice === 'zvol'}
-        <div class="border-t border-border pt-3 space-y-3">
+        {#if aDiskDevice === 'disk'}
           <div>
-            <label for="adisk-serial" class="block text-xs font-medium mb-1"
-              >{t('vmDetail.diskSerialLabel')}</label
+            <label for="adisk-size" class="block text-sm font-medium mb-1.5"
+              >{t('vmDetail.sizeGb')}</label
             >
-            <Input
-              id="adisk-serial"
-              type="text"
-              placeholder={t('vmDetail.diskSerialPlaceholder')}
-              bind:value={aDiskSerial}
-            />
+            <Input id="adisk-size" type="number" min="1" bind:value={aDiskSize} class="tnum" />
           </div>
           <div>
-            <label for="adisk-wwn" class="block text-xs font-medium mb-1"
-              >{t('vmDetail.diskWwnLabel')}</label
+            <label for="adisk-fmt" class="block text-sm font-medium mb-1.5"
+              >{t('vmDetail.format')}</label
             >
-            <Input
-              id="adisk-wwn"
-              type="text"
-              placeholder={t('vmDetail.diskWwnPlaceholder')}
-              bind:value={aDiskWWN}
-            />
+            <select id="adisk-fmt" bind:value={aDiskFormat} class="input">
+              <option value="qcow2">qcow2</option>
+              <option value="raw">raw</option>
+            </select>
           </div>
+        {:else if aDiskDevice === 'existing'}
           <div>
-            <label for="adisk-alias" class="block text-xs font-medium mb-1"
-              >{t('vmDetail.diskAliasLabel')}</label
+            <label for="adisk-existing" class="block text-sm font-medium mb-1.5"
+              >{t('vmDetail.existingDisk')}</label
             >
-            <Input
-              id="adisk-alias"
-              type="text"
-              placeholder={t('vmDetail.diskAliasPlaceholder')}
-              bind:value={aDiskAlias}
-            />
+            <select
+              id="adisk-existing"
+              bind:value={aDiskExistingVol}
+              onchange={probeExistingDisk}
+              class="input"
+            >
+              <option value="">{t('vmDetail.empty')}</option>
+              {#each aDiskVolumes.filter((v) => !v.is_snapshot) as v (v.id || v.name)}
+                <option value={v.path}>{v.name} ({bytesToStr(v.capacity)})</option>
+              {/each}
+            </select>
           </div>
-        </div>
-      {/if}
+          {#if aDiskProbing}
+            <p class="text-xs text-muted-foreground">{t('vmDetail.diskProbing')}</p>
+          {:else if aDiskProbe?.has_data}
+            <div class="rounded-lg border border-warning/40 bg-warning/5 p-2.5 space-y-2">
+              <p class="text-[11px] text-warning flex items-start gap-1.5">
+                <Icon name="alertTriangle" size={12} class="mt-0.5 shrink-0" />
+                <span>{t('vmDetail.diskHasDataDetail', { format: aDiskProbe.format })}</span>
+              </p>
+              <label class="flex items-center gap-2 text-xs cursor-pointer">
+                <Checkbox bind:checked={aDiskForce} />
+                <span>{t('vmDetail.diskForceAttach')}</span>
+              </label>
+            </div>
+          {/if}
+        {:else if aDiskDevice === 'zvol'}
+          <div>
+            <label for="adisk-zvol" class="block text-sm font-medium mb-1.5"
+              >{t('vmDetail.zvolLabel')}</label
+            >
+            {#if aDiskZVolCustom}
+              <div class="space-y-2">
+                <Input
+                  id="adisk-zvol-input"
+                  type="text"
+                  placeholder={t('vmDetail.zvolPlaceholder')}
+                  bind:value={aDiskZVol}
+                  onblur={probeZVolDisk}
+                />
+                <button
+                  type="button"
+                  class="text-xs text-accent hover:underline"
+                  onclick={() => {
+                    aDiskZVolCustom = false;
+                    aDiskZVol = '';
+                    aDiskProbe = null;
+                  }}
+                >
+                  ← {t('vmDetail.zvolSelectPlaceholder')}
+                </button>
+              </div>
+            {:else}
+              <select
+                id="adisk-zvol"
+                bind:value={aDiskZVol}
+                disabled={aDiskZVolsLoading}
+                onchange={(e) => {
+                  if (e.target.value === '__custom__') {
+                    aDiskZVolCustom = true;
+                    aDiskZVol = '';
+                    aDiskProbe = null;
+                  } else {
+                    probeZVolDisk();
+                  }
+                }}
+                class="input"
+              >
+                <option value="">{t('vmDetail.zvolSelectPlaceholder')}</option>
+                {#each aDiskZVols as z (z.name)}
+                  <option value={z.name} disabled={!!z.used_by && z.used_by.vm_id !== vmId}>
+                    {z.name} ({bytesToStr(z.volsize)})
+                    {#if z.used_by}
+                      - {t('vmDetail.zvolInUseWarning', {
+                        vm: z.used_by.vm_name,
+                        target: z.used_by.target,
+                      })}
+                    {/if}
+                  </option>
+                {/each}
+                <option value="__custom__">+ {t('vmDetail.zvolCustomOption')}</option>
+              </select>
+            {/if}
+            <p class="text-[11px] text-muted-foreground mt-1">{t('vmDetail.zvolHint')}</p>
+          </div>
+          {#if aDiskProbing}
+            <p class="text-xs text-muted-foreground">{t('vmDetail.diskProbing')}</p>
+          {:else if aDiskProbe?.has_data}
+            <div class="rounded-lg border border-warning/40 bg-warning/5 p-2.5 space-y-2">
+              <p class="text-[11px] text-warning flex items-start gap-1.5">
+                <Icon name="alertTriangle" size={12} class="mt-0.5 shrink-0" />
+                <span>{t('vmDetail.diskHasDataDetail', { format: aDiskProbe.format })}</span>
+              </p>
+              <label class="flex items-center gap-2 text-xs cursor-pointer">
+                <Checkbox bind:checked={aDiskForce} />
+                <span>{t('vmDetail.diskForceAttach')}</span>
+              </label>
+            </div>
+          {/if}
+        {:else}
+          <div>
+            <label for="adisk-iso" class="block text-sm font-medium mb-1.5"
+              >{t('vmDetail.iso')}</label
+            >
+            <select id="adisk-iso" bind:value={aDiskISO} class="input">
+              <option value="">{t('vmDetail.empty')}</option>
+              {#each isos as iso (iso.path || iso.name)}<option value={iso.path}>{iso.name}</option
+                >{/each}
+            </select>
+          </div>
+        {/if}
+        {#if aDiskDevice === 'disk' || aDiskDevice === 'existing' || aDiskDevice === 'zvol'}
+          <div class="border-t border-border pt-3 space-y-3">
+            <div>
+              <label for="adisk-serial" class="block text-xs font-medium mb-1"
+                >{t('vmDetail.diskSerialLabel')}</label
+              >
+              <Input
+                id="adisk-serial"
+                type="text"
+                placeholder={t('vmDetail.diskSerialPlaceholder')}
+                bind:value={aDiskSerial}
+              />
+            </div>
+            <div>
+              <label for="adisk-wwn" class="block text-xs font-medium mb-1"
+                >{t('vmDetail.diskWwnLabel')}</label
+              >
+              <Input
+                id="adisk-wwn"
+                type="text"
+                placeholder={t('vmDetail.diskWwnPlaceholder')}
+                bind:value={aDiskWWN}
+              />
+            </div>
+            <div>
+              <label for="adisk-alias" class="block text-xs font-medium mb-1"
+                >{t('vmDetail.diskAliasLabel')}</label
+              >
+              <Input
+                id="adisk-alias"
+                type="text"
+                placeholder={t('vmDetail.diskAliasPlaceholder')}
+                bind:value={aDiskAlias}
+              />
+            </div>
+          </div>
+        {/if}{/if}
     </div>
     <Dialog.Footer class="gap-2">
       <Button
@@ -2897,7 +2977,14 @@
         onclick={() => (showAddDisk = false)}
         disabled={actionLoading === 'adddisk'}>{t('common.cancel')}</Button
       >
-      <Button onclick={addDisk} disabled={actionLoading === 'adddisk'}>
+      <Button
+        onclick={addDisk}
+        disabled={actionLoading === 'adddisk' ||
+          (isContainerVm &&
+            (!mountSource.trim().startsWith('/') ||
+              !mountPath.trim().startsWith('/') ||
+              mountPath.trim() === '/'))}
+      >
         {#if actionLoading === 'adddisk'}<Spinner size="sm" color="text-white" />{:else}{t(
             'common.add'
           )}{/if}
@@ -3328,12 +3415,16 @@
           size="md"
         />
         <div class="flex justify-between text-xs text-muted-foreground tnum">
-          <span
-            >{(exportProgress.received / 1e9).toFixed(2)} GB
-            {exportProgress.total > 0
-              ? `/ ${(exportProgress.total / 1e9).toFixed(2)} GB`
-              : ''}</span
-          >
+          {#if exportProgress.received > 0}
+            <span
+              >{(exportProgress.received / 1e9).toFixed(2)} GB
+              {exportProgress.total > 0
+                ? `/ ${(exportProgress.total / 1e9).toFixed(2)} GB`
+                : ''}</span
+            >
+          {:else}
+            <span>{t('vmDetail.exportCompressing')}</span>
+          {/if}
         </div>
       </div>
       <Dialog.Footer>
@@ -3658,7 +3749,7 @@
               {/each}
             </div>
           {/if}
-          <p class="text-xs text-muted-foreground mt-1.5">{@html t('vmDetail.groupsHelper')}</p>
+          <p class="text-xs text-muted-foreground mt-1.5">{@html tHtml('vmDetail.groupsHelper')}</p>
         </div>
         <div class="flex justify-end gap-2 pt-2">
           <Button variant="outline" onclick={() => (showIdentity = false)}

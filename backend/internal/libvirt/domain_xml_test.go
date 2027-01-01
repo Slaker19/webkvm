@@ -296,3 +296,35 @@ func TestMinRAMAndIOThreadsXMLParsing(t *testing.T) {
 		t.Errorf("expected iothreads 2, got %d", iothreads)
 	}
 }
+
+func TestCreateBootXML(t *testing.T) {
+	const both = "<boot dev='hd'/><boot dev='cdrom'/>"
+	for _, tc := range []struct {
+		order     string
+		cd, blank bool
+		want      string
+	}{
+		{"cdrom", true, true, both},
+		{"disk", true, false, both},
+		{"", true, true, both},
+		{"cdrom", true, false, "<boot dev='cdrom'/>"},
+		{"network", true, true, "<boot dev='network'/>"},
+		{"disk", false, true, "<boot dev='hd'/>"},
+	} {
+		if got := createBootXML(tc.order, tc.cd, tc.blank); got != tc.want {
+			t.Errorf("createBootXML(%q, %v, %v) = %s, want %s", tc.order, tc.cd, tc.blank, got, tc.want)
+		}
+	}
+}
+
+func TestReplaceBootXMLNeverRepeatsADevice(t *testing.T) {
+	for _, in := range []string{
+		"<os>\n    <type>hvm</type>\n    <boot dev='hd'/>\n    <boot dev='cdrom'/>\n  </os>",
+		"<os>\n    <type>hvm</type>\n  </os>",
+	} {
+		got := replaceBootXML(in, "<boot dev='cdrom'/>")
+		if strings.Count(got, "<boot ") != 1 || bootOrderFromXML(got) != "cdrom" || strings.Count(got, "</os>") != 1 {
+			t.Errorf("unexpected XML: %s", got)
+		}
+	}
+}

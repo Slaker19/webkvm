@@ -14,15 +14,13 @@ import (
 	"webkvm/internal/sysutil"
 )
 
-const zimaDigest = "f90a1982328bce0579adc448ae075772526f6bf416b534df3a6ee3452fb3eabf"
-
-func verifyZimaISO(path string) error {
+func verifyInstallerISO(path string, inst appliances.Installer) error {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() || info.Size() != appliances.ZimaBytes {
-		return fmt.Errorf("invalid ZimaOS ISO file or size")
+	if !info.Mode().IsRegular() || info.Size() != inst.Bytes {
+		return fmt.Errorf("invalid installer ISO file or size")
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -33,15 +31,19 @@ func verifyZimaISO(path string) error {
 	if _, err = io.Copy(h, f); err != nil {
 		return err
 	}
-	if fmt.Sprintf("%x", h.Sum(nil)) != zimaDigest {
-		return fmt.Errorf("ZimaOS ISO checksum mismatch")
+	if fmt.Sprintf("%x", h.Sum(nil)) != inst.SHA256 {
+		return fmt.Errorf("installer ISO checksum mismatch")
 	}
 	return nil
 }
 
 // The ISO is shared installation media. The guest gets a separate, blank
 // disk through the normal quota, ownership and publication path.
-func (h *Handler) prepareZimaInstaller(job, stage string, size int64) (string, error) {
+func (h *Handler) prepareInstaller(job, stage, id string, size int64) (string, error) {
+	inst, ok := appliances.Installers[id]
+	if !ok {
+		return "", fmt.Errorf("no installer ISO for %q", id)
+	}
 	const pool = config.ISOPoolName
 	if err := h.assertPoolPurpose(pool, compute.PoolPurposeISO); err != nil {
 		return "", err
@@ -50,13 +52,13 @@ func (h *Handler) prepareZimaInstaller(job, stage string, size int64) (string, e
 	if err != nil {
 		return "", err
 	}
-	iso := filepath.Join(dir, filepath.Base(appliances.ZimaURL))
+	iso := filepath.Join(dir, inst.FileName())
 	if _, err = os.Lstat(iso); os.IsNotExist(err) {
 		tmp := filepath.Join(stage, "installer.iso")
-		if _, err = secureDownloadWithProgress(job, appliances.ZimaURL, tmp, time.Hour, appliances.ZimaBytes); err != nil {
+		if _, err = secureDownloadWithProgress(job, inst.URL, tmp, time.Hour, inst.Bytes); err != nil {
 			return "", err
 		}
-		if err = verifyZimaISO(tmp); err != nil {
+		if err = verifyInstallerISO(tmp, inst); err != nil {
 			return "", err
 		}
 		f, err := moveFile(tmp, iso)
@@ -65,7 +67,7 @@ func (h *Handler) prepareZimaInstaller(job, stage string, size int64) (string, e
 		}
 		f.Close()
 	}
-	if err = verifyZimaISO(iso); err != nil {
+	if err = verifyInstallerISO(iso, inst); err != nil {
 		return "", err
 	}
 	if err = h.compute.RefreshPool(pool); err != nil {

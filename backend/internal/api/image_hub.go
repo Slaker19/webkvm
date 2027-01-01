@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -266,6 +267,10 @@ func (h *Handler) PullContainerImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ref := strings.TrimSpace(req.Ref)
+	if !strings.HasPrefix(ref, "https://") && !strings.HasPrefix(ref, "http://") && (strings.Count(ref, ":") > 1 || strings.HasPrefix(ref, ":") || strings.HasSuffix(ref, ":")) {
+		jsonErr(w, http.StatusBadRequest, "invalid image reference")
+		return
+	}
 	if ref == "" {
 		jsonErr(w, http.StatusBadRequest, "image reference is required (e.g. images:ubuntu/26.04)")
 		return
@@ -321,9 +326,13 @@ func (h *Handler) DeleteContainerImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Try native compute backend first
-	var delErr error
+	delErr := compute.ErrNotImplemented
 	if h.compute != nil {
 		delErr = h.compute.DeleteIncusImage(fp)
+	}
+	if errors.Is(delErr, compute.ErrImageNotFound) {
+		jsonErr(w, http.StatusNotFound, delErr.Error())
+		return
 	}
 	if delErr != nil {
 		// Best-effort execution via Incus CLI or API as fallback
@@ -595,7 +604,7 @@ func (h *Handler) DeleteBaseCloudImage(w http.ResponseWriter, r *http.Request) {
 	if len(locs) == 0 {
 		// Nothing to delete is the state the caller wanted; saying so
 		// with a 404 would make a retry after a failure look broken.
-		jsonResp(w, http.StatusOK, map[string]string{"status": "deleted", "id": id})
+		jsonResp(w, http.StatusOK, map[string]string{"status": "already_absent", "id": id})
 		return
 	}
 	// A cached base image is precisely the kind of file other disks get

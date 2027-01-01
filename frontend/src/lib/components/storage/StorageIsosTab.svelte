@@ -11,8 +11,8 @@
   import { cn } from '$lib/utils.js';
   import { toast } from '$lib/components/ui/toast';
   import { upsertTask, updateTask, finishTask } from '$lib/stores/tasks.svelte.js';
-  import { api } from '$lib/stores/auth.svelte.js';
-  import { t, htmlVar } from '$lib/i18n.svelte.js';
+  import { api, auth } from '$lib/stores/auth.svelte.js';
+  import { t, tHtml, htmlVar } from '$lib/i18n.svelte.js';
   import { hasPurpose, movablePools } from '$lib/purpose.js';
   import { formatRate, formatBytes, formatETA, formatTransferSummary } from '$lib/utils/format.js';
 
@@ -415,36 +415,36 @@
         </span>
       {/if}
 
-      <Button
-        size="sm"
-        variant="outline"
-        class="!h-8 !text-xs"
-        onclick={() => (showDownloadISO = !showDownloadISO)}
-        disabled={!isoTargetPool}
-      >
-        <Icon name="download" size={13} class="mr-1" />
-        {t('storage.downloadUrl')}
-      </Button>
+      {#if auth.canMutate()}<Button
+          size="sm"
+          variant="outline"
+          class="!h-8 !text-xs"
+          onclick={() => (showDownloadISO = !showDownloadISO)}
+          disabled={!isoTargetPool}
+        >
+          <Icon name="download" size={13} class="mr-1" />
+          {t('storage.downloadUrl')}
+        </Button>
 
-      <Input
-        type="file"
-        accept=".iso,.img"
-        bind:files={uploadFiles}
-        onchange={handleUpload}
-        class="hidden"
-        id="iso-upload-global"
-      />
-      <label
-        for="iso-upload-global"
-        class={cn(
-          buttonVariants({ size: 'sm' }),
-          'shadow-sm',
-          isoTargetPool ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'
-        )}
-      >
-        <Icon name="upload" size={13} class="mr-1" />
-        {uploading ? t('storage.uploadProgress') : t('storage.uploadIso')}
-      </label>
+        <Input
+          type="file"
+          accept=".iso,.img"
+          bind:files={uploadFiles}
+          onchange={handleUpload}
+          class="hidden"
+          id="iso-upload-global"
+        />
+        <label
+          for="iso-upload-global"
+          class={cn(
+            buttonVariants({ size: 'sm' }),
+            'shadow-sm',
+            isoTargetPool ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'
+          )}
+        >
+          <Icon name="upload" size={13} class="mr-1" />
+          {uploading ? t('storage.uploadProgress') : t('storage.uploadIso')}
+        </label>{/if}
     </div>
   </div>
 
@@ -532,14 +532,14 @@
             </div>
           </div>
           <div class="flex items-center gap-1 shrink-0">
-            <button
-              onclick={() => openRenameISO(iso)}
-              class="p-1.5 rounded-md text-muted-foreground hover:text-accent hover:bg-muted"
-              aria-label={`${t('storage.rename')} ${iso.name}`}
-            >
-              <Icon name="pencil" size={15} />
-            </button>
-            {#if canMoveTo('iso', iso.pool || isoTargetPool)}
+            {#if auth.isAdmin()}<button
+                onclick={() => openRenameISO(iso)}
+                class="p-1.5 rounded-md text-muted-foreground hover:text-accent hover:bg-muted"
+                aria-label={`${t('storage.rename')} ${iso.name}`}
+              >
+                <Icon name="pencil" size={15} />
+              </button>{/if}
+            {#if auth.canMutate() && canMoveTo('iso', iso.pool || isoTargetPool)}
               <button
                 onclick={() => openMoveIso(iso.pool || isoTargetPool, iso.name)}
                 class="p-1.5 rounded-md text-muted-foreground hover:text-accent hover:bg-muted"
@@ -549,13 +549,13 @@
                 <Icon name="arrowRightLeft" size={15} />
               </button>
             {/if}
-            <button
-              onclick={() => deleteISO(iso)}
-              class="p-1.5 rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/10"
-              aria-label={`${t('common.delete')} ${iso.name}`}
-            >
-              <Icon name="trash" size={15} />
-            </button>
+            {#if auth.isAdmin()}<button
+                onclick={() => deleteISO(iso)}
+                class="p-1.5 rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                aria-label={`${t('common.delete')} ${iso.name}`}
+              >
+                <Icon name="trash" size={15} />
+              </button>{/if}
           </div>
         </div>
       {/each}
@@ -574,7 +574,7 @@
       <label for="rename-iso-input" class="block text-sm font-medium">{t('storage.newName')}</label>
       <Input id="rename-iso-input" bind:value={renameNewName} placeholder="new-name.iso" />
       <p class="text-xs text-muted-foreground">
-        {@html t('storage.mustEndWithIso', {
+        {@html tHtml('storage.mustEndWithIso', {
           code: htmlVar('<code>.iso</code>'),
           code2: htmlVar('<code>.img</code>'),
         })}

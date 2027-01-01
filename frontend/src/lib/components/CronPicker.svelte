@@ -179,7 +179,7 @@
         : 'border-border bg-background text-muted-foreground hover:text-foreground hover:border-foreground/30'}"
       onclick={switchToCustom}
     >
-      Custom
+      {t('uiText.custom')}
     </button>
   </div>
 

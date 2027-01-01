@@ -49,3 +49,16 @@ func TestFindDiskBlockByTargetInInactiveXML(t *testing.T) {
 		t.Fatal("expected error for missing disk target")
 	}
 }
+
+func TestDetachRunningCDROMReturnsSentinel(t *testing.T) {
+	refused := libvirt.Error{Code: libvirt.ERR_OPERATION_UNSUPPORTED, Message: "disk device type 'cdrom' cannot be detached"}
+	if err := detachDiskErr(refused, "<disk type='file' device='cdrom'>"); !errors.Is(err, ErrCDROMNeedsShutdown) {
+		t.Fatalf("cdrom: err = %v", err)
+	}
+	if err := detachDiskErr(refused, "<disk type='file' device='disk'>"); errors.Is(err, ErrCDROMNeedsShutdown) {
+		t.Fatal("a plain disk must keep the libvirt error")
+	}
+	if err := detachDiskErr(nil, "device='cdrom'"); err != nil {
+		t.Fatalf("nil error became %v", err)
+	}
+}

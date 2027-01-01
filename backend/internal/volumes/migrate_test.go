@@ -27,7 +27,7 @@ func TestMigrate(t *testing.T) {
 	vm := func(id string) (VMInfo, error) { return infos[id], nil }
 	inventory := map[string][]models.StorageVolume{"p": {
 		{Name: "old"}, {Name: "single", Capacity: 8 << 30}, {Name: "same"}, {Name: "group"},
-		{Name: "conflict"}, {Name: "noowner"}, {Name: "empty"}, {Name: "error"},
+		{Name: "ct/snapshot"}, {Name: "conflict"}, {Name: "noowner"}, {Name: "empty"}, {Name: "error"},
 	}}
 	r, err := s.Migrate(s.List(), inventory, att, vm)
 	if err != nil || r.Assigned != 3 || r.Conflict != 1 || r.Unassigned != 4 || r.Removed != 1 {

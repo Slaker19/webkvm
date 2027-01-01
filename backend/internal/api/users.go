@@ -1,7 +1,9 @@
 package api
 
 import (
+	"errors"
 	"net/http"
+	"slices"
 
 	"webkvm/internal/audit"
 	"webkvm/internal/auth"
@@ -199,6 +201,34 @@ func (h *Handler) RevokeUserSessions(w http.ResponseWriter, r *http.Request) {
 	})
 	h.scheduleClusterUserSync()
 	jsonResp(w, http.StatusOK, map[string]interface{}{"status": "revoked", "session_epoch": epoch})
+}
+
+// UpdateMyPreferences changes the console preferences of the calling account.
+func (h *Handler) UpdateMyPreferences(w http.ResponseWriter, r *http.Request) {
+	caller, _, _ := audit.FromRequest(r)
+	if caller == "" {
+		jsonErr(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	var req models.UpdateMyPreferencesRequest
+	if err := decodeBody(r, &req); err != nil || req.ConsoleKeyboard == nil {
+		jsonErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	layout := *req.ConsoleKeyboard
+	if layout != "" && !slices.Contains(models.ConsoleKeyboards, layout) {
+		jsonErr(w, http.StatusBadRequest, "unknown keyboard layout")
+		return
+	}
+	if err := h.userStore.SetConsoleKeyboard(caller, layout); err != nil {
+		if errors.Is(err, models.ErrUserNotFound) {
+			jsonErr(w, http.StatusNotFound, err.Error())
+			return
+		}
+		jsonErr(w, http.StatusInternalServerError, "could not save the preferences")
+		return
+	}
+	jsonResp(w, http.StatusOK, map[string]string{"console_keyboard": layout})
 }
 
 // ChangeMyPassword lets the authenticated user change their own password.

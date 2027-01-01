@@ -176,8 +176,9 @@ func TestCopyFile(t *testing.T) {
 // serverThatGoesOff makes the questions about the paths that are off wait until
 // back is called. The watches that a test started may still be asking when it
 // ends, so the function that answers is only replaced once per process.
-func serverThatGoesOff(t *testing.T, isOff func(path string) bool) (back func()) {
-	t.Helper()
+// fakeServer replaces what the system says of a path. The goroutine of While can
+// still be asking when its test ends, so the variable is only written once.
+func fakeServer(f func(string) (Info, error)) {
 	fakeOnce.Do(func() {
 		stat = func(path string) (Info, error) {
 			if f := fakeStat.Load(); f != nil {
@@ -186,15 +187,23 @@ func serverThatGoesOff(t *testing.T, isOff func(path string) bool) (back func())
 			return realStat(path)
 		}
 	})
+	if f == nil {
+		fakeStat.Store(nil)
+		return
+	}
+	fakeStat.Store(&f)
+}
+
+func serverThatGoesOff(t *testing.T, isOff func(path string) bool) (back func()) {
+	t.Helper()
 	on := make(chan struct{})
-	f := func(path string) (Info, error) {
+	fakeServer(func(path string) (Info, error) {
 		if isOff(path) {
 			<-on
 		}
 		return Info{}, nil
-	}
-	fakeStat.Store(&f)
-	return func() { fakeStat.Store(nil); close(on) }
+	})
+	return func() { fakeServer(nil); close(on) }
 }
 
 var (

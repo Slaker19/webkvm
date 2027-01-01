@@ -3,18 +3,21 @@
   import { Button } from './ui/button';
   import { Copy, Check, AlertTriangle, Database } from '@lucide/svelte';
   import { useCopyFeedback } from '$lib/utils/copyFeedback.svelte.js';
+  import { appUrl } from '$lib/utils/vmIps.js';
   import { t } from '$lib/i18n.svelte.js';
 
-  let { open = $bindable(false), info = null, onClose = null } = $props();
+  let { open = $bindable(false), info = null, ip = '', onClose = null } = $props();
 
   const copyState = useCopyFeedback();
 
+  const url = $derived(appUrl(ip, info?.path));
   const hasDB = $derived(Boolean(info && (info.engine || info.db_name || info.db_user)));
 
   function copyAll() {
     const lines = [];
     if (info?.app) lines.push(`App: ${info.app}`);
-    if (info?.path) lines.push(t('credentialsModal.urlLine', { path: info.path }));
+    if (url) lines.push(`URL: ${url}`);
+    else if (info?.path) lines.push(t('credentialsModal.urlLine', { path: info.path }));
     if (hasDB) {
       lines.push(
         `Database: ${info.engine || ''} db=${info.db_name || '-'} user=${info.db_user || '-'} pass=${info.db_pass || '-'}`
@@ -46,7 +49,18 @@
             <span class="text-xs text-muted-foreground shrink-0"
               >{t('credentialsModal.pathLabel')}</span
             >
-            <code class="text-sm font-mono truncate max-w-[65%]">http://&lt;IP&gt;{info.path}</code>
+            {#if url}
+              <a
+                href={url}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="text-sm font-mono truncate max-w-[65%] text-accent hover:underline">{url}</a
+              >
+            {:else}
+              <code class="text-sm font-mono truncate max-w-[65%]"
+                >http://&lt;IP&gt;{info.path}</code
+              >
+            {/if}
           </div>
         {/if}
         {#if hasDB}

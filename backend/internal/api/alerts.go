@@ -41,6 +41,11 @@ func (h *Handler) SetVMAlerterRules(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
 		return
 	}
+	// Rules of a VM that does not exist would stay for ever.
+	if _, err := h.compute.GetDomain(id); err != nil {
+		writeDeviceError(w, err)
+		return
+	}
 	// The UI edits per-VM rules: force VMID on each so a rule configured
 	// on one VM never silently applies to the fleet.
 	for i := range req.Rules {

@@ -22,13 +22,8 @@
   import TaskDrawer from './TaskDrawer.svelte';
   import { theme, cycleTheme } from '../stores/theme.svelte.js';
   import { SITE_NAME } from '../brand.js';
+  import { shortcut } from '../utils/browser.js';
   import { sidebarMode, cycleSidebarMode } from '../stores/sidebarMode.svelte.js';
-
-  const isMac =
-    typeof navigator !== 'undefined' &&
-    /mac/i.test(
-      navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || ''
-    );
 
   let { children } = $props();
 
@@ -101,7 +96,7 @@
   const viewNames = {
     vms: () => t('vms.title'),
     'vms-new': () => t('vms.create'),
-    'vm-detail': () => t('vmDetail.overview'),
+    'vm-detail': () => t('vms.title'),
     storage: () => t('storage.title'),
     networks: () => t('networks.title'),
     users: () => t('users.title'),
@@ -268,7 +263,7 @@
           <span class="hidden sm:inline">{t('nav.search')}</span>
           <kbd
             class="hidden md:inline [@media(pointer:coarse)]:hidden text-[10px] font-mono px-1 py-0.5 rounded bg-muted text-muted-foreground"
-            >{isMac ? '⌘K' : 'Ctrl+K'}</kbd
+            >{shortcut('K')}</kbd
           >
         </button>
 

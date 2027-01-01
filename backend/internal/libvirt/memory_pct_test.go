@@ -24,9 +24,9 @@ import (
 
 func TestMemoryUsedPct_AvailableMayorQueTotal_NoSeDesborda(t *testing.T) {
 	// El caso real: el globo se ha encogido a 2 GiB pero el agente aun
-	// informa de 3 GiB disponibles. unused dice que se usan 512 MiB.
+	// informa de 3 GiB utilizables. unused dice que se usan 512 MiB.
 	const giB = 1024 * 1024 // las stats de libvirt vienen en KiB
-	pct := memoryUsedPct(2*giB /*total*/, 3*giB /*available*/, 1536*1024 /*unused*/, 0)
+	pct := memoryUsedPct(2*giB /*total*/, 3*giB /*usable*/, 1536*1024 /*unused*/, 0)
 
 	if pct > 100 || pct < 0 {
 		t.Fatalf("porcentaje fuera de rango: %v", pct)
@@ -47,7 +47,7 @@ func TestMemoryUsedPct_CasoNormal(t *testing.T) {
 	}
 }
 
-// Sin agente invitado no hay available ni unused: se cae a RSS.
+// Sin agente invitado no hay usable ni unused: se cae a RSS.
 func TestMemoryUsedPct_SinAgenteUsaRSS(t *testing.T) {
 	const giB = 1024 * 1024
 	pct := memoryUsedPct(4*giB, 0, 0, 2*giB)

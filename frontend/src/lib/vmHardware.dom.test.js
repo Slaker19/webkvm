@@ -139,3 +139,47 @@ it.each(['running', 'paused', 'shutoff'])(
     }
   }
 );
+
+async function save(props, tab, field, value) {
+  updateVM.mockClear();
+  const target = document.createElement('div');
+  document.body.appendChild(target);
+  const app = mount(VmHardwareTab, { target, props: { vmId: 'web', ...props } });
+  try {
+    app.openEdit(tab);
+    flushSync();
+    const input = target.querySelector(field);
+    input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    [...target.querySelectorAll('button')].find((b) => /Save/.test(b.textContent)).click();
+    return updateVM.mock.calls[0]?.[1];
+  } finally {
+    await unmount(app);
+    target.remove();
+  }
+}
+
+it('does not make up limits for a container that has none', async () => {
+  const vm = {
+    name: 'web',
+    state: 'running',
+    vcpus: 0,
+    ram_mb: 0,
+    privileged: false,
+    nesting: false,
+  };
+  expect(await save({ vm, isContainerVm: true }, 'cpu', '#edit-vcpus', '3')).toEqual({ vcpus: 3 });
+  expect(await save({ vm, isContainerVm: true }, 'cpu', '#edit-ram', '1024')).toEqual({
+    ram_mb: 1024,
+  });
+});
+
+it('lets the RAM go down when no floor was set, and keeps one that was', async () => {
+  const vm = { name: 'web', state: 'shutoff', vcpus: 1, ram_mb: 2048, min_ram_mb: 2048 };
+  expect(await save({ vm }, 'cpu', '#edit-ram', '768')).toEqual({ ram_mb: 768 });
+  expect(await save({ vm: { ...vm, min_ram_mb: 1024 } }, 'cpu', '#edit-ram', '4096')).toEqual({
+    ram_mb: 4096,
+    min_ram_mb: 1024,
+  });
+});

@@ -66,7 +66,7 @@
     try {
       await api.deleteGroup(g.name);
       onChanged(g.name);
-      toast.success(`Group "${g.name}" removed`);
+      toast.success(t('uiText.groupRemoved', { name: g.name }));
     } catch (e) {
       toast.error(e.message);
     }
@@ -136,15 +136,15 @@
                         ? 'border-foreground'
                         : 'border-transparent'}"
                       style="background-color: {c}"
-                      aria-label="color {c}"
+                      aria-label={t('uiText.colorName', { color: c })}
                     ></button>
                   {/each}
                   <button
                     type="button"
                     onclick={() => deleteGroup(g)}
                     class="p-1 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded transition-colors"
-                    aria-label="Delete group"
-                    title="Delete group"
+                    aria-label={t('vmDetail.deleteGroup')}
+                    title={t('vmDetail.deleteGroup')}
                   >
                     <svg
                       class="w-3.5 h-3.5"
@@ -167,7 +167,7 @@
     </div>
 
     <Dialog.Footer>
-      <Button variant="outline" onclick={() => (open = false)}>Close</Button>
+      <Button variant="outline" onclick={() => (open = false)}>{t('common.close')}</Button>
     </Dialog.Footer>
   </Dialog.Content>
 </Dialog.Root>

@@ -1375,6 +1375,12 @@ Esta versión no toca rutas de HA (`git diff v0.1.24..HEAD -- backend/internal/h
 
 Esta versión no toca rutas de HA (`git diff v0.1.25..HEAD -- backend/internal/ha` está vacío). Sigue vigente el corte de v0.1.24 de arriba. Esta versión cubre la liberación de baneos al desactivar el Jail, la ruta de actualización Docker/App Store y los respaldos de estado de servicios, el sondeo de capacidades del host con la URI de libvirt configurada explícitamente, el bootstrap de Incus de ZimaOS embebido con su estado en la UI, la reorganización de la documentación de ZimaOS, el coste de bcrypt reducido solo en tests y la detección de prefijos calculados en el comprobador i18n.
 
+### 10.22 Alcance de v0.1.27 (2026-12-31)
+
+El código de HA no ha cambiado desde v0.1.26. El 2027-01-01 probamos el agente `ocf:webkvm:webkvm` del paquete en dos VM desechables con Debian 12, quórum de Corosync y Pacemaker. Al poner el nodo activo en espera, el servicio pasó al otro nodo. Repetimos el traslado en sentido inverso. Tras cada traslado, `/api/health` por HTTPS devolvió 200 en el nodo activo y el servicio quedó inactivo en el otro. Al detener directamente el servicio activo, el monitor de 10 segundos detectó el fallo y Pacemaker lo reinició. La API volvió a responder con 200.
+
+Cada VM usó su propio directorio de datos. El aislamiento forzoso de nodos (fencing) se desactivó solo en este laboratorio aislado. La prueba no cubrió continuidad de datos, IP virtual, pérdida de un nodo, fencing, almacenamiento replicado ni conmutación de invitados. Para esos casos sigue vigente la evidencia anterior de v0.1.24.
+
 ## 11. Resolución de problemas
 
 | Síntoma | Causa | Solución |

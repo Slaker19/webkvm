@@ -42,6 +42,7 @@
   import EmptyState from '$lib/components/EmptyState.svelte';
   import { Download } from '@lucide/svelte';
   import { toast } from '$lib/components/ui/toast';
+  import { shortcut } from '$lib/utils/browser.js';
 
   // Recent finished jobs from the persisted backend history (survives a
   // server restart); refreshed whenever the drawer opens.
@@ -271,7 +272,7 @@
         aria-label={taskDrawer.open ? t('taskDrawer.hide') : t('taskDrawer.show')}
         aria-expanded={taskDrawer.open}
         class="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground transition-colors px-1.5 py-0.5 rounded hover:bg-muted"
-        title="{t('taskDrawer.shortcut')} (Ctrl+J / ⌘J)"
+        title="{t('taskDrawer.shortcut')} ({shortcut('J')})"
       >
         <span class="hidden sm:inline"
           >{taskDrawer.open ? t('taskDrawer.hide') : t('taskDrawer.show')}</span
@@ -279,7 +280,7 @@
         <kbd
           class="text-[10px] font-mono px-1 py-0.2 rounded bg-muted text-muted-foreground border border-border"
         >
-          ⌘J
+          {shortcut('J')}
         </kbd>
         {#if taskDrawer.open}
           <ChevronDown size={14} />

@@ -279,7 +279,8 @@ type CreateVMRequest struct {
 	// GraphicsType is "vnc", "spice", "both", or "none" (default: "both").
 	GraphicsType string `json:"graphics_type,omitempty"`
 	// BootOrder is the primary boot device for KVM domains:
-	// "disk", "cdrom" or "network". Empty keeps the default (disk).
+	// "disk", "cdrom" or "network". Empty keeps the default (disk). With an
+	// ISO and a blank disk the VM tries the disk first and then the CD.
 	BootOrder string `json:"boot_order,omitempty"`
 	// Autostart starts the instance when the host daemon boots
 	// (KVM: libvirtd autostart flag; Incus: boot.autostart).
@@ -1411,6 +1412,9 @@ type User struct {
 	// library rather than a copy, so an image uploaded once can serve as
 	// an avatar, a VM cover, or both.
 	Avatar string `json:"avatar,omitempty"`
+	// ConsoleKeyboard is the layout that the noVNC consoles of this user type
+	// in, one of ConsoleKeyboards. Empty sends the keys as they are.
+	ConsoleKeyboard string `json:"console_keyboard,omitempty"`
 	// Quota limits this user's VMs. Zero fields = unlimited.
 	Quota Quota `json:"quota,omitempty"`
 	// AllowedPools restricts which storage pools this user may use for
@@ -1505,6 +1509,9 @@ func (u *User) HasPermission(perm string) bool {
 	return true
 }
 
+// ConsoleKeyboards are the layouts of keymap.mjs.
+var ConsoleKeyboards = []string{"es", "latam", "us", "gb", "fr", "de", "it", "pt", "br"}
+
 // UserResponse is the API-facing projection of User; it is what gets
 // returned by /api/users endpoints and /api/auth/me. The hash is
 // deliberately excluded.
@@ -1518,6 +1525,7 @@ type UserResponse struct {
 	LastLoginAt        string           `json:"last_login_at,omitempty"`
 	Permissions        *UserPermissions `json:"permissions,omitempty"`
 	Avatar             string           `json:"avatar,omitempty"`
+	ConsoleKeyboard    string           `json:"console_keyboard,omitempty"`
 	Quota              Quota            `json:"quota,omitempty"`
 	AllowedPools       []string         `json:"allowed_pools,omitempty"`
 	AllowedNetworks    []string         `json:"allowed_networks,omitempty"`
@@ -1538,6 +1546,7 @@ func (u *User) ToResponse() UserResponse {
 		LastLoginAt:        u.LastLoginAt,
 		Permissions:        u.Permissions,
 		Avatar:             u.Avatar,
+		ConsoleKeyboard:    u.ConsoleKeyboard,
 		Quota:              u.Quota,
 		AllowedPools:       u.AllowedPools,
 		AllowedNetworks:    u.AllowedNetworks,
@@ -1591,6 +1600,11 @@ type UpdateUserRequest struct {
 	AllowedTags *[]string `json:"allowed_tags,omitempty"`
 	// AllowedGroups, when non-nil, replaces the user's group allowlist.
 	AllowedGroups *[]string `json:"allowed_groups,omitempty"`
+}
+
+// UpdateMyPreferencesRequest is the body of PUT /api/users/me/preferences.
+type UpdateMyPreferencesRequest struct {
+	ConsoleKeyboard *string `json:"console_keyboard"`
 }
 
 // ChangeMyPasswordRequest is the body of PUT /api/users/me/password.

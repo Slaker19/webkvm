@@ -70,7 +70,7 @@ func snapshotToModel(s *api.InstanceSnapshot) models.Snapshot {
 		CreatedAt:       s.CreatedAt.UTC().Format(time.RFC3339),
 		CreationTime:    s.CreatedAt.Unix(),
 		HasMemory:       s.Stateful,
-		SizeAtSnapBytes: s.Size,
+		SizeAtSnapBytes: max(s.Size, 0), // -1 in a pool that does not measure it
 	}
 }
 
@@ -83,7 +83,7 @@ func (b *IncusBackend) CreateSnapshot(domainID string, req models.CreateSnapshot
 		name = fmt.Sprintf("snap-%d", time.Now().Unix())
 	}
 	if !snapshotNameRe.MatchString(name) {
-		return models.Snapshot{}, fmt.Errorf("invalid snapshot name %q", name)
+		return models.Snapshot{}, fmt.Errorf("%w: invalid snapshot name %q", compute.ErrInvalidInput, name)
 	}
 	inst, _, err := b.client.GetInstance(domainID)
 	if err != nil {
@@ -135,7 +135,7 @@ func (b *IncusBackend) DeleteSnapshot(domainID, snapID string) (int64, error) {
 	if err := waitOperationLong(op); err != nil {
 		return 0, err
 	}
-	return snap.Size, nil
+	return max(snap.Size, 0), nil
 }
 
 // RevertSnapshot restores the instance to the snapshot (Incus restore is
@@ -279,7 +279,7 @@ func (b *IncusBackend) CreateNetwork(req models.CreateNetworkRequest) (models.Ne
 	if kind == "direct" {
 		parent := strings.TrimSpace(req.Interface)
 		if parent == "" {
-			return models.Network{}, errors.New("kind=direct requires interface (the parent NIC for macvlan)")
+			return models.Network{}, fmt.Errorf("%w: kind=direct requires interface (the parent NIC for macvlan)", compute.ErrBadNetwork)
 		}
 		if _, _, err := b.client.GetNetwork(name); err == nil {
 			return models.Network{}, fmt.Errorf("network %q: %w", name, compute.ErrNetworkExists)
@@ -296,7 +296,7 @@ func (b *IncusBackend) CreateNetwork(req models.CreateNetworkRequest) (models.Ne
 		return models.Network{Name: name, Kind: "direct", Forward: "direct", Bridge: parent, Interface: parent, Backend: "incus", Type: "macvlan", Active: true}, nil
 	}
 	if kind != "nat" && kind != "isolated" {
-		return models.Network{}, fmt.Errorf("incus networks support kind nat, isolated or direct (got %q)", req.Kind)
+		return models.Network{}, fmt.Errorf("%w: incus networks support kind nat, isolated or direct (got %q)", compute.ErrBadNetwork, req.Kind)
 	}
 	if _, _, err := b.client.GetNetwork(name); err == nil {
 		return models.Network{}, fmt.Errorf("network %q: %w", name, compute.ErrNetworkExists)
@@ -308,10 +308,10 @@ func (b *IncusBackend) CreateNetwork(req models.CreateNetworkRequest) (models.Ne
 		}
 	}
 	if kind == "nat" && cidr == "" {
-		return models.Network{}, errors.New("kind=nat requires cidr")
+		return models.Network{}, fmt.Errorf("%w: kind=nat requires cidr", compute.ErrBadNetwork)
 	}
 	if len(req.Reservations) > 0 {
-		return models.Network{}, errors.New("DHCP reservations are not supported on Incus networks")
+		return models.Network{}, fmt.Errorf("%w: DHCP reservations are not supported on Incus networks", compute.ErrBadNetwork)
 	}
 	cfg := map[string]string{
 		"user.webkvm":  "1",
@@ -343,7 +343,7 @@ func (b *IncusBackend) CreateNetwork(req models.CreateNetworkRequest) (models.Ne
 			cfg["ipv4.dhcp"] = "true"
 			if req.DHCPStart != "" || req.DHCPEnd != "" {
 				if req.DHCPStart == "" || req.DHCPEnd == "" {
-					return models.Network{}, errors.New("dhcp_start and dhcp_end must both be set")
+					return models.Network{}, fmt.Errorf("%w: dhcp_start and dhcp_end must both be set", compute.ErrBadNetwork)
 				}
 				cfg["ipv4.dhcp.ranges"] = strings.TrimSpace(req.DHCPStart) + "-" + strings.TrimSpace(req.DHCPEnd)
 			}
@@ -396,7 +396,7 @@ func (b *IncusBackend) UpdateNetwork(name string, req models.UpdateNetworkReques
 	}
 	if req.DHCPStart != "" || req.DHCPEnd != "" {
 		if req.DHCPStart == "" || req.DHCPEnd == "" {
-			return models.Network{}, errors.New("dhcp_start and dhcp_end must both be set")
+			return models.Network{}, fmt.Errorf("%w: dhcp_start and dhcp_end must both be set", compute.ErrBadNetwork)
 		}
 		cfg["ipv4.dhcp.ranges"] = strings.TrimSpace(req.DHCPStart) + "-" + strings.TrimSpace(req.DHCPEnd)
 	}
@@ -405,7 +405,7 @@ func (b *IncusBackend) UpdateNetwork(name string, req models.UpdateNetworkReques
 		(req.MTU != nil && *req.MTU > 0) ||
 		(req.VLanAware != nil && *req.VLanAware) ||
 		len(req.AddSlaves) > 0 || len(req.RemoveSlaves) > 0 {
-		return models.Network{}, errors.New("incus networks only support DHCP settings from here; edit gateway/DNS in Incus")
+		return models.Network{}, fmt.Errorf("%w: incus networks only support DHCP settings from here; edit gateway/DNS in Incus", compute.ErrBadNetwork)
 	}
 	if err := b.client.UpdateNetwork(name, api.NetworkPut{Config: cfg, Description: cur.Description}, etag); err != nil {
 		return models.Network{}, err
@@ -508,44 +508,45 @@ type lxdConsoleStream struct {
 	done   chan bool
 	ctrlMu sync.Mutex
 	ctrl   *websocket.Conn // window-resize/signal channel
+	size   []byte          // last window size, for a control channel still to open
 	closed atomic.Bool
 }
 
 func (s *lxdConsoleStream) Recv(buf []byte) (int, error) { return s.stdout.Read(buf) }
-func (s *lxdConsoleStream) Send(b []byte) (int, error) {
-	var rs struct {
-		Cols int `json:"cols"`
-		Rows int `json:"rows"`
+func (s *lxdConsoleStream) Send(b []byte) (int, error)   { return s.stdin.Write(b) }
+
+// Resize tells the shell its window size. Incus takes both sizes as text.
+func (s *lxdConsoleStream) Resize(cols, rows int) error {
+	payload, err := json.Marshal(api.InstanceExecControl{
+		Command: "window-resize",
+		Args:    map[string]string{"width": strconv.Itoa(cols), "height": strconv.Itoa(rows)},
+	})
+	if err != nil {
+		return err
 	}
-	if json.Unmarshal(b, &rs) == nil && rs.Cols > 0 && rs.Rows > 0 {
-		_ = s.resize(rs.Cols, rs.Rows)
-		return len(b), nil
-	}
-	return s.stdin.Write(b)
-}
-func (s *lxdConsoleStream) resize(cols, rows int) error {
-	ctrl := s.controlConn()
-	if ctrl == nil {
-		return nil
-	}
-	payload, _ := json.Marshal(map[string]any{"command": "window-resize", "width": cols, "height": rows})
-	return ctrl.WriteMessage(websocket.TextMessage, payload)
-}
-func (s *lxdConsoleStream) controlConn() *websocket.Conn {
 	s.ctrlMu.Lock()
 	defer s.ctrlMu.Unlock()
-	return s.ctrl
+	s.size = payload
+	if s.ctrl == nil {
+		return nil
+	}
+	return s.ctrl.WriteMessage(websocket.TextMessage, payload)
 }
 func (s *lxdConsoleStream) setControl(conn *websocket.Conn) {
 	s.ctrlMu.Lock()
+	defer s.ctrlMu.Unlock()
 	s.ctrl = conn
-	s.ctrlMu.Unlock()
+	if s.size != nil {
+		_ = conn.WriteMessage(websocket.TextMessage, s.size)
+	}
 }
 func (s *lxdConsoleStream) Finish() error {
-	if c := s.controlConn(); c != nil {
-		payload, _ := json.Marshal(map[string]any{"command": "signal", "signal": 1})
-		_ = c.WriteMessage(websocket.TextMessage, payload)
+	s.ctrlMu.Lock()
+	if s.ctrl != nil {
+		payload, _ := json.Marshal(api.InstanceExecControl{Command: "signal", Signal: 1})
+		_ = s.ctrl.WriteMessage(websocket.TextMessage, payload)
 	}
+	s.ctrlMu.Unlock()
 	_ = s.stdin.Close()
 	return nil
 }

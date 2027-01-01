@@ -98,13 +98,12 @@ func TestParse_IndentedValuesAndOSMenu(t *testing.T) {
 	if s.RAMMB == 0 || s.DiskGB == 0 {
 		t.Errorf("indented declarations must be read, got ram=%d disk=%d", s.RAMMB, s.DiskGB)
 	}
-	// var_os comes from a command substitution, so neither it nor the
-	// per-branch version can be trusted as the default.
-	if s.OS != "" {
-		t.Errorf("OS = %q, want empty: $(msg_menu ...) is shell, not a distro", s.OS)
+	// Every value must come from the same branch as the image.
+	if s.OS != "debian" || s.Version != "13" || s.RAMMB != 512 || s.DiskGB != 2 || s.VCPUs != 1 {
+		t.Errorf("got %s %s ram=%d disk=%d cpu=%d, want the Debian branch", s.OS, s.Version, s.RAMMB, s.DiskGB, s.VCPUs)
 	}
-	if s.Version != "" {
-		t.Errorf("Version = %q, want empty when the OS is undetermined", s.Version)
+	if a, _ := Parse("vaultwarden", adguardLauncher); a.OS != "alpine" || a.Version != "3.24" || a.RAMMB != 256 || a.DiskGB != 1 {
+		t.Errorf("vaultwarden must use the Alpine branch, got %+v", a)
 	}
 	if s.Port != 3000 {
 		t.Errorf("Port = %d, want 3000", s.Port)
@@ -154,6 +153,11 @@ build_container
 	s, _ = Parse("pihole", base+"echo -e \"${GATEWAY}${BGN}http://${IP}:3010/admin${CL}\"\n")
 	if s.Port != 3010 || s.WebPath != "/admin" {
 		t.Errorf("got port=%d path=%q, want 3010 and /admin", s.Port, s.WebPath)
+	}
+
+	s, _ = Parse("blocky", base+"echo -e \"${GATEWAY}${BGN}http://${IP}${CL}\"\n")
+	if s.Port != 0 {
+		t.Errorf("Port = %d, want 0 for an app without a web page", s.Port)
 	}
 
 	// A base OS with no web service must stay at zero rather than

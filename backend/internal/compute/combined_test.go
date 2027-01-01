@@ -21,6 +21,8 @@ type fakeBackend struct {
 	// deleteErrs forces DeletePool to fail for a pool this backend
 	// does hold (e.g. still active).
 	deleteErrs map[string]error
+	nets       []models.Network
+	network    string
 }
 
 func (f *fakeBackend) ListDomains() ([]models.VM, error) { return f.vms, f.err }
@@ -393,5 +395,30 @@ func TestIsNotFound(t *testing.T) {
 		if got := isNotFound(tc.err); got != tc.want {
 			t.Errorf("isNotFound(%v) = %v, want %v", tc.err, got, tc.want)
 		}
+	}
+}
+
+func (f *fakeBackend) ListNetworks() ([]models.Network, error) { return f.nets, nil }
+func (f *fakeBackend) CreateDomain(req models.CreateVMRequest) (models.VM, error) {
+	f.network = req.Network
+	return models.VM{ID: req.Name}, nil
+}
+
+// The dialogs offer "default (virbr0)" to a container too, and Incus only
+// knows the bridge.
+func TestContainerGetsTheBridgeOfALibvirtNetwork(t *testing.T) {
+	kvm := &fakeBackend{nets: []models.Network{
+		{Name: "default", Backend: "libvirt", Bridge: "virbr0"}, {Name: "same", Backend: "libvirt", Bridge: "virbr1"},
+		{Name: "br0", Backend: "linux", Bridge: "br0"},
+	}}
+	ct := &fakeBackend{nets: []models.Network{{Name: "same", Backend: "incus"}}}
+	c := NewCombined(kvm, ct)
+	for name, want := range map[string]string{"default": "virbr0", "same": "same", "br0": "br0", "other": "other", "": ""} {
+		if _, err := c.CreateDomain(models.CreateVMRequest{Name: "x", Type: "container", Network: name}); err != nil || ct.network != want {
+			t.Errorf("%q: got %q (%v), want %q", name, ct.network, err, want)
+		}
+	}
+	if _, err := c.CreateDomain(models.CreateVMRequest{Name: "x", Network: "default"}); err != nil || kvm.network != "default" {
+		t.Errorf("a VM keeps the name: %q (%v)", kvm.network, err)
 	}
 }

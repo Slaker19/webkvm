@@ -60,7 +60,19 @@ export function htmlVar(html) {
   return { __html: html };
 }
 
+// The result of t() is text. For a {@html} slot use tHtml(), which escapes the
+// values: a VM name must never become markup there.
 export function t(key, vars) {
+  return translate(key, vars, String);
+}
+
+export function tHtml(key, vars) {
+  return translate(key, vars, (v) =>
+    v && typeof v === 'object' && '__html' in v ? String(v.__html) : escapeHtml(String(v))
+  );
+}
+
+function translate(key, vars, format) {
   // Defensive: a caller passing an undefined/non-string key (e.g. a
   // lookup table miss like LABEL_MAP[unknownState]) must not crash the
   // whole page — that one bad translation is worth more broken than
@@ -76,9 +88,8 @@ export function t(key, vars) {
   let out = typeof node === 'string' ? node : key;
   if (vars) {
     for (const [k, v] of Object.entries(vars)) {
-      const value =
-        v && typeof v === 'object' && '__html' in v ? String(v.__html) : escapeHtml(String(v));
-      out = out.replace(new RegExp(`\\{${k}\\}`, 'g'), value);
+      // A function: "$&" in a value is text, not a pattern.
+      out = out.replace(new RegExp(`\\{${k}\\}`, 'g'), () => format(v));
     }
   }
   return out;
@@ -183,6 +194,12 @@ export const messages = {
       selectTaskToView: 'Select a task on the left to inspect live logs.',
     },
     commandPalette: {
+      cat_nav: 'Page',
+      cat_actions: 'Action',
+      cat_vms: 'Machine',
+      cat_storage: 'Storage',
+      cat_networks: 'Network',
+      cat_themes: 'Appearance',
       placeholder: 'Type a command or search instances, storage, networks...',
       navigate: 'Navigate',
       select: 'Select',
@@ -266,6 +283,10 @@ export const messages = {
       secureBootNeedsUefi: 'Secure Boot needs UEFI firmware and the Q35 chipset.',
       noNetwork:
         'No network was chosen, and this host has no bridge on its LAN to use instead. Choose a network, or make one under Networks.',
+      cdromLocked:
+        'The guest system is using the disc. Unmount it inside the guest, or shut the VM down, and try again.',
+      networkSubnetInUse:
+        'This host already uses those addresses in another network. Choose a different subnet, for example 10.21.0.0/24.',
       networkOfOmv:
         'OpenMediaVault manages this card. Make the bridge in the OpenMediaVault web, in Network > Interfaces: delete the entry of the card, create a bridge on it with the same address, and apply both changes together. WebKVM will use it.',
       networkOfHost:
@@ -531,7 +552,7 @@ export const messages = {
       changeAllPasswordsReminder: 'Remember to change all passwords when done.',
       titleSuffix: '— credentials',
       description: 'Finish the install in your browser with this data.',
-      pathLabel: 'Path',
+      pathLabel: 'Address',
       engineLabel: 'Engine',
       dbNameLabel: 'DB name',
       dbUserLabel: 'DB user',
@@ -572,7 +593,68 @@ export const messages = {
       oidcFailed: 'SSO sign-in failed. Try again or contact your administrator.',
       oidcButton: 'Sign in with {provider}',
     },
+    uiText: {
+      emptyViewer: 'No machines have been shared with you yet.',
+      webTerminal: 'Web terminal',
+      backToVms: 'Back to Virtual Machines',
+      vmGone: 'This machine no longer exists',
+      vmGoneDesc: 'It was deleted, renamed or the link is wrong.',
+      lxc: 'Incus container',
+      range: '{start}–{end} of {total}',
+      listPlaceholder: 'Separated by commas',
+      storageHigh: 'Storage almost full: {pct}%',
+      commonFlags: 'Common instructions',
+      custom: 'Custom',
+      incusDir: 'dir (local folder)',
+      xfs: 'xfs (high performance)',
+      free: 'Free',
+      sync: 'Sync',
+      timedOut: '(timed out)',
+      noOutput: 'The command returned no output.',
+      diskRead: 'Disk read',
+      diskWrite: 'Disk write',
+      allow: 'Allow',
+      drop: 'Drop',
+      primary: 'primary',
+      local: 'Local',
+      remote: 'Remote',
+      format: 'Format: {format}',
+      kvm: 'KVM virtual machine',
+      vcpus: 'vCPUs',
+      jailEngine: 'Perimeter defense',
+      jailEngineDesc:
+        'Blocks addresses that keep failing to sign in, using nftables in the kernel.',
+      jailRule: '{n} attempts in {window} s · blocked for {ban} s',
+      customService: 'Custom service',
+      manual: 'Manual',
+      colorName: 'Color {color}',
+      groupRemoved: 'Group “{name}” removed',
+      keysSent: '{keys} sent',
+      identitySaved: 'Changes saved',
+      copyFailed: 'Could not copy to the clipboard',
+      assignFailed: '{n} could not be added to the group',
+      networksFailed: 'Could not load the networks: {error}',
+      appAdded: 'App added',
+      appUpdated: 'App updated',
+      appDeleted: 'App deleted',
+      addApp: 'Add app',
+      ciHint:
+        'Used to sign in on the serial console. The QEMU guest agent is installed too, so WebKVM can reset the password.',
+      catCloud: 'System image',
+      catNas: 'Network storage',
+      catRouter: 'Router / firewall',
+      catHome: 'Home automation',
+      catApp: 'Application',
+      deleteBuiltin: 'This app comes with WebKVM. It will be deleted for good.',
+      deleteForGood: 'It will be deleted for good.',
+      deleteStep: 'Step {step} of 2: type the name and press Delete.',
+      searchSnippet: 'Search snippets…',
+    },
     common: {
+      noLimit: 'No limit',
+      noLimits: 'No limits',
+      noCpuLimit: 'No CPU limit',
+      noRamLimit: 'No RAM limit',
       language: 'Language',
       cancel: 'Cancel',
       confirm: 'Confirm',
@@ -853,7 +935,7 @@ export const messages = {
       emptyDesc: 'No virtual machines yet. Click "Create VM" to get started.',
       bulkDeleteTitle: 'Delete selected VMs?',
       bulkDeleteDesc:
-        'This will permanently delete the selected VM configurations. Disks will NOT be removed.',
+        'This will permanently delete: {names}. Virtual disks are kept: delete them under Storage if you no longer need them. Containers carry their data inside and lose it.',
       bulkStartDesc: 'Only VMs that are currently shut off will start.',
       bulkShutdownDesc: 'Sends an ACPI shutdown request. Running VMs will stop gracefully.',
       bulkRebootDesc: 'Reboots running VMs and containers gracefully.',
@@ -892,7 +974,14 @@ export const messages = {
       noGroups: 'No groups defined yet.',
       noGroupsCreateFirst: 'No groups yet. Create one in "Manage groups" first.',
       deleteGroup: 'Delete group',
-      bulkConfirmTitle: 'Are you sure about {action} for {n} VMs?',
+      bulkConfirm: {
+        start: 'Start {n} instances?',
+        shutdown: 'Shut down {n} instances?',
+        reboot: 'Restart {n} instances?',
+        suspend: 'Suspend {n} instances?',
+        resume: 'Resume {n} instances?',
+        forceoff: 'Force off {n} instances?',
+      },
       assignGroupTitle: 'Assign group to {n} VMs',
       installCommandsPlaceholder: '# your install commands...',
       provisioningResources: 'Provisioning resources and storage...',
@@ -1413,6 +1502,7 @@ export const messages = {
       createContainer: 'Create Container',
       nameRequired: 'Name is required',
       nameTooLong: 'Name too long',
+      nameTaken: 'A machine with that name already exists',
       nameInvalidChars: 'Only letters, numbers, dots, hyphens, and underscores allowed',
       osVersionGenericLinux: 'Generic Linux (default)',
       osVersionOtherLinux: 'Other Linux',
@@ -1655,6 +1745,11 @@ export const messages = {
       serialStartHint: 'The serial console opens here once the machine is running.',
       appCredentials: 'App Credentials',
       resetPassword: 'Reset Password',
+      resetPasswordConfirm:
+        'A new random password replaces the current one inside {name}. The current one stops working at once.',
+      deleteGroup: 'Delete group',
+      sendCadTitle: 'Send Ctrl+Alt+Del',
+      sendTaskManagerTitle: 'Send Ctrl+Shift+Esc (Task Manager)',
       resetPasswordHint: 'The VM must be running with qemu-guest-agent to reset its password',
       editSettings: 'Edit Settings',
       editAllSettings: 'Edit All Settings',
@@ -1665,6 +1760,10 @@ export const messages = {
       disks: 'Disks',
       noDisks: 'No disks',
       addDisk: 'Add Disk',
+      mountDirectory: 'Mount directory',
+      containerPath: 'Path in container',
+      mountDirectoryHelp:
+        'Choose an existing directory in a storage pool. The container will have write access with user ID mapping.',
       resize: 'Resize',
       remove: 'Remove',
       changeIso: 'Change ISO',
@@ -1703,6 +1802,8 @@ export const messages = {
       snapshotNameLabel: 'Snapshot name',
       snapshotNamePlaceholder: 'e.g. before-upgrade',
       snapshotNameRequired: 'Enter a name',
+      snapshotNameInvalid:
+        'Use letters without accents, digits, dots and hyphens, with no spaces. For example: before-update',
       revert: 'Revert',
       requireShutoffTitle: 'Requires the VM to be shut off',
       power: 'Power',
@@ -1919,7 +2020,7 @@ export const messages = {
       resizeDiskDesc:
         'Current: {current} GB. Growing is safe; shrinking below the current size is not allowed.',
       resizeDiskLiveNotice:
-        'The VM is running: only growing the disk is supported live (qcow2 only). Shut it down to shrink.',
+        'The VM is running: only growing the disk is supported live (qcow2 only). Shut it down to resize other formats.',
       newSizeGb: 'New size (GB)',
       changeBus: 'Change bus',
       changeBusTitle: 'Change Bus — {target}',
@@ -1960,7 +2061,7 @@ export const messages = {
       exportLibvirt: 'Proxmox / libvirt / GNOME Boxes / WebKVM',
       exportLibvirtDesc: 'OVA with qcow2. Preserves most features.',
       exportBackupLabel: 'WebKVM backup (zstd, compressed)',
-      exportBackupDesc: 'Full fidelity (UEFI, TPM, all features). Re-import via /import.',
+      exportBackupDesc: 'Full fidelity (UEFI, TPM, all features). Bring it back with «Import VM».',
       exportIncusBackupLabel: 'WebKVM / Incus backup (zstd)',
       exportIncusBackupDesc: 'Native Incus format. Re-import into any WebKVM or Incus instance.',
       exportProxmoxLabel: 'Proxmox vzdump LXC (zstd)',
@@ -2059,6 +2160,8 @@ export const messages = {
       shutdownUnconfirmedTitle: 'Graceful shutdown not confirmed',
       shutdownUnconfirmedDesc:
         'The guest OS did not shut down in time (ACPI or guest agent may be unavailable). Force power off now?',
+      cdromNeedsShutdown:
+        'The CD drive cannot be removed while the VM is running. Use “Change ISO” to eject the disc, or shut the VM down first.',
       deviceStillAttached:
         'The device is still attached to the running VM. Nothing was changed. Restart the VM or try again.',
       actionRebooted: 'rebooted',
@@ -2074,7 +2177,8 @@ export const messages = {
       revertSnapshotDesc:
         'Current VM state will be lost. The VM will be reverted to this snapshot.',
       reverted: 'Reverted to snapshot',
-      revertNeedsShutoff: 'Shut the VM off to revert a disk-only snapshot',
+      revertNeedsShutoff: 'Shut it off first to revert to this snapshot',
+      renameNeedsShutoff: 'Shut it off first to change the name',
       deleteSnapshotTitle: 'Delete snapshot?',
       deleteSnapshotDesc: 'This will permanently delete the snapshot. Cannot be undone.',
       snapshotDeleted: 'Snapshot deleted',
@@ -2116,6 +2220,7 @@ export const messages = {
       vmCloned: 'VM cloned as "{name}"',
       exportBuildingBackup: 'Building WebKVM backup',
       exportBuildingOva: 'Building OVA ({target})',
+      exportCompressing: 'Compressing the disks. It can take several minutes.',
       exportDone: 'Done',
       exportComplete: 'Export complete',
       exportCancelled: 'Cancelled',
@@ -2197,6 +2302,9 @@ export const messages = {
       segBackup: 'Backups',
       segOther: 'Other',
       segFree: 'Reported pool availability',
+      diskTemperature: 'Temperature',
+      ssdWear: 'SSD wear so far',
+      ssdWearPct: '{pct}% worn',
       diskProtected: 'System (protected)',
       diskInUse: 'In use · {path}',
       diskReserved: 'Reserved · {path}',
@@ -2586,7 +2694,8 @@ export const messages = {
       autoCreatePoolLabel: 'Automatically create Storage Pool in WebKVM',
       initializing: 'Initializing…',
       initAndMountButton: 'Initialize & Mount',
-      storagePoolLabel: 'Storage Pool:',
+      storagePoolLabel: 'Storage pool:',
+      volumeUnused: 'Not used by any VM',
       searchDiskImages: 'Search disk images...',
       uploadDiskOva: 'Upload Disk / OVA',
       newVolumeInPool: 'New volume in {pool}',
@@ -2618,6 +2727,8 @@ export const messages = {
       deleteSnippetAria: 'Delete snippet',
       createPoolDesc:
         'Creates a new storage pool for KVM VMs, LXC Containers (Incus), or shared NFS/SMB resources.',
+      poolNameInvalid:
+        'Use letters without accents, digits, dots, hyphens or underscores, with no spaces.',
       poolNamePlaceholder: 'e.g. fast-nvme or backups-nfs',
       pathOrDeviceOptionalLabel: 'Path or Device (Optional)',
       incusPathPlaceholder: '/var/lib/incus/storage-pools/my-pool (optional)',
@@ -2689,6 +2800,8 @@ export const messages = {
       templateJobTitle: 'Template {name}',
     },
     networks: {
+      nameInvalid:
+        'The name can have up to 15 letters, digits, dots, hyphens or underscores, with no spaces.',
       title: 'Networks',
       noNetworks: 'No virtual networks',
       createNetwork: 'Create Network',
@@ -3477,7 +3590,20 @@ export const messages = {
       officialDocs: 'Official documentation',
       deployOneClick: 'Deploy with one click',
       deployModalTitle: 'Deploy {name}',
+      nestingNeeded:
+        'This app runs on Docker. In a container it needs nesting: without it the install fails.',
+      catHome: 'Home',
+      catCloud: 'System image',
+      catNas: 'NAS',
+      catRouter: 'Router',
+      wantsPrivileged:
+        'This app asks for a privileged container. If the install fails, enable it in the advanced options.',
+      dhcpServerWarning:
+        'This router runs its own DHCP server from the first boot. Connect it to an isolated network. On your home network it can clash with your router.',
       quickSetup: 'Quick setup',
+      deployStartedTitle: '{name} is running',
+      deployStartedDescription:
+        'The app installs itself inside the container and can take several minutes. When it finishes, open its address: it is under App credentials.',
       deployQueuedTitle: '{name} is queued for deployment',
       deployQueuedDescription:
         'Installation runs in the background. The instance appears in your list when it finishes. Track it in Details > Tasks.',
@@ -3852,6 +3978,10 @@ export const messages = {
       verifyLoading: 'Loading verification results...',
       verifyResultsError: 'Could not load verification results',
       verifyEmpty: 'No backup verifications yet.',
+      outcomePassed: 'passed',
+      outcomePartial: 'partial',
+      outcomeFailed: 'failed',
+      outcomeUnsupported: 'not supported',
       verifyPartial: 'Started, but the guest agent did not respond',
       verifyErrorDetail: 'Error details',
       verifyCleanupError: 'Cleanup error',
@@ -3892,7 +4022,7 @@ export const messages = {
       editTargetMsg:
         'Update the target name, VM filter, or disabled state. The default target has its path pinned by the backend.',
       addTargetMsg:
-        'Targets are directories (local or mounted NFS/SMB) the backend writes archives to. No retention is applied — you delete archives by hand from the Files tab.',
+        'Targets are directories (local or mounted NFS/SMB) the backend writes archives to. Without automatic retention, you delete archives by hand from the Files tab.',
       pinnedByBackend: '— pinned by backend',
       localDir: 'Local directory',
       nfsMounted: 'NFS',
@@ -4447,6 +4577,15 @@ export const messages = {
       gaugeLinearDesc: 'Compact horizontal progress bars for higher vertical information density.',
       terminalSettingsTitle: 'Web Terminal Preferences',
       terminalSettingsDesc: 'Customize visual appearance and controls for the web console.',
+      consoleKeyboardTitle: 'VM console keyboard',
+      consoleKeyboardDesc:
+        'Choose the keyboard configured inside your VMs, not the one on your desk. WebKVM converts what you type so each symbol comes out right.',
+      consoleKeyboardLabel: 'Keyboard of your VMs',
+      consoleKeyboardNone: 'As typed (no conversion)',
+      consoleKeyboardHint:
+        'Applies to noVNC. If a VM uses another keyboard, change it in the settings of its console. SPICE is not converted.',
+      consoleKeyboardSaved: 'Console keyboard saved',
+      consoleKeyboardFailed: 'Could not save the console keyboard',
       terminalTheme: 'Color Theme',
       terminalFontSize: 'Font Size',
       terminalTuiBar: 'TUI & Function Bar',
@@ -7365,6 +7504,12 @@ export const messages = {
       selectTaskToView: 'Selecciona una tarea a la izquierda para ver los logs en vivo.',
     },
     commandPalette: {
+      cat_nav: 'Página',
+      cat_actions: 'Acción',
+      cat_vms: 'Máquina',
+      cat_storage: 'Almacenamiento',
+      cat_networks: 'Red',
+      cat_themes: 'Apariencia',
       placeholder: 'Escribe un comando o busca instancias, storage, redes...',
       navigate: 'Navegar',
       select: 'Seleccionar',
@@ -7448,6 +7593,10 @@ export const messages = {
       secureBootNeedsUefi: 'Secure Boot necesita firmware UEFI y el chipset Q35.',
       noNetwork:
         'No se ha elegido ninguna red y este servidor no tiene un bridge en su LAN que usar en su lugar. Elige una red o crea una en Redes.',
+      cdromLocked:
+        'El sistema invitado está usando el disco. Desmóntalo dentro de él o apaga la VM, y vuelve a intentarlo.',
+      networkSubnetInUse:
+        'Este host ya usa esas direcciones en otra red. Elige otra subred, por ejemplo 10.21.0.0/24.',
       networkOfOmv:
         'OpenMediaVault gestiona esta tarjeta. Crea el bridge en la web de OpenMediaVault, en Red > Interfaces: borra la entrada de la tarjeta, crea un puente sobre ella con la misma dirección y aplica los dos cambios a la vez. WebKVM lo usará.',
       networkOfHost:
@@ -7722,11 +7871,11 @@ export const messages = {
       changeAllPasswordsReminder: 'Recuerda cambiar todas las contraseñas al terminar.',
       titleSuffix: '— credenciales',
       description: 'Termina la instalación en el navegador con estos datos.',
-      pathLabel: 'Ruta',
+      pathLabel: 'Dirección',
       engineLabel: 'Motor',
-      dbNameLabel: 'DB name',
-      dbUserLabel: 'DB user',
-      dbPassLabel: 'DB pass',
+      dbNameLabel: 'Base de datos',
+      dbUserLabel: 'Usuario de la BD',
+      dbPassLabel: 'Contraseña de la BD',
       noDatabase: 'Esta app no usa base de datos gestionada.',
       securityWarning:
         'Por seguridad, cuando termines la instalación cambia TODAS las contraseñas: la del usuario admin que crees en la app y la de la base de datos.',
@@ -7764,7 +7913,68 @@ export const messages = {
         'El inicio de sesión SSO falló. Inténtalo de nuevo o contacta con tu administrador.',
       oidcButton: 'Iniciar sesión con {provider}',
     },
+    uiText: {
+      emptyViewer: 'Todavía no tienes acceso a ninguna máquina.',
+      webTerminal: 'Terminal web',
+      backToVms: 'Volver a Máquinas Virtuales',
+      vmGone: 'Esta máquina ya no existe',
+      vmGoneDesc: 'Se ha borrado, se ha renombrado o el enlace es incorrecto.',
+      lxc: 'Contenedor Incus',
+      range: '{start}–{end} de {total}',
+      listPlaceholder: 'Separados por comas',
+      storageHigh: 'Almacenamiento casi lleno: {pct} %',
+      commonFlags: 'Instrucciones comunes',
+      custom: 'Personalizado',
+      incusDir: 'dir (carpeta local)',
+      xfs: 'xfs (alto rendimiento)',
+      free: 'Libre',
+      sync: 'Sincronización',
+      timedOut: '(tiempo agotado)',
+      noOutput: 'El comando no ha devuelto ninguna salida.',
+      diskRead: 'Lectura de disco',
+      diskWrite: 'Escritura de disco',
+      allow: 'Permitir',
+      drop: 'Descartar',
+      primary: 'principal',
+      local: 'Local',
+      remote: 'Remota',
+      format: 'Formato: {format}',
+      kvm: 'Máquina virtual KVM',
+      vcpus: 'vCPU',
+      jailEngine: 'Defensa perimetral',
+      jailEngineDesc:
+        'Bloquea en el kernel, con nftables, las direcciones que fallan una y otra vez al iniciar sesión.',
+      jailRule: '{n} intentos en {window} s · bloqueo de {ban} s',
+      customService: 'Servicio propio',
+      manual: 'Manual',
+      colorName: 'Color {color}',
+      groupRemoved: 'Grupo «{name}» eliminado',
+      keysSent: '{keys} enviado',
+      identitySaved: 'Cambios guardados',
+      copyFailed: 'No se ha podido copiar al portapapeles',
+      assignFailed: '{n} no se han podido añadir al grupo',
+      networksFailed: 'No se han podido cargar las redes: {error}',
+      appAdded: 'App añadida',
+      appUpdated: 'App actualizada',
+      appDeleted: 'App eliminada',
+      addApp: 'Añadir app',
+      ciHint:
+        'Sirve para entrar por la consola serie. También se instala el agente QEMU para poder cambiar la contraseña desde WebKVM.',
+      catCloud: 'Imagen de sistema',
+      catNas: 'Almacenamiento en red',
+      catRouter: 'Router / cortafuegos',
+      catHome: 'Domótica',
+      catApp: 'Aplicación',
+      deleteBuiltin: 'Esta app viene con WebKVM. Se eliminará para siempre.',
+      deleteForGood: 'Se eliminará para siempre.',
+      deleteStep: 'Paso {step} de 2: escribe el nombre y pulsa Borrar.',
+      searchSnippet: 'Buscar snippets…',
+    },
     common: {
+      noLimit: 'Sin límite',
+      noLimits: 'Sin límites',
+      noCpuLimit: 'CPU sin límite',
+      noRamLimit: 'RAM sin límite',
       language: 'Idioma',
       cancel: 'Cancelar',
       confirm: 'Confirmar',
@@ -8043,7 +8253,7 @@ export const messages = {
       emptyDesc: 'Aún no hay máquinas virtuales. Pulsa "Crear VM" para empezar.',
       bulkDeleteTitle: '¿Borrar las VMs seleccionadas?',
       bulkDeleteDesc:
-        'Esto borrará permanentemente la configuración de las VMs seleccionadas. Los discos NO se eliminarán.',
+        'Esto borrará para siempre: {names}. Los discos de las VM se conservan: bórralos en Almacenamiento si ya no los necesitas. Los contenedores llevan sus datos dentro y los pierden.',
       bulkStartDesc: 'Solo se encenderán las VMs que estén apagadas.',
       bulkShutdownDesc:
         'Envía una petición de apagado ACPI. Las VMs en marcha se apagarán correctamente.',
@@ -8082,7 +8292,14 @@ export const messages = {
       noGroups: 'Aún no hay grupos definidos.',
       noGroupsCreateFirst: 'Aún no hay ningún grupo. Crea uno en "Gestionar grupos" primero.',
       deleteGroup: 'Borrar grupo',
-      bulkConfirmTitle: '¿Seguro que quieres {action} {n} VMs?',
+      bulkConfirm: {
+        start: '¿Encender {n} instancias?',
+        shutdown: '¿Apagar {n} instancias?',
+        reboot: '¿Reiniciar {n} instancias?',
+        suspend: '¿Suspender {n} instancias?',
+        resume: '¿Reanudar {n} instancias?',
+        forceoff: '¿Forzar el apagado de {n} instancias?',
+      },
       assignGroupTitle: 'Asignar grupo a {n} VMs',
       installCommandsPlaceholder: '# tus comandos de instalación...',
       provisioningResources: 'Aprovisionando recursos y almacenamiento...',
@@ -8614,6 +8831,7 @@ export const messages = {
       createContainer: 'Crear contenedor',
       nameRequired: 'El nombre es obligatorio',
       nameTooLong: 'El nombre es demasiado largo',
+      nameTaken: 'Ya hay una máquina con ese nombre',
       nameInvalidChars: 'Solo se permiten letras, números, puntos, guiones y guiones bajos',
       osVersionGenericLinux: 'Linux genérico (por defecto)',
       osVersionOtherLinux: 'Otro Linux',
@@ -8862,6 +9080,11 @@ export const messages = {
       serialStartHint: 'La consola serie se abre aquí cuando la máquina está en marcha.',
       appCredentials: 'Credenciales de la app',
       resetPassword: 'Restablecer contraseña',
+      resetPasswordConfirm:
+        'Se pondrá una contraseña nueva al azar dentro de {name}. La actual dejará de funcionar al momento.',
+      deleteGroup: 'Eliminar grupo',
+      sendCadTitle: 'Enviar Ctrl+Alt+Supr',
+      sendTaskManagerTitle: 'Enviar Ctrl+Mayús+Esc (Administrador de tareas)',
       resetPasswordHint:
         'La VM debe estar en marcha con qemu-guest-agent para restablecer su contraseña',
       editSettings: 'Editar ajustes',
@@ -8873,6 +9096,10 @@ export const messages = {
       disks: 'Discos',
       noDisks: 'Sin discos',
       addDisk: 'Añadir disco',
+      mountDirectory: 'Montar directorio',
+      containerPath: 'Ruta en el contenedor',
+      mountDirectoryHelp:
+        'Elige un directorio existente en un pool. El contenedor tendrá acceso de escritura con asignación de identificadores de usuario.',
       resize: 'Redimensionar',
       remove: 'Eliminar',
       changeIso: 'Cambiar ISO',
@@ -8913,6 +9140,8 @@ export const messages = {
       snapshotNameLabel: 'Nombre de la instantánea',
       snapshotNamePlaceholder: 'p. ej. antes-de-actualizar',
       snapshotNameRequired: 'Escribe un nombre',
+      snapshotNameInvalid:
+        'Usa letras sin acentos, números, puntos y guiones, sin espacios. Por ejemplo: antes-de-actualizar',
       revert: 'Revertir',
       requireShutoffTitle: 'Requiere que la VM esté apagada',
       power: 'Alimentación',
@@ -9131,7 +9360,7 @@ export const messages = {
       resizeDiskDesc:
         'Actual: {current} GB. Crecer es seguro; reducir por debajo del tamaño actual no está permitido.',
       resizeDiskLiveNotice:
-        'La VM está encendida: en caliente solo se puede crecer el disco (solo qcow2). Apágala para reducirlo.',
+        'La VM está encendida: en caliente solo se puede crecer el disco (solo qcow2). Con otros formatos, apágala antes.',
       newSizeGb: 'Nuevo tamaño (GB)',
       changeBus: 'Cambiar bus',
       changeBusTitle: 'Cambiar bus — {target}',
@@ -9174,7 +9403,8 @@ export const messages = {
       exportLibvirt: 'Proxmox / libvirt / GNOME Boxes / WebKVM',
       exportLibvirtDesc: 'OVA con qcow2. Conserva la mayoría de funciones.',
       exportBackupLabel: 'Copia de WebKVM (zstd, comprimida)',
-      exportBackupDesc: 'Fidelidad total (UEFI, TPM, todas las funciones). Re-importa vía /import.',
+      exportBackupDesc:
+        'Fidelidad total (UEFI, TPM, todas las funciones). Se recupera con «Importar VM».',
       exportIncusBackupLabel: 'Copia WebKVM / Incus (zstd)',
       exportIncusBackupDesc: 'Formato nativo de Incus. Re-importable en WebKVM o Incus.',
       exportProxmoxLabel: 'Proxmox vzdump LXC (zstd)',
@@ -9272,6 +9502,8 @@ export const messages = {
       setAutostartFailed: 'Falló al fijar el autoarranque: {error}',
       actionStarted: 'encendida',
       actionShutDown: 'apagada',
+      cdromNeedsShutdown:
+        'No se puede quitar la unidad de CD con la VM encendida. Usa «Cambiar ISO» para expulsar el disco o apaga antes la VM.',
       deviceStillAttached:
         'El dispositivo sigue conectado a la VM en marcha. No se ha cambiado nada. Reinicia la VM o inténtalo de nuevo.',
       actionNotConfirmed: 'apagado solicitado, no confirmado',
@@ -9291,7 +9523,8 @@ export const messages = {
       revertSnapshotDesc:
         'Se perderá el estado actual de la VM. La VM se revertirá a esta instantánea.',
       reverted: 'Revertida a la instantánea',
-      revertNeedsShutoff: 'Apaga la VM para revertir una instantánea de solo disco',
+      revertNeedsShutoff: 'Para volver a esta instantánea, apaga antes la instancia',
+      renameNeedsShutoff: 'Para cambiar el nombre, apaga antes la instancia',
       deleteSnapshotTitle: '¿Borrar la instantánea?',
       deleteSnapshotDesc: 'Esto borrará permanentemente la instantánea. No se puede deshacer.',
       snapshotDeleted: 'Instantánea borrada',
@@ -9332,6 +9565,7 @@ export const messages = {
       vmCloned: 'VM clonada como "{name}"',
       exportBuildingBackup: 'Creando copia de WebKVM',
       exportBuildingOva: 'Creando OVA ({target})',
+      exportCompressing: 'Comprimiendo los discos. Puede tardar varios minutos.',
       exportDone: 'Hecho',
       exportComplete: 'Exportación completada',
       exportCancelled: 'Cancelado',
@@ -9413,6 +9647,9 @@ export const messages = {
       segBackup: 'Copias',
       segOther: 'Otros',
       segFree: 'Disponible según el pool',
+      diskTemperature: 'Temperatura',
+      ssdWear: 'Desgaste acumulado del SSD',
+      ssdWearPct: '{pct}% de desgaste',
       diskProtected: 'Sistema (protegido)',
       diskInUse: 'En uso · {path}',
       diskReserved: 'Reservado · {path}',
@@ -9808,7 +10045,8 @@ export const messages = {
       autoCreatePoolLabel: 'Crear Storage Pool en WebKVM automáticamente',
       initializing: 'Inicializando…',
       initAndMountButton: 'Inicializar & Montar',
-      storagePoolLabel: 'Storage Pool:',
+      storagePoolLabel: 'Grupo de almacenamiento:',
+      volumeUnused: 'Sin usar por ninguna VM',
       searchDiskImages: 'Buscar imágenes de disco...',
       uploadDiskOva: 'Subir Disco / OVA',
       newVolumeInPool: 'Nuevo volumen en {pool}',
@@ -9840,6 +10078,8 @@ export const messages = {
       deleteSnippetAria: 'Eliminar snippet',
       createPoolDesc:
         'Crea un nuevo pool de almacenamiento para VMs KVM, Contenedores LXC (Incus) o recursos compartidos NFS/SMB.',
+      poolNameInvalid:
+        'Usa letras sin acentos, números, puntos, guiones o guiones bajos, sin espacios.',
       poolNamePlaceholder: 'ej. fast-nvme o backups-nfs',
       pathOrDeviceOptionalLabel: 'Ruta o Dispositivo (Opcional)',
       incusPathPlaceholder: '/var/lib/incus/storage-pools/my-pool (opcional)',
@@ -9912,6 +10152,8 @@ export const messages = {
       templateJobTitle: 'Plantilla {name}',
     },
     networks: {
+      nameInvalid:
+        'El nombre admite hasta 15 letras sin acentos, números, puntos, guiones o guiones bajos, sin espacios.',
       title: 'Redes',
       noNetworks: 'No hay redes virtuales',
       createNetwork: 'Crear red',
@@ -10712,7 +10954,20 @@ export const messages = {
       officialDocs: 'Documentación oficial',
       deployOneClick: 'Desplegar en 1 clic',
       deployModalTitle: 'Desplegar {name}',
+      nestingNeeded:
+        'Esta app funciona con Docker. En un contenedor necesita el anidamiento: sin él, la instalación falla.',
+      catHome: 'Hogar',
+      catCloud: 'Imagen de sistema',
+      catNas: 'NAS',
+      catRouter: 'Router',
+      wantsPrivileged:
+        'Esta app pide un contenedor privilegiado. Si la instalación falla, actívalo en las opciones avanzadas.',
+      dhcpServerWarning:
+        'Este router reparte direcciones por DHCP desde el primer arranque. Conéctalo a una red aislada. En la red de tu casa puede chocar con tu router.',
       quickSetup: 'Configuración rápida en 1 clic',
+      deployStartedTitle: '{name} ya está en marcha',
+      deployStartedDescription:
+        'La app se instala dentro del contenedor y puede tardar varios minutos. Cuando acabe, abre su dirección: está en «Credenciales de la app».',
       deployQueuedTitle: '{name} está en cola de despliegue',
       deployQueuedDescription:
         'La instalación se ejecuta en segundo plano. La instancia aparecerá en tu lista al terminar. Puedes seguirla en Detalles > Tareas.',
@@ -11094,6 +11349,10 @@ export const messages = {
       verifyLoading: 'Cargando resultados de verificación...',
       verifyResultsError: 'No se pudieron cargar las verificaciones',
       verifyEmpty: 'Todavía no hay verificaciones de copias.',
+      outcomePassed: 'correcta',
+      outcomePartial: 'parcial',
+      outcomeFailed: 'fallida',
+      outcomeUnsupported: 'no compatible',
       verifyPartial: 'Arrancó, pero el agente invitado no respondió',
       verifyErrorDetail: 'Detalle del error',
       verifyCleanupError: 'Error de limpieza',
@@ -11134,7 +11393,7 @@ export const messages = {
       editTargetMsg:
         'Actualiza el nombre del destino, el filtro de VMs o el estado desactivado. El destino por defecto tiene su ruta fijada por el backend.',
       addTargetMsg:
-        'Los destinos son directorios (locales o NFS/SMB montados) donde el backend escribe los archivos. No se aplica retención: borras los archivos a mano desde la pestaña Archivos.',
+        'Los destinos son directorios (locales o NFS/SMB montados) donde el backend escribe los archivos. Sin retención automática, borras los archivos a mano desde la pestaña Archivos.',
       pinnedByBackend: '— fijada por el backend',
       localDir: 'Directorio local',
       nfsMounted: 'NFS',
@@ -11695,6 +11954,15 @@ export const messages = {
       gaugeLinearDesc: 'Barras horizontales continuas para mayor densidad vertical de información.',
       terminalSettingsTitle: 'Preferencias de la Terminal Web',
       terminalSettingsDesc: 'Personaliza la apariencia y controles de la consola interactiva.',
+      consoleKeyboardTitle: 'Teclado de la consola de las VMs',
+      consoleKeyboardDesc:
+        'Elige el teclado configurado dentro de tus VMs, no el que tienes en la mesa. WebKVM convierte lo que escribes para que cada símbolo salga bien.',
+      consoleKeyboardLabel: 'Teclado de tus VMs',
+      consoleKeyboardNone: 'Tal cual (sin convertir)',
+      consoleKeyboardHint:
+        'Se aplica a noVNC. Si una VM usa otro teclado, cámbialo en los ajustes de su consola. SPICE no se convierte.',
+      consoleKeyboardSaved: 'Teclado de la consola guardado',
+      consoleKeyboardFailed: 'No se pudo guardar el teclado de la consola',
       terminalTheme: 'Tema de Color',
       terminalFontSize: 'Tamaño de Fuente',
       terminalTuiBar: 'Barra TUI y Atajos',
@@ -14663,6 +14931,12 @@ export const messages = {
       selectTaskToView: "Selecciona una tasca a l'esquerra per veure els registres en viu.",
     },
     commandPalette: {
+      cat_nav: 'Pàgina',
+      cat_actions: 'Acció',
+      cat_vms: 'Màquina',
+      cat_storage: 'Emmagatzematge',
+      cat_networks: 'Xarxa',
+      cat_themes: 'Aparença',
       placeholder: 'Escriu una ordre o cerca instàncies, storage, xarxes...',
       navigate: 'Navegar',
       select: 'Seleccionar',
@@ -14747,6 +15021,10 @@ export const messages = {
       secureBootNeedsUefi: 'Secure Boot necessita firmware UEFI i el xipset Q35.',
       noNetwork:
         "No s'ha triat cap xarxa i aquest servidor no té cap bridge a la seva LAN per fer-lo servir. Tria una xarxa o crea'n una a Xarxes.",
+      cdromLocked:
+        'El sistema convidat fa servir el disc. Desmunta’l a dins o apaga la VM, i torna-ho a provar.',
+      networkSubnetInUse:
+        'Aquest host ja fa servir aquestes adreces en una altra xarxa. Tria una altra subxarxa, per exemple 10.21.0.0/24.',
       networkOfOmv:
         "OpenMediaVault gestiona aquesta targeta. Crea el bridge al web d'OpenMediaVault, a Xarxa > Interfícies: esborra l'entrada de la targeta, crea un pont a sobre amb la mateixa adreça i aplica els dos canvis alhora. WebKVM el farà servir.",
       networkOfHost:
@@ -15020,11 +15298,11 @@ export const messages = {
       changeAllPasswordsReminder: 'Recorda canviar totes les contrasenyes en acabar.',
       titleSuffix: '— credencials',
       description: 'Acaba la instal·lació al navegador amb aquestes dades.',
-      pathLabel: 'Ruta',
+      pathLabel: 'Adreça',
       engineLabel: 'Motor',
-      dbNameLabel: 'DB name',
-      dbUserLabel: 'DB user',
-      dbPassLabel: 'DB pass',
+      dbNameLabel: 'Base de dades',
+      dbUserLabel: 'Usuari de la BD',
+      dbPassLabel: 'Contrasenya de la BD',
       noDatabase: 'Aquesta app no fa servir base de dades gestionada.',
       securityWarning:
         "Per seguretat, quan acabis la instal·lació canvia TOTES les contrasenyes: la de l'usuari admin que creïs a l'app i la de la base de dades.",
@@ -15062,7 +15340,68 @@ export const messages = {
         "L'inici de sessió SSO ha fallat. Torna-ho a provar o contacta amb l'administrador.",
       oidcButton: 'Inicia sessió amb {provider}',
     },
+    uiText: {
+      emptyViewer: 'Encara no tens accés a cap màquina.',
+      webTerminal: 'Terminal web',
+      backToVms: 'Torna a Màquines Virtuals',
+      vmGone: 'Aquesta màquina ja no existeix',
+      vmGoneDesc: "S'ha esborrat, s'ha reanomenat o l'enllaç és incorrecte.",
+      lxc: 'Contenidor Incus',
+      range: '{start}–{end} de {total}',
+      listPlaceholder: 'Separats per comes',
+      storageHigh: 'Emmagatzematge gairebé ple: {pct} %',
+      commonFlags: 'Instruccions comunes',
+      custom: 'Personalitzat',
+      incusDir: 'dir (carpeta local)',
+      xfs: 'xfs (alt rendiment)',
+      free: 'Lliure',
+      sync: 'Sincronització',
+      timedOut: '(temps esgotat)',
+      noOutput: "L'ordre no ha retornat cap sortida.",
+      diskRead: 'Lectura de disc',
+      diskWrite: 'Escriptura de disc',
+      allow: 'Permet',
+      drop: 'Descarta',
+      primary: 'principal',
+      local: 'Local',
+      remote: 'Remota',
+      format: 'Format: {format}',
+      kvm: 'Màquina virtual KVM',
+      vcpus: 'vCPU',
+      jailEngine: 'Defensa perimetral',
+      jailEngineDesc:
+        'Bloqueja al nucli, amb nftables, les adreces que fallen una vegada i una altra en iniciar sessió.',
+      jailRule: '{n} intents en {window} s · bloqueig de {ban} s',
+      customService: 'Servei propi',
+      manual: 'Manual',
+      colorName: 'Color {color}',
+      groupRemoved: 'Grup «{name}» eliminat',
+      keysSent: '{keys} enviat',
+      identitySaved: 'Canvis desats',
+      copyFailed: "No s'ha pogut copiar al porta-retalls",
+      assignFailed: "{n} no s'han pogut afegir al grup",
+      networksFailed: "No s'han pogut carregar les xarxes: {error}",
+      appAdded: 'App afegida',
+      appUpdated: 'App actualitzada',
+      appDeleted: 'App eliminada',
+      addApp: 'Afegeix una app',
+      ciHint:
+        "Serveix per entrar per la consola sèrie. També s'instal·la l'agent QEMU per poder canviar la contrasenya des de WebKVM.",
+      catCloud: 'Imatge de sistema',
+      catNas: 'Emmagatzematge en xarxa',
+      catRouter: 'Encaminador / tallafoc',
+      catHome: 'Domòtica',
+      catApp: 'Aplicació',
+      deleteBuiltin: "Aquesta app ve amb WebKVM. S'eliminarà per sempre.",
+      deleteForGood: "S'eliminarà per sempre.",
+      deleteStep: 'Pas {step} de 2: escriu el nom i prem Elimina.',
+      searchSnippet: 'Cerca snippets…',
+    },
     common: {
+      noLimit: 'Sense límit',
+      noLimits: 'Sense límits',
+      noCpuLimit: 'CPU sense límit',
+      noRamLimit: 'RAM sense límit',
       language: 'Idioma',
       cancel: 'Cancel·la',
       confirm: 'Confirma',
@@ -15341,7 +15680,7 @@ export const messages = {
       emptyDesc: 'Encara no hi ha màquines virtuals. Prem "Crea VM" per començar.',
       bulkDeleteTitle: '¿Vols esborrar les VMs seleccionades?',
       bulkDeleteDesc:
-        "Això esborrarà permanentment la configuració de les VMs seleccionades. Els discs NO s'eliminaran.",
+        "Això esborrarà per sempre: {names}. Els discs de les VM es conserven: esborra'ls a Emmagatzematge si ja no els necessites. Els contenidors porten les dades a dins i les perden.",
       bulkStartDesc: "Només s'engegaran les VMs que estiguin apagades.",
       bulkShutdownDesc:
         "Envia una petició d'apagada ACPI. Les VMs en marxa s'apagaran correctament.",
@@ -15380,7 +15719,14 @@ export const messages = {
       noGroups: 'Encara no hi ha grups definits.',
       noGroupsCreateFirst: 'Encara no hi ha cap grup. Crea\'n un a "Gestiona grups" primer.',
       deleteGroup: 'Esborra grup',
-      bulkConfirmTitle: 'Segur que vols {action} {n} VMs?',
+      bulkConfirm: {
+        start: 'Vols engegar {n} instàncies?',
+        shutdown: 'Vols apagar {n} instàncies?',
+        reboot: 'Vols reiniciar {n} instàncies?',
+        suspend: 'Vols suspendre {n} instàncies?',
+        resume: 'Vols reprendre {n} instàncies?',
+        forceoff: "Vols forçar l'apagada de {n} instàncies?",
+      },
       assignGroupTitle: 'Assigna grup a {n} VMs',
       installCommandsPlaceholder: "# les teves ordres d'instal·lació...",
       provisioningResources: 'Aprovisionant recursos i emmagatzematge...',
@@ -15912,6 +16258,7 @@ export const messages = {
       createContainer: 'Crear contenidor',
       nameRequired: 'El nom és obligatori',
       nameTooLong: 'El nom és massa llarg',
+      nameTaken: 'Ja hi ha una màquina amb aquest nom',
       nameInvalidChars: 'Només es permeten lletres, números, punts, guions i guions baixos',
       osVersionGenericLinux: 'Linux genèric (per defecte)',
       osVersionOtherLinux: 'Altre Linux',
@@ -16159,6 +16506,11 @@ export const messages = {
       serialStartHint: "La consola sèrie s'obre aquí quan la màquina està en marxa.",
       appCredentials: "Credencials de l'app",
       resetPassword: 'Restableix la contrasenya',
+      resetPasswordConfirm:
+        "Es posarà una contrasenya nova a l'atzar dins de {name}. L'actual deixarà de funcionar a l'instant.",
+      deleteGroup: 'Elimina el grup',
+      sendCadTitle: 'Envia Ctrl+Alt+Supr',
+      sendTaskManagerTitle: 'Envia Ctrl+Maj+Esc (Administrador de tasques)',
       resetPasswordHint:
         "La VM ha d'estar en marxa amb qemu-guest-agent per restablir la seva contrasenya",
       editSettings: 'Edita la configuració',
@@ -16170,6 +16522,10 @@ export const messages = {
       disks: 'Discs',
       noDisks: 'Sense discs',
       addDisk: 'Afegeix disc',
+      mountDirectory: 'Munta un directori',
+      containerPath: 'Ruta al contenidor',
+      mountDirectoryHelp:
+        'Tria un directori existent en un pool. El contenidor hi podrà escriure amb assignació dels identificadors d’usuari.',
       resize: 'Redimensiona',
       remove: 'Elimina',
       changeIso: 'Canvia ISO',
@@ -16210,6 +16566,8 @@ export const messages = {
       snapshotNameLabel: 'Nom de la instantània',
       snapshotNamePlaceholder: 'p. ex. abans-d-actualitzar',
       snapshotNameRequired: 'Escriu un nom',
+      snapshotNameInvalid:
+        'Fes servir lletres sense accents, números, punts i guions, sense espais. Per exemple: abans-d-actualitzar',
       revert: 'Reverteix',
       requireShutoffTitle: 'Requereix que la VM estigui apagada',
       power: 'Alimentació',
@@ -16429,7 +16787,7 @@ export const messages = {
       resizeDiskDesc:
         'Actual: {current} GB. Créixer és segur; reduir per sota de la mida actual no està permès.',
       resizeDiskLiveNotice:
-        'La VM està engegada: en calent només es pot créixer el disc (només qcow2). Apaga-la per reduir-lo.',
+        'La VM està engegada: en calent només es pot créixer el disc (només qcow2). Amb altres formats, apaga-la abans.',
       newSizeGb: 'Nova mida (GB)',
       changeBus: 'Canvia el bus',
       changeBusTitle: 'Canvia el bus — {target}',
@@ -16472,7 +16830,8 @@ export const messages = {
       exportLibvirt: 'Proxmox / libvirt / GNOME Boxes / WebKVM',
       exportLibvirtDesc: 'OVA amb qcow2. Conserva la majoria de funcions.',
       exportBackupLabel: 'Còpia de WebKVM (zstd, comprimida)',
-      exportBackupDesc: 'Fidelitat total (UEFI, TPM, totes les funcions). Re-importa via /import.',
+      exportBackupDesc:
+        'Fidelitat total (UEFI, TPM, totes les funcions). Es recupera amb «Importa VM».',
       exportIncusBackupLabel: 'Còpia WebKVM / Incus (zstd)',
       exportIncusBackupDesc: 'Format natiu Incus. Re-importable a WebKVM o Incus.',
       exportProxmoxLabel: 'Proxmox vzdump LXC (zstd)',
@@ -16568,6 +16927,8 @@ export const messages = {
       autostartDisabled: 'Autoarrencada desactivada',
       setAutostartFailed: "Ha fallat en fixar l'autoarrencada: {error}",
       actionStarted: 'engegada',
+      cdromNeedsShutdown:
+        'No es pot treure la unitat de CD amb la VM engegada. Fes servir «Canvia ISO» per expulsar el disc o apaga abans la VM.',
       deviceStillAttached:
         "El dispositiu continua connectat a la VM en marxa. No s'ha canviat res. Reinicia la VM o torna-ho a provar.",
       actionShutDown: 'apagada',
@@ -16588,7 +16949,8 @@ export const messages = {
       revertSnapshotDesc:
         "Es perdrà l'estat actual de la VM. La VM es revertirà a aquesta instantània.",
       reverted: 'Revertida a la instantània',
-      revertNeedsShutoff: 'Apaga la VM per revertir una instantània només de disc',
+      revertNeedsShutoff: 'Per tornar a aquesta instantània, apaga abans la instància',
+      renameNeedsShutoff: 'Per canviar el nom, apaga abans la instància',
       deleteSnapshotTitle: '¿Esborrar la instantània?',
       deleteSnapshotDesc: 'Això esborrarà permanentment la instantània. No es pot desfer.',
       snapshotDeleted: 'Instantània esborrada',
@@ -16629,6 +16991,7 @@ export const messages = {
       vmCloned: 'VM clonada com a "{name}"',
       exportBuildingBackup: 'Creant còpia de WebKVM',
       exportBuildingOva: 'Creant OVA ({target})',
+      exportCompressing: 'Comprimint els discos. Pot trigar uns quants minuts.',
       exportDone: 'Fet',
       exportComplete: 'Exportació completada',
       exportCancelled: 'Cancel·lat',
@@ -16710,6 +17073,9 @@ export const messages = {
       segBackup: 'Còpies',
       segOther: 'Altres',
       segFree: 'Disponible segons el pool',
+      diskTemperature: 'Temperatura',
+      ssdWear: "Desgast acumulat de l'SSD",
+      ssdWearPct: '{pct}% de desgast',
       diskProtected: 'Sistema (protegit)',
       diskInUse: 'En ús · {path}',
       diskReserved: 'Reservat · {path}',
@@ -17107,7 +17473,8 @@ export const messages = {
       autoCreatePoolLabel: 'Crea Storage Pool a WebKVM automàticament',
       initializing: 'Inicialitzant…',
       initAndMountButton: 'Inicialitza & Munta',
-      storagePoolLabel: 'Storage Pool:',
+      storagePoolLabel: "Grup d'emmagatzematge:",
+      volumeUnused: 'Cap VM no el fa servir',
       searchDiskImages: 'Cerca imatges de disc...',
       uploadDiskOva: 'Puja Disc / OVA',
       newVolumeInPool: 'Nou volum a {pool}',
@@ -17139,6 +17506,8 @@ export const messages = {
       deleteSnippetAria: 'Elimina el snippet',
       createPoolDesc:
         "Crea un nou pool d'emmagatzematge per a VMs KVM, Contenidors LXC (Incus) o recursos compartits NFS/SMB.",
+      poolNameInvalid:
+        'Fes servir lletres sense accents, números, punts, guions o guions baixos, sense espais.',
       poolNamePlaceholder: 'ex. fast-nvme o backups-nfs',
       pathOrDeviceOptionalLabel: 'Ruta o Dispositiu (Opcional)',
       incusPathPlaceholder: '/var/lib/incus/storage-pools/my-pool (opcional)',
@@ -17211,6 +17580,8 @@ export const messages = {
       templateJobTitle: 'Plantilla {name}',
     },
     networks: {
+      nameInvalid:
+        'El nom admet fins a 15 lletres sense accents, números, punts, guions o guions baixos, sense espais.',
       title: 'Xarxes',
       noNetworks: 'No hi ha xarxes virtuals',
       createNetwork: 'Crea xarxa',
@@ -18012,7 +18383,20 @@ export const messages = {
       officialDocs: 'Documentació oficial',
       deployOneClick: 'Desplega amb un clic',
       deployModalTitle: 'Desplega {name}',
+      nestingNeeded:
+        'Aquesta app funciona amb Docker. En un contenidor necessita la imbricació: sense, la instal·lació falla.',
+      catHome: 'Llar',
+      catCloud: 'Imatge de sistema',
+      catNas: 'NAS',
+      catRouter: 'Router',
+      wantsPrivileged:
+        'Aquesta app demana un contenidor privilegiat. Si la instal·lació falla, activa-ho a les opcions avançades.',
+      dhcpServerWarning:
+        "Aquest encaminador reparteix adreces per DHCP des de la primera arrencada. Connecta'l a una xarxa aïllada. A la xarxa de casa pot xocar amb el teu encaminador.",
       quickSetup: 'Configuració ràpida amb un clic',
+      deployStartedTitle: '{name} ja està en marxa',
+      deployStartedDescription:
+        'L’app s’instal·la dins del contenidor i pot trigar uns quants minuts. Quan acabi, obre la seva adreça: és a «Credencials de l’app».',
       deployQueuedTitle: '{name} està en cua de desplegament',
       deployQueuedDescription:
         'La instal·lació s’executa en segon pla. La instància apareixerà a la llista quan acabi. Pots seguir-la a Detalls > Tasques.',
@@ -18395,6 +18779,10 @@ export const messages = {
       verifyLoading: 'Carregant els resultats de verificació...',
       verifyResultsError: 'No s’han pogut carregar les verificacions',
       verifyEmpty: 'Encara no hi ha verificacions de còpies.',
+      outcomePassed: 'correcta',
+      outcomePartial: 'parcial',
+      outcomeFailed: 'fallida',
+      outcomeUnsupported: 'no compatible',
       verifyPartial: "Ha arrencat, però l'agent convidat no ha respost",
       verifyErrorDetail: "Detall de l'error",
       verifyCleanupError: 'Error de neteja',
@@ -18435,7 +18823,7 @@ export const messages = {
       editTargetMsg:
         "Actualitza el nom del destí, el filtre de VMs o l'estat desactivat. El destí per defecte té la ruta fixada pel backend.",
       addTargetMsg:
-        "Els destins són directoris (locals o NFS/SMB muntats) on el backend escriu els fitxers. No s'aplica retenció: esborres els fitxers a mà des de la pestanya Fitxers.",
+        'Els destins són directoris (locals o NFS/SMB muntats) on el backend escriu els fitxers. Sense retenció automàtica, esborres els fitxers a mà des de la pestanya Fitxers.',
       pinnedByBackend: '— fixada pel backend',
       localDir: 'Directori local',
       nfsMounted: 'NFS',
@@ -19001,6 +19389,15 @@ export const messages = {
         'Barres horitzontals contínues per a una major densitat vertical d’informació.',
       terminalSettingsTitle: 'Preferències de la Terminal Web',
       terminalSettingsDesc: 'Personalitza l’aparença i controls de la consola interactiva.',
+      consoleKeyboardTitle: 'Teclat de la consola de les VMs',
+      consoleKeyboardDesc:
+        'Tria el teclat configurat dins de les teves VMs, no el que tens a la taula. WebKVM converteix el que escrius perquè cada símbol surti bé.',
+      consoleKeyboardLabel: 'Teclat de les teves VMs',
+      consoleKeyboardNone: 'Tal qual (sense convertir)',
+      consoleKeyboardHint:
+        "S'aplica a noVNC. Si una VM fa servir un altre teclat, canvia'l als ajustos de la seva consola. SPICE no es converteix.",
+      consoleKeyboardSaved: 'Teclat de la consola desat',
+      consoleKeyboardFailed: "No s'ha pogut desar el teclat de la consola",
       terminalTheme: 'Tema de Color',
       terminalFontSize: 'Mida de Lletra',
       terminalTuiBar: 'Barra TUI i Dreceres',

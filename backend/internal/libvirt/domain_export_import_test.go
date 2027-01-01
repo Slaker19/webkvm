@@ -122,17 +122,28 @@ func TestRewriteImportNetwork(t *testing.T) {
 	const xml = `<domain><devices>
     <interface type='bridge'><mac address='52:54:00:00:00:01'/><source bridge='br0'/><model type='virtio'/></interface>
     <interface type="network"><source network="default"/></interface>
+    <interface type='direct'><source dev='eth0' mode='bridge'/><model type='virtio'/></interface>
+    <interface type="direct"><source mode="vepa" dev="eth1"/></interface>
+    <disk type='block'><source dev='/dev/vg/test'/></disk>
   </devices></domain>`
+	if got := rewriteImportNetwork(xml, "", false); got != xml {
+		t.Fatal("missing override changed the network")
+	}
 	bridge := rewriteImportNetwork(xml, "webkvm-verify", true)
-	if strings.Count(bridge, "<source bridge='webkvm-verify'/>") != 2 {
+	if strings.Count(bridge, "<source bridge='webkvm-verify'/>") != 4 {
 		t.Fatalf("bridge rewrite missed an interface: %s", bridge)
 	}
 	if strings.Contains(bridge, "source network=") || strings.Contains(bridge, "type='network'") || strings.Contains(bridge, `type="network"`) {
 		t.Fatalf("bridge rewrite left a network source/type: %s", bridge)
 	}
 	network := rewriteImportNetwork(xml, "default", false)
-	if strings.Count(network, "<source network='default'/>") != 2 {
+	if strings.Count(network, "<source network='default'/>") != 4 {
 		t.Fatalf("network rewrite missed an interface: %s", network)
+	}
+	for _, got := range []string{bridge, network} {
+		if !strings.Contains(got, "<source dev='/dev/vg/test'/>") || strings.Contains(got, "eth0") || strings.Contains(got, "eth1") || strings.Contains(got, "direct") {
+			t.Fatalf("incorrect direct NIC conversion: %s", got)
+		}
 	}
 	if strings.Contains(network, "source bridge=") || strings.Contains(network, "type='bridge'") {
 		t.Fatalf("network rewrite left a bridge source/type: %s", network)

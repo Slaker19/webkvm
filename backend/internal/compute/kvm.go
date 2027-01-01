@@ -14,6 +14,11 @@ import (
 	lvraw "libvirt.org/go/libvirt"
 )
 
+// ErrClipboardUnavailable is returned when no guest tool took the text.
+var ErrClipboardUnavailable = libvirt.ErrClipboardUnavailable
+
+var ErrAgentUnreachable = libvirt.ErrAgentUnreachable
+
 // KVMBackend is the KVM adapter for the ComputeBackend interface (v1.4
 // Fase 0). It is a THIN delegation shim over the existing
 // *libvirt.Connector: every method forwards to it, converting between
@@ -132,6 +137,10 @@ func kvmErr(err error) error {
 		return ErrHasSnapshotsToMove
 	case errors.Is(err, libvirt.ErrDeviceStillAttached):
 		return ErrDeviceStillAttached
+	case errors.Is(err, libvirt.ErrCDROMNeedsShutdown):
+		return ErrCDROMNeedsShutdown
+	case errors.Is(err, libvirt.ErrCDROMLocked):
+		return ErrCDROMLocked
 	}
 	return err
 }
@@ -224,10 +233,10 @@ func (b *KVMBackend) DetachDiskConfigOnly(id, target string) error {
 	return kvmErr(b.lv.DetachDiskConfigOnly(id, target))
 }
 func (b *KVMBackend) ChangeDiskBus(id, target, newBus string) error {
-	return b.lv.ChangeDiskBus(id, target, newBus)
+	return kvmErr(b.lv.ChangeDiskBus(id, target, newBus))
 }
 func (b *KVMBackend) UpdateDiskSource(id, target, source string, mediaOnly bool) error {
-	return b.lv.UpdateDiskSource(id, target, source, mediaOnly)
+	return kvmErr(b.lv.UpdateDiskSource(id, target, source, mediaOnly))
 }
 func (b *KVMBackend) ResizeDomainDisk(ctx context.Context, id, target string, newSizeGB int64) (int64, error) {
 	return b.lv.ResizeDomainDisk(ctx, id, target, newSizeGB)
@@ -236,7 +245,7 @@ func (b *KVMBackend) RunCloudInitReprovision(id string) error {
 	return b.lv.RunCloudInitReprovision(id)
 }
 func (b *KVMBackend) AttachNetworkIface(id string, req models.AttachNetRequest) error {
-	return b.lv.AttachNetworkIface(id, req)
+	return kvmErr(b.lv.AttachNetworkIface(id, req))
 }
 func (b *KVMBackend) DetachNetworkIface(id, mac string) error {
 	return kvmErr(b.lv.DetachNetworkIface(id, mac))
@@ -245,10 +254,10 @@ func (b *KVMBackend) DetachNetworkIfaceConfigOnly(id, mac string) error {
 	return kvmErr(b.lv.DetachNetworkIfaceConfigOnly(id, mac))
 }
 func (b *KVMBackend) UpdateNetworkIface(id, oldMAC string, req models.UpdateNetIfaceRequest) error {
-	return b.lv.UpdateNetworkIface(id, oldMAC, req)
+	return kvmErr(b.lv.UpdateNetworkIface(id, oldMAC, req))
 }
 func (b *KVMBackend) AttachUSBDevice(id, vendorID, productID string) error {
-	return b.lv.AttachUSBDevice(id, vendorID, productID)
+	return kvmErr(b.lv.AttachUSBDevice(id, vendorID, productID))
 }
 func (b *KVMBackend) DetachUSBDevice(id, vendorID, productID string) error {
 	return b.lv.DetachUSBDevice(id, vendorID, productID)
@@ -260,7 +269,7 @@ func (b *KVMBackend) AttachPCIDevice(id string, addresses []string) error {
 	return kvmErr(b.lv.AttachPCIDevice(id, addresses))
 }
 func (b *KVMBackend) DetachPCIDevice(id, address string) error {
-	return b.lv.DetachPCIDevice(id, address)
+	return kvmErr(b.lv.DetachPCIDevice(id, address))
 }
 func (b *KVMBackend) ListHostPCIDevices() ([]models.PCIIOMMUGroup, error) {
 	return b.lv.ListHostPCIDevices()
@@ -278,10 +287,10 @@ func (b *KVMBackend) AttachSharedFolder(id, hostPath, tag string, readOnly, shif
 	if shift {
 		return fmt.Errorf("%w: shift is only supported for Incus container bind mounts", ErrNotImplemented)
 	}
-	return b.lv.AttachSharedFolder(id, hostPath, tag, readOnly)
+	return kvmErr(b.lv.AttachSharedFolder(id, hostPath, tag, readOnly))
 }
 func (b *KVMBackend) DetachSharedFolder(id, tag string) error {
-	return b.lv.DetachSharedFolder(id, tag)
+	return kvmErr(b.lv.DetachSharedFolder(id, tag))
 }
 func (b *KVMBackend) AttachProxyDevice(id string, req models.AttachProxyRequest) error {
 	return ErrNotImplemented
@@ -659,7 +668,16 @@ func (b *KVMBackend) EstimateOVASize(ctx context.Context, id string, target OVAT
 	return b.lv.EstimateOVASize(ctx, id, libvirt.OVATarget(target))
 }
 func (b *KVMBackend) ImportDomain(tarPath, newName, poolName string, opts ImportOpts) (string, string, []string, error) {
-	return b.lv.ImportDomain(tarPath, newName, poolName, libvirt.ImportOpts{
+	id, name, warnings, err := b.lv.ImportDomain(tarPath, newName, poolName, lvImportOpts(opts))
+	return id, name, warnings, kvmErr(err)
+}
+func (b *KVMBackend) ImportOVA(ovaPath, newName, poolName string, opts ImportOpts) (string, string, error) {
+	id, name, err := b.lv.ImportOVA(ovaPath, newName, poolName, lvImportOpts(opts))
+	return id, name, kvmErr(err)
+}
+
+func lvImportOpts(opts ImportOpts) libvirt.ImportOpts {
+	return libvirt.ImportOpts{
 		Network:     opts.Network,
 		VCPUs:       opts.VCPUs,
 		RAMMB:       opts.RAMMB,
@@ -669,10 +687,7 @@ func (b *KVMBackend) ImportDomain(tarPath, newName, poolName string, opts Import
 		Owner:       opts.Owner,
 		OnProgress:  opts.OnProgress,
 		OnArtifacts: opts.OnArtifacts,
-	})
-}
-func (b *KVMBackend) ImportOVA(ovaPath, newName, poolName string, opts ImportOpts) (string, string, error) {
-	return b.lv.ImportOVA(ovaPath, newName, poolName, opts.OnArtifacts)
+	}
 }
 
 // Capabilities reports the KVM feature set (everything is supported).

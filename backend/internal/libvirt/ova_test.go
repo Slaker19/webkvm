@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -24,7 +25,7 @@ func sampleEntry(arcPath string) diskEntry {
 
 func TestBuildOVF_VmwareDiskHrefHasVMDKExtension(t *testing.T) {
 	ovf := buildOVF("test", []diskEntry{sampleEntry("disks/ubuntu-1.1782283212.vmdk")},
-		1048576, 2, "linux", string(OVATargetVMware))
+		1048576, 2, "linux", string(OVATargetVMware), false)
 	if !strings.Contains(ovf, `ovf:href="disks/ubuntu-1.1782283212.vmdk"`) {
 		t.Errorf("vmware OVF must reference disk with .vmdk extension:\n%s", ovf)
 	}
@@ -36,7 +37,7 @@ func TestBuildOVF_VmwareDiskHrefHasVMDKExtension(t *testing.T) {
 
 func TestBuildOVF_LibvirtDiskHrefHasQCOW2Extension(t *testing.T) {
 	ovf := buildOVF("test", []diskEntry{sampleEntry("disks/ubuntu-1.qcow2")},
-		1048576, 2, "linux", string(OVATargetLibvirt))
+		1048576, 2, "linux", string(OVATargetLibvirt), false)
 	if !strings.Contains(ovf, `ovf:href="disks/ubuntu-1.qcow2"`) {
 		t.Errorf("libvirt OVF must reference disk with .qcow2 extension:\n%s", ovf)
 	}
@@ -44,7 +45,7 @@ func TestBuildOVF_LibvirtDiskHrefHasQCOW2Extension(t *testing.T) {
 
 func TestBuildOVF_CapacityIsVirtualSize(t *testing.T) {
 	ovf := buildOVF("test", []diskEntry{sampleEntry("disks/foo.vmdk")},
-		1048576, 2, "linux", string(OVATargetVMware))
+		1048576, 2, "linux", string(OVATargetVMware), false)
 	// 32212254720 = 30 GB virtual size. If the OVF carries the
 	// on-disk size (5176065536 = 5 GB) instead, the imported VM
 	// will end up with a 5 GB disk instead of the original 30 GB.
@@ -58,7 +59,7 @@ func TestBuildOVF_CapacityIsVirtualSize(t *testing.T) {
 
 func TestBuildOVF_FileSizeIsOnDiskSize(t *testing.T) {
 	ovf := buildOVF("test", []diskEntry{sampleEntry("disks/foo.vmdk")},
-		1048576, 2, "linux", string(OVATargetVMware))
+		1048576, 2, "linux", string(OVATargetVMware), false)
 	// <File ovf:size> is the on-disk size of the file in the tar,
 	// NOT the virtual size. VBoxManage uses this to know how many
 	// bytes to read from the streamOptimized VMDK.
@@ -69,7 +70,7 @@ func TestBuildOVF_FileSizeIsOnDiskSize(t *testing.T) {
 
 func TestBuildOVF_VmwareFormatURL(t *testing.T) {
 	ovf := buildOVF("test", []diskEntry{sampleEntry("disks/foo.vmdk")},
-		1048576, 2, "linux", string(OVATargetVMware))
+		1048576, 2, "linux", string(OVATargetVMware), false)
 	want := "http://www.vmware.com/interfaces/specifications/vmdk.html#streamOptimized"
 	if !strings.Contains(ovf, want) {
 		t.Errorf("vmware OVF must use the streamOptimized format URL %q:\n%s", want, ovf)
@@ -78,7 +79,7 @@ func TestBuildOVF_VmwareFormatURL(t *testing.T) {
 
 func TestBuildOVF_LibvirtFormatURL(t *testing.T) {
 	ovf := buildOVF("test", []diskEntry{sampleEntry("disks/foo.qcow2")},
-		1048576, 2, "linux", string(OVATargetLibvirt))
+		1048576, 2, "linux", string(OVATargetLibvirt), false)
 	want := "http://libvirt.org/ovf/qcow2.html"
 	if !strings.Contains(ovf, want) {
 		t.Errorf("libvirt OVF must use the qcow2 format URL %q:\n%s", want, ovf)
@@ -140,7 +141,7 @@ func TestSha256Hex_Deterministic(t *testing.T) {
 	}
 }
 
-func TestOVFToLibvirtXML_DisksAndTargets(t *testing.T) {
+func TestOVFMachine(t *testing.T) {
 	ovf := `<?xml version="1.0" encoding="UTF-8"?>
 <Envelope xmlns="http://schemas.dmtf.org/ovf/envelope/1" xmlns:ovf="http://schemas.dmtf.org/ovf/envelope/1">
   <References>
@@ -165,20 +166,65 @@ func TestOVFToLibvirtXML_DisksAndTargets(t *testing.T) {
   </VirtualSystem>
 </Envelope>`
 
-	xml, err := ovfToLibvirtXML(ovf, "/var/lib/libvirt/images", map[string]bool{"test-disk1.qcow2": true, "test-disk2.qcow2": true})
+	req, disks, err := ovfMachine(ovf, map[string]bool{"test-disk1.qcow2": true, "test-disk2.qcow2": true})
 	if err != nil {
-		t.Fatalf("ovfToLibvirtXML failed: %v", err)
+		t.Fatal(err)
 	}
+	if !slices.Equal(disks, []string{"test-disk1.qcow2", "test-disk2.qcow2"}) {
+		t.Errorf("disks = %v", disks)
+	}
+	if req.Name != "test-vm" || req.VCPUs != 2 || req.RAMMB != 2048 || req.Firmware != "seabios" || req.OSType != "linux" {
+		t.Errorf("machine = %+v", req)
+	}
+	// It comes from another product: no virtio.
+	if req.DiskBus != "sata" || req.NetworkModel != "e1000e" {
+		t.Errorf("devices = %q %q", req.DiskBus, req.NetworkModel)
+	}
+}
 
-	// Must assign distinct target dev (vda, vdb) to avoid collision
-	if !strings.Contains(xml, "<target dev='vda' bus='virtio'/>") {
-		t.Errorf("missing target dev vda:\n%s", xml)
+// What an export says has to come back.
+func TestOVFRoundTrip(t *testing.T) {
+	for _, target := range []OVATarget{OVATargetLibvirt, OVATargetVMware} {
+		ovf := buildOVF("win-1", []diskEntry{sampleEntry("disks/a.qcow2")}, 3<<20, 4, "windows11", string(target), true)
+		req, disks, err := ovfMachine(ovf, map[string]bool{"a.qcow2": true})
+		if err != nil {
+			t.Fatal(target, err)
+		}
+		if req.Name != "win-1" || req.VCPUs != 4 || req.RAMMB != 3072 || req.Firmware != "uefi" || req.OSType != "windows" || req.DiskBus != "" || len(disks) != 1 {
+			t.Errorf("%s: %+v %v", target, req, disks)
+		}
 	}
-	if !strings.Contains(xml, "<target dev='vdb' bus='virtio'/>") {
-		t.Errorf("missing target dev vdb for second disk:\n%s", xml)
+}
+
+func TestOVFMegabytes(t *testing.T) {
+	for _, tc := range []struct {
+		n    int64
+		unit string
+		want int64
+	}{{2048, "", 2048}, {2048, "MegaBytes", 2048}, {2048, "byte * 2^20", 2048}, {4, "byte * 2^30", 4096}, {4, "GigaBytes", 4096}, {1 << 21, "KB", 2048}, {1 << 31, "byte", 2048}} {
+		if got := ovfMegabytes(tc.n, tc.unit); got != tc.want {
+			t.Errorf("%d %q = %d", tc.n, tc.unit, got)
+		}
 	}
-	if strings.Count(xml, "dev='vda'") != 1 {
-		t.Errorf("dev='vda' duplicated, expected unique target dev per disk:\n%s", xml)
+}
+
+func TestVMNameFrom(t *testing.T) {
+	for in, want := range map[string]string{"Ubuntu 24.04 (Server)": "Ubuntu-24.04-Server", "ñ": "", "web_1": "web_1", "-a-": "a"} {
+		if got := vmNameFrom(in); got != want {
+			t.Errorf("%q = %q", in, got)
+		}
+	}
+}
+
+func TestExportReadsTheDomain(t *testing.T) {
+	const bios = `<domain type='kvm'><memory unit='KiB'>786432</memory><os><type arch='x86_64' machine='pc-q35-10.2'>hvm</type><boot dev='hd'/></os></domain>`
+	if got := extractField(bios, "<memory"); got != "786432" {
+		t.Errorf("memory = %q", got)
+	}
+	efi := strings.Replace(bios, "<os>", "<os firmware='efi'>", 1)
+	loader := strings.Replace(bios, "<boot", "<loader readonly='yes' type='pflash'>/x.fd</loader><boot", 1)
+	if firmwareIsUEFI(bios) || !firmwareIsUEFI(efi) || !firmwareIsUEFI(loader) {
+		t.Error("wrong firmware")
 	}
 }
 
@@ -262,9 +308,12 @@ func TestOVFImport_RewriteDisksAndGenerateXML(t *testing.T) {
 		t.Fatalf("rewriteOVFDisks: %v", err)
 	}
 
-	xml, err := ovfToLibvirtXML(rewrittenOVF, poolDir, converted)
+	_, disks, err := ovfMachine(rewrittenOVF, converted)
 	if err != nil {
-		t.Fatalf("ovfToLibvirtXML: %v", err)
+		t.Fatal(err)
+	}
+	if !slices.Equal(disks, []string{"my-vm.qcow2", "my-vm-2.qcow2"}) {
+		t.Errorf("disks = %v", disks)
 	}
 
 	expectedDisk1 := filepath.Join(poolDir, "my-vm.qcow2")
@@ -274,19 +323,5 @@ func TestOVFImport_RewriteDisksAndGenerateXML(t *testing.T) {
 	}
 	if _, err := os.Stat(expectedDisk2); err != nil {
 		t.Errorf("expected converted disk 2 at %s: %v", expectedDisk2, err)
-	}
-
-	if !strings.Contains(xml, "<source file='"+expectedDisk1+"'/>") {
-		t.Errorf("XML missing source file for disk 1 (%s):\n%s", expectedDisk1, xml)
-	}
-	if !strings.Contains(xml, "<source file='"+expectedDisk2+"'/>") {
-		t.Errorf("XML missing source file for disk 2 (%s):\n%s", expectedDisk2, xml)
-	}
-
-	if !strings.Contains(xml, "<target dev='vda' bus='virtio'/>") {
-		t.Errorf("missing target dev vda:\n%s", xml)
-	}
-	if !strings.Contains(xml, "<target dev='vdb' bus='virtio'/>") {
-		t.Errorf("missing target dev vdb:\n%s", xml)
 	}
 }

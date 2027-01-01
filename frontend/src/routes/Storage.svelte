@@ -1,4 +1,5 @@
 <script>
+  import { zimaOS } from '$lib/platform.js';
   import { SvelteSet } from 'svelte/reactivity';
   import PageHeader from '$lib/components/PageHeader.svelte';
   import Alert from '$lib/components/Alert.svelte';
@@ -157,7 +158,7 @@
       orphanMounts = [];
     }
     if (auth.isAdmin()) {
-      loadZfsData();
+      if (!zimaOS) loadZfsData();
       loadRaidData();
     }
   }
@@ -256,7 +257,7 @@
     if (tab === 'host-disks') {
       loadHostDisks();
     } else if (tab === 'zfs') {
-      loadZfsData();
+      if (!zimaOS) loadZfsData();
       loadHostDisks();
     }
   }
@@ -352,8 +353,8 @@
       >
         <option value="pools">{t('storage.storagePools')}</option><option value="host-disks"
           >{t('storage.tabHostDisks')}</option
-        ><option value="zfs">{t('storage.tabZfs')}</option><option value="vm-disks"
-          >{t('storage.tabVmDisks')}</option
+        >{#if !zimaOS}<option value="zfs">{t('storage.tabZfs')}</option>{/if}<option
+          value="vm-disks">{t('storage.tabVmDisks')}</option
         ><option value="lxc-disks">{t('storage.tabLxcDisks')}</option><option value="isos"
           >{t('storage.tabIsos')}</option
         ><option value="lxc-templates">{t('storage.tabLxcTemplates')}</option><option
@@ -405,24 +406,26 @@
           {/if}
         </button>
 
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'zfs'}
-          onclick={() => switchTab('zfs')}
-          class="flex items-center gap-2 px-2.5 py-3 border-b-2 transition whitespace-nowrap shrink-0 [&>svg]:hidden min-[1560px]:[&>svg]:block {activeTab ===
-          'zfs'
-            ? 'border-accent text-accent font-bold'
-            : 'border-transparent text-muted-foreground hover:text-foreground'}"
-        >
-          <Icon name="layers" size={15} />
-          <span>{t('storage.tabZfs')}</span>
-          {#if zpools.length > 0}
-            <span class="px-1.5 py-0.2 rounded-full text-[10px] bg-accent/15 text-accent font-mono">
-              {zpools.length}
-            </span>
-          {/if}
-        </button>
+        {#if !zimaOS}<button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'zfs'}
+            onclick={() => switchTab('zfs')}
+            class="flex items-center gap-2 px-2.5 py-3 border-b-2 transition whitespace-nowrap shrink-0 [&>svg]:hidden min-[1560px]:[&>svg]:block {activeTab ===
+            'zfs'
+              ? 'border-accent text-accent font-bold'
+              : 'border-transparent text-muted-foreground hover:text-foreground'}"
+          >
+            <Icon name="layers" size={15} />
+            <span>{t('storage.tabZfs')}</span>
+            {#if zpools.length > 0}
+              <span
+                class="px-1.5 py-0.2 rounded-full text-[10px] bg-accent/15 text-accent font-mono"
+              >
+                {zpools.length}
+              </span>
+            {/if}
+          </button>{/if}
 
         <button
           type="button"

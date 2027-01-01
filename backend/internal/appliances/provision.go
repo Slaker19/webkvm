@@ -69,7 +69,7 @@ func checkedScripts(scripts map[string]string) map[string]string {
 		if app.ID == "n8n" {
 			scripts[app.ID] = script + `
 ready=0
-for i in $(seq 1 100); do
+for i in $(seq 1 200); do
   if curl --noproxy '*' --silent --show-error --fail --output /dev/null --max-time 5 'http://127.0.0.1:5678/healthz'; then
     ready=1
     break
@@ -87,8 +87,9 @@ done
 		}
 		scripts[app.ID] = script + fmt.Sprintf(`
 # Probe locally without sending credentials or following external redirects.
+# Ten minutes: a first start on a small NAS can take well over two.
 curl --noproxy '*' %s --silent --show-error --fail --output /dev/null \
-  --retry 40 --retry-all-errors --retry-delay 3 --retry-max-time 120 --max-time 5 \
+  --retry 200 --retry-all-errors --retry-delay 3 --retry-max-time 600 --max-time 5 \
   '%s://127.0.0.1:%d%s'
 `, flags, scheme, app.Port, app.WebPath)
 	}
@@ -418,15 +419,29 @@ if [ "$(systemd-detect-virt --container || true)" = lxc ] && ! grep -qsx nat /pr
   echo "IPv6 NAT unavailable in LXC. Starting WireGuard with IPv4 only."
 fi
 mkdir -p /opt/wg-easy
+# The image calls the legacy iptables. New kernels, such as the one in
+# Ubuntu 26.04, no longer ship those tables, so select its nftables variant.
+WG_IMAGE=ghcr.io/wg-easy/wg-easy:15
+WG_ALTERNATIVES=""
+docker pull -q "$WG_IMAGE"
+if ! docker run --rm --network host --cap-add NET_ADMIN --entrypoint iptables-legacy "$WG_IMAGE" -t nat -L -n >/dev/null 2>&1; then
+  mkdir -p /opt/wg-easy-iptables
+  for t in iptables ip6tables; do
+    for s in "" -save -restore; do ln -sfn "/usr/sbin/$t-nft$s" "/opt/wg-easy-iptables/$t$s"; done
+  done
+  WG_ALTERNATIVES="      - /opt/wg-easy-iptables:/etc/alternatives:ro"
+  echo "Legacy iptables unavailable. Using nftables."
+fi
 install -m 600 /dev/null /opt/wg-easy/docker-compose.yml
 cat > /opt/wg-easy/docker-compose.yml <<COMPOSE
 services:
   wg-easy:
-    image: ghcr.io/wg-easy/wg-easy:15
+    image: ${WG_IMAGE}
     container_name: wg-easy
     network_mode: host
     volumes:
       - /opt/wg-easy:/etc/wireguard
+${WG_ALTERNATIVES}
     cap_add:
       - NET_ADMIN
     environment:
