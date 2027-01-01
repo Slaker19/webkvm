@@ -5,7 +5,7 @@ go 1.26.12
 require (
 	github.com/SherClockHolmes/webpush-go v1.4.0
 	github.com/creack/pty v1.1.21
-	github.com/go-chi/chi/v5 v5.4.0
+	github.com/go-chi/chi/v5 v5.5.0
 	github.com/go-chi/cors v1.2.1
 	github.com/go-webauthn/webauthn v0.18.2
 	github.com/golang-jwt/jwt/v5 v5.3.1
@@ -15,7 +15,7 @@ require (
 	github.com/klauspost/compress v1.20.4
 	github.com/lxc/incus/v7 v7.4.0
 	github.com/minio/minio-go/v7 v7.3.0
-	github.com/pkg/sftp v1.13.11
+	github.com/pkg/sftp v1.13.13
 	github.com/robfig/cron/v3 v3.0.1
 	github.com/tredoe/osutil v1.5.0
 	github.com/zitadel/oidc/v3 v3.49.3

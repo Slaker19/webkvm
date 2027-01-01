@@ -8,6 +8,13 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 ## [Unreleased]
 
+## [0.1.28] — 2027-01-01
+
+- Updated chi and SFTP and resolved four frontend dependency advisories.
+- Docker verifies the Go archive SHA-256 and pins base images by digest. Docker and Make use the npm lockfile with install scripts disabled.
+- In `imgsafe`, each qemu-img process has a 2 GiB virtual address space limit and bounded output. This requires setpriv and prlimit from util-linux. The process keeps the service UID.
+- Compose enables no-new-privileges. On ZimaOS the web service drops four more capabilities. Incus bootstrap stages files outside the app volume and requires both checksums for downloads.
+
 ## [0.1.27] — 2026-12-31
 
 Fixes found by using WebKVM on a ZimaOS lab the way an ordinary user would: every page, every bundled app, and the admin, operator and viewer roles.

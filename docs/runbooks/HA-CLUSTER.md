@@ -1333,6 +1333,10 @@ The HA code is unchanged from v0.1.26. On 2027-01-01 we tested the packaged `ocf
 
 Each VM used its own data directory. Fencing was disabled only in this isolated lab. This test did not cover state continuity, a VIP, node loss, fencing, replicated storage or guest failover. The earlier v0.1.24 evidence still applies to those scenarios.
 
+### 10.23 v0.1.28 scope (2027-01-01)
+
+HA code and the OCF agent are unchanged since v0.1.27. The evidence and limits in §10.22 still apply. Failover was not repeated for this security update.
+
 ## 11. Troubleshooting
 
 | Symptom | Cause | Fix |

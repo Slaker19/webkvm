@@ -8,6 +8,13 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Sin publicar]
 
+## [0.1.28] — 2027-01-01
+
+- Actualizamos chi y SFTP y corregimos cuatro avisos en las dependencias del frontend.
+- Docker verifica el SHA-256 de Go y fija las imágenes base por digest. Docker y Make usan el archivo de bloqueo de npm sin ejecutar scripts de instalación.
+- En `imgsafe`, cada proceso de qemu-img tiene un límite de espacio virtual de 2 GiB y límites de salida. Requiere setpriv y prlimit de util-linux. Conserva el usuario del servicio.
+- Compose activa no-new-privileges. En ZimaOS el servicio web pierde cuatro capacidades más. El asistente de Incus prepara los archivos fuera del volumen de la aplicación y exige las dos sumas al descargar.
+
 ## [0.1.27] — 2026-12-31
 
 Correcciones encontradas usando WebKVM en un laboratorio ZimaOS como lo haría un usuario normal: todas las páginas, todas las apps incluidas y los roles de administrador, operador y observador.

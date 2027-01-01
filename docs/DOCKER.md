@@ -121,7 +121,7 @@ docker run -d \
   --name webkvm \
   --restart unless-stopped \
   --network host \
-  --privileged \
+  --privileged --security-opt no-new-privileges:true \
   -e DATA_DIR=/opt/webkvm \
   -e LIBVIRT_URI=qemu:///system \
   -e BIND_ADDR=0.0.0.0 \
@@ -140,6 +140,8 @@ docker run -d \
 See **Bind mounts — what and why** below for the reasoning behind each
 `-v`/`-e`. Manage it afterward with `docker logs -f webkvm`, `docker
 restart webkvm`, `docker rm -f webkvm`.
+
+Since 0.1.28 Compose enables `no-new-privileges` to prevent executables gaining additional privileges at launch. The full profile retains host administration privileges. On ZimaOS the web service also drops `NET_RAW`, `MKNOD`, `AUDIT_WRITE`, `SETFCAP` and `SYS_CHROOT`. The Incus variant uses a separate privileged helper. Protect access to both hypervisor sockets as administrative access.
 
 ## Bind mounts — what and why
 

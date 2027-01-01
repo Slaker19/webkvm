@@ -8,10 +8,8 @@
 // -f with the format the caller declared, so a file cannot pretend to be
 // another format than the one it was uploaded as.
 //
-// TODO(audit #6): qemu-img still runs with the privileges of the WebKVM
-// process. Running it as an unprivileged system user (syscall.Credential +
-// rlimits) would survive a bug in this validator, but needs a dedicated
-// user and a staging directory owned by it, so it is not done here.
+// The parser keeps the service UID for access to private pools. Restrict its
+// memory, output and privilege transitions in addition to the caller's timeout.
 package imgsafe
 
 import (
@@ -75,16 +73,32 @@ type Info struct {
 
 const infoTimeout = 2 * time.Minute
 
+// Limit what a malformed image can make the service buffer. Return an error
+// instead of treating a truncated JSON document as valid.
+type boundedOutput struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (b *boundedOutput) Write(p []byte) (int, error) {
+	if len(p) > b.limit-b.buf.Len() {
+		return 0, errors.New("qemu-img output limit exceeded")
+	}
+	return b.buf.Write(p)
+}
+
 func run(ctx context.Context, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "qemu-img", args...)
+	// Both helpers ship with util-linux. Never retry without limits.
+	argv := []string{"--no-new-privs", "--", "prlimit", "--as=2147483648:", "--core=0:0", "--", "qemu-img"}
+	cmd := exec.CommandContext(ctx, "setpriv", append(argv, args...)...)
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C"}
-	var out, errb bytes.Buffer
+	out, errb := boundedOutput{limit: 4 << 20}, boundedOutput{limit: 64 << 10}
 	cmd.Stdout = &out
 	cmd.Stderr = &errb
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("qemu-img %s: %w: %s", args[0], err, strings.TrimSpace(errb.String()))
+		return nil, fmt.Errorf("qemu-img %s: %w: %s", args[0], err, strings.TrimSpace(errb.buf.String()))
 	}
-	return out.Bytes(), nil
+	return out.buf.Bytes(), nil
 }
 
 // Available reports whether qemu-img is installed.

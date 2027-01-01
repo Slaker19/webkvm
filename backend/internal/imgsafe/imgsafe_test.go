@@ -181,3 +181,25 @@ func TestInspectRejectsQCOW2ReferencesBeforeInvokingQEMU(t *testing.T) {
 		})
 	}
 }
+
+func TestParserOutputLimit(t *testing.T) {
+	b := boundedOutput{limit: 5}
+	if _, err := b.Write([]byte("12345")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Write([]byte("6")); err == nil || b.buf.Len() != 5 {
+		t.Fatal("accepted oversized parser output")
+	}
+}
+
+func TestParserLimits(t *testing.T) {
+	needQemu(t)
+	out, err := run(t.Context(), "--version")
+	if err != nil || !strings.Contains(string(out), "qemu-img") {
+		t.Fatalf("limited parser unavailable: %s %v", out, err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	if _, err := run(t.Context(), "--version"); err == nil {
+		t.Fatal("parser ran without the privilege wrapper")
+	}
+}

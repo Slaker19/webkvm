@@ -84,7 +84,7 @@ jobs:
       - name: Build frontend
         run: |
           cd frontend
-          npm ci
+          npm ci --ignore-scripts
           WEBKVM_VERSION="$VERSION" npm run build
 
       - name: Build backend binary + CLI (versioned)

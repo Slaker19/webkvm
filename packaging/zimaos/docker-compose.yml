@@ -1,7 +1,7 @@
 name: webkvm
 services:
   webkvm:
-    image: ${WEBKVM_IMAGE:-slaker1908/webkvm:0.1.27}
+    image: ${WEBKVM_IMAGE:-slaker1908/webkvm:0.1.28}
     restart: unless-stopped
     network_mode: host
     healthcheck:
@@ -29,14 +29,18 @@ services:
       - no-new-privileges:true
     cap_drop:
       - NET_RAW
+      - MKNOD
+      - AUDIT_WRITE
+      - SETFCAP
+      - SYS_CHROOT
 
 x-casaos:
   id: io.github.slaker19.webkvm
   main: webkvm
   index: /
   icon: https://raw.githubusercontent.com/Slaker19/webkvm/main/frontend/public/favicon-512.png
-  version: "0.1.27"
-  update_at: "2026-12-31"
+  version: "0.1.28"
+  update_at: "2027-01-01"
   architectures:
     - amd64
   author: Slaker19
@@ -54,5 +58,5 @@ x-casaos:
     en_US: WebKVM manages QEMU/KVM virtual machines, UEFI/OVMF guests, VNC consoles, snapshots, encrypted backups, and storage pools alongside ZimaOS native ZVM without modifying the read-only host OS. Runs in KVM-only mode (Incus/LXC and host firewall management are disabled on ZimaOS).
     es_ES: WebKVM gestiona máquinas virtuales QEMU/KVM, invitados UEFI/OVMF, consolas VNC, instantáneas, copias cifradas y almacenes junto al ZVM nativo de ZimaOS sin modificar el sistema base de solo lectura. Funciona solo con KVM (Incus/LXC y el cortafuegos del anfitrión están desactivados en ZimaOS).
   release_notes:
-    en_US: Initial ZimaOS profile with split EDK2 UEFI auto-detection, protected virbr0 bridge, ZVM metadata coexistence, and disabled host firewall management.
-    es_ES: Perfil inicial para ZimaOS con autodetección de firmware EDK2 dividido, puente virbr0 protegido, convivencia de metadatos con ZVM y cortafuegos del anfitrión desactivado.
+    en_US: Security update with fewer container capabilities and resource limits for disk image inspection.
+    es_ES: Actualización de seguridad con menos permisos del contenedor y límites de recursos para inspeccionar imágenes de disco.

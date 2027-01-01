@@ -3,12 +3,14 @@
 [**English**](RELEASING.md) • [**Español**](RELEASING.es.md)
 
 Maintainer checklist for a public release. The current target is
-**`v0.1.27`**; the release and Docker workflows trigger on `v*` tags.
+**`v0.1.28`**; the release and Docker workflows trigger on `v*` tags.
 
 > The commands below are documentation. Do not run the commit, tag or push
 > steps until the release has been reviewed and approved.
 
 ## 1. Preflight
+
+Before each release, compare the two multi-platform index digests in Dockerfile with Docker Hub (Node and Ubuntu). Update both Ubuntu stages together. Check the linux-amd64 and linux-arm64 Go SHA-256 values against go.dev/dl. Run `npm audit`, `go mod verify`, `govulncheck` on source and both binaries, and `bash packaging/zimaos/test-incus-bootstrap.sh`. Build with `--pull --no-cache` to refresh APT packages too.
 
 From a clean checkout:
 
@@ -18,7 +20,7 @@ go test -race ./...
 go run github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.6 run --timeout=5m
 
 cd ../frontend
-npm ci
+npm ci --ignore-scripts
 npm test
 npm run test:dom
 npm run lint
@@ -62,9 +64,9 @@ git diff --check
 
 ## 3. Version and changelog
 
-All of these must say `0.1.27` (the git tag keeps the `v`):
+All of these must say `0.1.28` (the git tag keeps the `v`):
 
-- `CHANGELOG.md` / `CHANGELOG.es.md` — section `[0.1.27]`, dated and with the
+- `CHANGELOG.md` / `CHANGELOG.es.md` — section `[0.1.28]`, dated and with the
   changes shipped in this release.
 - `frontend/package.json` and `package-lock.json`.
 - `packaging/arch/PKGBUILD` (`_pkgver`, source URL).
@@ -89,24 +91,24 @@ The staged set must not contain ignored internal artifacts. Commit with a
 release message, for example:
 
 ```bash
-if git show-ref --verify --quiet refs/tags/v0.1.27; then
-  git log -1 --oneline v0.1.27
+if git show-ref --verify --quiet refs/tags/v0.1.28; then
+  git log -1 --oneline v0.1.28
   exit 1
 fi
-git commit -m "chore(release): v0.1.27" || exit 1
-git tag -a v0.1.27 -m "WebKVM v0.1.27" || exit 1
-git push --atomic origin main refs/tags/v0.1.27
+git commit -m "chore(release): v0.1.28" || exit 1
+git tag -a v0.1.28 -m "WebKVM v0.1.28" || exit 1
+git push --atomic origin main refs/tags/v0.1.28
 ```
 
 ## 5. GitHub release and assets
 
-Pushing the `v0.1.27` tag runs `.github/workflows/release.yml`, which builds:
+Pushing the `v0.1.28` tag runs `.github/workflows/release.yml`, which builds:
 
-- `webkvm-0.1.27-linux_amd64`
-- `webkvm-cli-0.1.27-linux_amd64`
-- `webkvm-0.1.27.tar.gz`
-- `webkvm_0.1.27_amd64.deb`
-- `webkvm-0.1.27-1.x86_64.rpm`
+- `webkvm-0.1.28-linux_amd64`
+- `webkvm-cli-0.1.28-linux_amd64`
+- `webkvm-0.1.28.tar.gz`
+- `webkvm_0.1.28_amd64.deb`
+- `webkvm-0.1.28-1.x86_64.rpm`
 - `webkvm-update`
 - `PKGBUILD` and `webkvm-bin.install`, with the checksum of this tarball
 - `webkvm_incus.raw`, `webkvm-incus-bootstrap.sh`, `webkvm-install-incus-sysext.sh` and
@@ -122,13 +124,13 @@ Mark the release as **latest**. The in-app updater and `install.sh` read
 
 ## 6. Validate the in-app update path
 
-On a native 0.1.26 installation:
+On a native 0.1.27 installation:
 
-1. Open `/#/status` as admin; the Update card must offer `v0.1.27`.
-2. Run the update. Release mode downloads `webkvm-0.1.27-linux_amd64`, verifies
+1. Open `/#/status` as admin; the Update card must offer `v0.1.28`.
+2. Run the update. Release mode downloads `webkvm-0.1.28-linux_amd64`, verifies
    the entry in `SHA256SUMS`, keeps `webkvm.previous`, restarts the service and
    health-checks it. Source mode pulls the checkout and rebuilds.
-3. Confirm `webkvm version` reports `0.1.27` and `/api/health` is OK.
+3. Confirm `webkvm version` reports `0.1.28` and `/api/health` is OK.
 4. Start or delete a snapshot on an existing VM: the AppArmor label is added
    lazily; no manual XML edit.
 5. Rollback test: use `webkvm.previous` (or `make rollback`) and confirm the

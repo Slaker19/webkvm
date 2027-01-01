@@ -11,16 +11,20 @@ REL="${WEBKVM_RELEASE_URL:-https://github.com/Slaker19/webkvm/releases/latest/do
 STATUS="$BOOT/status.json"
 READY="$BOOT/ready"
 
+STAGE=""
+umask 077
+[[ ! -L /DATA/.webkvm && ! -L "$BOOT" ]] || exit 1
 mkdir -p "$BOOT"
 rm -f "$READY"
 
 write_status() {
   local state="$1" msg="$2"
-  local esc
+  local esc tmp
+  tmp="$(mktemp "$BOOT/.status.XXXXXXXX")"
   esc="$(printf '%s' "$msg" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n' ' ')"
   printf '{"state":"%s","message":"%s","updated_at":"%s"}\n' \
-    "$state" "$esc" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$STATUS.tmp"
-  mv "$STATUS.tmp" "$STATUS"
+    "$state" "$esc" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$tmp"
+  mv -fT "$tmp" "$STATUS"
 }
 ERROR_REPORTED=0
 log() {
@@ -35,6 +39,7 @@ fail() {
 }
 on_exit() {
   local rc=$?
+  if [ -n "${STAGE:-}" ]; then rm -rf -- "$STAGE"; fi
   if [ "$rc" -ne 0 ] && [ "$ERROR_REPORTED" = 0 ]; then
     write_status error "bootstrap failed (exit $rc)" || true
   fi
@@ -42,17 +47,19 @@ on_exit() {
 trap on_exit EXIT
 
 write_status preparing "starting"
+# Only status crosses into the web container. Never execute files from its writable volume.
+STAGE="$(mktemp -d /DATA/.webkvm-bootstrap.XXXXXXXX)"
 LOCAL=0
 if [ -f "$SRC/webkvm_incus.raw" ] && [ -f "$SRC/SHA256SUMS" ] && [ -f "$SRC/install-incus-sysext.sh" ]; then
   LOCAL=1
-  cp "$SRC/SHA256SUMS" "$BOOT/SHA256SUMS"
-  cp "$SRC/install-incus-sysext.sh" "$BOOT/webkvm-install-incus-sysext.sh"
+  cp "$SRC/SHA256SUMS" "$STAGE/SHA256SUMS"
+  cp "$SRC/install-incus-sysext.sh" "$STAGE/webkvm-install-incus-sysext.sh"
 else
-  curl -fsSL --retry 3 --connect-timeout 10 -m 120 "$REL/SHA256SUMS" -o "$BOOT/SHA256SUMS.tmp"
-  mv "$BOOT/SHA256SUMS.tmp" "$BOOT/SHA256SUMS"
+  curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 10 -m 120 "$REL/SHA256SUMS" -o "$STAGE/SHA256SUMS.tmp"
+  mv "$STAGE/SHA256SUMS.tmp" "$STAGE/SHA256SUMS"
 fi
-EXPECTED="$(awk '$2=="webkvm_incus.raw"{print $1}' "$BOOT/SHA256SUMS")"
-if [ -z "$EXPECTED" ]; then
+EXPECTED="$(awk '$2=="webkvm_incus.raw"{print $1}' "$STAGE/SHA256SUMS")"
+if ! [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]; then
   fail "SHA256SUMS has no webkvm_incus.raw entry"
 fi
 CURRENT=""
@@ -69,30 +76,41 @@ if [ "$EXPECTED" = "$CURRENT" ] && [ "$ACTIVE" = 1 ]; then
 else
   log "Installing/updating Incus sysext (${EXPECTED:0:12})..."
   if [ "$LOCAL" = 1 ]; then
-    cp "$SRC/webkvm_incus.raw" "$BOOT/webkvm_incus.raw"
+    cp "$SRC/webkvm_incus.raw" "$STAGE/webkvm_incus.raw"
   else
     for f in webkvm_incus.raw webkvm-install-incus-sysext.sh; do
-      curl -fsSL --retry 3 --connect-timeout 10 -m 600 "$REL/$f" -o "$BOOT/$f.tmp"
-      mv "$BOOT/$f.tmp" "$BOOT/$f"
+      curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 10 -m 600 "$REL/$f" -o "$STAGE/$f.tmp"
+      mv "$STAGE/$f.tmp" "$STAGE/$f"
     done
   fi
-  chmod 0755 "$BOOT/webkvm-install-incus-sysext.sh"
-  (cd "$BOOT" && sha256sum --check --ignore-missing SHA256SUMS)
-  nsenter -t 1 -m -u -i -n -p -- /bin/bash "$BOOT/webkvm-install-incus-sysext.sh" "$BOOT/webkvm_incus.raw"
+  # The embedded installer is covered by the image digest. Require both
+  # exact entries for a download. Never interpret arbitrary manifest paths.
+  if [ "$LOCAL" = 0 ]; then
+    INSTALLER="$(awk '$2=="webkvm-install-incus-sysext.sh"{print $1}' "$STAGE/SHA256SUMS")"
+    [[ "$INSTALLER" =~ ^[0-9a-f]{64}$ ]] || fail "Missing or invalid installer checksum"
+    (cd "$STAGE" && echo "$INSTALLER  webkvm-install-incus-sysext.sh" | sha256sum -c -)
+  fi
+  (cd "$STAGE" && echo "$EXPECTED  webkvm_incus.raw" | sha256sum -c -)
+  nsenter -t 1 -m -u -i -n -p -- /bin/bash "$STAGE/webkvm-install-incus-sysext.sh" "$STAGE/webkvm_incus.raw"
   nsenter -t 1 -m -u -i -n -p -- /bin/bash -c 'systemctl restart webkvm-incus-lxcfs.service webkvm-incus.service'
   log "Incus sysext active"
 fi
 
+# shellcheck disable=SC2016 # Expand variables in the host shell.
 nsenter -t 1 -m -u -i -n -p -- /bin/bash -c '
   export HOME=/DATA PATH=/usr/lib/webkvm-incus/bin:$PATH
   /usr/lib/webkvm-incus/bin/incusd waitready --timeout=120 >/dev/null 2>&1 || exit 1
-  nets="$(/usr/lib/webkvm-incus/bin/incus network list -f csv -c n 2>/dev/null || true)"
+  nets="$(/usr/lib/webkvm-incus/bin/incus network list managed=true -f csv -c n 2>/dev/null)" || exit 1
   if [ -z "$nets" ]; then
     /usr/lib/webkvm-incus/bin/incus network create incusbr0 --type=bridge ipv4.address=10.188.0.1/24 ipv4.nat=true ipv6.address=none >/dev/null
   fi
-' || log "warning: Incus daemon not ready yet; WebKVM will retry"
+' || fail "Incus startup or network initialization failed"
 
-date -u +%Y-%m-%dT%H:%M:%SZ >"$READY"
+rm -rf -- "$STAGE"
+STAGE=""
+marker="$(mktemp "$BOOT/.ready.XXXXXXXX")"
+date -u +%Y-%m-%dT%H:%M:%SZ >"$marker"
+mv -fT "$marker" "$READY"
 printf '[incus-bootstrap] Ready\n'
 write_status ready "Incus is ready"
 exec sleep infinity

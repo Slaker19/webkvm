@@ -18,6 +18,8 @@ services:
     restart: unless-stopped
     network_mode: host
     privileged: true
+    security_opt:
+      - no-new-privileges:true
     pid: host
     healthcheck:
       test: ["CMD-SHELL", "curl -kfsS --max-time 4 https://127.0.0.1:$${PORT:-8080}/api/health || curl -fsS --max-time 4 http://127.0.0.1:$${PORT:-8080}/api/health || exit 1"]

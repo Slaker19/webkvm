@@ -1381,6 +1381,10 @@ El código de HA no ha cambiado desde v0.1.26. El 2027-01-01 probamos el agente 
 
 Cada VM usó su propio directorio de datos. El aislamiento forzoso de nodos (fencing) se desactivó solo en este laboratorio aislado. La prueba no cubrió continuidad de datos, IP virtual, pérdida de un nodo, fencing, almacenamiento replicado ni conmutación de invitados. Para esos casos sigue vigente la evidencia anterior de v0.1.24.
 
+### 10.23 Alcance de v0.1.28 (2027-01-01)
+
+Sin cambios en el código de HA ni en el agente OCF respecto a v0.1.27. Se conserva el alcance de las pruebas de §10.22. No se repitió la conmutación en esta revisión de seguridad.
+
 ## 11. Resolución de problemas
 
 | Síntoma | Causa | Solución |

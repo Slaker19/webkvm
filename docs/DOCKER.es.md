@@ -127,7 +127,7 @@ docker run -d \
   --name webkvm \
   --restart unless-stopped \
   --network host \
-  --privileged \
+  --privileged --security-opt no-new-privileges:true \
   -e DATA_DIR=/opt/webkvm \
   -e LIBVIRT_URI=qemu:///system \
   -e BIND_ADDR=0.0.0.0 \
@@ -146,6 +146,8 @@ docker run -d \
 Consulta **Montajes — qué y por qué** más abajo para entender cada `-v`/`-e`.
 Después se gestiona con `docker logs -f webkvm`, `docker restart webkvm`,
 `docker rm -f webkvm`.
+
+Compose activa `no-new-privileges` desde la 0.1.28. Impide que un ejecutable obtenga privilegios adicionales al arrancar. El perfil completo conserva los privilegios de administración del anfitrión. En ZimaOS el servicio web también descarta `NET_RAW`, `MKNOD`, `AUDIT_WRITE`, `SETFCAP` y `SYS_CHROOT`. La variante con Incus usa un asistente privilegiado separado. Protege los sockets de ambos hipervisores como acceso administrativo.
 
 ## Montajes — qué y por qué
 
