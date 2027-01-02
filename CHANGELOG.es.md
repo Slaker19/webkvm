@@ -8,6 +8,11 @@ Versión en inglés: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Sin publicar]
 
+## [0.1.28-fix01] — 2027-01-02
+
+- Cerramos la alerta CodeQL #184 (`go/path-injection`) confinando las rutas de los históricos de métricas a su directorio en borrado, renombrado y volcado. Se mantiene la validación existente del nombre de fichero; la comprobación de contención tiene un test unitario.
+- Sin cambios de API, interfaz, almacenamiento ni HA.
+
 ## [0.1.28] — 2027-01-01
 
 - Actualizamos chi y SFTP y corregimos cuatro avisos en las dependencias del frontend.

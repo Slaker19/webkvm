@@ -9,8 +9,9 @@ tarball="${2:?usage: $0 VERSION TARBALL OUTPUT}"
 out="${3:?usage: $0 VERSION TARBALL OUTPUT}"
 template="$(dirname "${BASH_SOURCE[0]}")/../packaging/arch/PKGBUILD"
 
-if ! grep -qx "_pkgver=${version}" "$template"; then
-	echo "render-pkgbuild: $template is not for version ${version}" >&2
+pkgver="${version//-/.}"
+if ! grep -qx "_pkgver=${pkgver}" "$template"; then
+	echo "render-pkgbuild: $template is not for version ${version} (expected _pkgver=${pkgver})" >&2
 	exit 1
 fi
 sum="$(sha256sum "$tarball" | cut -d' ' -f1)"

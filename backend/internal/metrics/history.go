@@ -373,7 +373,11 @@ func (s *TimeSeriesStore) Delete(vmID string) error {
 	s.mu.Unlock()
 	var firstErr error
 	for _, sub := range []string{"history", "rollup"} {
-		if err := os.Remove(filepath.Join(s.dir, sub, name)); err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
+		p, err := metricsPath(filepath.Join(s.dir, sub), name)
+		if err == nil {
+			err = os.Remove(p)
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
 			firstErr = err
 		}
 	}
@@ -402,7 +406,16 @@ func (s *TimeSeriesStore) rename(oldID, newID string) error {
 	s.flushMu.Lock()
 	defer s.flushMu.Unlock()
 	for _, sub := range []string{"history", "rollup"} {
-		err := os.Rename(filepath.Join(s.dir, sub, from), filepath.Join(s.dir, sub, to))
+		base := filepath.Join(s.dir, sub)
+		fromPath, err := metricsPath(base, from)
+		if err != nil {
+			return err
+		}
+		toPath, err := metricsPath(base, to)
+		if err != nil {
+			return err
+		}
+		err = os.Rename(fromPath, toPath)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -461,7 +474,11 @@ func flushChunks(chunks []pendingFlush, dir string, mark func(vmID string, maxKe
 			}
 			continue
 		}
-		if err := appendLines(filepath.Join(dir, name), c.body); err != nil {
+		p, err := metricsPath(dir, name)
+		if err == nil {
+			err = appendLines(p, c.body)
+		}
+		if err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -499,6 +516,22 @@ func metricsFileName(vmID string) (string, error) {
 		return "", fmt.Errorf("metrics: unsafe vm id %q", vmID)
 	}
 	return vmID + ".jsonl", nil
+}
+
+// metricsPath joins dir and name and rejects anything that leaves dir.
+func metricsPath(dir, name string) (string, error) {
+	base, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	p, err := filepath.Abs(filepath.Join(dir, name))
+	if err != nil {
+		return "", err
+	}
+	if !strings.HasPrefix(p, base+string(filepath.Separator)) {
+		return "", fmt.Errorf("metrics: unsafe file %q", name)
+	}
+	return p, nil
 }
 
 // trimFile rewrites a JSONL directory's files, dropping lines older than

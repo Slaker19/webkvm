@@ -1337,6 +1337,10 @@ Each VM used its own data directory. Fencing was disabled only in this isolated 
 
 HA code and the OCF agent are unchanged since v0.1.27. The evidence and limits in §10.22 still apply. Failover was not repeated for this security update.
 
+### 10.24 Scope of v0.1.28-fix01 (2027-01-02)
+
+No HA code paths changed in this patch (`git diff v0.1.28..v0.1.28-fix01 -- backend/internal/ha` is empty). The v0.1.28 scope above still applies; this patch tightens metrics history path handling and has no HA behaviour changes.
+
 ## 11. Troubleshooting
 
 | Symptom | Cause | Fix |

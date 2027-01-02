@@ -8,6 +8,11 @@ Spanish version: [CHANGELOG.es.md](CHANGELOG.es.md).
 
 ## [Unreleased]
 
+## [0.1.28-fix01] — 2027-01-02
+
+- Closed CodeQL alert #184 (`go/path-injection`) by confining metrics history file paths to their target directory in delete, rename and flush. The existing filename validation stays in place; the containment check has a unit test.
+- No API, UI, storage or HA behaviour changes.
+
 ## [0.1.28] — 2027-01-01
 
 - Updated chi and SFTP and resolved four frontend dependency advisories.

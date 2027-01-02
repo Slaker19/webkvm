@@ -35,7 +35,7 @@ docker compose -f packaging/zimaos/docker-compose.yml up -d
 ```
 
 - Set `WEBKVM_BIND_ADDR=127.0.0.1` if you only access WebKVM through an SSH tunnel or local reverse proxy.
-- Set `WEBKVM_IMAGE=<repo>:<tag>` to pin a specific release or lab image (default: `slaker1908/webkvm:0.1.28`).
+- Set `WEBKVM_IMAGE=<repo>:<tag>` to pin a specific release or lab image (default: `slaker1908/webkvm:0.1.28-fix01`).
 - HTTPS uses a self-signed certificate on port `8443` (`WEBKVM_PORT`).
 
 ## What `WEBKVM_ZIMAOS=1` changes
@@ -95,7 +95,7 @@ sudo /usr/lib/webkvm-incus/bin/incus network create incusbr0 --type=bridge ipv4.
 
 - **Nested ZimaOS guest:** if you deploy the `zimaos` installer from WebKVM's App Store onto a `192.168.122.0/24` NAT bridge, the nested ZimaOS creates its own `virbr0` at `192.168.122.1/24` and ignores IPv4 ARP/traffic from the outer `192.168.122.1` gateway (because of `arp_ignore=1` and `rp_filter=1`). Use a bridge on a different IPv4 subnet or connect via IPv6.
 - **Snapshots:** shutoff internal disk-only snapshots create, revert, and delete cleanly on ZimaOS (libvirt 10.2.0). External disk-only snapshots taken while running cannot be reverted directly via libvirt's `RevertToSnapshot` (returns HTTP 409).
-- **Publishing:** before publishing, test a local image with `WEBKVM_IMAGE`. Only update the store digest after the matching `slaker1908/webkvm:0.1.28` image is available. A private store can reuse `webkvm-zimaos-compose.yml` directly; keep the image pinned and update the digest/tag when publishing a newer release.
+- **Publishing:** before publishing, test a local image with `WEBKVM_IMAGE`. Only update the store digest after the matching `slaker1908/webkvm:0.1.28-fix01` image is available. A private store can reuse `webkvm-zimaos-compose.yml` directly; keep the image pinned and update the digest/tag when publishing a newer release.
 
 ## Optional Incus via `systemd-sysext` (validated on ZimaOS 1.8.1 and 1.5.4)
 

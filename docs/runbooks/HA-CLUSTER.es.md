@@ -1385,6 +1385,10 @@ Cada VM usó su propio directorio de datos. El aislamiento forzoso de nodos (fen
 
 Sin cambios en el código de HA ni en el agente OCF respecto a v0.1.27. Se conserva el alcance de las pruebas de §10.22. No se repitió la conmutación en esta revisión de seguridad.
 
+### 10.24 Alcance de v0.1.28-fix01 (2027-01-02)
+
+Esta revisión no toca rutas de HA (`git diff v0.1.28..v0.1.28-fix01 -- backend/internal/ha` está vacío). Sigue vigente el alcance de v0.1.28 de arriba; el parche refuerza el manejo de rutas del histórico de métricas y no cambia el comportamiento de HA.
+
 ## 11. Resolución de problemas
 
 | Síntoma | Causa | Solución |

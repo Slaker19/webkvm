@@ -117,3 +117,16 @@ func TestMetricsFileNameRejectsTraversal(t *testing.T) {
 		t.Errorf("metricsFileName(\"vm-1\") = %q, %v", got, err)
 	}
 }
+
+func TestMetricsPathStaysInsideDir(t *testing.T) {
+	dir := t.TempDir()
+	p, err := metricsPath(dir, "vm-1.jsonl")
+	if err != nil || filepath.Dir(p) != dir {
+		t.Fatalf("metricsPath valid = %q, %v", p, err)
+	}
+	for _, bad := range []string{"../escape", "a/../../escape", "..", "."} {
+		if got, err := metricsPath(dir, bad); err == nil {
+			t.Errorf("metricsPath(%q) = %q, want error", bad, got)
+		}
+	}
+}

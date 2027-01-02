@@ -97,7 +97,7 @@ export var_external_installer
 _webkvm_curl_home=/usr/local/share/webkvm/curlhome
 mkdir -p "$_webkvm_curl_home"
 cat >"$_webkvm_curl_home/.curlrc" <<'CURLRC'
-user-agent = "webkvm/0.1.28"
+user-agent = "webkvm/0.1.28-fix01"
 CURLRC
 export CURL_HOME="$_webkvm_curl_home"
 
